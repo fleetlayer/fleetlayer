@@ -46,7 +46,7 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
     assert_eq!(all.iter().map(Entry::key).collect::<Vec<_>>()[0], "approval/a1", "the older one first");
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: at("2026-12-08T11:00:00Z"), stepup: &none, here: "/needs-you" };
-    let o = page(&all, None, None, Filter::default(), Ok(()), &c);
+    let o = page(&all, &[], None, None, Filter::default(), Ok(()), &c);
     assert!(
         o.contains("<h1>Needs you</h1></div>") && !o.contains("class=\"summary\""),
         "no line under the heading: {o}"
@@ -61,12 +61,12 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
     let k = all[1].key();
     // Deciding the request comes back on the next one, never the first (Nathan, 9 Dec).
     assert!(o.contains(&format!(r#"name="back" value="/needs-you?item={}""#, esc(&enc(&k)))), "{o}");
-    let o = page(&all, None, Some(&k), Filter::default(), Ok(()), &c);
+    let o = page(&all, &[], None, Some(&k), Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"class="todo has-sel""#) && o.contains("q-form"), "the chosen form is open: {o}");
-    let o = page(&all, None, Some("gone"), Filter::default(), Ok(()), &c);
+    let o = page(&all, &[], None, Some("gone"), Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"class="todo""#), "one that's gone falls back to the first: {o}");
     assert!(
-        page(&[], None, None, Filter::default(), Ok(()), &c).contains(r#"<div class="todo is-caught-up">"#),
+        page(&[], &[], None, None, Filter::default(), Ok(()), &c).contains(r#"<div class="todo is-caught-up">"#),
         "the empty state with nothing waiting"
     );
 }
@@ -84,7 +84,7 @@ fn a_request_has_a_box_to_write_to_the_session_that_asked() {
     let approvals = vec![&a];
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 2, stepup: &none, here: "/needs-you" };
-    let o = page(&entries(&[], &approvals, &sessions), None, None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &sessions), &[], None, None, Filter::default(), Ok(()), &c);
     assert!(
         o.contains(r#"<form class="todo-say" data-keep="todo-approval-a1-say" method="post" action="/_/sessions/studio/s7/say">"#)
             && o.contains(r#"placeholder="Write to the agent""#)
@@ -93,9 +93,9 @@ fn a_request_has_a_box_to_write_to_the_session_that_asked() {
     );
     // Writing comes before deciding.
     assert!(o.find("todo-say").unwrap() < o.find("todo-actions").unwrap(), "{o}");
-    let o = page(&entries(&[], &approvals, &[]), None, None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &[]), &[], None, None, Filter::default(), Ok(()), &c);
     assert!(!o.contains("todo-say"), "no session to write to: {o}");
-    let o = page(&entries(&[], &approvals, &sessions), None, None, Filter::default(), Err("read-only"), &c);
+    let o = page(&entries(&[], &approvals, &sessions), &[], None, None, Filter::default(), Err("read-only"), &c);
     assert!(!o.contains("todo-say"), "not when they can't write: {o}");
 }
 
@@ -142,7 +142,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     assert!(all[1].needs().is_empty());
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 3, stepup: &none, here: "/needs-you" };
-    let o = page(&all, None, None, Filter::default(), Ok(()), &c);
+    let o = page(&all, &[], None, None, Filter::default(), Ok(()), &c);
     assert_eq!(o.matches(r#"<div class="todo-item""#).count(), 2, "every card: {o}");
     assert_eq!(o.matches(r#"<div class="todo-item" data-item"#).count(), 2);
     assert!(o.contains(r#"data-kind="tasks" data-needs="touch-id" aria-current="true">"#), "{o}");
@@ -153,7 +153,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     );
     // Away from the desk: the Touch ID step is hidden, and the question is the one open.
     let away = Filter { place: Where::Away, ..Filter::default() };
-    let o = page(&all, None, None, away, Ok(()), &c);
+    let o = page(&all, &[], None, None, away, Ok(()), &c);
     assert!(o.contains(r#"data-kind="tasks" data-needs="touch-id" hidden>"#), "{o}");
     assert!(o.contains(r#"data-kind="questions" data-needs="" aria-current="true">"#), "{o}");
     assert!(
@@ -161,11 +161,11 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
         "{o}"
     );
     // A kind with nothing in it says so.
-    let o = page(&all, None, None, Filter { kind: Some(Kind::Approvals), ..Filter::default() }, Ok(()), &c);
+    let o = page(&all, &[], None, None, Filter { kind: Some(Kind::Approvals), ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"<p class="todo-none-title">Nothing here</p>"#) && !o.contains("is-caught-up"), "{o}");
     // The filter box (Nathan, 10 Dec): every row carries the words it's found by, its questions and options too, and
     // the box shows what the address asked for; the script does the narrowing.
-    let o = page(&all, None, None, Filter { q: "Region <eu>", ..Filter::default() }, Ok(()), &c);
+    let o = page(&all, &[], None, None, Filter { q: "Region <eu>", ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"name="q" value="Region &lt;eu&gt;""#), "{o}");
     assert!(o.contains(r#"data-find="s1@laptop which region first? eu us""#), "{o}");
     assert!(o.contains(r#"data-find="s1@laptop approve the login with touch id on your mac done""#), "{o}");
@@ -190,7 +190,7 @@ fn done_shows_what_was_asked_and_answered() {
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 62_000, stepup: &none, here: "/needs-you" };
     // Waiting: the switch, Done's rows in the page but hidden, so the filter box can look through them.
-    let o = page(&[], Some(&done), None, Filter::default(), Ok(()), &c);
+    let o = page(&[], &[], Some(&done), None, Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"<a href="/needs-you" data-view="waiting" aria-current="page">Waiting<span class="seg-count">0</span></a>"#), "{o}");
     assert!(o.contains(r#"data-view="done" hidden>"#), "{o}");
     // Nothing waiting: the list's place is the empty state, with the last answers opening their cards.
@@ -205,12 +205,12 @@ fn done_shows_what_was_asked_and_answered() {
         "{o}"
     );
     assert!(o.contains(r#"href="/needs-you?view=done">All answered"#), "{o}");
-    let o = page(&[], Some(&done), None, Filter { fleet: Some((2, 9)), ..Filter::default() }, Ok(()), &c);
+    let o = page(&[], &[], Some(&done), None, Filter { fleet: Some((2, 9)), ..Filter::default() }, Ok(()), &c);
     assert!(o.contains("2 of your 9 sessions are working · "), "{o}");
-    let o = page(&[], None, None, Filter { fleet: Some((0, 1)), ..Filter::default() }, Ok(()), &c);
+    let o = page(&[], &[], None, None, Filter { fleet: Some((0, 1)), ..Filter::default() }, Ok(()), &c);
     assert!(o.contains("Your one session isn't working right now") && !o.contains("caught-up-recent"), "{o}");
     // Done: the newest open, its card sealed; the other's card has the question, his choice, his words and when.
-    let o = page(&[], Some(&done), None, Filter { done: true, ..Filter::default() }, Ok(()), &c);
+    let o = page(&[], &[], Some(&done), None, Filter { done: true, ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"data-view="done" aria-current="true">"#), "{o}");
     assert!(
         o.contains(r#"Request from <span class="mono">b2c3d4e5</span>"#),
@@ -233,8 +233,52 @@ fn done_shows_what_was_asked_and_answered() {
     assert!(o.contains(r#"data-find="which region first? api@w which region first? eu us us. us, quietly""#), "{o}");
     assert!(o.contains(r#"aria-label="Where you are" hidden>"#), "{o}");
     // No history (a control plane without it): no switch.
-    let o = page(&[], Some(&[]), None, Filter::default(), Ok(()), &c);
+    let o = page(&[], &[], Some(&[]), None, Filter::default(), Ok(()), &c);
     assert!(!o.contains("data-view"), "{o}");
+}
+
+/// A linked machine whose questions can't be read gets a quiet line on Needs you, even with nothing waiting; an
+/// offline one doesn't (it's offline, said elsewhere) (sc-12174).
+#[test]
+fn a_machine_whose_questions_cant_be_read_gets_a_quiet_line() {
+    use crate::model::{Node, Reading, Snapshot};
+    let now: i64 = 1_796_299_200_000;
+    let at = jiff::Timestamp::from_millisecond(now - 30_000).unwrap().to_string();
+    let broken = json!({"plugins": [{"name": "questions", "state": "broken", "reason": "exit code 1"}]});
+    let reading = |key: &str| Reading {
+        kind: "node.status".into(),
+        key: key.into(),
+        node: key.into(),
+        at: at.clone(),
+        data: broken.clone(),
+    };
+    let snap = Snapshot {
+        nodes: vec![
+            Node { name: "mac".into(), online: true, ..Default::default() },
+            Node { name: "box".into(), online: false, ..Default::default() },
+        ],
+        readings: vec![reading("mac"), reading("box")],
+        ..Default::default()
+    };
+    let unread = unread(&snap, now);
+    assert_eq!(unread, vec![("mac".to_string(), forms::Unreadable::Stopped { reason: Some("exit code 1".into()) })]);
+    let none = |_: &str| None;
+    let c = Ctx { can_act: true, csrf: "tok", now, stepup: &none, here: "/needs-you" };
+    let html = page(&[], &unread, None, None, Filter::default(), Ok(()), &c);
+    assert!(
+        html.contains(
+            "Questions on mac can't be read right now: its questions plugin stopped (exit code 1) and won&#39;t start \
+             again by itself: restart Fleetlayer on mac (Restart on Machines)."
+        ),
+        "{html}"
+    );
+    // A machine that went quiet: when, in the page's own words.
+    let silent = vec![("mac".to_string(), forms::Unreadable::Silent { since_ms: now - 12 * 60_000 })];
+    let html = page(&[], &silent, None, None, Filter::default(), Ok(()), &c);
+    assert!(html.contains("mac last reported <time datetime=") && html.contains(">12 min ago</time>."), "{html}");
+    // Not "All caught up" while a machine is unread: what is known, its squares grey.
+    assert!(html.contains("Nothing waiting from your other machines") && !html.contains("All caught up"), "{html}");
+    assert!(html.contains(r#"<div class="todo is-caught-up is-partial">"#), "{html}");
 }
 
 #[test]
@@ -242,6 +286,6 @@ fn with_no_sessions_yet_the_empty_state_offers_to_start_one() {
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 3, stepup: &none, here: "/needs-you" };
     let f = Filter { fleet: Some((0, 0)), ..Filter::default() };
-    let o = page(&[], None, None, f, Ok(()), &c);
+    let o = page(&[], &[], None, None, f, Ok(()), &c);
     assert!(o.contains(r#"Nothing's running yet · <a href="/sessions/new">Start a session</a>"#), "{o}");
 }

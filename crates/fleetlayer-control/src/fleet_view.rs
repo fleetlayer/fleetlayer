@@ -3,8 +3,10 @@
 //! `unless: <etag>` and `wait: <seconds>` the answer waits until that view differs from the one the etag named
 //! (sc-10596: a terminal shows every question waiting, live, without polling).
 
+use std::collections::HashMap;
 use std::time::Duration;
 
+use fleetlayer_protocol::forms::Unreadable;
 use fleetlayer_protocol::rpc::RpcError;
 use serde_json::{Value, json};
 
@@ -40,7 +42,11 @@ pub async fn for_reader(
     let wait = Duration::from_secs(q.wait.unwrap_or(0).min(crate::api::MAX_EVENTS_WAIT_S));
     let make = || async {
         let fleet = crate::devices::fleet_of(app, headers).await?;
-        Ok(if forms { forms_only(fleet) } else { fleet })
+        if !forms {
+            return Ok(fleet);
+        }
+        let trouble = questions_trouble(app, crate::db::DEFAULT_TENANT).await;
+        Ok(forms_only(fleet, &trouble))
     };
     when_changed(app, q.unless.as_deref(), wait, make).await
 }
@@ -78,7 +84,7 @@ where
 /// session that has ended too: a question outlives its session, and answering resumes it) or a live session's harness
 /// prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and each node only as `{name, online}`. Its
 /// etag moves only when one of those does.
-pub fn forms_only(mut fleet: Value) -> Value {
+pub fn forms_only(mut fleet: Value, trouble: &HashMap<String, Unreadable>) -> Value {
     let waiting = |s: &Value| {
         let live = s["ended"].is_null() && s["meta"]["running"] != json!(false);
         let forms = s["meta"]["forms"].as_array().is_some_and(|f| !f.is_empty());
@@ -95,14 +101,51 @@ pub fn forms_only(mut fleet: Value) -> Value {
             q
         }));
     }
-    // Each node only by name and whether it's linked, so an empty list from a linked node can't be mistaken for a
-    // silent one (sc-11938).
+    // Each node only by name, whether it's linked and why its questions can't be read, so an empty list from a linked
+    // node can't be mistaken for a silent one (sc-11938, sc-12174).
     if let Some(nodes) = fleet["nodes"].as_array_mut() {
         for n in nodes.iter_mut() {
-            *n = json!({"name": n["name"], "online": n["online"] == json!(true)});
+            *n = node_entry(n, trouble);
         }
     }
     fleet
+}
+
+/// A node as the questions' view shows it: `{name, online}`, and when it's linked but its questions can't be read,
+/// `questionsError` (why, in words, times in UTC) and `questionsState` ([`Unreadable::key`]).
+fn node_entry(n: &Value, trouble: &HashMap<String, Unreadable>) -> Value {
+    let online = n["online"] == json!(true);
+    let name = n["name"].as_str().unwrap_or_default();
+    let mut v = json!({"name": name, "online": online});
+    if let Some(u) = trouble.get(name).filter(|_| online) {
+        let since = match u {
+            Unreadable::Silent { since_ms } => jiff::Timestamp::from_millisecond(*since_ms)
+                .map(|t| t.strftime("at %H:%M UTC").to_string())
+                .unwrap_or_else(|_| "a while ago".into()),
+            _ => String::new(),
+        };
+        let fix = format!("Machines › {name} › Restart on the dashboard, or restart its service");
+        v["questionsError"] = json!(u.words(name, &since, &fix));
+        v["questionsState"] = json!(u.key());
+    }
+    v
+}
+
+/// Each node whose questions can't be read now, with why ([`fleetlayer_protocol::forms::questions_unreadable`]), from
+/// its latest `node.status` (sc-12174).
+pub(crate) async fn questions_trouble(app: &App, tenant: &str) -> HashMap<String, Unreadable> {
+    let readings = crate::readings::latest(&app.db, tenant, &["node.status".to_string()]).await.unwrap_or_default();
+    trouble_from(&readings, jiff::Timestamp::now().as_millisecond())
+}
+
+fn trouble_from(readings: &[Value], now_ms: i64) -> HashMap<String, Unreadable> {
+    readings
+        .iter()
+        .filter_map(|r| {
+            let why = fleetlayer_protocol::forms::questions_unreadable(r["at"].as_str()?, &r["data"], now_ms)?;
+            Some((r["key"].as_str()?.to_string(), why))
+        })
+        .collect()
 }
 
 /// A short digest of what the view shows, without what changes every few seconds (a node's `lastSeenAt`).
@@ -150,8 +193,18 @@ async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: b
         }
     }
     if forms {
-        // The questions' view names no nodes: what it shows is in the sessions.
-        fleet.as_object_mut().map(|o| o.remove("nodes"));
+        // The nodes this node may read, each only as `{name, online, questionsError}`, so `fleetlayer ask pending` can
+        // tell an empty node from one whose questions can't be read (sc-12174).
+        let trouble = questions_trouble(app, tenant).await;
+        if let Some(nodes) = fleet["nodes"].as_array_mut() {
+            let all = std::mem::take(nodes);
+            for n in all {
+                let name = n["name"].as_str().unwrap_or_default().to_string();
+                if name == node || crate::authz::may_read(app, tenant, &me, &format!("-@{name}")).await {
+                    nodes.push(node_entry(&n, &trouble));
+                }
+            }
+        }
         return Ok(fleet);
     }
     // Whether this node may seal its summaries to the admins' devices (sc-9683): only a machine that's
@@ -216,7 +269,7 @@ mod tests {
             {"sessionId": "d", "node": "laptop", "ended": "2026-12-07T00:00:00Z", "meta": {"forms": [{"id": "q_2"}]}},
             {"sessionId": "e", "node": "laptop", "meta": {"running": false, "prompt": {"id": "p2"}}},
         ]});
-        let v = forms_only(fleet);
+        let v = forms_only(fleet, &HashMap::new());
         assert_eq!(v["nodes"], json!([{"name": "laptop", "online": true}]));
         let want = json!([
             {"sessionId": "a", "node": "laptop", "meta": {"tab": "api", "forms": [{"id": "q_1"}]}},
@@ -234,5 +287,30 @@ mod tests {
         assert_eq!(etag(&a), etag(&b));
         let c = json!({"nodes": [{"name": "m", "lastSeenAt": "2"}], "sessions": []});
         assert_ne!(etag(&a), etag(&c));
+    }
+
+    /// Only a linked node carries why its questions can't be read into the questions' view (sc-12174).
+    #[test]
+    fn a_node_whose_questions_cant_be_read_says_why() {
+        let now: i64 = 1_796_299_200_000;
+        let at = jiff::Timestamp::from_millisecond(now - 30_000).unwrap().to_string();
+        let broken = json!({"name": "questions", "state": "broken", "reason": "exit code 1"});
+        let readings = vec![
+            json!({"kind": "node.status", "key": "broken", "at": at, "data": {"plugins": [broken]}}),
+            json!({"kind": "node.status", "key": "stale", "at": "2026-01-01T00:00:00Z", "data": {"plugins": []}}),
+        ];
+        let t = trouble_from(&readings, now);
+        assert_eq!(t.len(), 1, "{t:?}");
+        // Only a linked node carries it into the view.
+        let fleet = json!({"nodes": [{"name": "broken", "online": true}, {"name": "stale", "online": false}],
+            "sessions": []});
+        let v = forms_only(fleet, &t);
+        assert_eq!(v["nodes"][0]["questionsState"], "stopped");
+        assert!(
+            v["nodes"][0]["questionsError"]
+                .as_str()
+                .is_some_and(|e| e.starts_with("its questions plugin stopped (exit code 1)"))
+        );
+        assert_eq!(v["nodes"][1], json!({"name": "stale", "online": false}));
     }
 }

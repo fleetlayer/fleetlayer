@@ -80,9 +80,14 @@ its tools is running. So Codex sessions' questions show on the phone, the dashbo
 
 - `fleetlayer ask pending [--follow] [--json]`: every question waiting on the sessions this node may see, this
   session's first, then high priority, then the oldest. With `--json`, one line `{questions: [{sessionId, node, tab,
-  address, mine, ended?, form}], nodes: [{node, online, questions}]}` (each node, whether it's linked now and how many
-  of the questions are its own, so a linked node with none is told apart from an offline one), again on each change with `--follow`, and `{error}` while the node or the control
-  plane can't be reached. `ended` is when the asking session ended, on a question whose session has (the plain list
+  address, mine, ended?, form}], nodes: [{node, online, questions, error?, state?}], unreachable: [{node, error,
+  state}]}` (each node,
+  whether it's linked now and how many of the questions are its own, so a linked node with none is told apart from an
+  offline one; `unreachable` lists the linked nodes whose questions can't be read now, and why: their questions are
+  missing, not answered), again on each change with `--follow`, and `{error}` while the node or the control plane
+  can't be reached. `state` is `silent` (it stopped reporting), `restarting`, `stopped` (it won't start again until
+  Fleetlayer restarts on that machine) or `problem`. The plain list says "Questions on <node> can't be read right
+  now: <why>." for each, adding "They show once it's back." where they come back by themselves. `ended` is when the asking session ended, on a question whose session has (the plain list
   marks it "(session ended: answering resumes it)").
 - `fleetlayer ask answer <session> <question ID> --version <n> --answers '<json>'`: answer from this session's
   terminal, one answer per question (`[{"chosen": [0]}, {"text": "eu first"}]`, options counted from 0). It prints

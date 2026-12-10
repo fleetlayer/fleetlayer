@@ -678,3 +678,118 @@ mod tests {
         assert!(ask_input(null).is_ok());
     }
 }
+
+/// How stale a node's `node.status` may be (it's sent every minute) before its questions count as unread.
+pub const STATUS_STALE_MS: i64 = 3 * 60_000;
+
+/// Why a linked node's questions can't be read now (sc-12174). Its questions reach the control plane only through its
+/// questions plugin, so a plugin that isn't running or reports a problem, or a node that has stopped reporting, shows
+/// no questions without having none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unreadable {
+    /// Its `node.status` is older than [`STATUS_STALE_MS`]: when it last reported (milliseconds).
+    Silent { since_ms: i64 },
+    /// The plugin stopped and the node is starting it again.
+    Restarting { reason: Option<String> },
+    /// The plugin stopped and the node won't start it again by itself (`State::Broken`).
+    Stopped { reason: Option<String> },
+    /// The plugin runs but reports a problem.
+    Problem(String),
+}
+
+impl Unreadable {
+    /// The kind, for `--json` readers: `silent`, `restarting`, `stopped` or `problem`.
+    pub fn key(&self) -> &'static str {
+        match self {
+            Unreadable::Silent { .. } => "silent",
+            Unreadable::Restarting { .. } => "restarting",
+            Unreadable::Stopped { .. } => "stopped",
+            Unreadable::Problem(_) => "problem",
+        }
+    }
+
+    /// Whether its questions come back by themselves (it reports again, or the node restarts the plugin).
+    pub fn comes_back(&self) -> bool {
+        matches!(self, Unreadable::Silent { .. } | Unreadable::Restarting { .. })
+    }
+
+    /// Why, in a clause after "Questions on <node> can't be read right now: ": `since` is when it last reported, in
+    /// the reader's words ("at 07:12 UTC", "12 min ago"); `fix` the one way to restart Fleetlayer on `node`.
+    pub fn words(&self, node: &str, since: &str, fix: &str) -> String {
+        let why = |r: &Option<String>| r.as_deref().map(|r| format!(" ({r})")).unwrap_or_default();
+        match self {
+            Unreadable::Silent { .. } => format!("{node} last reported {since}"),
+            Unreadable::Restarting { reason } => {
+                format!("its questions plugin stopped{}; Fleetlayer is restarting it", why(reason))
+            }
+            Unreadable::Stopped { reason } => format!(
+                "its questions plugin stopped{} and won't start again by itself: restart Fleetlayer on {node} ({fix})",
+                why(reason)
+            ),
+            Unreadable::Problem(p) => format!("its questions plugin reports: {p}"),
+        }
+    }
+}
+
+/// Why a node's questions can't be read now, from its latest `node.status` reading (`at`, `data`), or None when they
+/// can. A node with no questions plugin (or one switched off) has none to read: None.
+pub fn questions_unreadable(at: &str, data: &serde_json::Value, now_ms: i64) -> Option<Unreadable> {
+    let q = data["plugins"]
+        .as_array()?
+        .iter()
+        .find(|p| p["name"] == "questions" && p["enabled"] != serde_json::Value::Bool(false))?;
+    let at = at.parse::<Timestamp>().ok().map(|t| t.as_millisecond());
+    if at.is_none_or(|t| now_ms - t > STATUS_STALE_MS) {
+        return Some(Unreadable::Silent { since_ms: at.unwrap_or(0) });
+    }
+    let reason = q["reason"].as_str().filter(|r| !r.is_empty()).map(str::to_string);
+    match (q["state"].as_str(), q["problem"].as_str().filter(|p| !p.is_empty())) {
+        (Some("running"), None) => None,
+        (Some("running"), Some(problem)) => Some(Unreadable::Problem(problem.to_string())),
+        (Some("restarting" | "starting"), _) => Some(Unreadable::Restarting { reason }),
+        _ => Some(Unreadable::Stopped { reason }),
+    }
+}
+
+#[cfg(test)]
+mod unreadable_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A node's questions can't be read when its questions plugin isn't running or reports a problem, or when it
+    /// hasn't reported for three minutes; without the plugin (or with it off) there's nothing to read (sc-12174).
+    #[test]
+    fn a_node_whose_questions_cant_be_read_says_why() {
+        let now: i64 = 1_796_299_200_000;
+        let at = |ago_ms: i64| Timestamp::from_millisecond(now - ago_ms).unwrap().to_string();
+        let why = |ago: i64, q: serde_json::Value| questions_unreadable(&at(ago), &json!({"plugins": [q]}), now);
+        let words = |u: Option<Unreadable>| {
+            u.map(|u| {
+                u.words("mac", "at 11:50 UTC", "Machines › mac › Restart on the dashboard, or restart its service")
+            })
+        };
+        assert_eq!(why(30_000, json!({"name": "questions", "state": "running"})), None);
+        let stopped = why(30_000, json!({"name": "questions", "state": "broken", "reason": "exit code 1"}));
+        assert!(stopped.as_ref().is_some_and(|u| !u.comes_back() && u.key() == "stopped"));
+        assert_eq!(
+            words(stopped).as_deref(),
+            Some(
+                "its questions plugin stopped (exit code 1) and won't start again by itself: restart Fleetlayer on mac \
+                 (Machines › mac › Restart on the dashboard, or restart its service)"
+            )
+        );
+        let restarting = why(30_000, json!({"name": "questions", "state": "restarting"}));
+        assert!(restarting.as_ref().is_some_and(Unreadable::comes_back));
+        assert_eq!(words(restarting).as_deref(), Some("its questions plugin stopped; Fleetlayer is restarting it"));
+        assert_eq!(
+            words(why(30_000, json!({"name": "questions", "state": "running", "problem": "can't reach the store"})))
+                .as_deref(),
+            Some("its questions plugin reports: can't reach the store")
+        );
+        let silent = why(10 * 60_000, json!({"name": "questions", "state": "running"}));
+        assert_eq!(silent, Some(Unreadable::Silent { since_ms: now - 10 * 60_000 }));
+        assert_eq!(words(silent).as_deref(), Some("mac last reported at 11:50 UTC"));
+        assert_eq!(why(30_000, json!({"name": "slack", "state": "broken"})), None);
+        assert_eq!(why(30_000, json!({"name": "questions", "enabled": false, "state": "broken"})), None);
+    }
+}

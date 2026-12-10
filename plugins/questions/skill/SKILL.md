@@ -35,6 +35,9 @@ fleetlayer ask pending                                           # every questio
 fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: answers to the old one are refused
 ```
 
+- `fleetlayer ask pending` names the machines whose questions can't be read now ("Questions on laptop can't be read
+  right now: its questions plugin stopped; Fleetlayer is restarting it"; `unreachable` in `--json`): their questions are missing from the list, not
+  answered. Don't read an empty list as nothing waiting while one is named.
 - With Fleetlayer's MCP tools (`mcp__fleetlayer__ask` in Claude Code), the `ask` tool does the same with the same
   fields (`question`, `options`, `many`, `text`, `recommend`, …, or `form` as an object); `status` and `cancel` stay in
   the CLI.

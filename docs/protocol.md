@@ -839,7 +839,10 @@ enrolled with its token) are removed with it, however it goes. With it:
   when it's sealed to that key, and without `reader` none does (sc-10403).
 - `GET /v1/fleet?forms=true` (any reader that isn't a device: the dashboard as a person, a read token) → only the live
   sessions with something waiting on a person, a question (`meta.forms`) or a harness prompt (`meta.prompt`), each
-  with only `sessionId`, `node` and `meta` `{tab, title, cwd, forms, prompt}`, and no nodes, with its `etag`. With
+  with only `sessionId`, `node` and `meta` `{tab, title, cwd, forms, prompt}`, each node only as `{name, online,
+  questionsError?, questionsState?}`, with its `etag`. `questionsError` says why a linked node's questions can't be read
+  now, in words (times in UTC), and `questionsState` which case it is: `silent` (its `node.status` is over 3 minutes
+  old), `restarting`, `stopped` (its questions plugin won't start again by itself) or `problem` (sc-12174). With
   `unless=<etag>&wait=<seconds>` (at most 60), as a device's, the answer comes when that view differs, so it moves only
   when a question or a prompt does (sc-10659). Without `forms`, `unless` and `wait` work the same on the whole fleet.
 - `GET /v1/readings` → readings from nodes they may read.
@@ -1180,7 +1183,7 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
 - **Waiting for questions.** `link/fleet` (local `node/fleet`) takes `{forms: true}` for the questions' view: only the
   sessions with forms, each as `{sessionId, node, ended?, meta: {tab, title, forms, cwd}}` (and its sealed
   `directory`; `ended` when the session has ended), with
-  each node only as `{name, online}` and no summaries; and `{unless: <etag>, wait: <seconds, at most 20>}` waits until the view differs from the one
+  each node it may read only as `{name, online, questionsError?, questionsState?}` (as `GET /v1/fleet?forms=true`) and no summaries; and `{unless: <etag>, wait: <seconds, at most 20>}` waits until the view differs from the one
   `etag` named, woken by the control plane's change signal, answering with the new `etag` (the same one when nothing changed
   in time). `fleetlayer ask pending --follow` asks again with each answer's etag.
 - **The plugin decides.** It answers `{taken, reason?, answeredBy?, note?}`: the first answer to the version that's

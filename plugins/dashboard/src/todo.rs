@@ -336,12 +336,22 @@ pub fn entries<'a, 'b>(
     all
 }
 
+/// The linked machines whose questions can't be read now, and why, from their `node.status` (sc-12174).
+pub fn unread(snap: &crate::model::Snapshot, now_ms: i64) -> Vec<(String, forms::Unreadable)> {
+    snap.readings
+        .iter()
+        .filter(|r| r.kind == "node.status" && snap.nodes.iter().any(|n| n.name == r.key && n.online))
+        .filter_map(|r| Some((r.key.clone(), forms::questions_unreadable(&r.at, &r.data, now_ms)?)))
+        .collect()
+}
+
 /// The page: the heading, the filter bar, the list, and every entry's card beside it, the selected one shown (the
 /// first the filter shows when none is chosen). Every card is in the page, so a click on a row only shows another
 /// (Nathan, 9 Dec: clicking was "incredibly slow and annoying"); the live view keeps them current. `selected` is the
 /// address's `?item=`; one that's gone (answered elsewhere) falls back to the first.
 pub fn page(
     entries: &[Entry<'_, '_>],
+    unread: &[(String, forms::Unreadable)],
     done: Option<&[Done]>,
     selected: Option<&str>,
     filter: Filter<'_>,
@@ -349,11 +359,28 @@ pub fn page(
     c: &Ctx,
 ) -> String {
     let mut o = String::from(r#"<div class="page-head"><h1>Needs you</h1></div>"#);
+    // A machine whose questions can't be read: its questions are missing here, not answered (sc-12174).
+    for (node, u) in unread {
+        // "12 min ago" as a time tag, as every time on the page; the fix is the machine's Restart, on Machines.
+        let since = match u {
+            forms::Unreadable::Silent { since_ms } => views::time_tag(*since_ms, c.now),
+            _ => String::new(),
+        };
+        let words = esc(&u.words(node, "\u{1}", "Restart on Machines")).replace('\u{1}', &since);
+        let _ = write!(
+            o,
+            r#"<p class="hint todo-unread">Questions on {} can't be read right now: {words}.</p>"#,
+            esc(node)
+        );
+    }
+    // With a machine unread, "All caught up" isn't known: the empty state says what is, its squares grey (sc-12174).
+    let partial = if unread.is_empty() { "" } else { " is-partial" };
+    let caught_up = if unread.is_empty() { crate::first_run::todo::TITLE } else { crate::first_run::todo::PARTIAL };
     if entries.is_empty() && done.is_none_or(<[Done]>::is_empty) {
         let _ = write!(
             o,
-            r#"<div class="todo is-caught-up"><div class="todo-list" role="list">{}</div></div>"#,
-            none_state(&[], filter.fleet, true, crate::first_run::todo::TITLE)
+            r#"<div class="todo is-caught-up{partial}"><div class="todo-list" role="list">{}</div></div>"#,
+            none_state(&[], filter.fleet, true, caught_up, caught_up)
         );
         return o;
     }
@@ -370,7 +397,7 @@ pub fn page(
     let done_sel = done_chosen.or_else(|| if in_done { done_shown.first().copied() } else { None });
     let _ = write!(
         o,
-        r#"<div class="todo{}{}"><div class="todo-list" role="list">"#,
+        r#"<div class="todo{}{}{partial}"><div class="todo-list" role="list">"#,
         if chosen.is_some() || done_chosen.is_some() { " has-sel" } else { "" },
         if entries.is_empty() && !in_done { " is-caught-up" } else { "" }
     );
@@ -403,7 +430,8 @@ pub fn page(
             done,
             filter.fleet,
             shown.is_empty() && done_shown.is_empty(),
-            if entries.is_empty() && !in_done { crate::first_run::todo::TITLE } else { "Nothing here" },
+            if entries.is_empty() && !in_done { caught_up } else { "Nothing here" },
+            caught_up,
         ),
         icon("chevron-right"),
     );
@@ -434,10 +462,12 @@ pub fn page(
 /// The list's empty line. With nothing waiting (`.todo.is-caught-up`, which the page's script keeps in step) it's the
 /// whole empty state: the logo's squares, all done; "All caught up"; what the agents are doing; and the last few
 /// things answered, each opening its card with Follow up (Nathan, 10 Dec 2026; sc-12025). Otherwise only its line
-/// shows ("Nothing here", "Nothing matches").
-fn none_state(done: &[Done], fleet: Option<(usize, usize)>, shown: bool, title: &str) -> String {
+/// shows ("Nothing here", "Nothing matches"). `caught_up` is the title the page's script puts back when the list
+/// empties: "All caught up", or "Nothing waiting from your other machines" while a machine's questions can't be read.
+fn none_state(done: &[Done], fleet: Option<(usize, usize)>, shown: bool, title: &str, caught_up: &str) -> String {
     let mut o = format!(
-        r#"<div class="todo-none"{}><div class="caught-up-mark" aria-hidden="true">{}</div><p class="todo-none-title">{}</p>"#,
+        r#"<div class="todo-none" data-caught-up="{}"{}><div class="caught-up-mark" aria-hidden="true">{}</div><p class="todo-none-title">{}</p>"#,
+        esc(caught_up),
         if shown { "" } else { " hidden" },
         "<i></i>".repeat(9),
         esc(title),

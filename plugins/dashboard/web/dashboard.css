@@ -1118,6 +1118,8 @@ button.link:focus-visible { outline: 2px solid var(--color-focus); outline-offse
 .caught-up-mark { display: grid; grid-template-columns: repeat(3, 0.875rem); gap: 0.3125rem; margin-bottom: var(--space-xs); }
 .caught-up-mark i { width: 0.875rem; height: 0.875rem; border-radius: 3px; background: var(--color-ok); }
 .caught-up-mark i:nth-child(even) { opacity: 0.55; }
+/* A machine's questions can't be read (sc-12174): not "all done", so the squares are neutral. */
+.todo.is-partial .caught-up-mark i { background: var(--color-off); }
 .todo.is-caught-up .todo-none-title { font: 600 var(--text-xl)/1.2 var(--font-display); letter-spacing: -0.02em; color: var(--color-ink); }
 .caught-up-line { margin: 0; display: inline-flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; justify-content: center; color: var(--color-ink-2); font-size: var(--text-sm); }
 .caught-up-sq { width: 0.5rem; height: 0.5rem; border-radius: 2px; background: var(--color-accent); }
