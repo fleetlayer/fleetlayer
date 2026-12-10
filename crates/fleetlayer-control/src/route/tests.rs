@@ -39,6 +39,35 @@ fn a_named_manager_is_part_of_what_a_start_is_bound_to() {
     assert_eq!(canonical(&[("k", json_text(None)), ("n", "1".into())]), r#"{"k":null,"n":1}"#);
 }
 
+/// A chat runs under its manager's chat settings rather than the node's arguments: approving a start in a terminal
+/// doesn't approve it as a chat, and the person reads which (sc-12206 item 7).
+#[test]
+fn a_chat_is_part_of_what_a_start_is_bound_to() {
+    let start = |surface: Option<&str>| l::SessionStart {
+        node: "laptop".into(),
+        spec: l::StartSpec {
+            tab: Some("review".into()),
+            cwd: Some("/src/app".into()),
+            surface: surface.map(Into::into),
+            ..Default::default()
+        },
+        caller: "planning".into(),
+        caller_session_id: None,
+        justification: None,
+        tier: None,
+        address: None,
+        prompt_sealed: false,
+    };
+    let (plain, detail) = start_spec(&start(None));
+    assert_eq!(detail, "start review on laptop in /src/app");
+    let (chat, detail) = start_spec(&start(Some("chat")));
+    assert_eq!(detail, "start review on laptop in /src/app as a chat in its session manager");
+    assert_ne!(plain, chat);
+    use sha2::Digest;
+    let text = r#"{"node":"laptop","tab":"review","cwd":"/src/app","harness":null,"model":null,"effort":null,"resume":null,"prompt":null}"#;
+    assert_eq!(plain, hex::encode(sha2::Sha256::digest(text.as_bytes())), "unchanged with none");
+}
+
 #[test]
 fn stored_sessions_give_running_tabs() {
     let s = serde_json::json!({"sessionId": "a", "meta": {"tab": "planning", "running": true}});
