@@ -1223,7 +1223,11 @@ async fn decide_in(
             if sensitive.is_some() {
                 hold = crate::sensitive::hold(hold);
             }
-            let mut held = crate::policy::approval_target(target);
+            // A message to another node, asked once per pair of nodes (sc-11020): never for a reply or a child's word
+            // to its parent, both as the plane recorded them; keyed by the two nodes, with the scope of an Allow shown.
+            let asked = crate::pair_asks::held(app, &s.tenant, (&s.policy, scope), (who, verb, target), reply || child);
+            let Some((subject, mut held, per_pair)) = asked.await.map_err(RpcError::internal)? else { continue };
+            let pair_detail = per_pair.then(|| crate::pair_asks::detail(who, target, hold));
             // `for: once` on a tool call: approved for exactly these arguments. A start is always approved for exactly
             // what it starts (its folder, model, prompt...), however long the approval holds, and so is a call that
             // always asks: a request and a hold are for its arguments alone, never shared with a call that differs.
@@ -1237,7 +1241,7 @@ async fn decide_in(
                 unshowable = true;
                 continue;
             } else {
-                let detail = call.and_then(|c| c.detail).or(why);
+                let detail = call.and_then(|c| c.detail).or(pair_detail.as_deref()).or(why);
                 // Who decides it: whoever owns what it's about, or the asking agent's owner (sc-10116).
                 let goes_to = s.policy.approvers_in(Some(scope), (who, verb, target), sensitive.is_some());
                 let (shown, filing) = match sensitive {
@@ -1264,7 +1268,7 @@ async fn decide_in(
                 crate::approvals::check_spending(
                     app,
                     &s.tenant,
-                    who,
+                    &subject,
                     verb,
                     &held,
                     hold,
@@ -1549,7 +1553,8 @@ pub struct Strong {
 /// approval request, and no renewal of one.
 pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> Dry {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return Dry::Denied };
-    let tenants: Vec<String> = fleet.deciders_from(Some(home), who, target).iter().map(|t| t.id.clone()).collect();
+    let deciders = fleet.deciders_from(Some(home), who, target);
+    let tenants: Vec<String> = deciders.iter().map(|t| t.id.clone()).collect();
     if tenants.is_empty() {
         return Dry::Denied;
     }
@@ -1585,8 +1590,17 @@ pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> 
             strong: sensitive
                 .map(|h| Strong { owner: h.owner.clone(), once: crate::sensitive::hold(asked) == crate::policy::ONCE }),
         };
-        let held = crate::policy::approval_target(target);
-        match crate::approvals::peek(&app.db, &s.tenant, who, verb, &held, sensitive.is_some()).await {
+        // As [`decide_in`]: a message to another node is looked up under its pair of nodes, and a reply or a child's
+        // word to its parent never asks.
+        let scope = Scope::from_home(&fleet, t, Some(home));
+        let exempt = reply || (verb == "message" && child_of_target(app, &deciders, home, who, target).await);
+        let (subject, held) =
+            match crate::pair_asks::held(app, &s.tenant, (p, scope), (who, verb, target), exempt).await {
+                Ok(Some((subject, held, _))) => (subject, held),
+                Ok(None) => continue,
+                Err(_) => return ask(None),
+            };
+        match crate::approvals::peek(&app.db, &s.tenant, &subject, verb, &held, sensitive.is_some()).await {
             Ok(crate::approvals::Peek::Approved { until: e, once }) => {
                 if let Some(h) = sensitive {
                     let was = allowed_strong.get_or_insert(Strong { owner: h.owner.clone(), once });
@@ -2222,6 +2236,7 @@ mod tests {
 
     use crate::people::{self, NewInvite, Owner, Redeemer};
 
+    mod pair;
     mod peek;
 
     async fn app() -> App {
@@ -3023,10 +3038,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_windowed_role_is_off_until_its_window_opens_and_then_doesnt_ask() {
-        let (app, _) = example().await;
+        let (app, acme) = example().await;
         people::agent_admit(&app.db, "default", "ops@web", "admin").await.unwrap();
         let text = "version: 2\ndefault: allow\nroles:\n  admin: { who: \"*@laptop\", activation: window }\n";
         store(&app.db, "default", text).await.unwrap();
+        // web is acme's, whose own default would ask about laptop's first message to it (sc-11020): not this test's.
+        store(&app.db, &acme, "version: 2\ndefault: allow\nask: []\n").await.unwrap();
         let e = check(&app, "default", "recipes@laptop", "message", "ops@web").await.unwrap_err();
         assert!(e.message.contains("role admin is off until its window is open"), "{}", e.message);
         assert!(e.message.contains("fleetlayer role activate admin"), "it says how to ask: {}", e.message);

@@ -57,6 +57,9 @@ written_by = "written by {who}"
 sentence = "{who} {ask}"
 use_tool = "wants to use {what}"
 message = "wants to message {whom}"
+# A message between two machines, asked once for the pair (sc-11020): the headline is what's decided, every session on
+# one machine messaging every session on the other; who asked first is in the request's detail (craftsman, 10 Dec 2026).
+message_between = "Messages from {from} to {to}"
 start_on = "wants to start a session on {machine}"
 start_named = "wants to start a session {name} on {machine}"
 run = "wants to run {what}"

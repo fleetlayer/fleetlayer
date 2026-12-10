@@ -55,6 +55,7 @@ agents they limit can't change.
 | What someone owns | `owned-by:person:<handle>`, `owned-by:team:<name>`; `owner` in `to` | `owned-by:team:support` |
 | A machine a provisioner made, and its owners ([below](#provisioners-nodes-made-for-machines)) | `machine:<provisioner>/<profile>` (or `/*`); `machine-owner` | `machine:machines/build` |
 | The sessions the asker started | `children` in `to` | `to: [children]` |
+| A session on another node than the asker's | `another-machine` in `to` | `to: another-machine` |
 | An agent from outside this tenant | `outside` | |
 | A peer's agent, as a message's target ([connected fleets](connected-fleets.md#messages-across)) | `<tab>@<node>@<peer>` | `desk@home@acme` |
 
@@ -490,7 +491,17 @@ session), and
 before each agent's first `use_tool`, `sync`, `admin`, `write`, `connect` or `put_secret` to a target (it holds 30 days; one for
 `use_tool`, `sync` or `connect` renews while it's used, so it lapses only after 30 days unused), the safe start for a
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:
-the person sees the program and the arguments it will run, and an approval holds for exactly those. Each share an
+the person sees the program and the arguments it will run, and an approval holds for exactly those. A message to a
+session on another node asks once for each pair of nodes (`message` to `another-machine`, `for: 30d`, renewed while
+it's used): the person reads "Messages from laptop to server", with "planning on laptop wants to message review on
+server" below it, and Allow lets every session on laptop message every session on server, now and later, until it
+lapses unused or they revoke it in Approvals, which shows when it was last used. The other way round is its own pair. Messages on the same node never ask; nor does a
+reply to a message the control plane delivered, nor a session's word to the session that started it, both as the
+control plane recorded them, never as the sender says. The approval is keyed by the two nodes as the control plane
+knows them (each one's name, when it joined and its signing key), so a node that joins again under the same name, or
+changes its key, asks again. A node is the unit here, not a computer: two nodes on one computer (two Unix users) are
+two nodes. The message itself isn't kept while it waits: the sender is told it waits for approval, hears the answer
+and sends it again. Each share an
 agent makes asks too (`share`, `for: once`, [below](#shares-one-page-opened-to-one-person)). Reading the person's signed-in browser for cookies (`sync` on `sync:cookies-from-browser/<set>@<target>`, asked by the
 [cookies plugin](plugins/cookies.md) before each read) asks every time (`for: once`); keep that rule in a policy of your
 own even where you turn other asks off. That holds with no policy applied too: a tenant with no policy is

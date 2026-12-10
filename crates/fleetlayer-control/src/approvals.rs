@@ -421,9 +421,14 @@ pub async fn peek(db: &Db, tenant: &str, who: &str, verb: &str, target: &str, st
 /// use pushes the expiry to a full hold from now, so one lapses only after a hold's length unused, rather than stopping
 /// a sync silently mid-use. The new expiry, when it moves by more than an hour (no write on every use).
 fn renewal(verb: &str, expires: Option<i64>, hold: i64, now: i64) -> Option<i64> {
-    const RENEWS: &[&str] = &["sync", "use_tool", "connect"];
     let to = now + hold;
-    (RENEWS.contains(&verb) && expires.is_some_and(|e| to > e + 3_600_000)).then_some(to)
+    (renews(verb) && expires.is_some_and(|e| to > e + 3_600_000)).then_some(to)
+}
+
+/// Whether an approval of `verb` is held while it's used ([`renewal`]). A message between two machines, asked once
+/// per pair, is held while they talk (sc-11020).
+fn renews(verb: &str) -> bool {
+    ["sync", "use_tool", "connect", "message"].contains(&verb)
 }
 
 /// A decided request.
@@ -664,6 +669,12 @@ pub async fn announce_revoked(app: &App, tenant: &str, id: &str, d: &Decided, by
     let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
 }
 
+/// When an approval that's renewed as it's used was last used, to within the hour [`renewal`] waits: its end less
+/// its hold. None for one that isn't renewed.
+fn last_used(verb: &str, expires: Option<i64>, hold: i64) -> Option<i64> {
+    expires.filter(|_| renews(verb)).map(|e| e - hold)
+}
+
 fn shown(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<serde_json::Value> {
     rows.iter()
         .map(|r| {
@@ -676,7 +687,8 @@ fn shown(rows: &[sqlx::sqlite::SqliteRow]) -> Vec<serde_json::Value> {
                 "expiresAt": r.get::<Option<i64>, _>(6), "detail": r.get::<Option<String>, _>(7),
                 "detailBy": r.get::<Option<String>, _>(10), "owner": r.get::<Option<String>, _>(11),
                 "agentDetail": r.get::<Option<String>, _>(12), "goesTo": r.get::<Option<String>, _>(13),
-                "once": r.get::<i64, _>(8) == crate::policy::ONCE, "strong": r.get::<i64, _>(9) != 0})
+                "once": r.get::<i64, _>(8) == crate::policy::ONCE, "strong": r.get::<i64, _>(9) != 0,
+                "lastUsedAt": last_used(&verb, r.get::<Option<i64>, _>(6), r.get::<i64, _>(8))})
         })
         .collect()
 }
