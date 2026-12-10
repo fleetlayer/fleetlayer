@@ -76,3 +76,40 @@ async fn a_node_gone_for_minutes_is_offline_at_once() {
     assert!(relinked(&app, "default", "laptop", None, RELINK_WAIT).await.is_err());
     assert!(at.elapsed() < Duration::from_secs(2));
 }
+
+/// A sealed send whose sender waits only 15 s, to a node that's reconnecting: refused as reconnecting at once (the
+/// resolve and the delivery wouldn't fit after a wait), never handed over after the sender gave up.
+#[tokio::test]
+async fn a_sealed_send_on_a_short_deadline_doesnt_wait_past_it() {
+    use fleetlayer_protocol::link::SendRequest;
+    let (app, home) = fleet().await;
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    let live = |id: &str, tab: &str| serde_json::json!({"sessionId": id, "meta": {"tab": tab, "running": true}});
+    db::replace_sessions(&app.db, "default", "laptop", &[live("p1", "planning")]).await.unwrap();
+    db::replace_sessions(&app.db, "default", "home", &[live("s1", "review")]).await.unwrap();
+    app.links.nodes.lock().await.remove(&("default".into(), "home".into()));
+    db::node_alive(&app.db, "default", "home").await.unwrap();
+    let msg = SendRequest {
+        to: "@home".into(),
+        delivery_id: "d-short".into(),
+        deadline_ms: Some(15_000),
+        from: From {
+            label: "planning (laptop)".into(),
+            name: Some("planning".into()),
+            session_id: Some("p1".into()),
+            ..Default::default()
+        },
+        text: "green".into(),
+        justification: None,
+        untrusted: false,
+        subkind: None,
+        queue: false,
+        repeat_key: None,
+        address: Some(serde_json::json!({"fake": "review"})),
+    };
+    let at = std::time::Instant::now();
+    let e = send(&app, "default", "laptop", msg).await.err().unwrap();
+    assert!(e.message.contains("node home is reconnecting"), "{}", e.message);
+    assert!(at.elapsed() < Duration::from_secs(3), "{:?}", at.elapsed());
+    assert!(home.served.lock().await.is_empty());
+}

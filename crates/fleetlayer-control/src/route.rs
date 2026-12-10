@@ -149,12 +149,19 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 /// `<session id>@<node>` for a sealed address to `@<node>`, as that node resolves it (`link/resolve`). Its refusals
 /// (no such session, a name several have) reach the sender in its words; an offline node is refused as a delivery to
 /// it is.
-pub async fn resolve_sealed(app: &App, tenant: &str, to: &str, address: &Value) -> Result<String, RpcError> {
+/// `wait`: how long a reconnecting node is waited for (`relink::node_peer`), within what the caller still waits.
+pub async fn resolve_sealed(
+    app: &App,
+    tenant: &str,
+    to: &str,
+    address: &Value,
+    wait: Duration,
+) -> Result<String, RpcError> {
     let node = to
         .strip_prefix('@')
         .filter(|n| !n.is_empty() && !n.contains('@'))
         .ok_or_else(|| RpcError::invalid_params(format!("a sealed address goes to @<node>, not {to}")))?;
-    let peer = node_peer(app, tenant, node, RELINK_WAIT, "the session").await?;
+    let peer = node_peer(app, tenant, node, wait, "the session").await?;
     let r: Value = peer
         .request_within(l::method::RESOLVE, &l::ResolveRequest { address: address.clone() }, RESOLVE_TIMEOUT)
         .await?;
@@ -176,12 +183,13 @@ async fn resolve_for(
     to: &str,
     address: &Value,
     verb: &str,
+    wait: Duration,
 ) -> Result<String, RpcError> {
     let node = to.strip_prefix('@').unwrap_or(to);
     crate::peer_msgs::contained_on(&app.db, tenant, from, node).await?;
     // Only the node's own answer can say anything about a name; an offline or unknown node is said as before.
     let linked = app.links.peer(tenant, node).await.is_some();
-    match resolve_sealed(app, tenant, to, address).await {
+    match resolve_sealed(app, tenant, to, address, wait).await {
         Ok(id) => Ok(id),
         Err(e) if !linked || e.code == fleetlayer_protocol::rpc::code::INVALID_PARAMS => Err(e),
         Err(e) => {
@@ -210,7 +218,7 @@ pub async fn unseal_target(
         }
         return Ok(false);
     };
-    let id = resolve_for(app, tenant, caller, &format!("@{node}"), address, "read").await?;
+    let id = resolve_for(app, tenant, caller, &format!("@{node}"), address, "read", Duration::ZERO).await?;
     *session = id.rsplit_once('@').map(|(id, _)| id.to_string()).unwrap_or_default();
     Ok(true)
 }
@@ -1736,7 +1744,9 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
     // message to that session's ID. This plane never reads the name.
     if let Some(address) = s.address.clone() {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        s.to = tokio::time::timeout(left, resolve_for(app, tenant, &from, &s.to, &address, "message"))
+        // A reconnecting node is waited for only while the resolve and the delivery after it still fit.
+        let wait = left.saturating_sub(DELIVER_TIMEOUT * 2 + HOP_MARGIN).min(RELINK_WAIT);
+        s.to = tokio::time::timeout(left, resolve_for(app, tenant, &from, &s.to, &address, "message", wait))
             .await
             .map_err(|_| too_late())??;
     }
