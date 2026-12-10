@@ -267,7 +267,13 @@ if (DASHBOARD) {
   await frame.getByText('Deploy key').first().waitFor();
   check(true, "the agent's step to do is in the panel, with its Done");
   check(await frame.locator('.side').isHidden(), 'the framed page has no sidebar');
-  // The session page is the panel's height: only the conversation scrolls, the message box sits at the bottom.
+  // The session page is the panel's height: only the conversation scrolls, the message box sits at the bottom. The page
+  // scrolls itself to the newest message once its fonts and pictures are in: give it that long, then measure.
+  await frame.waitForFunction(() => {
+    const chat = document.querySelector('.chat-scroll');
+    return chat && document.fonts.status === 'loaded' && [...document.images].every(i => i.complete) &&
+      chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 2;
+  }, null, { timeout: 5000 }).catch(() => {});
   const fit = await frame.evaluate(() => {
     const page = document.scrollingElement;
     const box = document.querySelector('.composer-box').getBoundingClientRect();

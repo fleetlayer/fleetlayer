@@ -1729,7 +1729,11 @@ signin.restore();
 // that agent's group. Only to Fleetlayer for Chrome's own pages, never to whatever framed this.
 {
   const invited = document.querySelector("body.framed [data-invited]");
-  if (invited && window.parent !== window) {
+  // Only to Fleetlayer for Chrome (src/panel.rs's EXTENSION_IDS): the store's build has an ID of its own (sc-12065).
+  const EXTENSION_IDS = ["mmlmfjhmonkocbjadbfplnigmagldckm"];
+  const framer = location.ancestorOrigins?.[0];
+  const ours = EXTENSION_IDS.map((id) => `chrome-extension://${id}`).includes(framer);
+  if (invited && window.parent !== window && ours) {
     window.parent.postMessage(
       {
         type: "fleetlayer.invited",
@@ -1737,7 +1741,7 @@ signin.restore();
         tabId: Number(invited.dataset.tab),
         url: invited.dataset.url,
       },
-      "chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm",
+      framer,
     );
   }
 }

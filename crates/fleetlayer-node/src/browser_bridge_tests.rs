@@ -1071,7 +1071,7 @@ fn a_marker_counts_once_and_only_with_this_connections_key() {
 fn the_connect_page_names_the_bridge_and_keeps_everything_else() {
     let page = "chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2F%5B%3A%3A1%5D%3A62890%2Fextension%2F7b69&\
                     client=%7B%22name%22%3A%22my+tab%22%7D&protocolVersion=2&tabGroupTitle=my+tab&background=true&token=t0k";
-    let (rerouted, relay, token) = reroute(page, 5000, None).unwrap();
+    let (rerouted, relay, token) = reroute(page, 5000, None, None).unwrap();
     assert!(token, "the extension connects by itself");
     assert_eq!(relay, "ws://[::1]:62890/extension/7b69");
     let url = reqwest::Url::parse(&rerouted).unwrap();
@@ -1084,15 +1084,25 @@ fn the_connect_page_names_the_bridge_and_keeps_everything_else() {
     assert!(!rerouted.contains("fleetlayerSession"), "no session, none added");
     // The session the node named, in place of any the page had: the extension's chat opens that session.
     let named = format!("{page}&fleetlayerSession=other%40elsewhere");
-    let (rerouted, _, _) = reroute(&named, 5000, Some("my tab@laptop")).unwrap();
+    let (rerouted, _, _) = reroute(&named, 5000, Some("my tab@laptop"), None).unwrap();
     let url = reqwest::Url::parse(&rerouted).unwrap();
     let sessions: Vec<_> =
         url.query_pairs().filter(|(k, _)| k == "fleetlayerSession").map(|(_, v)| v.into_owned()).collect();
     assert_eq!(sessions, ["my tab@laptop"]);
+    // The Chrome Web Store's build (sc-12065): the same page, at that extension's ID, with everything else kept.
+    let store = "kbfnbcaeplbcioakkpcpgfkobkghlhen";
+    let (rerouted, _, _) = reroute(page, 5000, None, Some(store)).unwrap();
+    assert!(rerouted.starts_with(&format!("chrome-extension://{store}/connect.html?")), "{rerouted}");
+    assert!(rerouted.contains("token=t0k") && rerouted.contains("127.0.0.1%3A5000"), "{rerouted}");
+    assert!(extension_id(store) && !extension_id("abc") && !extension_id("KBFNBCAEPLBCIOAKKPCPGFKOBKGHLHEN"));
+    assert!(!extension_id("zbfnbcaeplbcioakkpcpgfkobkghlhen"), "only a to p");
     // Not a connect page, or a relay somewhere else: left alone.
-    assert_eq!(reroute("https://example.com/", 5000, None), None);
-    assert_eq!(reroute("chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2Fexample.com%2Fx", 5000, None), None);
-    assert_eq!(reroute("--no-first-run", 5000, None), None);
+    assert_eq!(reroute("https://example.com/", 5000, None, None), None);
+    let elsewhere = "chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2Fexample.com%2Fx";
+    assert_eq!(reroute(elsewhere, 5000, None, None), None);
+    assert_eq!(reroute("--no-first-run", 5000, None, None), None);
+    let web = "https://example.com/connect.html?mcpRelayUrl=ws%3A%2F%2F127.0.0.1%3A1%2Fx";
+    assert_eq!(reroute(web, 5000, None, Some(store)), None, "only an extension's page");
 }
 
 #[test]
@@ -1168,6 +1178,7 @@ async fn messages_pass_both_ways() {
         fill: false,
         view: Some(dir.path().join("view.sock")),
         session: Some("my tab@laptop".into()),
+        extension: Some("kbfnbcaeplbcioakkpcpgfkobkghlhen".into()),
     };
     let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
     // The extension: reads the page's address and connects to the bridge it names.
@@ -1178,6 +1189,7 @@ async fn messages_pass_both_ways() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
     let url = reqwest::Url::parse(&rerouted).unwrap();
+    assert_eq!(url.host_str(), Some("kbfnbcaeplbcioakkpcpgfkobkghlhen"), "the store's build, as set");
     let own = url.query_pairs().find(|(k, _)| k == "mcpRelayUrl").unwrap().1.into_owned();
     assert_ne!(own, format!("ws://127.0.0.1:{relay_port}/extension/id1"));
     let session = url.query_pairs().find(|(k, _)| k == "fleetlayerSession").map(|(_, v)| v.into_owned());
