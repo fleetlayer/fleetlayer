@@ -29,7 +29,7 @@
 //     (Nathan, 10 Dec: the filter bar fell apart in a window opened before the filter box shipped).
 // 13. An answer being typed outlives its question (sc-12196: a long answer vanished when its question was withdrawn):
 //     it's kept as a draft and comes back after a reload; withdrawn under him (gone from a live update), the card
-//     stays with his words, says so, and sends them to the session as a message.
+//     stays with his words, says so, comes back after a reload, and sends them to the session as a message.
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -450,6 +450,18 @@ await phone.close();
   check(await kept.locator("textarea").first().inputValue() === words, "with his words in it");
   check(/withdrew this question/.test(await kept.locator(".q-withdrawn-note").innerText()), "and says it was withdrawn");
   check(await kept.locator('button[type="submit"]').count() === 0, "its own Send and Dismiss are gone");
+  // A reload (the question still gone): the card is back, withdrawn, with his words.
+  await w.route(/\/needs-you(\?|$)/, async (route) => {
+    const res = await route.fetch();
+    let body = await res.text();
+    const at = body.indexOf(`data-form="${esc}"`);
+    if (at >= 0) body = body.slice(0, body.lastIndexOf("<section", at)) + body.slice(body.indexOf("</section>", at) + 10);
+    await route.fulfill({ response: res, body });
+  });
+  await w.reload({ waitUntil: "networkidle" });
+  check(await kept.count() === 1, "the withdrawn card is back after a reload");
+  check(await kept.locator("textarea").first().inputValue() === words, "with his words");
+  check(/withdrew this question/.test(await kept.locator(".q-withdrawn-note").innerText()), "still saying it was withdrawn");
   let sent = null;
   await w.route("**/_/sessions/*/*/say", async (route) => {
     sent = new URLSearchParams(route.request().postData() || "").get("text");

@@ -424,7 +424,8 @@ function qSaveDraft(card) {
   card.querySelectorAll("textarea[name]").forEach((t) => { if (t.value.trim()) text[t.name] = t.value; });
   const picked = [...card.querySelectorAll("input:checked")].map((i) => `${i.name}=${i.value}`);
   try {
-    if (Object.keys(text).length) localStorage.setItem(key, JSON.stringify({ text, picked }));
+    const was = JSON.parse(localStorage.getItem(key) || "null");
+    if (Object.keys(text).length) localStorage.setItem(key, JSON.stringify({ text, picked, ...(was?.withdrawn ? { withdrawn: was.withdrawn } : {}) }));
     else localStorage.removeItem(key);
   } catch { /* private mode */ }
 }
@@ -462,8 +463,18 @@ function qAnswerText(card) {
 }
 // The card of a question withdrawn under him: his words stay, its own Send and Dismiss go (the question is gone), and
 // in their place what he can do with them: send them to the session as a message, copy them, or let them go.
-function qWithdrawn(card) {
+function qWithdrawn(card, kept = false) {
   if (card.classList.contains("is-withdrawn")) return;
+  // The card as it was asked, with the draft, so it's back after a reload until he sends, copies away or discards it
+  // (a week at most).
+  if (!kept) {
+    qSaveDraft(card);
+    const key = qDraftKey(card);
+    try {
+      const d = key && JSON.parse(localStorage.getItem(key) || "null");
+      if (d) localStorage.setItem(key, JSON.stringify({ ...d, withdrawn: { html: card.outerHTML, at: Date.now() } }));
+    } catch { /* private mode */ }
+  }
   card.classList.add("is-withdrawn");
   card.dataset.keep = `withdrawn:${card.dataset.keep}`;
   card.dataset.dirty = "1";
@@ -503,6 +514,37 @@ function qWithdrawn(card) {
   said.setAttribute("aria-live", "polite");
   bar.append(note, actions, said);
   card.append(bar);
+}
+
+// After a reload: the cards of questions withdrawn under him, with his words, where they were (Needs you; a session's
+// page for its own questions), unless the question is back.
+const Q_WITHDRAWN_DAYS = 7;
+function qBringBack() {
+  const pane = document.querySelector(".todo-pane");
+  const forms = document.getElementById("chat-forms");
+  if (!pane && !forms) return;
+  let keys = [];
+  try { keys = Object.keys(localStorage).filter((k) => k.startsWith("fleetlayer-draft:q:")); } catch { return; }
+  for (const key of keys) {
+    let d = null;
+    try { d = JSON.parse(localStorage.getItem(key) || "null"); } catch { /* none */ }
+    const w = d?.withdrawn;
+    if (!w?.html) continue;
+    if (Date.now() - (w.at || 0) > Q_WITHDRAWN_DAYS * 86_400_000) { localStorage.removeItem(key); continue; }
+    const holder = document.createElement("div");
+    holder.innerHTML = w.html;
+    const card = holder.firstElementChild;
+    if (!card?.matches(".q-form") || !card.dataset.form) continue;
+    if ([...document.querySelectorAll(".q-form[data-form]")].some((n) => n.dataset.form === card.dataset.form)) continue;
+    // A session's page shows only its own session's.
+    const home = pane || (card.dataset.say && document.querySelector(`form[action="${CSS.escape(card.dataset.say)}"]`) ? forms : null);
+    if (!home) continue;
+    card.dataset.drafted = "1";
+    qRestoreDraft(card);
+    qWithdrawn(card, true);
+    home.prepend(card);
+    card.querySelectorAll("textarea").forEach((t) => { if (t.value) { t.style.height = "auto"; t.style.height = `${t.scrollHeight + 2}px`; } });
+  }
 }
 
 function swapKeeping(target, html) {
@@ -1604,6 +1646,7 @@ document.addEventListener("submit", (e) => {
     }
     ready(f);
   });
+  qBringBack();
   all();
   new MutationObserver(all).observe(document.body, { childList: true, subtree: true });
 
@@ -1648,7 +1691,7 @@ document.addEventListener("submit", (e) => {
     if (b.classList.contains("is-busy")) return;
     b.classList.add("is-busy");
     tell(true, "");
-    const csrf = card.querySelector('input[name="csrf"]')?.value || document.querySelector('input[name="csrf"]')?.value || "";
+    const csrf = document.querySelector('.todo-pane input[name="csrf"], form[action$="/say"] input[name="csrf"]')?.value || card.querySelector('input[name="csrf"]')?.value || "";
     try {
       const res = await fetch(card.dataset.say, { method: "POST", body: new URLSearchParams({ csrf, text }), credentials: "same-origin", headers: { Accept: "application/json" } });
       const data = await res.json().catch(() => ({ ok: false }));
