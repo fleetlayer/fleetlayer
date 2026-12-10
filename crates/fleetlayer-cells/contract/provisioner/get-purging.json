@@ -21,6 +21,7 @@
     "plane_id": "fp_abcdefghijklmnopqrstuvwxyz",
     "waiting_for": null,
     "plane_root": true,
+    "plane_policy": false,
     "suspended_reasons": [
       "deleted"
     ],

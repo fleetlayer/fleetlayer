@@ -962,6 +962,7 @@ pub fn state(cell: &Cell, config: &Config, public: &PublicUrls) -> Value {
         "plane_id": s.plane_id,
         "waiting_for": s.plane_waiting.then_some("owner"),
         "plane_root": s.plane_root,
+        "plane_policy": s.plane_policy,
         "suspended_reasons": reasons,
         "suspended_at": suspended_at,
         "purge_at": cell.spec.deletion.as_ref().map(|d| d.purge_at.clone()),
