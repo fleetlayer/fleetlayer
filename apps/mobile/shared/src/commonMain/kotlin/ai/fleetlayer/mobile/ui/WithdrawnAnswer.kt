@@ -63,8 +63,7 @@ internal fun WithdrawnAnswer(draft: AnswerDraft, back: () -> Unit, leave: () -> 
                 draft.questions.forEach { q ->
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (q.question.isNotBlank() && (several || q.question != draft.title)) AgentWords(q.question, Type.body, selectable = true)
-                        if (q.picked.isNotEmpty()) Txt(q.picked.joinToString(", "), Type.body.weight(FontWeight.SemiBold))
-                        q.typed?.takeIf { it.isNotBlank() }?.let { Txt(it, Type.body) }
+                        if (q.picked.isNotEmpty() || !q.typed.isNullOrBlank()) YourAnswer(q.picked, q.typed)
                     }
                 }
                 said?.let { (kind, words) -> Notice(kind, words) }

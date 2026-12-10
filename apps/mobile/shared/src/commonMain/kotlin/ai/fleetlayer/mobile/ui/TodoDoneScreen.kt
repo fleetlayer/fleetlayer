@@ -46,6 +46,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlin.time.Instant
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.text.selection.SelectionContainer
 
 /** How many answered items the empty list shows under "Answered lately". */
 private const val LATELY = 3
@@ -251,13 +254,7 @@ fun DoneItemScreen(id: String, back: () -> Unit, openSession: (String) -> Unit) 
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (exchange.question.isNotEmpty() && exchange.question != item.heading) AgentWords(exchange.question, Type.body, selectable = true)
                             // The person's own words under the agent's: labelled, so they don't read as the agent's.
-                            if (exchange.picked.isNotEmpty() || exchange.words != null) {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Txt("Your answer", Type.footnote, colours.secondary)
-                                    if (exchange.picked.isNotEmpty()) Txt(exchange.picked.joinToString(", "), Type.body.weight(FontWeight.SemiBold))
-                                    exchange.words?.let { Txt(it, Type.body) }
-                                }
-                            }
+                            if (exchange.picked.isNotEmpty() || exchange.words != null) YourAnswer(exchange.picked, exchange.words)
                         }
                     }
                 }
@@ -291,6 +288,24 @@ fun DoneItemScreen(id: String, back: () -> Unit, openSession: (String) -> Unit) 
                 ) { words = it }
             }
             ScrollBar(scroll, bottom = LocalBottomClearance.current)
+        }
+    }
+}
+
+/**
+ * The person's own answer to a question, beside a cobalt rail as an agent's words sit beside an orange bar, so the two
+ * never read as each other's (sc-12225): under "Your answer", what they picked in SemiBold and what they typed as they
+ * wrote it, which they can select. On a done question and on one withdrawn under them alike.
+ */
+@Composable
+internal fun YourAnswer(picked: List<String>, words: String?) {
+    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min)) {
+        Box(Modifier.width(3.dp).fillMaxHeight().background(colours.accent, RoundedCornerShape(2.dp)))
+        Spacer(Modifier.width(9.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Txt("Your answer", Type.footnote, colours.secondary)
+            if (picked.isNotEmpty()) Txt(picked.joinToString(", "), Type.body.weight(FontWeight.SemiBold))
+            words?.takeIf { it.isNotBlank() }?.let { SelectionContainer { Txt(it, Type.body) } }
         }
     }
 }

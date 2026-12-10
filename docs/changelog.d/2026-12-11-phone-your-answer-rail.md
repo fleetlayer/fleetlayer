@@ -1,0 +1,1 @@
+- **Your own answer is marked as yours on the phone.** On an answered question and on one withdrawn under you, your answer sits beside a cobalt rail under "Your answer", as an agent's words sit beside an orange bar, and its words can be selected.
