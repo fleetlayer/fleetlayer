@@ -155,8 +155,8 @@ Certificate Transparency for its own name:
 - **Who's told:** the control plane's owner. Its `/healthz` goes degraded, naming the certificate, until that
   certificate expires. The relay isn't told.
 - **How:** every four hours it asks Cert Spotter's free API (SSLMate) about its name, with no account. It starts
-  from when its relay key was made, so nothing issued since the name was claimed is missed, and it keeps its place
-  in `ct-watch.json` in the TLS keys' directory. No answer for a day shows as a warning.
+  from when its relay key was made, so nothing issued since the name was claimed is missed, and it keeps that
+  starting point and its place in `ct-watch.json` in the TLS keys' directory, so a move doesn't shift either. No answer for a day shows as a warning.
 - **What it tells SSLMate:** that your control plane's address goes with its name. The name is public in the logs
   anyway, but the address isn't. `ct_watch: false` under `tls:` turns the watch off. crt.sh answers the same question,
   should Cert Spotter's free use change.

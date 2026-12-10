@@ -103,3 +103,16 @@ async fn a_watcher_that_gets_no_answer_for_a_day_says_so() {
     let (_, warnings) = w.health(FLOOR + 86_400);
     assert!(warnings[0].contains("no answer from the Certificate Transparency check for 24 hours"), "{warnings:?}");
 }
+
+#[tokio::test]
+async fn the_floor_from_the_first_start_survives_a_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let issuances = Arc::new(Mutex::new(vec![issuance("1", &[NAME], 0x33, FLOOR + 3600)]));
+    let api = cert_spotter(issuances, Arc::new(Mutex::new(vec![]))).await;
+    // Started once at the claim, then moved before any check: the copy's relay key has a newer file time.
+    Watch::new(NAME, &api, dir.path(), FLOOR, FLOOR);
+    let moved = FLOOR + 86_400;
+    let mut w = Watch::new(NAME, &api, dir.path(), moved, moved);
+    w.check(&reqwest::Client::new(), &[pin(0x11)], moved).await.unwrap();
+    assert_eq!(w.health(moved).0.len(), 1, "a certificate from between the claim and the move is still judged");
+}
