@@ -748,6 +748,8 @@ pub fn commit_ok(c: &str) -> bool {
 /// How many builds a round reads (each a `build.json`; the feed lists about ten), and how many it compares with the
 /// plane's commit.
 const READ_BUILDS: usize = 20;
+/// As many main builds as the releases feed usually holds: all of them too new means the feed is too thin to choose from.
+const THIN_FEED: usize = 8;
 const COMPARE_BUILDS: usize = 8;
 
 /// The main build to update to: the highest ripe one (by its `build.json` height) that's newer than this node's and
@@ -797,6 +799,16 @@ async fn check_main(
     let ripe_tags: Vec<String> = ripe(&list, &lib, min_age, now).into_iter().map(|r| r.tag_name.clone()).collect();
     let mut builds: Vec<(Build, &Release)> =
         fetched.iter().filter(|(r, _)| ripe_tags.contains(&r.tag_name)).map(|(r, b)| (b.clone(), r)).collect();
+    // The feed lists only the newest ten or so: when main publishes faster than min_age, none of those may be old enough,
+    // and an older one isn't in it. Said, so it isn't silent (sc-12166).
+    if builds.is_empty() && fetched.len() >= THIN_FEED {
+        set_held(Some(format!(
+            "the {} newest main builds are all under {min_age} minutes old, and the releases feed lists no older one, \
+             so this node waits until main slows down",
+            fetched.len()
+        )));
+        return Ok(None);
+    }
     builds.sort_by_key(|(b, _)| std::cmp::Reverse(b.height));
     // This node's own build: the one it installed, else its commit's main build when there is one.
     let own = match own_build(&lib) {
@@ -965,8 +977,12 @@ async fn install(
                 anyhow::ensure!(hex::encode(Sha256::digest(&bytes)) == want, "build.json doesn't match SHA256SUMS");
                 let b: Build = serde_json::from_slice(&bytes)?;
                 anyhow::ensure!(
-                    b.tag == release.tag_name && b.height == chosen.height && b.commit == chosen.commit,
-                    "the signed build.json isn't the build chosen ({} at height {}, not {} at {})",
+                    b.tag == release.tag_name
+                        && b.height == chosen.height
+                        && b.commit == chosen.commit
+                        && b.built_at == chosen.built_at,
+                    "the signed build.json isn't the build chosen ({} at height {}, not {} at {}; or built at another \
+                     time than the one its soak was counted from)",
                     b.tag,
                     b.height,
                     chosen.tag,

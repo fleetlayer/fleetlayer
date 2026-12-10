@@ -77,7 +77,8 @@ impl History {
         let url = format!("https://github.com/{REPO}.git");
         if h.dir.join("HEAD").exists() {
             // A bare clone has no fetch refspec: name main, or only FETCH_HEAD moves.
-            h.git(&["fetch", "--quiet", &url, "+refs/heads/main:refs/heads/main"]).await?;
+            h.git(&["-c", "protocol.file.allow=never", "fetch", "--quiet", &url, "+refs/heads/main:refs/heads/main"])
+                .await?;
         } else {
             let _ = std::fs::remove_dir_all(&h.dir);
             if let Some(parent) = h.dir.parent() {
@@ -85,8 +86,19 @@ impl History {
             }
             let dir = h.dir.to_string_lossy().to_string();
             // Its whole history (never --depth, which breaks counting), without trees or files.
-            let args =
-                ["clone", "--quiet", "--bare", "--filter=tree:0", "--single-branch", "--branch", "main", &url, &dir];
+            let args = [
+                "-c",
+                "protocol.file.allow=never",
+                "clone",
+                "--quiet",
+                "--bare",
+                "--filter=tree:0",
+                "--single-branch",
+                "--branch",
+                "main",
+                &url,
+                &dir,
+            ];
             run_git(None, &args).await?;
         }
         Ok(Some(h))
@@ -105,7 +117,7 @@ impl History {
         let out = tokio::process::Command::new("git")
             .arg("-C")
             .arg(&self.dir)
-            .args(["merge-base", "--is-ancestor", commit, later])
+            .args(["-c", "core.hooksPath=/dev/null", "merge-base", "--is-ancestor", commit, later])
             .output()
             .await
             .ok()?;
@@ -143,6 +155,8 @@ async fn run_git(dir: Option<&Path>, args: &[&str]) -> anyhow::Result<std::proce
     if let Some(d) = dir {
         c.arg("-C").arg(d);
     }
+    // No hooks, whatever the clone's config says: the updater has no reason to run any.
+    c.args(["-c", "core.hooksPath=/dev/null"]);
     c.args(args).env("GIT_TERMINAL_PROMPT", "0").kill_on_drop(true);
     let out = tokio::time::timeout(std::time::Duration::from_secs(300), c.output())
         .await
