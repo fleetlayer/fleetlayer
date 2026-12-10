@@ -429,10 +429,22 @@ impl fleetlayer_plane::envelope::Signer for Borrowed<'_> {
     }
 }
 
+/// The scrypt work factor (N = 2^18) every device key is sealed at, on every machine (sc-12326): about half a second
+/// on a recent Mac, under three on a Raspberry Pi 4, 256 MiB. age would otherwise time it on the sealing machine, so a
+/// key sealed on a fast one could be refused by a slower one. Hosted audit agreed the number against offline guessing
+/// of a stolen key file, whose real defence is the passphrase.
+pub const SEAL_LOG_N: u8 = 18;
+
+/// The least work any machine will spend opening a device key (N = 2^21, 2 GiB): enough for every key a machine sealed
+/// by timing before [`SEAL_LOG_N`], and no more than a 4 GB Pi can allocate. A machine whose own measure allows more
+/// (age's: a second here, times 16) takes that instead.
+pub const OPEN_LOG_N: u8 = 21;
+
 /// Seal a device's keys with a passphrase: the admin key's seed (base64url) and the sealing key, a line each.
 pub fn seal_device_key(keys: &DeviceKeys, passphrase: &str) -> anyhow::Result<Vec<u8>> {
     use age::secrecy::ExposeSecret;
-    let r = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    let mut r = age::scrypt::Recipient::new(age::secrecy::SecretString::from(passphrase.to_string()));
+    r.set_work_factor(SEAL_LOG_N);
     let seed = zeroize::Zeroizing::new(keys.sign.seed());
     let seed_b64 = zeroize::Zeroizing::new(base64::Engine::encode(
         &base64::engine::general_purpose::URL_SAFE_NO_PAD,
@@ -442,14 +454,41 @@ pub fn seal_device_key(keys: &DeviceKeys, passphrase: &str) -> anyhow::Result<Ve
     age::encrypt(&r, text.as_bytes()).map_err(|e| anyhow!("sealing the device key: {e}"))
 }
 
+/// The plain bytes of a sealed device key, spending up to the larger of [`OPEN_LOG_N`] and age's own measure of this
+/// machine. A key sealed with more work than that is refused as such, never as a wrong passphrase.
+fn open_sealed(sealed: &[u8], passphrase: &str) -> anyhow::Result<Vec<u8>> {
+    let identity = |max: Option<u8>| {
+        let mut i = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
+        if let Some(max) = max {
+            i.set_max_work_factor(max);
+        }
+        i
+    };
+    let explain = |e: age::DecryptError, ceiling: u8| match e {
+        age::DecryptError::ExcessiveWork { required, .. } => anyhow!(
+            "this device's key was sealed with more work (2^{required}) than this machine will spend opening it \
+             (2^{ceiling}): open it on the machine that sealed it, or a faster one"
+        ),
+        _ => anyhow!("that passphrase doesn't open this device's key"),
+    };
+    match age::decrypt(&identity(None), sealed) {
+        Ok(plain) => Ok(plain),
+        Err(age::DecryptError::ExcessiveWork { required, target }) => {
+            let ceiling = OPEN_LOG_N.max(target.saturating_add(4));
+            if required > ceiling {
+                return Err(explain(age::DecryptError::ExcessiveWork { required, target }, ceiling));
+            }
+            age::decrypt(&identity(Some(ceiling)), sealed).map_err(|e| explain(e, ceiling))
+        }
+        Err(e) => Err(explain(e, OPEN_LOG_N)),
+    }
+}
+
 /// Open a device's sealed keys. A file from before sealing keys (the admin key's 32-byte seed alone) opens with a new
 /// sealing key and `true`, for the caller to write back.
 pub fn open_device_key(sealed: &[u8], passphrase: &str) -> anyhow::Result<(DeviceKeys, bool)> {
     use std::str::FromStr;
-    let i = age::scrypt::Identity::new(age::secrecy::SecretString::from(passphrase.to_string()));
-    let plain = zeroize::Zeroizing::new(
-        age::decrypt(&i, sealed).map_err(|_| anyhow!("that passphrase doesn't open this device's key"))?,
-    );
+    let plain = zeroize::Zeroizing::new(open_sealed(sealed, passphrase)?);
     if let Ok(seed) = <[u8; 32]>::try_from(plain.as_slice()) {
         let seed = zeroize::Zeroizing::new(seed);
         return Ok((DeviceKeys { sign: Key::from_seed(&seed), seal: age::pq::Identity::generate() }, true));
