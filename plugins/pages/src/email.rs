@@ -317,8 +317,9 @@ impl Builder<'_> {
     }
 }
 
-/// Where a task's row closes, until the data tables' wrappers are closed (`styled`).
-const TASK_END: &str = "\u{1}task-end\u{1}";
+/// Where a task's row closes, until the data tables' wrappers are closed (`styled`). Markup a page's text can't
+/// produce: its `<` is always escaped, raw HTML included.
+const TASK_END: &str = "<!--task-end-->";
 
 /// pulldown-cmark's plain tags with the email's styles written on them.
 fn styled(html: &str) -> String {
@@ -715,6 +716,10 @@ mod tests {
             e.html.contains(r#"<p class="t" style="margin:0 0 16px;font:15px/24px Inter"#),
             "raw HTML is a paragraph"
         );
+        // Nothing a page writes becomes the marker a task's row closes at.
+        std::fs::write(page.join("index.md"), "# T\n\nS.\n\n<!--task-end--> and \u{1}task-end\u{1}\n").unwrap();
+        let e = email(d.path(), "2026-12-01-x", &opts()).unwrap();
+        assert!(e.html.contains("&lt;!--task-end--&gt; and \u{1}task-end\u{1}</p>"), "both stay text: {}", e.html);
         std::fs::write(page.join("index.html"), "<p>hi</p>").unwrap();
         assert!(email(d.path(), "2026-12-01-x", &opts()).unwrap_err().contains("send its link"));
         assert!(email(d.path(), "../etc", &opts()).is_err());
