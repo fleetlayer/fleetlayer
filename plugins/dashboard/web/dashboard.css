@@ -24,6 +24,7 @@ code { font-family: var(--font-mono); font-size: 0.9em; }
 .login-brand img { border-radius: 8px; }
 .login-card h2 { font-size: var(--text-lg); }
 .login-card p { font-size: var(--text-sm); color: var(--color-ink-2); }
+.login-card > .btn { margin-top: var(--space-xs); }
 .login-form { display: grid; gap: var(--space-2xs); }
 .login-form .btn { margin-top: var(--space-2xs); }
 /* Pairing a browser (browser keys): the code as a QR code, always dark on light so a phone reads it in either theme. */

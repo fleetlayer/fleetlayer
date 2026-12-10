@@ -881,6 +881,12 @@ pub(crate) fn simple(status: StatusCode, title: &str, body: &str) -> Response {
         .into_response()
 }
 
+/// A full-page message with a button that loads `here` again: only a path on this site, never another origin.
+fn try_again_body(words: &str, here: &str) -> String {
+    let to = if here.starts_with('/') && !here.starts_with("//") && !here.starts_with("/\\") { here } else { "/" };
+    format!(r#"<p>{}</p><a class="btn btn-primary btn-block" href="{}">Try again</a>"#, esc(words), esc(to))
+}
+
 /// The viewer, if they may look; else the response that says why (or sends them to sign in).
 /// The person ID a viewer reads the fleet and events as (None: the login key's holder, with the token's own rights).
 pub(crate) fn person_id(v: &Viewer) -> Option<&str> {
@@ -937,11 +943,13 @@ pub(crate) async fn viewer(app: &App, headers: &HeaderMap, here: &str) -> Result
             "No access",
             "The access policy doesn't let you into the dashboard. Ask whoever runs this fleet.",
         )),
-        Access::CantTell(_) => Err(refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Try again soon",
-            "The dashboard can't check your access right now (the control plane isn't answering), so it shows nothing.",
-        )),
+        Access::CantTell(_) => {
+            let words = "The dashboard can't check your access right now (the control plane isn't answering), so it shows nothing.";
+            if json {
+                return Err(refuse(StatusCode::SERVICE_UNAVAILABLE, "Try again soon", words));
+            }
+            Err(simple(StatusCode::SERVICE_UNAVAILABLE, "Try again soon", &try_again_body(words, here)))
+        }
     }
 }
 
@@ -2665,6 +2673,15 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
+
+    #[test]
+    fn try_again_reloads_the_page_on_this_site_only() {
+        let body = try_again_body("words", "/sessions?x=1&y=2");
+        assert!(body.contains(r#"href="/sessions?x=1&amp;y=2">Try again</a>"#), "{body}");
+        for elsewhere in ["https://evil.example/", "//evil.example/", "/\\evil.example/", ""] {
+            assert!(try_again_body("words", elsewhere).contains(r#"href="/">Try again"#), "{elsewhere}");
+        }
+    }
 
     fn demo() -> Arc<App> {
         Arc::new(App::new(
