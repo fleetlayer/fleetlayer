@@ -17,9 +17,13 @@ import { appStore } from "../../site.config.mjs";
     <ol class="connect__steps">
       <li>Get the Fleetlayer app.</li>
       <li data-when-code data-pairs hidden>Come back here and tap Open in Fleetlayer.</li>
-      <li data-when-code data-today>Enter <code data-fleet></code> on its first screen.</li>
-      <li data-when-code data-today>Turn on Device token, and paste what <code>fleetlayer phone --token</code> prints on your computer.</li>
+      <li data-when-code data-today data-unpinned>Enter <code data-fleet></code> on its first screen.</li>
+      <li data-when-code data-today data-unpinned>Turn on Device token, and paste what <code>fleetlayer phone --token</code> prints on your computer.</li>
     </ol>
+    <p class="works" data-when-code data-today data-pinned hidden>
+      This computer connects through fleetlayer.link, which the app can pair with from its next update. Until then,
+      <a href="/docs/guides/your-phone/">connect it with Tailscale</a>.
+    </p>
     <div class="actions">
       <a class="btn btn--primary" href={appStore}>Get it on the App Store</a>
       <a class="btn btn--quiet" data-open hidden href="#">Open in Fleetlayer</a>
@@ -45,6 +49,11 @@ import { appStore } from "../../site.config.mjs";
     const appPairs = false;
     for (const el of document.querySelectorAll<HTMLElement>("[data-pairs]")) el.hidden = !appPairs;
     for (const el of document.querySelectorAll<HTMLElement>("[data-today]")) el.hidden = appPairs;
+    // A pin means the relay (sc-11359): today's app can't check it, so instead of its address-and-token steps the page
+    // points to Tailscale. Goes with appPairs.
+    const pinned = pin.length === 1;
+    for (const el of document.querySelectorAll<HTMLElement>("[data-unpinned]")) el.hidden ||= pinned;
+    for (const el of document.querySelectorAll<HTMLElement>("[data-pinned]")) el.hidden = appPairs || !pinned;
     for (const el of document.querySelectorAll<HTMLElement>("[data-fleet]")) el.textContent = `https://${fleet[0] ?? ""}`;
     if (ok && open && appPairs) {
       const link = new URL("ai.fleetlayer.mobile:/connect");

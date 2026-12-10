@@ -13,6 +13,10 @@ On your computer:
 3. In the app, enter the address the page shows.
 4. On the same screen, turn on Device token and paste what `fleetlayer phone --token` prints on your computer.
 
+Steps 3 and 4 work only for a computer on your tailnet. Through the relay (below), today's app can't check that it's
+really talking to your computer, so `fleetlayer phone --token` refuses there: connect that computer with Tailscale
+until the app's next update, which scans the code.
+
 The token from `fleetlayer phone --token` signs in as the person it names (you, the fleet's first admin) and is shown
 only once. Keep it to yourself and paste it only
 into the app.
@@ -27,7 +31,8 @@ Your phone needs an `https` address for your computer that works from anywhere. 
 - **Where Tailscale isn't installed**, it gets your computer an address from Fleetlayer's relay, such as
   `https://k7m2qx4fpa.fleetlayer.link`. The relay passes each connection on without opening it: your computer holds
   the certificate, and the relay only sees which address a connection is for. The QR code also tells your phone
-  which key is your computer's, so the relay can't pretend to be it ([how the relay works](../relay.md)); with
+  which key is your computer's, so the relay can't pretend to be it ([how the relay works](../relay.md)), once the
+  app's next update reads it; with
   Tailscale you depend on nobody else.
   `fleetlayer up --no-relay` leaves it out, and removing the relay's block from `control.yaml` later stops it for
   good: `up` remembers either choice.

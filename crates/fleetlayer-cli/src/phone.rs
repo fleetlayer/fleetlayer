@@ -252,11 +252,19 @@ pub fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
     print(&machine_name(), &reach, code.as_deref())
 }
 
+/// `fleetlayer phone --token` on a machine reached through the relay.
+const RELAY_NEEDS_PIN: &str = "The Fleetlayer app can't pair with this computer yet: it connects through fleetlayer.link, and \
+    today's app can't confirm it's really talking to this computer there. Connect it with Tailscale instead: \
+    https://fleetlayer.ai/docs/guides/your-phone/. Once the app's next update is out, scan the code `fleetlayer phone` prints.";
+
 /// `fleetlayer phone --token`: the address and a device token for the owner, typed into today's App Store app (its
 /// first screen, then "Device token"). Goes once the app that pairs by code is out (sc-11310).
 fn print_token(reach: &Reach, control_bin: &Path, db: &Path) -> anyhow::Result<()> {
     let addr = match reach {
-        Reach::Tailnet(addr, _) | Reach::Relay(addr, _) => addr,
+        Reach::Tailnet(addr, _) => addr,
+        // Today's app takes an address and a token and trusts any publicly valid certificate: through the relay, whose
+        // operator could get one for this name, that's no check at all. Only the QR's pin is (sc-11359).
+        Reach::Relay(..) => anyhow::bail!(RELAY_NEEDS_PIN),
         Reach::Not(what) => {
             println!("{what}");
             return Ok(());
@@ -336,6 +344,13 @@ mod tests {
             .unwrap();
         println!("----");
         print("studio", &Reach::Tailnet("https://studio.tail1234.ts.net".into(), false), Some(code)).unwrap();
+    }
+
+    #[test]
+    fn the_token_route_is_refused_through_the_relay() {
+        let reach = Reach::Relay("https://k7m2qx4fpa.fleetlayer.link".into(), Some("p".repeat(43)));
+        let err = print_token(&reach, Path::new("/nonexistent"), Path::new("/nonexistent")).unwrap_err();
+        assert!(err.to_string().contains("Connect it with Tailscale instead"), "{err}");
     }
 
     #[test]
