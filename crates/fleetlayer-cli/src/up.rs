@@ -561,7 +561,7 @@ pub fn node_yaml_text(
     };
     if let Some(claude) = &sessions.summaries {
         y.push_str(&format!(
-            "  # A short summary of each session as it goes (runs Claude Code, so it spends tokens).\n  - name: summaries\n    command: fleetlayer-summaries\n    grants: [sessions.watch, summary.publish]\n    config:\n      claude: {}\n",
+            "  # A short summary of each session as it goes (runs Claude Code, so it spends tokens).\n  - name: summaries\n    command: fleetlayer-summaries\n    grants: [sessions.watch, summary.publish, message.send]\n    config:\n      claude: {}\n",
             yaml_str(&claude.display().to_string())
         ));
     }

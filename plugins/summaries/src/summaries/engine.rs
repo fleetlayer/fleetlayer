@@ -12,7 +12,7 @@ use jiff::tz::TimeZone;
 use tokio::sync::mpsc;
 
 use super::accounts::{self, Account};
-use super::call::{CallError, CallRequest, Model, Summary, parse_summary};
+use super::call::{CallError, CallRequest, Model, Summary, parse_summary, parse_waiting};
 use super::condense::{self, BUDGET_CHARS};
 use super::prompt::{self, SessionInfo};
 use super::state::{FileState, State};
@@ -20,6 +20,8 @@ use super::transcript::{self, Agent, Roots, Source};
 use fleetlayer_protocol::summary::{RecordOrigin, SummaryEvent, SummaryPeriod, SummaryRecord};
 
 pub const MAX_FAILURES: u32 = 3;
+/// A turn waiting on the person counts for a nudge only if it's this recent (sc-12096).
+const WAITING_RECENT_SECS: i64 = 6 * 3600;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -386,8 +388,12 @@ impl Engine {
                 account: account.clone(),
             };
             let label = info.tab.clone().unwrap_or_else(|| session_id.clone());
-            let result = self.model.call(req).await.and_then(|(v, stats)| parse_summary(&v).map(|s| (s, stats)));
-            let (summary, stats) = match result {
+            let result = self
+                .model
+                .call(req)
+                .await
+                .and_then(|(v, stats)| parse_summary(&v).map(|s| (s, stats, parse_waiting(&v))));
+            let (summary, stats, waiting) = match result {
                 Ok(ok) => ok,
                 Err(error) => {
                     pass.failures += 1;
@@ -459,6 +465,12 @@ impl Engine {
                 Summary::NoChange => pass.no_change += 1,
             }
             let _ = self.sink.send(SummaryEvent::Activity { session_id: session_id.clone(), last_activity }).await;
+            // Waiting on the person, as of the newest turn only, and only one from the last few hours: a sweep over old
+            // transcripts never nudges anyone.
+            let newest = chunk_end == res.end && now.duration_since(real_ts).as_secs() < WAITING_RECENT_SECS;
+            if let Some(reason) = waiting.filter(|_| newest) {
+                let _ = self.sink.send(SummaryEvent::Waiting { session_id: session_id.clone(), reason }).await;
+            }
             tracing::info!(
                 "summaries: {label}: {} ({span}, {} chars, {} tokens, {}s, {})",
                 status,

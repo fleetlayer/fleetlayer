@@ -13,12 +13,12 @@ platforms: [linux, macos]
 min_fleetlayer: 0.1.0
 protocol: 1
 needs: [Claude Code (it runs claude -p for each summary)]
-grants: [sessions.watch, summary.publish]
+grants: [sessions.watch, summary.publish, message.send]
 config: |
   plugins:
     - name: summaries
       command: fleetlayer-summaries
-      grants: [sessions.watch, summary.publish]
+      grants: [sessions.watch, summary.publish, message.send]
       config:
         publish: full        # full | sentence | none
 security: >-

@@ -97,6 +97,9 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   refused with "AskUserQuestion is turned off on this fleet"), run the `fleetlayer ask --form` it gives you, then
   carry on or finish your turn: the answer wakes you.
 - Ask once. Don't repeat the question in your replies or ask it again by message: it's already on their screen.
+- Never end a turn waiting on the person without asking: a question, a draft or PR for their yes, or a decision left
+  in a reply is one they won't see. If you do, the summaries plugin may nudge you once ("You seem to be waiting on
+  …"): ask with `fleetlayer ask` then, or carry on if you weren't waiting.
 
 ## Setting it up
 

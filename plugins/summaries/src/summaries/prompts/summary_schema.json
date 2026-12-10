@@ -1,1 +1,1 @@
-{"type": "object", "properties": {"status": {"type": "string", "enum": ["update", "no_change"]}, "page": {"type": "string"}, "paragraph": {"type": "string"}, "sentence": {"type": "string"}}, "required": ["status"]}
+{"type": "object", "properties": {"status": {"type": "string", "enum": ["update", "no_change"]}, "page": {"type": "string"}, "paragraph": {"type": "string"}, "sentence": {"type": "string"}, "waiting_on_user": {"type": "string"}}, "required": ["status"]}

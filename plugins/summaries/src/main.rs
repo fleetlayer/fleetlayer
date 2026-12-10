@@ -13,6 +13,7 @@
 //! - The engine's settings: `idle_seconds`, `min_gap_seconds`, `max_concurrent`, `input_cap_chars`,
 //!   `daily_chunk_days`, `sweep`, `model`, `user_name`, `enabled` (see `fleetlayer_protocol::summary::SummariesConfig`).
 
+mod nudge;
 mod summaries;
 
 use std::collections::HashMap;
@@ -23,7 +24,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fleetlayer_plugin::{Handler, Peer, answer, params};
 use fleetlayer_protocol::acp::{self, Capabilities, Implementation, InitializeRequest, InitializeResponse};
-use fleetlayer_protocol::ext::{self, NodeMeta, PluginMeta, Roles, Status, meta_key};
+use fleetlayer_protocol::ext::{self, MessageSend, NodeMeta, PluginMeta, Roles, Status, meta_key};
 use fleetlayer_protocol::rpc::RpcError;
 use fleetlayer_protocol::summary::{
     AgentKind, SessionFacts, SessionSignal, SummariesConfig, SummaryEvent, SummaryRecord,
@@ -56,6 +57,8 @@ struct Settings {
     node: String,
     dir: PathBuf,
     publish: Publish,
+    /// Nudge sessions waiting on their person without asking (sc-12096): after how long idle, and the person's name.
+    nudge: Option<(Duration, String)>,
 }
 
 #[derive(Default)]
@@ -69,6 +72,8 @@ struct Plugin {
     last: Mutex<HashMap<String, Status>>,
     /// The engine's handle, kept for as long as the plugin runs.
     handle: Mutex<Option<summaries::SummariesHandle>>,
+    /// Each session's status and whether it asked, for the nudge.
+    nudges: Mutex<nudge::Nudges>,
 }
 
 struct Shared(Arc<Plugin>);
@@ -110,8 +115,11 @@ impl Handler for Shared {
                         .or_else(|| rotator.exists().then_some(rotator)),
                     time_zone: jiff::tz::TimeZone::system().iana_name().unwrap_or("UTC").to_string(),
                 };
+                let nudge = engine
+                    .nudge_unasked
+                    .then(|| (Duration::from_secs(engine.nudge_after_seconds), engine.user_name.clone()));
                 *plugin.settings.lock().await =
-                    Some(Arc::new(Settings { node: node.node.clone(), dir, publish: config.publish }));
+                    Some(Arc::new(Settings { node: node.node.clone(), dir, publish: config.publish, nudge }));
                 *plugin.pending_start.lock().await = Some((engine, env));
                 let meta = PluginMeta::new(Roles { observer: Some(json!({})), ..Default::default() });
                 // Start once the node has had our answer: ask for its sessions from a separate task.
@@ -163,6 +171,9 @@ impl Handler for Shared {
 
     async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
         let plugin = &self.0;
+        if method == ext::method::SESSIONS_UPDATE {
+            plugin.nudges.lock().await.update(&p);
+        }
         if method == ext::method::SESSIONS_UPDATE
             && let Some(tx) = plugin.signals.lock().await.clone()
         {
@@ -200,10 +211,14 @@ async fn start(plugin: Arc<Plugin>, peer: Peer) {
     });
     *plugin.handle.lock().await = Some(handle);
 
-    let out = (settings.clone(), peer.clone());
+    let out = (settings.clone(), peer.clone(), plugin.clone());
     tokio::spawn(async move {
-        let (settings, peer) = out;
+        let (settings, peer, plugin) = out;
         while let Some(event) = ev_rx.recv().await {
+            if let (SummaryEvent::Waiting { session_id, reason }, Some((after, person))) = (&event, &settings.nudge) {
+                nudge_later(plugin.clone(), peer.clone(), session_id.clone(), nudge::text(person, reason), *after);
+                continue;
+            }
             if let SummaryEvent::Summary(r) = &event
                 && let Err(e) = write_markdown(&settings.dir, &settings.node, r)
             {
@@ -221,6 +236,7 @@ async fn start(plugin: Arc<Plugin>, peer: Peer) {
                 summaries::set_auto_continue_message(m);
             }
             let update = json!({"change": "reset", "sessions": v["sessions"]});
+            plugin.nudges.lock().await.update(&update);
             let signals = signals_from_update(&update, &mut *plugin.last.lock().await);
             for s in signals {
                 let _ = sig_tx.send(s).await;
@@ -228,6 +244,33 @@ async fn start(plugin: Arc<Plugin>, peer: Peer) {
         }
         Err(e) => tracing::error!("following the node's sessions failed ({e}); is sessions.watch granted?"),
     }
+}
+
+/// After `after`, nudge the session if it's still idle with nothing asked and wasn't nudged in this idle stretch. A
+/// node that doesn't grant `message.send` refuses it: said once in the log.
+fn nudge_later(plugin: Arc<Plugin>, peer: Peer, session_id: String, text: String, after: Duration) {
+    tokio::spawn(async move {
+        tokio::time::sleep(after).await;
+        if !plugin.nudges.lock().await.take(&session_id) {
+            return;
+        }
+        let m = MessageSend {
+            to: session_id.clone(),
+            text,
+            untrusted: false,
+            subkind: Some("nudge".into()),
+            // A prompt showing meanwhile: it's asking already.
+            refuse_if_blocked: true,
+            repeat_key: Some(format!("summaries-nudge:{session_id}")),
+            delivery_id: None,
+        };
+        if let Err(e) = peer.request::<_, Value>(ext::method::MESSAGE_SEND, &m).await {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| {
+                tracing::warn!("summaries: nudging {session_id} failed ({e}); the nudge needs the message.send grant")
+            });
+        }
+    });
 }
 
 fn agent(meta: &Value) -> Option<AgentKind> {
@@ -284,7 +327,7 @@ fn signals_from_update(update: &Value, last: &mut HashMap<String, Status>) -> Ve
 /// What goes to the control plane under the `publish` setting.
 fn for_publishing(event: SummaryEvent, publish: Publish) -> Option<SummaryEvent> {
     match (publish, event) {
-        (Publish::None, _) | (_, SummaryEvent::Catchup(_)) => None,
+        (Publish::None, _) | (_, SummaryEvent::Catchup(_) | SummaryEvent::Waiting { .. }) => None,
         (Publish::Full, e) => Some(e),
         (Publish::Sentence, SummaryEvent::Summary(mut r)) => {
             r.paragraph.clear();
