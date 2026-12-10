@@ -2,7 +2,7 @@ name: Compat
 
 # This build's control plane and node against the last release's, both ways round (docs/compatibility.md): each pair
 # should link, or be refused cleanly with a message naming the side to upgrade. Information only during alpha: the run
-# says how each pair went on its summary page, and nothing waits on it. It uses the release's own Linux tarball,
+# says how each pair went on its summary page, and nothing waits on it; only a test that didn't run fails the run. It uses the release's own Linux tarball,
 # checked against its SHA256SUMS and its build attestation.
 on:
   push:
@@ -59,3 +59,9 @@ jobs:
             echo
             grep -E ': (linked|refused cleanly|neither linked nor told why)' "$RUNNER_TEMP/compat.log" | sed 's/^/- /' || echo "- the test didn't run: see its log"
           } >> "$GITHUB_STEP_SUMMARY"
+          # How each pair went is information only, but a test that never ran (it didn't compile, say) fails the run:
+          # main's pairs went unchecked for days that way, reported only as "didn't run" on a green run.
+          if ! grep -qE ': (linked|refused cleanly|neither linked nor told why)' "$RUNNER_TEMP/compat.log"; then
+            echo "::error::The compat test didn't run: see the previous step's log"
+            exit 1
+          fi

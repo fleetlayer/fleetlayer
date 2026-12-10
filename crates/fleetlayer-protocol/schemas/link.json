@@ -1,5 +1,5 @@
 {
-  "from": "v0.4.30",
+  "from": "v0.4.31",
   "messages": {
     "Hello": {
       "$defs": {

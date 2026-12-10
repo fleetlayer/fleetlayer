@@ -43,6 +43,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Every binary reports Cargo.toml's version, and a node on the release channel updates when the latest tag is
+      # newer than it: a tag above that version (v0.4.30 shipped saying 0.4.29) would reinstall itself at every check.
+      - name: Check the version matches the tag
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          matrix_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' plugins/matrix/Cargo.toml | head -1)
+          tag=${GITHUB_REF_NAME#v}
+          tag=${tag%%-*}
+          if [ "$version" != "$tag" ] || [ "$matrix_version" != "$tag" ]; then
+            echo "::error::Cargo.toml says $version (plugins/matrix $matrix_version) but the tag is $GITHUB_REF_NAME: bump both in the release commit"
+            exit 1
+          fi
       - uses: ./.github/actions/rust
         with:
           targets: ${{ matrix.target }}
