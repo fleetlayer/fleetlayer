@@ -3,6 +3,7 @@
 export const repo = "https://github.com/fleetlayer/fleetlayer";
 // The iPhone app on the App Store (the homepage and /phone/ link to it).
 export const appStore = "https://apps.apple.com/app/fleetlayer/id6841242922";
+export const googlePlay = "https://play.google.com/store/apps/details?id=ai.fleetlayer.app";
 
 // Every docs page is published under /docs/ (fleetlayer.ai's root is for the product). The repo's docs/ folder and its
 // relative links don't change: docs/guides/laptop.md is /docs/guides/laptop/ and /docs/guides/laptop.md.

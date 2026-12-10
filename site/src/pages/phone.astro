@@ -1,8 +1,8 @@
 ---
-// Product page: the iPhone app. Claims only what's in the App Store build (from the fleetlayer mobile session).
+// Product page: the phone app. Claims only what's in the App Store build (from the fleetlayer mobile session).
 import Marketing from "../layouts/Marketing.astro";
 import Shot from "../components/Shot.astro";
-import { appStore } from "../../site.config.mjs";
+import { appStore, googlePlay } from "../../site.config.mjs";
 ---
 
 <Marketing
@@ -102,7 +102,7 @@ import { appStore } from "../../site.config.mjs";
     <div class="p-cta__inner">
       <div>
         <h2>Try the app</h2>
-        <p>Free on the App Store. Notifications and an Android app are coming next.</p>
+        <p>Free on the App Store and <a href={googlePlay}>Google Play</a>. Notifications are coming next.</p>
       </div>
       <a class="btn btn--primary" href={appStore}>Get the app</a>
     </div>
