@@ -1031,6 +1031,13 @@
 .front .wform__sent p {
   margin: 0;
 }
+.front .wform__addr {
+  /* Whole on the next line when it doesn't fit; only an address wider than the card breaks, anywhere. */
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
 .front .wform__again {
   justify-self: start;
   padding: 0;
