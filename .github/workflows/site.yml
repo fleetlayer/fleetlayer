@@ -82,4 +82,7 @@ jobs:
             echo "Approve the missing shots in VisualCI, then run this workflow again (gh workflow run site.yml)."
           } >> "$GITHUB_STEP_SUMMARY"
           while IFS= read -r line; do echo "::warning::/screenshots/ leaves out $line"; done < gallery-skipped.txt
-          if [ "$ON_MAIN" = true ]; then exit 1; fi
+          # Only a missing theme fails main. A shot with no title and caption is one the manifest still publishes but
+          # visualci.yml's gallery no longer names (the manifest follows main's newest VisualCI build): left out on
+          # purpose, so a warning is enough.
+          if [ "$ON_MAIN" = true ] && grep -q ' screenshot)$' gallery-skipped.txt; then exit 1; fi
