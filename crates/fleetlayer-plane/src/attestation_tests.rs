@@ -1351,15 +1351,18 @@ mod chains {
             Revocations::from_google(&json!({"entries": entries}).to_string(), T).unwrap()
         };
         let kept = list(&["1", "2", "3", "4"]);
-        assert_eq!(list(&["1"]).replaces(10, None), Ok(vec![]));
-        assert_eq!(list(&["1", "2", "3", "5"]).replaces(10, Some((&kept, 10))), Ok(vec!["4".to_string()]));
-        assert_eq!(list(&["1", "2"]).replaces(11, Some((&kept, 10))), Ok(vec!["3".to_string(), "4".to_string()]));
-        assert_eq!(list(&["1"]).replaces(11, Some((&kept, 10))), Err(Refused::Shrunk { entries: 1, kept: 4 }));
-        assert_eq!(
-            list(&["1", "2", "3", "4"]).replaces(9, Some((&kept, 10))),
-            Err(Refused::Older { published: 9, kept: 10 })
-        );
-        assert_eq!(list(&[]).replaces(11, Some((&kept, 10))), Err(Refused::Empty));
+        let at =
+            |l: &Revocations, published: i64, kept: Option<(&Revocations, i64)>| l.replaces(Some(published), kept, T);
+        assert_eq!(at(&list(&["1"]), 10, None), Ok(vec![]));
+        assert_eq!(at(&list(&["1", "2", "3", "5"]), 10, Some((&kept, 10))), Ok(vec!["4".to_string()]));
+        assert_eq!(at(&list(&["1", "2"]), 11, Some((&kept, 10))), Ok(vec!["3".to_string(), "4".to_string()]));
+        assert_eq!(at(&list(&["1"]), 11, Some((&kept, 10))), Err(Refused::Shrunk { entries: 1, kept: 4 }));
+        assert_eq!(at(&kept, 9, Some((&kept, 10))), Err(Refused::Older { published: 9, kept: 10 }));
+        assert_eq!(at(&list(&[]), 11, Some((&kept, 10))), Err(Refused::Empty));
+        // Undated, or dated ahead of the clock (which would refuse every real list after it), even with nothing kept.
+        assert_eq!(kept.replaces(None, None, T), Err(Refused::Undated));
+        assert_eq!(at(&kept, T + CLOCK_SKEW, None), Ok(vec![]));
+        assert_eq!(at(&kept, T + CLOCK_SKEW + 1, None), Err(Refused::Future { published: T + CLOCK_SKEW + 1 }));
         // Read strictly: Google's shape only, serials in hex (any case), a status on each.
         assert_eq!(list(&["00AB"]).len(), 1);
         for bad in [

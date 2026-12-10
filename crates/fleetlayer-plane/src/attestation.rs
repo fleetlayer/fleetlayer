@@ -159,6 +159,12 @@ pub struct Revocations {
 pub enum Refused {
     /// It lists nothing.
     Empty,
+    /// It doesn't say when it was published (no Last-Modified), so whether it's older than the kept one can't be
+    /// told. The response's Date doesn't count: it's when the answer was sent, so it always looks newer.
+    Undated,
+    /// It says it was published after the checker's clock (past [`CLOCK_SKEW`]): kept, it would refuse every real
+    /// list after it as older.
+    Future { published: i64 },
     /// It was published before the kept one (by Last-Modified, or Date): a stale cache or a wrong mirror, which would
     /// bring revoked keys back.
     Older { published: i64, kept: i64 },
@@ -170,6 +176,10 @@ impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Refused::Empty => write!(f, "the list was empty"),
+            Refused::Undated => write!(f, "the list didn't say when it was published (no Last-Modified)"),
+            Refused::Future { published } => {
+                write!(f, "the list says it was published at {}, ahead of now", shown(*published))
+            }
             Refused::Older { published, kept } => {
                 write!(f, "the list was published at {}, before the kept one ({})", shown(*published), shown(*kept))
             }
@@ -241,12 +251,22 @@ impl Revocations {
         self.serials.is_empty()
     }
 
-    /// Whether this list, published at `published`, may replace `kept`, published at `kept_published`: never empty,
-    /// never published before it, never less than half its size. On success, the serials that left the list (keys
-    /// Google un-revoked, which it rarely does: worth a line in an audit log).
-    pub fn replaces(&self, published: i64, kept: Option<(&Revocations, i64)>) -> Result<Vec<String>, Refused> {
+    /// Whether this list, published at `published` (its Last-Modified), may replace `kept`, published at
+    /// `kept_published`, at `clock`: never empty, never undated or dated ahead of the clock, never published before
+    /// the kept one, never less than half its size. On success, the serials that left the list (keys Google
+    /// un-revoked, which it rarely does: worth a line in an audit log).
+    pub fn replaces(
+        &self,
+        published: Option<i64>,
+        kept: Option<(&Revocations, i64)>,
+        clock: i64,
+    ) -> Result<Vec<String>, Refused> {
         if self.serials.is_empty() {
             return Err(Refused::Empty);
+        }
+        let published = published.ok_or(Refused::Undated)?;
+        if published > clock + CLOCK_SKEW {
+            return Err(Refused::Future { published });
         }
         let Some((kept, kept_published)) = kept else { return Ok(vec![]) };
         if published < kept_published {

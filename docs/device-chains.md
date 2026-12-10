@@ -359,9 +359,14 @@ attestation:
 With an Android app pinned, the control plane fetches Google's revocation list every 6 hours and at start, and keeps
 the last good one in its state folder. It refuses a list that's empty, older than the one it has, or less than half
 its size, and keeps the one it had, so a bad answer can't quietly un-revoke a key. A key that does leave the list is
-written to the audit log. If no list has been fetched for 30 hours, `/healthz` says so. After 72 hours, the control
+written to the audit log. It takes the list only over HTTPS, and only with a Last-Modified that isn't ahead of its
+clock. If no list has been fetched for 30 hours, `/healthz` says so, with why the last fetch was refused. After 72 hours, the control
 plane confirms no Android phone until it fetches one again, and each phone's reason says why: "Android confirmations
 paused: Google's revocation list hasn't been fetched since …". It never goes on trusting an old list.
+
+If Google really does shrink the list by more than half, every fetch is refused as "N entries against M". Once you've
+checked the list at its address is genuine, stop the control plane, delete `android-status.json` from its state folder
+and start it again: the first fetch after that takes the list as it is.
 
 The apps attest when they join a chain in a later release; until then no device is confirmed.
 

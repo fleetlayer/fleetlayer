@@ -7,8 +7,10 @@
 //!   the public repository, beside the platform roots pinned in the code.
 //! - **The revocation list** is fetched every [`FETCH_EVERY`] and at start, over HTTPS with a [`MAX_BYTES`] cap and a
 //!   [`TIMEOUT`], read strictly. The last good list is kept in the state folder ([`FILE`]), so a restart starts with
-//!   it. A fetch fails, keeping the old list, when the new one is empty, was published before the kept one (by
-//!   Last-Modified, or Date: no rollback), or holds fewer than half its entries (`Revocations::replaces`). A key that
+//!   it. A fetch fails, keeping the old list, when the new one is empty, has no Last-Modified or one ahead of the
+//!   clock, was published before the kept one (no rollback), or holds fewer than half its entries
+//!   (`Revocations::replaces`). The list isn't signed, so HTTPS is its only integrity: plain HTTP is refused, redirects
+//!   included. A key that
 //!   leaves the list is written to the audit log: Google rarely un-revokes one.
 //! - **Outage:** the plane uses its last good list for up to [`PAUSE_AFTER`] after it was fetched, then confirms
 //!   nothing Android, and says so in each device's reason ("Android confirmations paused: …"). It never fails open.
@@ -118,6 +120,8 @@ pub struct Lists {
     kept: Mutex<Option<Kept>>,
     /// Why the last fetch failed, while no later one has worked.
     refused: Mutex<Option<String>>,
+    /// The tests' client, which also speaks plain HTTP to a local server: None everywhere else.
+    plain: Option<reqwest::Client>,
 }
 
 static LISTS: std::sync::OnceLock<Lists> = std::sync::OnceLock::new();
@@ -157,7 +161,18 @@ impl Lists {
             },
             Err(_) => None,
         });
-        Lists { settings, file, kept: Mutex::new(kept), refused: Mutex::new(None) }
+        Lists { settings, file, kept: Mutex::new(kept), refused: Mutex::new(None), plain: None }
+    }
+
+    /// The same, fetching over plain HTTP too: only for tests against a local server.
+    #[cfg(test)]
+    fn plain_http(mut self) -> Lists {
+        self.plain = Some(client(false));
+        self
+    }
+
+    fn client(&self) -> &reqwest::Client {
+        self.plain.as_ref().unwrap_or_else(|| https_client())
     }
 
     /// Whether this plane fetches the list: it pins an Android app.
@@ -190,13 +205,13 @@ impl Lists {
     }
 
     async fn take(&self, app: &App, url: &str, now: i64) -> Result<(), String> {
-        let (body, published) = get(url).await?;
+        let (body, published) = get(self.client(), url).await?;
         let text = String::from_utf8(body).map_err(|_| "the list isn't UTF-8".to_string())?;
         let list = Revocations::from_google(&text, now)?;
-        let published = published.unwrap_or(now);
         let kept = self.kept.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let gone =
-            list.replaces(published, kept.as_ref().map(|k| (&k.list, k.published))).map_err(|e| e.to_string())?;
+            list.replaces(published, kept.as_ref().map(|k| (&k.list, k.published)), now).map_err(|e| e.to_string())?;
+        let published = published.expect("replaces refuses an undated list");
         if let Some(f) = &self.file {
             let k = KeptFile { fetched_at: now, published_at: published, list: text };
             write_atomically(f, &serde_json::to_vec(&k).map_err(|e| e.to_string())?)
@@ -255,29 +270,31 @@ pub async fn run(app: Arc<App>) {
     }
 }
 
-fn client() -> &'static reqwest::Client {
+/// The client for the list: HTTPS only, redirects included, since TLS is all that vouches for an unsigned list.
+fn https_client() -> &'static reqwest::Client {
     static C: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    C.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::limited(3))
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(TIMEOUT)
-            .user_agent("Fleetlayer attestation status")
-            .build()
-            .unwrap_or_default()
-    })
+    C.get_or_init(|| client(true))
 }
 
-/// The list's body, refused past [`MAX_BYTES`] (read as it arrives), and when it was published: Last-Modified, else
-/// Date.
-async fn get(url: &str) -> Result<(Vec<u8>, Option<i64>), String> {
+fn client(https_only: bool) -> reqwest::Client {
+    reqwest::Client::builder()
+        .https_only(https_only)
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(TIMEOUT)
+        .user_agent("Fleetlayer attestation status")
+        .build()
+        .unwrap_or_default()
+}
+
+/// The list's body, refused past [`MAX_BYTES`] (read as it arrives), and its Last-Modified: when it was published.
+async fn get(client: &reqwest::Client, url: &str) -> Result<(Vec<u8>, Option<i64>), String> {
     let failed = |e: reqwest::Error| format!("couldn't fetch {url}: {}", short(&e));
-    let mut r = client().get(url).send().await.map_err(failed)?;
+    let mut r = client.get(url).send().await.map_err(failed)?;
     if !r.status().is_success() {
         return Err(format!("{url} answered {}", r.status()));
     }
-    let header = |name: &str| r.headers().get(name).and_then(|v| v.to_str().ok()).and_then(http_date);
-    let published = header("last-modified").or_else(|| header("date"));
+    let published = r.headers().get("last-modified").and_then(|v| v.to_str().ok()).and_then(http_date);
     let mut body = Vec::new();
     while let Some(chunk) = r.chunk().await.map_err(failed)? {
         if body.len() + chunk.len() > MAX_BYTES {
@@ -302,9 +319,13 @@ fn short(e: &reqwest::Error) -> String {
     s.to_string()
 }
 
+/// Written whole or not at all: synced before it replaces the kept file.
 fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, bytes)?;
+    let mut f = std::fs::File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
     std::fs::rename(&tmp, path)
 }
 

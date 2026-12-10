@@ -66,7 +66,7 @@ async fn the_list_is_kept_only_when_it_may_replace_the_last_good_one() {
     let answer = Answer::default();
     let url = server(answer.clone()).await;
     let dir = tempfile::tempdir().unwrap();
-    let lists = Lists::new(Some(settings(&url)), Some(dir.path()));
+    let lists = Lists::new(Some(settings(&url)), Some(dir.path())).plain_http();
     assert!(lists.fetches());
     assert!(lists.problems(NOW)[0].contains("hasn't been fetched yet"));
 
@@ -83,6 +83,11 @@ async fn the_list_is_kept_only_when_it_may_replace_the_last_good_one() {
     // Less than half of it.
     answer.set(&all[..4], Some(TUE));
     assert!(lists.fetch(&app, NOW + HOUR).await.unwrap_err().contains("4 entries against 10"));
+    // Undated (a Date header doesn't count), or dated ahead of the clock, which would refuse every real list after it.
+    answer.set(&all, None);
+    assert!(lists.fetch(&app, NOW + HOUR).await.unwrap_err().contains("no Last-Modified"));
+    answer.set(&all, Some("Fri, 11 Dec 2026 12:00:00 GMT"));
+    assert!(lists.fetch(&app, NOW + HOUR).await.unwrap_err().contains("ahead of now"));
     // Empty, and not Google's format.
     answer.set(&[], Some(TUE));
     assert!(lists.fetch(&app, NOW + HOUR).await.unwrap_err().contains("empty"));
@@ -115,16 +120,31 @@ async fn a_stale_list_is_a_health_problem_then_pauses_android_confirmations() {
     let (app, _) = planted().await;
     let answer = Answer::default();
     let url = server(answer.clone()).await;
-    let lists = Lists::new(Some(settings(&url)), None);
-    answer.set(&["1a", "2b"], None);
+    let lists = Lists::new(Some(settings(&url)), None).plain_http();
+    answer.set(&["1a", "2b"], Some(TUE));
     lists.fetch(&app, NOW).await.unwrap();
     assert!(lists.problems(NOW + 30 * HOUR).is_empty());
     let stale = lists.problems(NOW + 31 * HOUR);
     assert!(stale[0].contains("31 hours ago") && stale[0].contains("at 72 hours"), "{stale:?}");
     // A refused fetch says why.
-    answer.set(&[], None);
+    answer.set(&[], Some(TUE));
     let _ = lists.fetch(&app, NOW + 31 * HOUR).await;
     assert!(lists.problems(NOW + 31 * HOUR)[0].contains("The last fetch failed: the list was empty"));
+}
+
+/// The list isn't signed, so HTTPS is all that vouches for it: the plane's client never speaks plain HTTP. reqwest's
+/// `https_only` checks every URL it requests, redirects included, so an https address redirecting to http is refused
+/// by the same check.
+#[tokio::test]
+async fn the_list_is_fetched_over_https_only() {
+    let (app, _) = planted().await;
+    let answer = Answer::default();
+    answer.set(&["1a"], Some(TUE));
+    let url = server(answer).await;
+    let lists = Lists::new(Some(settings(&url)), None);
+    let e = lists.fetch(&app, NOW).await.unwrap_err();
+    assert!(e.contains("couldn't fetch"), "{e}");
+    assert!(lists.revocations().is_none());
 }
 
 #[test]
