@@ -105,9 +105,46 @@ async function shot(p, dir, name, theme) {
   await p.screenshot({ path: `${out}/${dir}/${name}-${theme}.png`, animations: "disabled", caret: "hide" });
 }
 
-// The keyboard up, as a window shorter by its height.
+// The keyboard up, as a window shorter by its height. An open chat fits itself to the window on visualViewport's
+// resize, which WebKit sometimes sends late: the quote shot then caught the chat at its old height, its thread at the
+// top and the box below the screen (builds 3807, 3822). So wait until it fits, with the thread at its end; if it hasn't
+// after 2 seconds, send the resize the keyboard would have, and fail if even that leaves it unfitted.
 async function keyboard(p, phone, vp, up) {
   await p.setViewportSize({ width: vp.width, height: up ? vp.height - phone.keyboard : vp.height });
+  if (await fitted(p, 2000)) return;
+  await p.evaluate(() => window.visualViewport?.dispatchEvent(new Event("resize")));
+  if (!(await fitted(p, 3000))) throw new Error(`the chat didn't fit the ${up ? "shorter" : "full"} window`);
+}
+
+/** True once an open chat (or no chat) has ended at the window's bottom, its thread at the newest message, for five
+ * frames running; false if that hasn't happened within `ms`. */
+async function fitted(p, ms) {
+  return p.evaluate(
+    (ms) =>
+      new Promise((done) => {
+        const end = Date.now() + ms;
+        let last = "";
+        let same = 0;
+        const frame = () => {
+          const chat = document.querySelector(".chat");
+          const msgs = chat?.querySelector(".msgs");
+          let key = "none";
+          if (chat && !chat.hidden && getComputedStyle(chat).display !== "none" && msgs) {
+            const r = chat.getBoundingClientRect();
+            const fits = Math.abs(r.bottom - window.innerHeight) < 2;
+            const atEnd = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 2;
+            key = fits && atEnd ? `${r.top},${r.height},${msgs.scrollTop}` : "";
+          }
+          same = key && key === last ? same + 1 : 0;
+          last = key;
+          if (same >= 5) return done(true);
+          if (Date.now() > end) return done(false);
+          requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      }),
+    ms,
+  );
 }
 
 async function flows(browser, phone, theme) {
