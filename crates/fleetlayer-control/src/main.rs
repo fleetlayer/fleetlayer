@@ -12,6 +12,7 @@ mod api;
 mod app_contract;
 mod approvals;
 mod approvers;
+mod attestation;
 mod audit;
 mod authz;
 mod browser_keys;
@@ -1173,6 +1174,7 @@ async fn main() -> anyhow::Result<()> {
             let audit_anchor_dir = audit_anchor_dir.or(settings.audit_anchor_dir.clone());
             let policy_files = if policy_files.is_empty() { settings.policy_files.clone() } else { policy_files };
             let moved_to = db_path.as_deref().and_then(|p| p.parent()).map(|d| d.join(settings::MOVED_TO));
+            attestation::configure(settings.attestation.clone(), db_path.as_deref().and_then(|p| p.parent()));
             if let Some(dir) = db_path.as_deref().and_then(|p| p.parent()) {
                 let proof = dir.join(settings::PROOF);
                 // A proof is only needed while nodes switch over: one older than a day is from a move long done.
@@ -1254,6 +1256,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(approvers::run(app.clone()));
             tokio::spawn(devices::run(app.clone()));
             tokio::spawn(chain_enrolments::run(app.clone()));
+            tokio::spawn(attestation::run(app.clone()));
             plane::load_pinned(&app.db).await?;
             plane_root::load_standing(settings.setup_code_hash_file.as_deref())?;
             for node in node_tokens::join_at_start(&app, db::DEFAULT_TENANT, &settings.join_at_start).await? {

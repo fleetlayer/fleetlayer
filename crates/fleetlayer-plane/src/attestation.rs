@@ -83,6 +83,7 @@ pub struct Subject<'a> {
 
 /// One Apple app that may attest: its App ID (`<team ID>.<bundle ID>`) and which kind of device it runs on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppleApp {
     pub kind: Kind,
     #[serde(rename = "appId")]
@@ -91,6 +92,7 @@ pub struct AppleApp {
 
 /// One Android app that may attest: its package and the SHA-256 digests of its signing certificates.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AndroidApp {
     pub package: String,
     /// Lowercase hex.
@@ -143,12 +145,52 @@ fn pem_der(pem: &str) -> Result<Vec<u8>, String> {
 
 /// Google's attestation status list (`https://android.googleapis.com/attestation/status`) as fetched at a time: the
 /// serials, in lowercase hex without leading zeros, of the certificates it lists. Any status counts as revoked
-/// (REVOKED, SUSPENDED or one Google adds later). An empty list, or one older than [`MAX_REVOCATION_AGE`] at the
-/// checker's clock, confirms nothing.
+/// (REVOKED, SUSPENDED or one Google adds later). An empty list, or one older than its maximum age
+/// ([`MAX_REVOCATION_AGE`] unless [`Revocations::max_age`] sets a shorter one) at the checker's clock, confirms nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revocations {
     serials: BTreeSet<String>,
     fetched_at: i64,
+    max_age: i64,
+}
+
+/// Why a fetched list doesn't replace the one kept ([`Revocations::replaces`]): a fetch that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    /// It lists nothing.
+    Empty,
+    /// It doesn't say when it was published (no Last-Modified), so whether it's older than the kept one can't be
+    /// told. The response's Date doesn't count: it's when the answer was sent, so it always looks newer.
+    Undated,
+    /// It says it was published after the checker's clock (past [`CLOCK_SKEW`]): kept, it would refuse every real
+    /// list after it as older.
+    Future { published: i64 },
+    /// It was published before the kept one (by Last-Modified, or Date): a stale cache or a wrong mirror, which would
+    /// bring revoked keys back.
+    Older { published: i64, kept: i64 },
+    /// It holds fewer than half the kept list's entries: far more likely cut short or wrong than real.
+    Shrunk { entries: usize, kept: usize },
+}
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Refused::Empty => write!(f, "the list was empty"),
+            Refused::Undated => write!(f, "the list didn't say when it was published (no Last-Modified)"),
+            Refused::Future { published } => {
+                write!(f, "the list says it was published at {}, ahead of now", shown(*published))
+            }
+            Refused::Older { published, kept } => {
+                write!(f, "the list was published at {}, before the kept one ({})", shown(*published), shown(*kept))
+            }
+            Refused::Shrunk { entries, kept } => write!(f, "the list had {entries} entries against {kept}"),
+        }
+    }
+}
+
+/// A time as the messages show it, in UTC.
+fn shown(t: i64) -> String {
+    x509_parser::prelude::ASN1Time::from_timestamp(t).map_or_else(|_| t.to_string(), |a| a.to_string())
 }
 
 impl Revocations {
@@ -159,16 +201,96 @@ impl Revocations {
             entries: std::collections::BTreeMap<String, serde_json::Value>,
         }
         let list: List = serde_json::from_str(json).map_err(|e| format!("not a status list: {e}"))?;
-        Ok(Revocations { serials: list.entries.into_keys().map(|s| normal_serial(&s)).collect(), fetched_at })
+        Ok(Revocations {
+            serials: list.entries.into_keys().map(|s| normal_serial(&s)).collect(),
+            fetched_at,
+            max_age: MAX_REVOCATION_AGE,
+        })
     }
 
-    /// Whether this list may be used at `clock`: not empty, not older than [`MAX_REVOCATION_AGE`], not from the future.
+    /// From Google's JSON as fetched, read strictly: only `entries`, each keyed by a serial in hex and holding a
+    /// `status` string. What a fetcher takes; [`Revocations::from_json`] reads a list already taken.
+    pub fn from_google(json: &str, fetched_at: i64) -> Result<Revocations, String> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct List {
+            entries: std::collections::BTreeMap<String, Entry>,
+        }
+        #[derive(Deserialize)]
+        struct Entry {
+            #[expect(dead_code, reason = "read only to require it: any status counts as revoked")]
+            status: String,
+        }
+        let list: List = serde_json::from_str(json).map_err(|e| format!("not Google's status list: {e}"))?;
+        if let Some(bad) = list.entries.keys().find(|k| k.is_empty() || !k.bytes().all(|b| b.is_ascii_hexdigit())) {
+            return Err(format!("not Google's status list: {bad:?} isn't a serial in hex"));
+        }
+        Ok(Revocations {
+            serials: list.entries.into_keys().map(|s| normal_serial(&s)).collect(),
+            fetched_at,
+            max_age: MAX_REVOCATION_AGE,
+        })
+    }
+
+    /// The same list, counting for nothing once older than `secs` (never longer than [`MAX_REVOCATION_AGE`]): the
+    /// plane, which is the gate, holds its list to a shorter age than devices do.
+    pub fn max_age(mut self, secs: i64) -> Revocations {
+        self.max_age = secs.min(MAX_REVOCATION_AGE);
+        self
+    }
+
+    pub fn fetched_at(&self) -> i64 {
+        self.fetched_at
+    }
+
+    pub fn len(&self) -> usize {
+        self.serials.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.serials.is_empty()
+    }
+
+    /// Whether this list, published at `published` (its Last-Modified), may replace `kept`, published at
+    /// `kept_published`, at `clock`: never empty, never undated or dated ahead of the clock, never published before
+    /// the kept one, never less than half its size. On success, the serials that left the list (keys Google
+    /// un-revoked, which it rarely does: worth a line in an audit log).
+    pub fn replaces(
+        &self,
+        published: Option<i64>,
+        kept: Option<(&Revocations, i64)>,
+        clock: i64,
+    ) -> Result<Vec<String>, Refused> {
+        if self.serials.is_empty() {
+            return Err(Refused::Empty);
+        }
+        let published = published.ok_or(Refused::Undated)?;
+        if published > clock + CLOCK_SKEW {
+            return Err(Refused::Future { published });
+        }
+        let Some((kept, kept_published)) = kept else { return Ok(vec![]) };
+        if published < kept_published {
+            return Err(Refused::Older { published, kept: kept_published });
+        }
+        if self.serials.len() * 2 < kept.serials.len() {
+            return Err(Refused::Shrunk { entries: self.serials.len(), kept: kept.serials.len() });
+        }
+        Ok(kept.serials.difference(&self.serials).cloned().collect())
+    }
+
+    /// Whether this list may be used at `clock`: not empty, not older than its maximum age, not from the future.
     fn current(&self, clock: i64) -> Result<(), Unconfirmed> {
         if self.serials.is_empty() {
-            return Err(no(Reason::Revoked, "the revocation list is empty"));
+            return Err(no(Reason::Revoked, "Android confirmations paused: the revocation list is empty"));
         }
-        if clock - self.fetched_at > MAX_REVOCATION_AGE || self.fetched_at > clock + CLOCK_SKEW {
-            return Err(no(Reason::Revoked, "the revocation list is out of date"));
+        if clock - self.fetched_at > self.max_age || self.fetched_at > clock + CLOCK_SKEW {
+            return Err(no(
+                Reason::Revoked,
+                format!(
+                    "Android confirmations paused: Google's revocation list hasn't been fetched since {}",
+                    shown(self.fetched_at)
+                ),
+            ));
         }
         Ok(())
     }
@@ -250,8 +372,9 @@ pub fn confirm(
     }
     match (attestation, subject.kind) {
         (Attestation::AndroidKey { chain }, Kind::Phone) => {
-            let revocations =
-                revocations.ok_or_else(|| no(Reason::Revoked, "no revocation list to check Android's against"))?;
+            let revocations = revocations.ok_or_else(|| {
+                no(Reason::Revoked, "Android confirmations paused: Google's revocation list hasn't been fetched yet")
+            })?;
             revocations.current(subject.clock)?;
             let chain = decode_all(chain)?;
             android::verify(&chain, subject, pins, revocations)

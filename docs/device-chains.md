@@ -326,6 +326,50 @@ the control plane's.
 
 Until the Fleetlayer apps can sign these decisions, approving on such a control plane is done from the command line.
 
+## Confirmed phones and Macs
+
+A device's kind is only what the link that added it says. A phone or Mac is **confirmed** when that link (or the
+`rotate` that brought its current key in) carries its platform's attestation and the attestation checks out:
+
+- **Android:** Key Attestation certifies the chain key itself. It was made in StrongBox or the phone's trusted
+  environment, can only be used after the person unlocks it with their fingerprint, face or passcode, and is held by
+  the Fleetlayer app on a locked phone that passed verified boot. Google's revocation list is checked too.
+- **iPhone and Mac:** App Attest certifies that a genuine build of the Fleetlayer app on a genuine Apple device signed
+  off on that very link. That the chain key is the app's own Secure Enclave key rests on the app, which attests only a
+  link naming its own key.
+
+What neither proves: that the app wasn't modified in a way the platform can't see, and that a jailbroken iPhone or a
+rooted Android phone whose verified boot still passes isn't one. Command lines and browsers are never confirmed. Macs
+on macOS 26 and earlier can't use App Attest, so they stay unconfirmed. Nothing is ever refused for being
+unconfirmed: a device without an attestation joins as before.
+
+Being confirmed is never stored or signed. Every device works it out for itself when it checks a chain, with the
+apps it trusts and its own copy of Google's list (no older than seven days). The control plane works out its own view
+the same way and adds it to the chains it serves as `confirmations` (each device's key ID, whether it's confirmed and,
+when it isn't, why), but no device takes the control plane's word for it.
+
+A control plane confirms devices once its deployer pins the apps in control.yaml (it needs `device_chains: true`):
+
+```yaml
+attestation:
+  apple_apps: [{ kind: phone, appId: <team ID>.<bundle ID> }]   # release App IDs only
+  android_apps: [{ package: <package>, digests: [<signing certificate's SHA-256, lowercase hex>] }]
+```
+
+With an Android app pinned, the control plane fetches Google's revocation list every 6 hours and at start, and keeps
+the last good one in its state folder. It refuses a list that's empty, older than the one it has, or less than half
+its size, and keeps the one it had, so a bad answer can't quietly un-revoke a key. A key that does leave the list is
+written to the audit log. It takes the list only over HTTPS, and only with a Last-Modified that isn't ahead of its
+clock. If no list has been fetched for 30 hours, `/healthz` says so, with why the last fetch was refused. After 72 hours, the control
+plane confirms no Android phone until it fetches one again, and each phone's reason says why: "Android confirmations
+paused: Google's revocation list hasn't been fetched since …". It never goes on trusting an old list.
+
+If Google really does shrink the list by more than half, every fetch is refused as "N entries against M". Once you've
+checked the list at its address is genuine, stop the control plane, delete `android-status.json` from its state folder
+and start it again: the first fetch after that takes the list as it is.
+
+The apps attest when they join a chain in a later release; until then no device is confirmed.
+
 ## Why this format and not COSE
 
 The research behind this work suggested COSE (RFC 9052) for signed statements. Fleetlayer signs everything else (the

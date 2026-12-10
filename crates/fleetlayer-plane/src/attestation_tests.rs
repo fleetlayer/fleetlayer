@@ -1324,6 +1324,61 @@ mod chains {
     }
 
     #[test]
+    fn a_list_past_its_age_pauses_android_confirmations_and_says_so() {
+        let (p, t) = (ct::plane(), trust());
+        let (links, s, _) = chain(&p, &t);
+        let plane_list = t.list.clone().max_age(72 * 3600);
+        let at = |clock: i64| of_chain(&links, &s, &t.pins, Some(&plane_list), clock);
+        assert!(at(T + 72 * 3600)[0].confirmed);
+        let paused = &at(T + 73 * 3600)[0];
+        assert_eq!(paused.reason, Some(Reason::Revoked));
+        assert!(paused.why.as_deref().unwrap().starts_with("Android confirmations paused: Google's revocation list"));
+        // Apple doesn't depend on it.
+        assert!(at(T + 73 * 3600)[1].confirmed);
+        // A device's list keeps the verifier's seven days, and no age stretches past them.
+        assert!(of_chain(&links, &s, &t.pins, Some(&t.list), T + 6 * DAY)[0].confirmed);
+        let longer = t.list.clone().max_age(30 * DAY);
+        assert!(!of_chain(&links, &s, &t.pins, Some(&longer), T + 8 * DAY)[0].confirmed);
+        let none = &of_chain(&links, &s, &t.pins, None, T)[0];
+        assert!(none.why.as_deref().unwrap().contains("hasn't been fetched yet"));
+    }
+
+    #[test]
+    fn a_fetched_list_replaces_the_kept_one_only_when_it_should() {
+        let list = |serials: &[&str]| {
+            let entries: serde_json::Map<String, Value> =
+                serials.iter().map(|s| ((*s).to_string(), json!({"status": "REVOKED"}))).collect();
+            Revocations::from_google(&json!({"entries": entries}).to_string(), T).unwrap()
+        };
+        let kept = list(&["1", "2", "3", "4"]);
+        let at =
+            |l: &Revocations, published: i64, kept: Option<(&Revocations, i64)>| l.replaces(Some(published), kept, T);
+        assert_eq!(at(&list(&["1"]), 10, None), Ok(vec![]));
+        assert_eq!(at(&list(&["1", "2", "3", "5"]), 10, Some((&kept, 10))), Ok(vec!["4".to_string()]));
+        assert_eq!(at(&list(&["1", "2"]), 11, Some((&kept, 10))), Ok(vec!["3".to_string(), "4".to_string()]));
+        assert_eq!(at(&list(&["1"]), 11, Some((&kept, 10))), Err(Refused::Shrunk { entries: 1, kept: 4 }));
+        assert_eq!(at(&kept, 9, Some((&kept, 10))), Err(Refused::Older { published: 9, kept: 10 }));
+        assert_eq!(at(&list(&[]), 11, Some((&kept, 10))), Err(Refused::Empty));
+        // Undated, or dated ahead of the clock (which would refuse every real list after it), even with nothing kept.
+        assert_eq!(kept.replaces(None, None, T), Err(Refused::Undated));
+        assert_eq!(at(&kept, T + CLOCK_SKEW, None), Ok(vec![]));
+        assert_eq!(at(&kept, T + CLOCK_SKEW + 1, None), Err(Refused::Future { published: T + CLOCK_SKEW + 1 }));
+        // Read strictly: Google's shape only, serials in hex (any case), a status on each.
+        assert_eq!(list(&["00AB"]).len(), 1);
+        for bad in [
+            r#"{"entries": {"xyz": {"status": "REVOKED"}}}"#,
+            r#"{"entries": {"": {"status": "REVOKED"}}}"#,
+            r#"{"entries": {"1a": {}}}"#,
+            r#"{"entries": {"1a": {"status": 1}}}"#,
+            r#"{"entries": {}, "more": 1}"#,
+            r#"{"items": {}}"#,
+            "[]",
+        ] {
+            assert!(Revocations::from_google(bad, T).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn the_plane_checks_the_certificates_at_its_own_clock() {
         let t = trust();
         let a = mac_attests(&t, b"a link");
