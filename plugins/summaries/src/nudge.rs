@@ -72,9 +72,9 @@ impl Nudges {
 pub fn text(person: &str) -> String {
     let person = if person.is_empty() { "your person" } else { person };
     format!(
-        "You seem to be waiting on {person}, but haven't asked them. They read Needs you, not every session's \
-         replies: ask with `fleetlayer ask` so it reaches them, or carry on if you're not waiting. (Once per idle \
-         stretch, from the summaries plugin.)"
+        "You seem to be waiting on {person} without asking them. They read Needs you, not every session's replies, \
+         so ask with `fleetlayer ask` to reach them. If you're not waiting, carry on. (Once per idle stretch, from \
+         the summaries plugin.)"
     )
 }
 
@@ -121,8 +121,7 @@ mod tests {
     fn the_nudge_is_a_fixed_sentence_naming_only_the_person() {
         let t = text("Nathan");
         assert!(
-            t.starts_with("You seem to be waiting on Nathan, but haven't asked them.")
-                && t.contains("`fleetlayer ask`")
+            t.starts_with("You seem to be waiting on Nathan without asking them.") && t.contains("`fleetlayer ask`")
         );
         assert!(text("").starts_with("You seem to be waiting on your person"));
     }
