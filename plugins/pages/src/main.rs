@@ -523,6 +523,16 @@ impl Handler for Shared {
                     self.0.app.lock().await.clone().ok_or_else(|| RpcError::not_here("pages isn't serving yet"))?;
                 web::agent_chat(&app, req).await
             }
+            ext::method::PAGES_EMAIL => {
+                let req: fleetlayer_protocol::link::PagesEmailServe = params(p)?;
+                let app =
+                    self.0.app.lock().await.clone().ok_or_else(|| RpcError::not_here("pages isn't serving yet"))?;
+                answer(
+                    &tokio::task::spawn_blocking(move || email::serve(&app, req))
+                        .await
+                        .map_err(RpcError::internal)??,
+                )
+            }
             _ => Err(RpcError::method_not_found(method)),
         }
     }

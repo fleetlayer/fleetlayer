@@ -171,6 +171,7 @@ impl PluginHandle {
             (r.observer.is_some(), "observer"),
             (r.accounts.is_some(), "accounts"),
             (r.people.is_some(), "people"),
+            (r.mailer, "mailer"),
         ] {
             if set {
                 roles.push(name);

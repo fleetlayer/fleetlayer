@@ -8,6 +8,9 @@
 //! - **One route by default.** A person who never chose gets `routes: ["default"]`: the Slack plugin tells them, and
 //!   the mail plugin emails only when Slack didn't (no Slack user for them, or a failure), so nobody hears of
 //!   everything twice. Once they choose, they get exactly what they chose, an empty list meaning nothing.
+//! - **Pages by email, off until they turn it on.** `pages` (sc-12226) isn't a notice: it's whether agents may email
+//!   them a page (`fleetlayer pages email`). Its one route is `email`, and someone who never chose gets none, so an
+//!   agent can't email anyone who hasn't said yes, themselves.
 
 use std::sync::Arc;
 
@@ -20,7 +23,10 @@ use crate::App;
 use crate::db::{DEFAULT_TENANT, Db, now_ms};
 
 /// The kinds a person chooses routes for, and the event each one is.
-pub const KINDS: &[(&str, &str)] = &[("shared", "person.shared"), ("mentioned", "person.mentioned")];
+pub const KINDS: &[(&str, &str)] =
+    &[("shared", "person.shared"), ("mentioned", "person.mentioned"), ("pages", "page.email")];
+/// The kind that says whether agents may email the person a page: `email` or nothing, nothing by default.
+pub const PAGES: &str = "pages";
 /// The routes there are.
 pub const ROUTES: &[&str] = &["slack", "email"];
 /// The routes of someone who never chose: one route, Slack where it reaches them, else email.
@@ -64,6 +70,17 @@ pub async fn routes_for(db: &Db, tenant: &str, person: &str, event_kind: &str) -
     }
 }
 
+/// Whether `person` (their ID) turned on pages by email. Not knowing is no.
+pub async fn page_emails(db: &Db, tenant: &str, person: &str) -> bool {
+    match chosen(db, tenant, person).await {
+        Ok(c) => c.get(PAGES).and_then(Value::as_array).is_some_and(|r| r.iter().any(|v| v == "email")),
+        Err(e) => {
+            tracing::warn!("reading {person}'s notification settings: {e:#}");
+            false
+        }
+    }
+}
+
 /// The person the request is from (their ID): their device's token, or a delegate token naming them.
 pub(crate) async fn person(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, String)> {
     acting_for(
@@ -103,6 +120,7 @@ async fn answer(app: &App, person: &str) -> ApiResult {
             (*k).into(),
             match c.get(*k) {
                 Some(r) => json!({"chosen": true, "routes": r}),
+                None if *k == PAGES => json!({"chosen": false, "routes": []}),
                 None => json!({"chosen": false, "routes": [DEFAULT]}),
             },
         );
@@ -110,8 +128,8 @@ async fn answer(app: &App, person: &str) -> ApiResult {
     Ok(Json(json!({"kinds": kinds, "routes": ROUTES})))
 }
 
-/// `GET /v1/me/notifications`: `{kinds: {shared: {chosen, routes}, mentioned: {…}}, routes: ["slack", "email"]}`. A
-/// kind never chosen has `chosen: false` and `routes: ["default"]`.
+/// `GET /v1/me/notifications`: `{kinds: {shared: {chosen, routes}, mentioned: {…}, pages: {…}}, routes: ["slack",
+/// "email"]}`. A kind never chosen has `chosen: false` and `routes: ["default"]`; `pages` then has no routes (off).
 pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     let p = person(&app, &headers).await?;
     answer(&app, &p).await
@@ -142,6 +160,9 @@ fn checked(body: &Value) -> Result<Vec<Change>, String> {
             let name = r.as_str().unwrap_or_default();
             if !ROUTES.contains(&name) {
                 return Err(format!("{kind}: {r} isn't a route: {}", ROUTES.join(", ")));
+            }
+            if kind == PAGES && name != "email" {
+                return Err(format!("{kind}: pages go by email only"));
             }
         }
         let routes = ROUTES.iter().copied().filter(|r| list.iter().any(|x| x == r)).collect();
@@ -278,6 +299,24 @@ pub(crate) mod tests {
         let mut stranger = bearer(&delegate);
         stranger.insert(crate::api::PERSON_HEADER, "p_nobody".parse().unwrap());
         assert_eq!(get(State(app.clone()), stranger).await.unwrap_err().0, StatusCode::FORBIDDEN);
+    }
+
+    /// Pages by email are off until the person turns them on, by email only, and only they can.
+    #[tokio::test]
+    async fn pages_by_email_are_off_until_the_person_says_yes() {
+        let app = app().await;
+        let sam = join(&app, "sam").await;
+        let (_, device) =
+            crate::devices::add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
+        let Json(v) = get(State(app.clone()), bearer(&device)).await.unwrap();
+        assert_eq!(v["kinds"]["pages"], json!({"chosen": false, "routes": []}));
+        assert!(!page_emails(&app.db, DEFAULT_TENANT, &sam).await);
+        let e = put(State(app.clone()), bearer(&device), Json(json!({"kinds": {"pages": ["slack"]}}))).await;
+        assert!(e.unwrap_err().1.contains("by email only"));
+        let _ = put(State(app.clone()), bearer(&device), Json(json!({"kinds": {"pages": ["email"]}}))).await.unwrap();
+        assert!(page_emails(&app.db, DEFAULT_TENANT, &sam).await);
+        let _ = put(State(app.clone()), bearer(&device), Json(json!({"kinds": {"pages": null}}))).await.unwrap();
+        assert!(!page_emails(&app.db, DEFAULT_TENANT, &sam).await, "back to the default: off");
     }
 
     #[tokio::test]

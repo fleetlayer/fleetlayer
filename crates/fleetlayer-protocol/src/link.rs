@@ -183,6 +183,15 @@ pub mod method {
     /// Control plane → node: pass a chat reply or history read to the pages plugin that hosts the space.
     /// `PagesChatServe` → the plugin's answer.
     pub const PAGES_CHAT_SERVE: &str = "link/pages_chat_serve";
+    /// Node → control plane: email a page to a person (`fleetlayer pages email`), after `email` on
+    /// `page:<space>/<folder>`, to someone who turned page emails on. `PagesEmail` → `PagesEmailed`.
+    pub const PAGES_EMAIL: &str = "link/pages_email";
+    /// Control plane → node: make a page into an email, in the pages plugin hosting its space. `PagesEmailServe` →
+    /// `PagesEmailRendered`.
+    pub const PAGES_EMAIL_SERVE: &str = "link/pages_email_serve";
+    /// Control plane → node: send an email the control plane allowed through the node's mail plugin (its `mailer`
+    /// role). `MailSendServe` → `MailQueued`.
+    pub const MAIL_SEND_SERVE: &str = "link/mail_send_serve";
     /// Node → control plane: start or resume a session on another node, after `start` on `<tab>@<node>`.
     /// `SessionStart` → `SessionStarted`.
     pub const SESSION_START: &str = "link/session_start";
@@ -1454,6 +1463,73 @@ pub struct PagesChatServe {
 
 /// The longest chat reply, in bytes.
 pub const PAGES_REPLY_MAX: usize = 8000;
+
+/// `link/pages_email`: a session emails a page to its own person (no `to`) or to another person who may read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesEmail {
+    pub space: String,
+    pub folder: String,
+    /// The calling session's name (its tab), or `-` for a shell.
+    pub caller: String,
+    /// `person:<handle>`; none is the person the calling node belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// A subject in place of the page's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
+}
+
+/// What `link/pages_email` answers: who it went to, and the images that are links instead of inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesEmailed {
+    pub to: String,
+    pub queued: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
+}
+
+/// `link/pages_email_serve` (and the plugin's `_fleetlayer.dev/pages/email`): make a page into an email.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesEmailServe {
+    pub space: String,
+    pub folder: String,
+    /// `<tab>@<node>` of the caller, as the control plane recorded it.
+    pub caller: String,
+    /// The caller as the email names it (`qa on build-server`).
+    pub sent_by: String,
+    /// Where the recipient turns page emails off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+}
+
+/// A page made into an email, by the pages plugin.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesEmailRendered {
+    pub subject: String,
+    pub text: String,
+    pub html: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<crate::ext::MailInline>,
+    /// Images that are links to the page instead of inside the email, each with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linked: Vec<String>,
+}
+
+/// `link/mail_send_serve`: the node's plugin with the `mailer` role, and the email.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MailSendServe {
+    pub plugin: String,
+    pub mail: crate::ext::MailSend,
+}
 
 /// `link/plane_card`: which of the node's plugins holds the plane's key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

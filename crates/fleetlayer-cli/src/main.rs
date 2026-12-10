@@ -1102,6 +1102,21 @@ enum PagesCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Email a page to your person, or to someone who may read it, as an HTML email with its pictures inside. Only
+    /// to someone who turned on pages by email (dashboard, Access, Notifications); 20 a day.
+    Email {
+        /// The page, `<space>/<folder>`.
+        page: String,
+        /// Who it's for, a person's handle; default: the person this machine belongs to.
+        #[arg(long)]
+        to: Option<String>,
+        /// A subject in place of the page's title.
+        #[arg(long)]
+        subject: Option<String>,
+        /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
     /// Open a page to a person (they sign in and read it; nothing else in the space), or extend a share. Prints the
     /// page's address to send them. Your access rules decide; by default your person is asked first.
     Share {
@@ -3289,6 +3304,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&v)?);
             } else {
                 println!("Posted in the chat of {page}.");
+            }
+        }
+        Command::Pages { command: PagesCommand::Email { page, to, subject, why } } => {
+            let req = json!({"page": page, "to": to, "subject": subject, "why": why, "caller": caller()});
+            let v: Value = peer.request("node/pages_email", &req).await?;
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&v)?);
+            } else {
+                let who = v["to"].as_str().unwrap_or_default().trim_start_matches("person:");
+                println!("Emailed {page} to {who}.");
+                for l in v["linked"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    println!("  A link, not inside the email: {l}");
+                }
             }
         }
         Command::Pages { command: PagesCommand::Share { page, with, hold, why, chat, edit } } => {

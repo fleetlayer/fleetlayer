@@ -76,6 +76,8 @@ pub const VERBS: &[&str] = &[
     "share",
     // Handing a node a secret a person sealed on their device (`secret_put.rs`), on `secret:<name>@<node>`.
     "put_secret",
+    // Emailing a page to a person who turned pages by email on (`pages::email`), on `page:<space>/<folder>`.
+    "email",
 ];
 
 /// One string or a list of them.

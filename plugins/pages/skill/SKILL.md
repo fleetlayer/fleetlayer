@@ -106,6 +106,19 @@ to send them. Your access rules decide whether you may: by default your person i
 first, and the command says so and gives the request; run it again once they've approved. `fleetlayer pages shares
 <space>/<folder>` lists whom it's shared with, and `fleetlayer pages unshare <space>/<folder> --with <handle>` stops it.
 
+## Sending a page by email
+
+When your person wants a page in their inbox (a daily report, a summary to read later), email it:
+
+```bash
+fleetlayer pages email <space>/<folder> [--to <handle>] --why "the daily report they asked for"
+```
+
+It goes as an HTML email, images inside, to your person, or with `--to` to someone the page is already shared with.
+Only to people who turned on pages by email (dashboard, Access, Notifications): if it's refused for that, tell your
+person where to turn it on; don't retry. 20 a day. Save screenshots as JPEG (quality 82) so the email stays small;
+SVG and WebP images become links. A page made of HTML can't go: send its link.
+
 ## Sharing a page outside the fleet
 
 A person can share one page with anyone through a link (the **Share** button in the page's bar); you can't, and no

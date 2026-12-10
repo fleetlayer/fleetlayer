@@ -1246,6 +1246,13 @@ fn notifications(n: &crate::model::Notifications, c: &Ctx) -> String {
         }
         o.push_str("</fieldset>");
     }
+    // Not a notice: whether agents may email them a page at all (sc-12226). Off until they tick it.
+    let pages = n.kinds.get("pages").is_some_and(|k| k.routes.iter().any(|r| r == "email"));
+    let _ = write!(
+        o,
+        r#"<fieldset class="choices"><legend class="label">An agent emails you a page</legend><label class="choice"><input type="checkbox" name="pages_email" value="1"{}><span><span class="choice-title">Email</span><span class="sub">The page itself, pictures included, when an agent sends it.</span></span></label></fieldset>"#,
+        if pages { " checked" } else { "" },
+    );
     o.push_str(r#"<div><button class="btn btn-primary">Save</button></div></form></section>"#);
     o
 }
