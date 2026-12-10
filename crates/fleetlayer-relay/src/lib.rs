@@ -81,7 +81,8 @@ pub struct Relay {
     /// Clients blocked for abuse, read from the database at start and every minute.
     blocked_clients: std::sync::RwLock<Vec<names::Blocked>>,
     generation: AtomicU64,
-    /// The last claim of a new name was refused for the week's cap (`names_per_week`), shown in `/healthz`.
+    /// The relay has given out `names_per_week` new names in the last 7 days, shown in `/healthz`: set by a refused
+    /// claim, and worked out again every minute so it clears once the week frees up.
     pub(crate) week_full: AtomicBool,
     started: Instant,
 }
@@ -423,7 +424,8 @@ impl Relay {
     }
 }
 
-/// Every minute: counts each tunnel's bytes, ends tunnels of names blocked since, and once a day releases idle names.
+/// Every minute: counts each tunnel's bytes, ends tunnels of names blocked since, checks the week's new names, and
+/// once a day releases idle names.
 async fn housekeeping(relay: Arc<Relay>) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
     let mut last_sweep: Option<Instant> = None;
@@ -449,6 +451,17 @@ async fn housekeeping(relay: Arc<Relay>) {
         match names::blocked_clients(&relay.db).await {
             Ok(list) => *relay.blocked_clients.write().expect("blocked clients") = list,
             Err(e) => tracing::warn!(error = %e, "couldn't read blocked clients"),
+        }
+        match names::new_this_week(&relay.db, Relay::now()).await {
+            Ok(n) => {
+                let full = n >= i64::from(relay.cfg.limits.names_per_week);
+                if full && !relay.week_full.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(new_names = n, "the relay has given out this week's new names: claims are refused");
+                } else if !full {
+                    relay.week_full.store(false, Ordering::Relaxed);
+                }
+            }
+            Err(e) => tracing::warn!(error = %e, "couldn't count the week's new names"),
         }
         if last_sweep.is_none_or(|t| t.elapsed() > Duration::from_secs(86_400)) {
             last_sweep = Some(Instant::now());
