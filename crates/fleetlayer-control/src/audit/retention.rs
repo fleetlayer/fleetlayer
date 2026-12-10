@@ -300,15 +300,15 @@ async fn delete_below(db: &Db) -> anyhow::Result<u64> {
     }
 }
 
-/// Check archived rows in `dir` up to row `rows` against the tree's stored leaf hashes: (rows checked, rows past
-/// `rows` left unchecked, problems). `rows` is the log as `audit verify`'s snapshot holds it: a prune running at the
+/// Check archived rows in `dir` up to row `rows` against the tree's stored leaf hashes: (rows checked, the rows past
+/// `rows`, left unchecked, problems). `rows` is the log as `audit verify`'s snapshot holds it: a prune running at the
 /// same time archives rows before it commits, and those are checked next time (sc-12334).
 pub async fn check_archive(
     audit: &Audit,
     conn: &mut sqlx::SqliteConnection,
     dir: &Path,
     rows: u64,
-) -> anyhow::Result<(u64, u64, Vec<String>)> {
+) -> anyhow::Result<(u64, Vec<u64>, Vec<String>)> {
     use base64::Engine as _;
     use std::io::BufRead as _;
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -318,7 +318,7 @@ pub async fn check_archive(
         .filter(|p| p.to_string_lossy().ends_with(".jsonl.gz"))
         .collect();
     files.sort();
-    let (mut checked, mut newer, mut problems) = (0u64, 0u64, vec![]);
+    let (mut checked, mut newer, mut problems) = (0u64, vec![], vec![]);
     for f in files {
         let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(&f)?));
         for line in reader.lines() {
@@ -335,7 +335,7 @@ pub async fn check_archive(
                 continue;
             };
             if a.seq > rows {
-                newer += 1;
+                newer.push(a.seq);
                 continue;
             }
             let idx = tree::stored_index(0, a.seq - 1);
@@ -546,5 +546,61 @@ mod tests {
         let written = writer.await.unwrap();
         assert!(written > 25, "the log grew and was pruned while it was checked ({written} rows)");
         assert!(horizon(&db).await.unwrap().is_some());
+    }
+
+    /// A missing partial tile of the latest checkpoint counts as replaced only by a wider copy holding its hashes: an
+    /// empty or made-up wider file left in its place is still a missing tile (hosted audit on sc-12334).
+    #[tokio::test]
+    async fn only_a_wider_tile_with_the_same_hashes_stands_in_for_a_missing_one() {
+        let anchors = tempfile::tempdir().unwrap();
+        let (a, db) = log(5, anchors.path(), None).await;
+        a.publish(&db, anchors.path()).await.unwrap();
+        let tile = fleetlayer_tlog::tiles::Tile { level: 0, index: 0, width: 5 };
+        let path = anchors.path().join(tile.path());
+        let want = a.log.tile_data(&db, &tile).await.unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), want, "the latest checkpoint's partial tile");
+        std::fs::remove_file(&path).unwrap();
+        let wider = anchors.path().join(fleetlayer_tlog::tiles::Tile { width: 6, ..tile }.path());
+        let missing =
+            |report: &[String]| report.iter().any(|l| l.ends_with(&format!("{}: is missing", path.display())));
+        std::fs::write(&wider, b"").unwrap();
+        let (report, ok) = verified(&a, &db, anchors.path()).await;
+        assert!(!ok && missing(&report), "an empty wider file: {report:#?}");
+        std::fs::write(&wider, [0u8; 6 * 32]).unwrap();
+        let (report, ok) = verified(&a, &db, anchors.path()).await;
+        assert!(!ok && missing(&report), "a wider file with other hashes: {report:#?}");
+        std::fs::write(&wider, [want.as_slice(), &[7u8; 32]].concat()).unwrap();
+        let (report, ok) = verified(&a, &db, anchors.path()).await;
+        assert!(ok, "a wider copy that holds the tile's hashes: {report:#?}");
+    }
+
+    /// An archived row past the log's live end is a finding, not a row left for the next check (hosted audit on
+    /// sc-12334): a prune only archives rows weeks older than the end, so it's planted, or the log was cut back.
+    #[tokio::test]
+    async fn an_archived_row_past_the_end_of_the_log_fails_verify() {
+        use std::io::Write as _;
+        let anchors = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        let (a, db) = log(10, anchors.path(), Some(archive.path().to_path_buf())).await;
+        a.publish(&db, anchors.path()).await.unwrap();
+        let r = a.retention().unwrap().clone();
+        prune(&a, &db, &r, now_ms() + 40 * DAY).await.unwrap();
+        assert!(verified(&a, &db, anchors.path()).await.1);
+        let f = std::fs::File::create(archive.path().join("audit-planted.jsonl.gz")).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(f, flate2::Compression::default());
+        let line = Archived {
+            seq: 1000,
+            entry: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b"x"),
+            sig: None,
+        };
+        writeln!(gz, "{}", serde_json::to_string(&line).unwrap()).unwrap();
+        gz.finish().unwrap();
+        let (report, ok) = verified(&a, &db, anchors.path()).await;
+        assert!(!ok, "{report:#?}");
+        assert!(
+            report.iter().any(|l| l == "1 archived rows are past the log's end (row 11), the first row 1000"),
+            "{report:#?}"
+        );
+        assert!(!report.iter().any(|l| l.ends_with("left for the next one")), "{report:#?}");
     }
 }

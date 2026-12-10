@@ -783,9 +783,11 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
             "no key file: a public key, so someone able to edit the database could sign again"
         }
     )];
+    let mut archived_newer = vec![];
     if let Some(h) = &horizon {
         let outside = (anchors.is_some(), &published[..], &cosigs[..]);
-        retention_report(audit, &mut tx, h, (horizon_row_at, rows), outside, (&mut report, &mut problems)).await?;
+        archived_newer =
+            retention_report(audit, &mut tx, h, (horizon_row_at, rows), outside, (&mut report, &mut problems)).await?;
     }
     if legacy_rows > 0 {
         report.push(format!(
@@ -849,9 +851,16 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
                     let path = dir.join(tile.path());
                     let Ok(data) = std::fs::read(&path) else {
                         // A history checkpoint's partial tiles are removed once a wider one is written; full tiles
-                        // and the latest checkpoint's stay, until a publish while this runs widens the latest's.
-                        if tile.full() || (Some(*size) == latest_published && !crate::tlog::has_wider_copy(dir, &tile))
-                        {
+                        // and the latest checkpoint's stay, until a publish while this runs widens the latest's: then
+                        // the wider copy must hold this tile's hashes, as the snapshot has them.
+                        let latest = Some(*size) == latest_published;
+                        let widened = !tile.full()
+                            && latest
+                            && match audit.log.tile_data(&mut *tx, &tile).await {
+                                Ok(want) => crate::tlog::has_wider_copy(dir, &tile, &want),
+                                Err(_) => false,
+                            };
+                        if tile.full() || (latest && !widened) {
                             problems.add(format!("{}: is missing", path.display()));
                         }
                         continue;
@@ -885,6 +894,21 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
         }
         None => report.push("No anchor folder given: removing the newest rows can't be detected.".into()),
     }
+    drop(tx);
+    // Archived rows past the snapshot: a prune archives only rows weeks older than the log's end, so they're rows written
+    // since the snapshot began only when the live log has them too; past its live end they're no rows of the log at all
+    // (planted, or the log cut back below rows it had archived).
+    if !archived_newer.is_empty() {
+        let live: Option<i64> = sqlx::query_scalar("SELECT MAX(seq) FROM audit_log").fetch_one(db).await?;
+        let live = live.unwrap_or(0) as u64;
+        let (later, past): (Vec<u64>, Vec<u64>) = archived_newer.iter().partition(|&&seq| seq <= live);
+        if !later.is_empty() {
+            report.push(format!("{} rows archived after this check began are left for the next one", later.len()));
+        }
+        if let (Some(first), n) = (past.iter().min(), past.len()) {
+            problems.add(format!("{n} archived rows are past the log's end (row {live}), the first row {first}"));
+        }
+    }
     let ok = problems.listed.is_empty();
     report.extend(problems.listed);
     if problems.more > 0 {
@@ -904,7 +928,7 @@ async fn retention_report(
     (row_at, rows): (Option<i64>, u64),
     (anchored, published, cosigs): (bool, &[Published], &[(u64, NoteSignature)]),
     (report, problems): (&mut Vec<String>, &mut Problems),
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<u64>> {
     let s = h.seq;
     report.push(format!(
         "Rows 1..{} pruned on {} (row {s} and the tree's hashes kept; the tree up to row {s} checked by its signature)",
@@ -945,16 +969,14 @@ async fn retention_report(
         Some(dir) => {
             let (checked, newer, found) = retention::check_archive(audit, conn, dir, rows).await?;
             report.push(format!("Archive {}: {checked} pruned rows checked against the tree", dir.display()));
-            if newer > 0 {
-                report.push(format!("{newer} rows archived after this check began are left for the next one"));
-            }
             for p in found {
                 problems.add(p);
             }
+            return Ok(newer);
         }
         None => report.push(format!("No archive: rows 1..{} are gone", s - 1)),
     }
-    Ok(())
+    Ok(vec![])
 }
 
 /// Append the entries commands queued in `audit_outbox` (membership changes made with `fleetlayer-control`), oldest
