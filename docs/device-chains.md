@@ -118,7 +118,8 @@ A device that made the fleet key (`fleetlayer plane root init`) holds a fleet ad
 - `fleetlayer plane chain start --url <plane> --handle <you>` starts your own chain, with this device as its first
   device (a command line). If the control plane already has you, give `--person <your ID>` instead of `--handle`.
 - `fleetlayer plane chain show --url <plane>` shows your chain, `--person <ID>` someone else's and `--plane` the
-  control plane's own. Each lists its devices and nodes and marks the ones an admin added.
+  control plane's own. Each lists its devices and nodes and marks the ones an admin added, and says whether each phone
+  and Mac is confirmed ([below](#confirmed-phones-and-macs)), worked out on this machine.
 - `fleetlayer plane chain revoke --url <plane> <key ID>` removes a device from your chain. Its sign-ins end at once,
   and the command checks the chain shows it gone. Revoking this device's own key needs `--self`.
 - `fleetlayer plane chain invite-node` and `add-node` put a node on your chain ([below](#a-node-joins-your-chain)).
@@ -367,6 +368,17 @@ paused: Google's revocation list hasn't been fetched since …". It never goes o
 If Google really does shrink the list by more than half, every fetch is refused as "N entries against M". Once you've
 checked the list at its address is genuine, stop the control plane, delete `android-status.json` from its state folder
 and start it again: the first fetch after that takes the list as it is.
+
+`fleetlayer plane chain show` works it out on your own machine, with the apps listed in `attestation.json` in its
+config folder (`~/.config/fleetlayer/`), the same pins as the control plane's in JSON:
+
+```json
+{"appleApps": [{"kind": "phone", "appId": "<team ID>.<bundle ID>"}], "androidApps": [{"package": "<package>", "digests": ["<SHA-256>"]}]}
+```
+
+Without that file it says it trusts no apps yet. With an Android app listed, it fetches Google's list over HTTPS when
+its copy (`android-status.json`, beside it) is a day old, refuses a bad one by the control plane's rules and keeps its
+copy, and trusts a copy for seven days.
 
 The apps attest when they join a chain in a later release; until then no device is confirmed.
 
