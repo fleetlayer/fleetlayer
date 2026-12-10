@@ -432,7 +432,8 @@ The guard also refuses pages that aren't web pages: Fleetlayer for Chrome's own 
 own page a script runs with the extension's privileges (debugging any tab, reading every cookie), so an agent there
 would get past everything above. Going or opening there is refused at once, and a tab that's on one takes no clicks or
 typing, runs no script, gives no snapshot or screenshot, and can't read cookies or storage until it's back on a web
-page. Web pages, `about:blank`, `data:` URLs and a web page's `blob:` URLs are fine. `allow_fleet_pages: true` doesn't
+page. A tab with Fleetlayer for Chrome's page or one of Chrome's in a frame counts the same; other extensions' frames
+(a password manager's menu) don't. Web pages, `about:blank`, `data:` URLs and a web page's `blob:` URLs are fine. `allow_fleet_pages: true` doesn't
 lift this, and the extension refuses its own pages to agents as well.
 
 ## Leftover tabs

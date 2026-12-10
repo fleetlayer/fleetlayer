@@ -27,7 +27,10 @@
 //!   `chrome://` pages, DevTools, `view-source:`, a local file) is refused the same way, and going or opening there is
 //!   refused at once: on Fleetlayer for Chrome's own page a script runs with the extension's privileges (the debugger on
 //!   any tab, every cookie), outside everything above. Web pages, `about:blank`, `data:` and web `blob:` URLs are fine
-//!   ([`off_web`]). Going there is refused even when the node names no hosts to refuse (`allow_fleet_pages`).
+//!   ([`off_web`]). A frame off the web anywhere in the tab refuses the whole tab. This holds even when the node names
+//!   no hosts to refuse (`allow_fleet_pages`). A script a page added for later (`Page.addScriptToEvaluateOnNewDocument`)
+//!   would still run at the start of such a page if the tab reached one some other way (Back), before the guard sees
+//!   it: the extension, which refuses its own pages to agents, is the backstop there.
 //!
 //! Hosts are matched whatever the scheme or port, so the same service under a LAN address, a tailnet name or another
 //! port is refused as well, as long as the control plane's `/.well-known/fleetlayer` lists that name (`hosts`).
@@ -94,16 +97,43 @@ const REFUSED_OFF_WEB: &[&str] = &[
     "IO.",
 ];
 
+/// Fleetlayer for Chrome's extension ID, fixed by the `key` in `apps/chrome/manifest.json`: the extension whose own
+/// pages hold the debugger (sc-12017).
+pub const EXTENSION_ID: &str = "mmlmfjhmonkocbjadbfplnigmagldckm";
+
+/// A URL as Chrome reads it: tabs and line breaks anywhere dropped, control characters and spaces at either end trimmed.
+fn as_chrome_reads(url: &str) -> String {
+    let url: String = url.chars().filter(|c| !matches!(c, '\t' | '\n' | '\r')).collect();
+    url.trim_matches(|c: char| c <= ' ').to_string()
+}
+
+/// Whether a frame inside a page at `url` refuses its whole tab: a frame off the web, except another extension's
+/// (a password manager's menu, which Chrome keeps the debugger out of, and which mustn't stop agents whenever the person
+/// fills a form). Fleetlayer for Chrome's own pages refuse it.
+pub fn frame_off_web(url: &str) -> bool {
+    if !off_web(url) {
+        return false;
+    }
+    let url = as_chrome_reads(url).to_ascii_lowercase();
+    match url.strip_prefix("chrome-extension://") {
+        Some(rest) => rest.split(['/', '?', '#']).next() == Some(EXTENSION_ID),
+        None => true,
+    }
+}
+
 /// Whether `url` is somewhere an agent never goes: anything but a web page (`http`, `https`), `about:blank` and
 /// `about:srcdoc`, `data:`, and a `blob:` made by a web page. An extension's pages (`chrome-extension:`), Chrome's own
 /// (`chrome:`, `chrome-untrusted:`, `chrome-search:`, `devtools:`), `view-source:`, `file:`, `javascript:` and any
-/// scheme not named here are off the web (sc-12017). An empty URL (a new tab, Chrome's choice) and one with no scheme
-/// aren't: Chrome reads those as nothing to go to.
+/// scheme not named here are off the web (sc-12017). The URL is read as Chrome reads it: tabs and line breaks anywhere
+/// dropped, control characters and spaces at either end trimmed. Then a URL with no `:` at all (empty: a new tab,
+/// Chrome's choice) isn't off the web, and a scheme Chrome wouldn't read as one (`chrome%2Dextension`) is.
 pub fn off_web(url: &str) -> bool {
-    let url = url.trim();
+    let url = as_chrome_reads(url);
     let Some((scheme, rest)) = url.split_once(':') else { return false };
-    if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.')) {
-        return false;
+    let valid = scheme.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !valid {
+        return true;
     }
     match scheme.to_ascii_lowercase().as_str() {
         "http" | "https" | "data" => false,
@@ -408,15 +438,13 @@ impl Guard {
     /// The commands for a tab the extension just attached: interception, and a look at where its page is (answered
     /// to [`Guard::inspected`]).
     pub fn on_attached(&self, tab: i64) -> Vec<Command> {
-        // With no hosts to refuse the node never starts the browser (it fails closed), so there's nothing to look for.
-        if !self.active() {
-            return vec![];
-        }
         let d = (tab, None);
-        vec![
-            Command { to: debuggee_value(&d), method: "Fetch.enable", params: self.fetch_enable(&d, None) },
-            Command { to: debuggee_value(&d), method: "Target.getTargetInfo", params: json!({}) },
-        ]
+        let look = Command { to: debuggee_value(&d), method: "Target.getTargetInfo", params: json!({}) };
+        // With no hosts to refuse (`allow_fleet_pages`), still a look: a page off the web is refused all the same.
+        if !self.active() {
+            return vec![look];
+        }
+        vec![Command { to: debuggee_value(&d), method: "Fetch.enable", params: self.fetch_enable(&d, None) }, look]
     }
 
     /// The answer to `Target.getTargetInfo` for a tab just attached.
@@ -453,6 +481,12 @@ impl Guard {
             self.off_web_tabs.remove(&tab);
             self.blocked_tabs.remove(&tab).then(|| format!("tab {tab} is on a web page again"))
         }
+    }
+
+    /// A frame in tab `tab` is off the web: the whole tab is refused until its own page moves.
+    fn frame_refused(&mut self, tab: i64) -> Option<String> {
+        self.off_web_tabs.insert(tab);
+        self.blocked_tabs.insert(tab).then(|| format!("a frame in tab {tab} isn't on the web: the tab is refused"))
     }
 
     /// A tab closed or the connection lost it.
@@ -565,7 +599,8 @@ impl Guard {
     pub fn reads_extension(&self, text: &str) -> bool {
         text.contains("chrome.debugger.onEvent")
             && (text.contains("Page.frameNavigated")
-                || (self.active() && (text.contains("Fetch.") || text.contains("Target.attachedToTarget"))))
+                || text.contains("Target.attachedToTarget")
+                || (self.active() && text.contains("Fetch.")))
     }
 
     /// A `chrome.debugger.onEvent` from the extension that [`Guard::reads_extension`] picked.
@@ -578,7 +613,7 @@ impl Guard {
         let event = v["params"][1].as_str().unwrap_or_default();
         let params = &v["params"][2];
         match event {
-            "Fetch.requestPaused" | "Target.attachedToTarget" if !self.active() => pass,
+            "Fetch.requestPaused" if !self.active() => pass,
             "Fetch.requestPaused" => {
                 let url = params["request"]["url"].as_str().unwrap_or_default();
                 let request = params["requestId"].clone();
@@ -620,8 +655,13 @@ impl Guard {
             }
             "Page.frameNavigated" => {
                 let frame = &params["frame"];
+                let url = frame["url"].as_str().unwrap_or_default();
                 let log = if d.1.is_none() && frame["parentId"].is_null() {
-                    frame["url"].as_str().and_then(|u| self.page_at(d.0, u))
+                    self.page_at(d.0, url)
+                } else if frame_off_web(url) {
+                    // A frame off the web (Fleetlayer for Chrome's page in a frame, in its own process or not) refuses
+                    // the whole tab, every session in it, until the tab's own page moves again.
+                    self.frame_refused(d.0)
                 } else {
                     None
                 };
@@ -629,7 +669,12 @@ impl Guard {
             }
             // A frame in its own process: interception there too, before Playwright lets it run.
             "Target.attachedToTarget" => {
-                let Some(session) = params["sessionId"].as_str() else { return pass };
+                let url = params["targetInfo"]["url"].as_str().unwrap_or_default();
+                let log = if frame_off_web(url) { self.frame_refused(d.0) } else { None };
+                if !self.active() {
+                    return FromExtension { pass: true, commands: vec![], log };
+                }
+                let Some(session) = params["sessionId"].as_str() else { return FromExtension { log, ..pass } };
                 let child = (d.0, Some(session.to_string()));
                 FromExtension {
                     pass: true,
@@ -638,7 +683,7 @@ impl Guard {
                         method: "Fetch.enable",
                         params: self.fetch_enable(&child, None),
                     }],
-                    log: None,
+                    log,
                 }
             }
             _ => pass,
@@ -927,8 +972,19 @@ mod tests {
             "about:settings".into(),
             format!("blob:{ext}/0b8e1c4a"),
             "filesystem:https://example.com/temporary/x".into(),
+            // Read as Chrome reads them: tabs and line breaks dropped anywhere, controls and spaces trimmed.
+            format!("chrome\t-extension://{}/panel.html", &ext[19..]),
+            format!("chrome-extension\n://{}/panel.html", &ext[19..]),
+            format!("\u{1}{ext}/panel.html"),
+            format!("\u{0} \u{1f}{ext}/panel.html\u{0}"),
+            "\r\nchrome://settings".into(),
+            "Chrome://settings".into(),
+            // A scheme Chrome wouldn't read as one: off the web, never on it.
+            format!("chrome%2Dextension://{}/panel.html", &ext[19..]),
+            "1chrome://settings".into(),
+            ":nothing".into(),
         ] {
-            assert!(off_web(&url), "{url}");
+            assert!(off_web(&url), "{url:?}");
         }
         for url in [
             "https://example.com/",
@@ -989,6 +1045,67 @@ mod tests {
                 let c = command(4, 7, "Runtime.evaluate", json!({}));
                 assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Pass(_)));
             }
+        }
+    }
+
+    /// The original attack was a frame: an extension's page in a frame of a web page (in its own process, as Chrome
+    /// puts an extension's frame) refuses the whole tab, every session in it, until the tab's own page moves.
+    #[test]
+    fn a_frame_off_the_web_refuses_the_whole_tab() {
+        let panel = "chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/panel.html";
+        for mut g in [guard(), Guard::default()] {
+            let info = json!({"id": 1, "result": {"targetInfo": {"url": "https://example.com/"}}});
+            assert!(g.inspected(7, &info).is_none());
+            // A frame in the page going there.
+            let framed = event(
+                7,
+                None,
+                "Page.frameNavigated",
+                json!({"frame": {"id": "C", "parentId": "F", "url": format!("  {panel}")}}),
+            );
+            assert!(g.reads_extension(&framed.to_string()));
+            assert!(g.on_event(&framed).log.unwrap().contains("isn't on the web"));
+            for session in [None, Some("S1")] {
+                let mut c = command(2, 7, "Runtime.evaluate", json!({}));
+                if let Some(s) = session {
+                    c["params"][0]["sessionId"] = json!(s);
+                }
+                assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Refuse(_)), "{session:?}");
+            }
+            // Another extension's frame (a password manager's menu) is Chrome's to keep out, and stops nothing.
+            let g2 = &mut Guard::default();
+            let menu = event(
+                8,
+                None,
+                "Page.frameNavigated",
+                json!({"frame": {"id": "M", "parentId": "F", "url": "chrome-extension://aeblfdkhhhdcdjpifhhbdiojplfjncoa/menu.html"}}),
+            );
+            assert!(g2.on_event(&menu).log.is_none());
+            let c = command(2, 8, "Runtime.evaluate", json!({}));
+            assert!(matches!(g2.on_relay(&c, c.to_string()), FromRelay::Pass(_)));
+            // The tab's own page moving frees it.
+            let moved =
+                event(7, None, "Page.frameNavigated", json!({"frame": {"id": "F", "url": "https://example.org/"}}));
+            assert!(g.on_event(&moved).log.is_some());
+            let c = command(3, 7, "Runtime.evaluate", json!({}));
+            assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Pass(_)));
+            // Its own process: attached to, or navigating in its own session.
+            let attached = event(
+                7,
+                None,
+                "Target.attachedToTarget",
+                json!({"sessionId": "S2", "targetInfo": {"type": "iframe", "url": panel}}),
+            );
+            assert!(g.reads_extension(&attached.to_string()));
+            assert!(g.on_event(&attached).log.is_some());
+            let mut c = command(4, 7, "Runtime.evaluate", json!({}));
+            c["params"][0]["sessionId"] = json!("S2");
+            assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Refuse(_)));
+            g.forget(7);
+            let inside = event(7, Some("S3"), "Page.frameNavigated", json!({"frame": {"id": "X", "url": panel}}));
+            assert!(g.on_event(&inside).log.is_some());
+            let c = command(5, 7, "Runtime.evaluate", json!({}));
+            assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Refuse(_)));
         }
     }
 
