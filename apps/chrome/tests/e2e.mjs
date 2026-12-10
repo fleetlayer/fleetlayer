@@ -516,6 +516,78 @@ opener_.proc.kill();
   relay.close();
 }
 
+// An agent never drives the extension's own pages (sc-12017): there a script would have the extension's rights, every
+// tab's debugger and every site's cookies. Each way in is refused, and a tab that gets there by another route (the
+// person, a link) is let go of before the agent can use it.
+{
+  const intruder = startMcp('intruder', 'intruder@edge');
+  await intruder.ready;
+  const call = (name, args) => intruder.rpc('tools/call', { name, arguments: args });
+  const failed = r => !!r.error || !!r.result?.isError;
+  const hasExtensionRights = async () => JSON.stringify((await call('browser_evaluate', { function: '() => typeof chrome?.debugger' })).result ?? '').includes('object');
+  // The frame is added after the tab is already the agent's, so the frame tree check and the events (an
+  // out-of-process frame's address shows only in its Target events) are both what's tested.
+  // From the blank tab a client is given, whose page Chrome reports with the extension as its precursor origin: a frame
+  // on the side panel's page, and a navigation there, by script. Every frame the agent can reach must lack the
+  // extension's rights, whether Chrome blocks the load or the extension lets go of the tab.
+  const framesWithRights = async () => {
+    const r = await call('browser_evaluate', { function: `async () => {
+      const seen = [typeof chrome?.debugger];
+      for (const f of document.querySelectorAll('iframe')) {
+        try { seen.push(typeof f.contentWindow.chrome?.debugger); } catch { seen.push('cross-origin'); }
+      }
+      return seen;
+    }` });
+    return JSON.stringify(r.result ?? r.error);
+  };
+  const framed = await call('browser_evaluate', { function: `async () => {
+    const f = document.createElement('iframe');
+    f.src = 'chrome-extension://${ID}/panel.html';
+    document.body.append(f);
+    await new Promise(r => setTimeout(r, 1500));
+    let inside;
+    try { inside = typeof f.contentWindow.chrome?.debugger + ' ' + f.contentWindow.location.href; } catch (e) { inside = 'blocked: ' + e.message; }
+    return [location.href, inside];
+  }` });
+  const framedText = JSON.stringify(framed.result ?? framed.error);
+  const framesText = await framesWithRights();
+  check(!framedText.includes('object') && !framesText.includes('object'), `a frame on the side panel's page, added by script in the agent's blank tab, never has the extension's rights (${framedText.slice(0, 160)} ${framesText.slice(0, 80)})`);
+  const moved = await call('browser_evaluate', { function: `() => { location.href = 'chrome-extension://${ID}/panel.html'; return location.href; }` });
+  await sleep(1500);
+  const after = await call('browser_evaluate', { function: '() => [location.href, typeof chrome?.debugger]' });
+  const afterText = JSON.stringify(after.result ?? after.error);
+  check(!afterText.includes('object') && !(await framesWithRights()).includes('object'), `nor does a navigation there by script (${JSON.stringify(moved.result ?? moved.error).slice(0, 80)} ${afterText.slice(0, 120)})`);
+  // What makes both hold: the agent's blank tab is a tab the extension opened, not its connect page sent to
+  // about:blank, so Chrome treats it as any page and blocks the extension's pages, which aren't web accessible. Were it
+  // the connect page, script there could frame or open them with the extension's rights (it could before sc-12017).
+  const blocked = await manage.evaluate(() => chrome.tabs.query({}).then(ts => ts.filter(t => t.groupId >= 0 && t.url.startsWith(location.origin)).length));
+  check(blocked === 0, `no agent's tab is on one of the extension's pages after either (${blocked})`);
+  const js = await call('browser_navigate', { url: `javascript:location.href='chrome-ext'+'ension://${ID}/panel.html'` });
+  check(failed(js) && !(await hasExtensionRights()), `a javascript: address is refused before it runs (${JSON.stringify(js.result ?? js.error).slice(0, 140)})`);
+  // Chrome shows the blocked navigation as chrome-extension://invalid/, another extension's page as far as its debugger
+  // goes, so that tab went from the agent: it carries on in a new one.
+  const mineTab = await call('browser_tabs', { action: 'new', url: 'http://127.0.0.1:8123/shop/mine' });
+  check(!failed(mineTab), `the agent has a tab of its own (${JSON.stringify(mineTab.result ?? mineTab.error).slice(0, 160)})`);
+  for (const page of ['panel.html', 'manage.html', 'connect.html', 'lib/background.mjs', 'PANEL.html?x=1#y']) {
+    const url = `chrome-extension://${ID}/${page}`;
+    const navigated = await call('browser_navigate', { url });
+    check(failed(navigated) && !(await hasExtensionRights()), `an agent can't open the extension's ${page} (${JSON.stringify(navigated.result ?? navigated.error).slice(0, 140)})`);
+    const opened = await call('browser_tabs', { action: 'new', url });
+    check(failed(opened) && !(await hasExtensionRights()), `nor in a new tab (${JSON.stringify(opened.result ?? opened.error).slice(0, 140)})`);
+  }
+  const extensionTabs = await manage.evaluate(() => chrome.tabs.query({}).then(tabs => tabs.filter(t => t.groupId >= 0 && t.url.startsWith(location.origin)).length));
+  check(extensionTabs === 0, `no agent's group holds one of the extension's pages (${extensionTabs})`);
+
+  // The person takes the agent's tab to the side panel's page: the extension lets go of it, and the agent can't use it.
+  const [mine] = await manage.evaluate(() => chrome.tabs.query({ url: 'http://127.0.0.1:8123/shop/mine' }));
+  await manage.evaluate(id => chrome.tabs.update(id, { url: chrome.runtime.getURL('panel.html') }), mine.id);
+  await sleep(1500);
+  check(!(await hasExtensionRights()), "the agent can't use a tab the person took to the extension's page");
+  const left = await ask(mine.id);
+  check(!left.session && !left.connected, `and the extension let go of it (${JSON.stringify(left)})`);
+  intruder.proc.kill();
+}
+
 await browser.close().catch(() => {});
 try { process.kill(-browserProcess.pid); } catch {}
 site.close();

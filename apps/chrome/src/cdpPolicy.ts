@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): the Target methods that reach past the tab are refused too (sc-12017).
 
 
 const BROWSER_STATE_METHODS = new Set([
@@ -24,6 +25,11 @@ const BROWSER_STATE_METHODS = new Set([
   'Browser.resetPermissions',
   'Browser.setPermission',
   'Target.attachToTarget',
+  // Fleetlayer (sc-12017): nothing that reaches past the tab to the browser's other targets (the extension's own).
+  'Target.attachToBrowserTarget',
+  'Target.exposeDevToolsProtocol',
+  'Target.setDiscoverTargets',
+  'Target.autoAttachRelated',
   'Target.activateTarget',
 ]);
 

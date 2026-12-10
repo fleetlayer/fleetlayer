@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): a client's blank tab is a new tab, never its connect page sent to about:blank
+// (sc-12017).
 
 
 import { ChromeListeners } from './chromeListeners';
@@ -67,29 +69,33 @@ export class TabPicker {
     }
     if (selection.tabIds?.length)
       return await Promise.all(selection.tabIds.map(tabId => chrome.tabs.get(tabId)));
-    return [await navigateToBlankPage(connectTabId)];
+    return [await openBlankTab(connectTabId)];
   }
 }
 
-// Gives the tab when the navigation is complete, so the client never gets a tab that shows the connect page.
-async function navigateToBlankPage(tabId: number): Promise<chrome.tabs.Tab> {
+// Fleetlayer (sc-12017): a new blank tab beside the connect page, which then closes (ConnectionBroker._show). Never the
+// connect page sent to about:blank: a blank page the extension navigated takes the extension as its origin's precursor,
+// and script in it could frame or open the extension's own pages, with the extension's rights. Given when it has
+// loaded, so the client never gets a tab that's still starting.
+async function openBlankTab(connectTabId: number): Promise<chrome.tabs.Tab> {
+  const connect = await chrome.tabs.get(connectTabId).catch(() => undefined);
+  if (!connect)
+    throw new Error('User closed the connect page');
   const listeners = new ChromeListeners();
-  const navigated = new Promise<chrome.tabs.Tab>((resolve, reject) => {
+  let tabId: number | undefined;
+  const loaded = new Promise<chrome.tabs.Tab>(resolve => {
     listeners.add(chrome.tabs.onUpdated, (updatedTabId, changeInfo, tab) => {
       if (updatedTabId === tabId && tab.url === BLANK_URL && tab.status === 'complete')
         resolve(tab);
     });
-    listeners.add(chrome.tabs.onRemoved, removedTabId => {
-      if (removedTabId === tabId)
-        reject(new Error('User closed the connect page'));
-    });
   });
-  // When the update fails, nothing waits for the navigation.
-  navigated.catch(() => {});
   listeners.setEnabled(true);
   try {
-    await chrome.tabs.update(tabId, { url: BLANK_URL });
-    return await navigated;
+    const tab = await chrome.tabs.create({ windowId: connect.windowId, index: connect.index + 1, active: connect.active, url: BLANK_URL });
+    tabId = tab.id;
+    if (tab.status === 'complete' && tab.url === BLANK_URL)
+      return tab;
+    return await Promise.race([loaded, new Promise<chrome.tabs.Tab>(resolve => setTimeout(() => resolve(chrome.tabs.get(tab.id!)), 2000))]);
   } finally {
     listeners.setEnabled(false);
   }
