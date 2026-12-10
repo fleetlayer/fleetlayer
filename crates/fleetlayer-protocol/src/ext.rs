@@ -355,6 +355,9 @@ pub struct SessionManagerRole {
     /// It answers `TERMINAL_COMMAND`: its sessions' terminals can be watched and driven.
     #[serde(default)]
     pub terminal: bool,
+    /// It opens a session as a chat ([`OpenSession::surface`] `chat`) as well as in a terminal (Orca's chat panel).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub chat: bool,
     /// It answers `SESSION_KEYS` (press keys and type text in a session) and `SESSION_SCREEN` (read its screen).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keys: bool,
@@ -1382,6 +1385,10 @@ pub struct OpenSession {
     /// Variables to set for the agent's process, over what the session manager has (the account it runs on).
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub env: std::collections::BTreeMap<String, String>,
+    /// `chat`: open it as a chat, for a manager whose role says it can ([`SessionManagerRole::chat`]). Left out: a
+    /// terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

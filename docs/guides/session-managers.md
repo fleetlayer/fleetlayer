@@ -54,7 +54,7 @@ the app's sidebar.
 ## Start new sessions in either
 
 A node opens new sessions in its first session manager that can open them, in the order of `node.yaml`.
-`--manager` chooses another:
+`--manager` chooses another (and with Orca, `--chat` opens it in Orca's chat panel: [the Orca plugin](../plugins/orca.md)):
 
 ```sh
 fleetlayer session start --tab review --cwd ~/src/app --manager rex --prompt "Review the open PR on branch x"

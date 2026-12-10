@@ -216,6 +216,22 @@ impl Plugin {
         }
     }
 
+    /// The chat Orca opened as `session`, once it lists it (up to [`AGENT_WITHIN`]).
+    async fn wait_for_chat(&self, session: &str) -> Option<Agent> {
+        let start = tokio::time::Instant::now();
+        loop {
+            if let Ok(snap) = self.look().await
+                && let Some(a) = snap.agents.into_iter().find(|a| a.chat.as_deref() == Some(session))
+            {
+                return Some(a);
+            }
+            if start.elapsed() > AGENT_WITHIN {
+                return None;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
     async fn ensure_watching(self: &Arc<Self>, peer: &Peer) {
         let mut started = self.watching.lock().await;
         if !*started {
@@ -260,6 +276,7 @@ impl Handler for Shared {
                     deliver: true,
                     events: true,
                     terminal: false,
+                    chat: true,
                     keys: false,
                     own_messages: vec![],
                     groups: false,
@@ -301,6 +318,17 @@ impl Handler for Shared {
                 let s = plugin.settings().await?;
                 if !open.cwd.starts_with('/') {
                     return Err(RpcError::refused(format!("{} isn't an absolute directory", open.cwd)));
+                }
+                if open.surface.as_deref() == Some("chat") {
+                    let options = orca::chat_options(&open.args).map_err(RpcError::refused)?;
+                    let chat = s.orca.open_chat(&open.cwd, open.prompt.as_deref(), &options).await.map_err(failure)?;
+                    // Listed by its conversation once Orca shows it: its address is the row's, its ID Claude Code's.
+                    let found = plugin.wait_for_chat(&chat).await;
+                    let (address, session_id) = match found {
+                        Some(a) => (a.handle, a.session_id),
+                        None => (format!("{}{chat}", orca::CHAT), None),
+                    };
+                    return answer(&OpenedSession { address, session_id, prompt_error: None });
                 }
                 let handle =
                     s.orca.open(&open.label, &open.cwd, &open.harness, &open.args, &open.env).await.map_err(failure)?;

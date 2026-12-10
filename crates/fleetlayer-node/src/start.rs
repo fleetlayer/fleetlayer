@@ -357,6 +357,11 @@ pub async fn here(
     // Held until the session is listed (or the start gives up): a second start of this tab is refused meanwhile.
     let _starting = claim_tab(&plan.tab)?;
     // Where the harness plugin creates sessions, the tab then opens on this one by its ID.
+    // A chat opens Claude Code in its manager's own chat, which knows nothing of a thread another harness's plugin
+    // makes (Codex's daemon) or runs itself.
+    if spec.surface.as_deref() == Some("chat") && plan.harness != "claude" {
+        return Err(RpcError::refused(format!("only Claude Code opens as a chat, not {}", plan.harness)));
+    }
     let created = create(node, &spec, &mut plan).await?;
     // A session its harness plugin runs itself (an ACP agent in its host) has no terminal: no tab opens.
     if let Some(plugin) = host_of(node, &plan.harness).await {
@@ -364,6 +369,17 @@ pub async fn here(
         return started_hosted(node, &spec, plan, &plugin, id, name, from).await;
     }
     let manager = manager(node, spec.manager.as_deref()).await?;
+    let chat = match spec.surface.as_deref() {
+        None | Some("terminal") => false,
+        Some("chat") if manager.roles().await.session_manager.is_some_and(|r| r.chat) => true,
+        Some("chat") => {
+            return Err(RpcError::refused(format!(
+                "{} can't open a session as a chat, only in a terminal (Orca's can)",
+                manager.name()
+            )));
+        }
+        Some(other) => return Err(RpcError::invalid_params(format!("surface is chat or terminal, not {other}"))),
+    };
     let peer = manager.peer().await.ok_or_else(|| RpcError::refused(format!("{} isn't running", manager.name())))?;
     // Trusting the folder comes last before opening (the agent reads it as it starts), and is taken back if the
     // session doesn't open.
@@ -381,7 +397,8 @@ pub async fn here(
     let through_harness = created.is_some();
     // The account it runs on: the one with the most room, so its first request doesn't meet a spent account's limit
     // (sc-9546). Never for an interview, which runs on its own key.
-    let env = if plan.interview {
+    // A chat runs on the account its manager picks: Orca takes account folders for one, never a token.
+    let env = if plan.interview || chat {
         Default::default()
     } else {
         crate::accounts::start_env(node, &plan.harness, spec.resume.as_deref()).await
@@ -393,6 +410,7 @@ pub async fn here(
         args: plan.args.clone(),
         prompt: if through_harness { None } else { spec.prompt.clone() },
         env,
+        surface: chat.then(|| "chat".to_string()),
     };
     // Watch for the session before opening it, so its first listing isn't missed; the sessions listed before it
     // opened aren't it.

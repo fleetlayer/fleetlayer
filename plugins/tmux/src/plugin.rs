@@ -435,6 +435,7 @@ impl Handler for Shared {
                     deliver: true,
                     events: true,
                     terminal: true,
+                    chat: false,
                     keys: true,
                     own_messages: vec![],
                     groups: false,

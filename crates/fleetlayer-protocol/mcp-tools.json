@@ -258,6 +258,10 @@
           "description": "One of that node's presets (`presets:` in its node.yaml), by name: its harness, model, effort and arguments",
           "type": "string"
         },
+        "chat": {
+          "description": "Open it as a chat (Orca's chat panel), not in a terminal. Claude Code only, with a session manager that has chats; it runs on the account and permission mode the chat's own settings pick",
+          "type": "boolean"
+        },
         "notify": {
           "description": "When you hear from it, by default once it's done: done (the default: once, when it has finished its work or gone, with its last message), blocked (also each time it's blocked on a prompt), or off. Only a session or a plugin that starts it hears",
           "enum": [

@@ -1653,6 +1653,10 @@ pub struct StartSpec {
     /// A harness, model or effort given beside it must be the preset's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<String>,
+    /// `chat` opens it as a chat rather than in a terminal, with a session manager that can (Orca's chat panel). It
+    /// runs on the account the manager picks: a chat takes no account token from the node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
 }
 
 /// When a started session's parent is told about it: once when it's done (finished a turn after working, with no

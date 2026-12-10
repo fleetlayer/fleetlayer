@@ -514,14 +514,12 @@ impl Orca {
         args: &[String],
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<String, Failure> {
-        let ps = self.call("worktree.ps", json!({"limit": 1000})).await?;
-        let (worktrees, _) = parse_ps(&ps)?;
-        let w = enclosing(&worktrees, cwd).ok_or_else(|| Failure::Other(not_in_a_worktree(cwd, &worktrees)))?;
+        let worktree_id = self.worktree_of(cwd).await?;
         let r = self
             .call(
                 "terminal.create",
                 json!({
-                    "worktree": format!("id:{}", w.worktree_id),
+                    "worktree": format!("id:{worktree_id}"),
                     "cwd": cwd,
                     "command": shell_command(program, args),
                     "env": env,
@@ -541,6 +539,49 @@ impl Orca {
         Ok(handle)
     }
 
+    /// The ID of the Orca worktree that holds `cwd`.
+    async fn worktree_of(&self, cwd: &str) -> Result<String, Failure> {
+        let ps = self.call("worktree.ps", json!({"limit": 1000})).await?;
+        let (worktrees, _) = parse_ps(&ps)?;
+        let w = enclosing(&worktrees, cwd).ok_or_else(|| Failure::Other(not_in_a_worktree(cwd, &worktrees)))?;
+        Ok(w.worktree_id.clone())
+    }
+
+    /// Open Claude Code as a chat in the Orca worktree that holds `cwd`, in the background, with `options` (a model
+    /// and an effort, [`chat_options`]) and a first prompt Orca sends once it's ready. Returns the chat's session ID.
+    /// A host that opens a terminal in its place (chats off there) has that terminal closed again, and says why.
+    pub async fn open_chat(
+        &self,
+        cwd: &str,
+        prompt: Option<&str>,
+        options: &std::collections::BTreeMap<String, String>,
+    ) -> Result<String, Failure> {
+        let worktree_id = self.worktree_of(cwd).await?;
+        let mut p = json!({
+            "agent": "claude",
+            "target": {"kind": "existing", "worktree": format!("id:{worktree_id}")},
+            "cwd": cwd,
+            "surface": "chat",
+            "presentation": "background",
+        });
+        if !options.is_empty() {
+            p["sessionOptions"] = json!(options);
+        }
+        if let Some(text) = prompt {
+            p["prompt"] = json!({"text": text, "delivery": "submit"});
+        }
+        let r = self.call_within("agent.launch", p, Duration::from_secs(130)).await?;
+        match launched(&r)? {
+            Launched::Chat(session) => Ok(session),
+            Launched::Terminal { handle, why } => {
+                if let Err(e) = self.close(&handle).await {
+                    tracing::warn!("closing the terminal Orca opened in place of a chat: {}", e.message());
+                }
+                Err(Failure::Other(format!("Orca opened a terminal rather than a chat there: {why}")))
+            }
+        }
+    }
+
     /// Wait until the agent in `handle` takes input (Orca's `tui-idle`), up to `within`. The reason when it doesn't.
     pub async fn wait_ready(&self, handle: &str, within: Duration) -> Result<(), String> {
         let ms = within.as_millis() as u64;
@@ -554,6 +595,66 @@ impl Orca {
             .map_err(|e| e.message().to_string())?;
         waited(&r, within)
     }
+}
+
+/// What `agent.launch` opened.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Launched {
+    /// A chat, by its session ID.
+    Chat(String),
+    /// A terminal in its place, with Orca's reason.
+    Terminal { handle: String, why: String },
+}
+
+/// What an `agent.launch` answer (`{"outcome": {...}, "receipt": {...}}`) says it opened.
+pub fn launched(r: &Value) -> Result<Launched, Failure> {
+    let o = &r["outcome"];
+    let s = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_string);
+    match (o["kind"].as_str(), s(&o["sessionId"]), s(&o["handle"])) {
+        (Some("structured"), Some(session), _) => Ok(Launched::Chat(session)),
+        (Some("terminal"), _, Some(handle)) => Ok(Launched::Terminal {
+            handle,
+            why: s(&r["receipt"]["detail"]).unwrap_or_else(|| "it didn't say why".into()),
+        }),
+        _ => Err(Failure::Other(format!("Orca's answer to agent.launch named no chat or terminal: {r}"))),
+    }
+}
+
+/// The session options a chat is opened with, from the arguments the node gives Claude Code: its model and effort.
+/// The tab's name (`--name`) and Fleetlayer's MCP server (`--mcp-config`) don't apply to a chat. Anything else (a
+/// permission mode above all) a chat can't take: Orca's chat settings decide it, so the start is refused rather than
+/// run without it.
+pub fn chat_options(args: &[String]) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (a.as_str(), None),
+        };
+        let mut value = || inline.clone().or_else(|| it.next().cloned()).unwrap_or_default();
+        match flag {
+            "--name" | "-n" | "--mcp-config" => {
+                value();
+            }
+            "--model" => {
+                out.insert("model".to_string(), value());
+            }
+            "--effort" => {
+                out.insert("effort".to_string(), value());
+            }
+            _ => {
+                return Err(format!(
+                    "a chat in Orca takes a model and an effort, not {flag}: its permission mode and the rest are Orca's \
+                     chat settings. Start it in a terminal, or leave {flag} out of the arguments"
+                ));
+            }
+        }
+    }
+    if out.contains_key("effort") && !out.contains_key("model") {
+        return Err("a chat in Orca takes an effort only with a model: give --model too".into());
+    }
+    Ok(out)
 }
 
 /// Whether a `terminal.wait` answer (`{"wait": {...}}`) says the agent takes input; the reason when it doesn't.
@@ -788,6 +889,45 @@ pub fn orca_permission_hook(settings: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strs(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// A chat takes a model and an effort; the tab's name and the MCP server don't apply; a permission mode or any
+    /// other argument refuses the chat rather than running without it (sc-12206 item 7).
+    #[test]
+    fn a_chat_takes_a_model_and_an_effort_and_refuses_a_permission_mode() {
+        let ok = chat_options(&strs(&["--name", "review", "--mcp-config", "{}", "--model", "opus", "--effort=high"]));
+        assert_eq!(
+            ok.unwrap().into_iter().collect::<Vec<_>>(),
+            [("effort".to_string(), "high".to_string()), ("model".to_string(), "opus".to_string())]
+        );
+        assert!(chat_options(&[]).unwrap().is_empty());
+        for args in
+            [&["--dangerously-skip-permissions"][..], &["--permission-mode", "auto"], &["--name", "x", "--bare"]]
+        {
+            let e = chat_options(&strs(args)).unwrap_err();
+            assert!(e.contains("Start it in a terminal"), "{e}");
+        }
+        assert!(chat_options(&strs(&["--permission-mode", "auto"])).unwrap_err().contains("not --permission-mode"));
+        assert!(chat_options(&strs(&["--effort", "high"])).unwrap_err().contains("only with a model"));
+    }
+
+    /// agent.launch's answer: a chat by its session ID, or the terminal opened in its place, with Orca's reason.
+    #[test]
+    fn a_launch_answer_names_its_chat_or_the_terminal_in_its_place() {
+        let chat = json!({"outcome": {"kind": "structured", "sessionId": "s-1", "handle": "orca_session_id:s-1"},
+            "worktreeId": "w", "receipt": {"mode": "structured", "preferred": "structured", "reason": "requested", "detail": "asked"}});
+        assert_eq!(launched(&chat).unwrap(), Launched::Chat("s-1".into()));
+        let terminal = json!({"outcome": {"kind": "terminal", "handle": "term_9", "paneKey": "t:1"},
+            "receipt": {"mode": "terminal", "preferred": "structured", "reason": "x", "detail": "chats are off on this host"}});
+        assert_eq!(
+            launched(&terminal).unwrap(),
+            Launched::Terminal { handle: "term_9".into(), why: "chats are off on this host".into() }
+        );
+        assert!(launched(&json!({"outcome": {}})).is_err());
+    }
 
     fn terminal(handle: &str, tab: &str, leaf: &str, title: Option<&str>, pane_title: Option<&str>) -> Terminal {
         Terminal {

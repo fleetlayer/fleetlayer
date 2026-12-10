@@ -1385,6 +1385,7 @@ mod tests {
             args: vec!["--name".into(), "worker".into()],
             prompt: None,
             env: Default::default(),
+            surface: None,
         };
         assert_eq!(plain_tab_create(&open), ["tab", "create", "--label", "worker", "--cwd", "/w", "--no-focus"]);
         assert_eq!(
@@ -1553,6 +1554,7 @@ mod tests {
             args: vec![],
             prompt: None,
             env: Default::default(),
+            surface: None,
         };
         assert!(agent_start(&open("claude"), "w1:p1").contains(&"110000".to_string()));
         assert!(agent_start(&open("opencode"), "w1:p1").contains(&"30000".to_string()));
@@ -1567,6 +1569,7 @@ mod tests {
             args: vec!["--name".into(), "t".into()],
             prompt: None,
             env: [("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(), "/h/.claude/accounts/4".to_string())].into(),
+            surface: None,
         };
         let env = ["--env", "CLAUDE_SECURESTORAGE_CONFIG_DIR=/h/.claude/accounts/4"];
         assert_eq!(&tab_create(&open)[7..12], [&env[..], &["--agent", "claude", "--"]].concat());
@@ -1582,6 +1585,7 @@ mod tests {
             args: vec![],
             prompt: Some("Message from planning (laptop) via Fleetlayer:\n\nfirst line\nsecond line".into()),
             env: Default::default(),
+            surface: None,
         };
         let args = tab_create(&open);
         assert!(args.iter().all(|a| !a.contains("Message from") && !a.contains('\n')), "{args:?}");
@@ -1597,6 +1601,7 @@ mod tests {
             args: vec!["--name".into(), "esign cert".into()],
             prompt: None,
             env: Default::default(),
+            surface: None,
         };
         assert_eq!(
             tab_create(&open),

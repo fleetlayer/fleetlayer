@@ -410,7 +410,7 @@ A plugin that can't stream (`"events": false`) is polled with `session/list` eve
 
 | Request | Params | Result |
 |---|---|---|
-| `_fleetlayer.dev/session/open` | `{label, cwd, harness, args[], prompt?, env?}` (`env`: variables for the agent's process, the account it runs on) | `{address, sessionId?, promptError?}`, answered once the agent takes input |
+| `_fleetlayer.dev/session/open` | `{label, cwd, harness, args[], prompt?, env?, surface?}` (`env`: variables for the agent's process, the account it runs on; `surface: "chat"` only to a manager whose role has `chat: true`) | `{address, sessionId?, promptError?}`, answered once the agent takes input |
 | `session/close` (ACP) | `{sessionId}` | `{}`; closes the tab or pane the session runs in |
 | `session/cancel` (ACP, notification) | `{sessionId}` | none; interrupts the running turn, as Esc does |
 | `_fleetlayer.dev/session/deliver` | see [section 5](#5-delivering-messages-the-harness-role) | |
@@ -1463,6 +1463,8 @@ toSessionId, at}` (the newest), matched by session ID when known; `/v1/handoffs`
 `Fleetlayer-Person`, gets only the handoffs with an end that person may read, the other end left blank.
 
 ### Terminals
+
+A session manager that sets `chat: true` in its role also opens a session as a chat (`surface: "chat"` on `_fleetlayer.dev/session/open`, from `fleetlayer session start --chat`); the node refuses a chat to one that doesn't.
 
 A session manager that sets `terminal: true` in its role lets its sessions' terminals be watched and driven from
 anywhere in the fleet, under the access policy: `read` to watch, `attach` to type.

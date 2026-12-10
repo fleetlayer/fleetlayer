@@ -109,6 +109,7 @@ pub async fn send(
         profile: None,
         manager: ask.manager,
         preset: None,
+        surface: None,
         speaker: None,
     };
     let mut req = SessionHandoff {
@@ -279,7 +280,9 @@ mod tests {
     #[test]
     fn a_session_whose_name_is_sealed_is_found_through_the_handoff() {
         let p = prompt_unnamed("h0123456789abcdef", "laptop", Some("Tests pass."), None);
-        assert!(p.starts_with("You're taking over the work of a session on laptop (Fleetlayer handoff h0123456789abcdef)."));
+        assert!(
+            p.starts_with("You're taking over the work of a session on laptop (Fleetlayer handoff h0123456789abcdef).")
+        );
         assert!(p.contains("`fleetlayer session handoff-note h0123456789abcdef` shows its session ID"), "{p}");
         assert!(p.contains("fleetlayer transcript <its ID>@laptop --tail"), "{p}");
     }

@@ -575,6 +575,10 @@ enum SessionCommand {
         /// by its name in node.yaml. Default: the node's first that can open sessions.
         #[arg(long)]
         manager: Option<String>,
+        /// Open it as a chat (Orca's chat panel), not in a terminal. Claude Code only, with a session manager that has
+        /// chats; it runs on the account and permission mode the chat's own settings pick.
+        #[arg(long)]
+        chat: bool,
         #[command(flatten)]
         notify: NotifyArgs,
         /// Mark it optional: paused when your accounts run low, tier 1 first (`fleetlayer session tier`).
@@ -3723,6 +3727,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     effort,
                     preset,
                     manager,
+                    chat,
                     notify,
                     tier,
                     wait,
@@ -3731,6 +3736,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     json!({
                         "tab": tab, "cwd": absolute(&cwd, on.is_some()), "on": on, "harness": harness, "prompt": prompt,
                         "model": model, "effort": effort, "preset": preset, "manager": manager, "notify": notify.value(), "tier": tier,
+                        "surface": chat.then_some("chat"),
                         "wait": wait, "why": why,
                         "caller": caller(),
                     })

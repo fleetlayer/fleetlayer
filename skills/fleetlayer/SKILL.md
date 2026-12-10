@@ -234,6 +234,8 @@ plugin's name in that node's node.yaml) when a node runs more than one; left out
 sessions. A name that isn't one is refused with the ones that can. To move a session from one manager to another,
 close its old tab first (`fleetlayer session close`), then `fleetlayer session resume <session-id> --manager rex`:
 two copies of one session must never run at once. A `session switch` stays in the manager the session ran in.
+`--chat` (start only; `chat: true` on the MCP tool) opens Claude Code as a chat in a manager that has one (Orca's
+chat panel); it's refused where the node's arguments set a permission mode, which a chat takes from Orca.
 
 **When the person asks you to reopen or resume a session, open it idle: no `--prompt`.** They type its first message
 themselves. Add `--prompt` only when they say what it should do. A prompt starts work they didn't ask for, and it can
