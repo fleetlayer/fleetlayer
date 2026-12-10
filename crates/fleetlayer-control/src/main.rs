@@ -1225,12 +1225,21 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn({
                 let app = app.clone();
                 async move {
+                    // Then a log older than markers names what it logged late (sc-11949), then the heads taken
+                    // before the log, each with its marker; then backfill closes and the log takes new records.
                     if let Err(e) = key_log::rebuild(&app).await {
                         tracing::error!("key log: logging version 1's leaves again: {e:#}");
                         key_log::log().failed(format!("logging version 1's key log leaves again: {e:#}"));
+                    } else if let Err(e) = key_log::transition(&app).await {
+                        tracing::error!("key log: naming the leaves it logged late before markers: {e:#}");
+                        key_log::log()
+                            .failed(format!("naming the key log's late leaves in its transition block: {e:#}"));
                     } else if let Err(e) = key_log::backfill(&app).await {
                         tracing::error!("key log: backfilling heads taken before it existed: {e:#}");
                         key_log::log().failed(format!("backfilling heads taken before the key log existed: {e:#}"));
+                    } else if let Err(e) = key_log::close_backfill(&app).await {
+                        tracing::error!("key log: closing backfill: {e:#}");
+                        key_log::log().failed(format!("closing the key log's backfill: {e:#}"));
                     }
                 }
             });

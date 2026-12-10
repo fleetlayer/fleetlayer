@@ -1233,16 +1233,25 @@ the log.
   allows (its witnesses didn't cosign in time, the control plane doesn't answer) says so on its health, with the
   reason, for as long as it refuses deliveries that carry a signed fleet key or policy; the next good refresh clears it.
 - **Version 1 of the log.** The log's first version named records in its leaves. A control plane started on this version
-  logs that version's leaves again, once and in order, in the background (it answers meanwhile), under the new origin, naming each in the audit log
-  (`key_log.rebuild`) before its leaf is written; the old tables stay as they were. A run cut short goes on where it
+  logs that version's leaves again, once and in order, in the background (it answers meanwhile), under the new origin, each
+  with a marker leaf just before it saying so, and named in the audit log (`key_log.rebuild`) before its leaf is
+  written; the old tables stay as they were. A run cut short goes on where it
   stopped, without naming a leaf twice or logging a row twice, and until it's done the log takes no new record (no
   new root version), so no gap opens between a subject's old rows and its new ones; if it fails at start, `/healthz`
   reports the key log degraded and it stays that way until a restart gets it done. Witnesses and anchors start the
   new origin from nothing.
 - **Heads from before the log.** A control plane started on this version gives a leaf, once, to its root's newest version
-  and each tenant's newest policy version when that root or tenant has none yet, and names each in the audit log
-  (`key_log.backfill`), so [the owner's monitor](#the-key-logs-monitor) reports them as backfilled. A root or tenant with any leaf is never
-  backfilled.
+  and each tenant's newest policy version when that root or tenant has none yet, with a marker leaf just before it
+  saying it was backfilled, and names each in the audit log (`key_log.backfill`), so
+  [the owner's monitor](#the-key-logs-monitor) reports them as backfilled. A root or tenant with any leaf is never
+  backfilled. Backfill happens before the log takes any record and then closes for good: after that, a head with no
+  leaf is a health error, never logged as late.
+- **Late leaves say so in the log.** A marker is a leaf like any other, signed and witnessed with the rest, whose tag
+  names what it marks (backfilled or logged again, and which record) and whose hash binds the marked leaf's bytes. So
+  what went in late is the log's word, which everyone sees the same, not the control plane's. A log older than
+  markers gets one transition block at its next start: a transition leaf, then a late marker for each leaf it had
+  logged late or again (from its audit log), all in one write, the transition's hash committing to exactly those
+  markers. A control plane writes one at most, and a new one never needs one.
 - **It stops rather than writes past tampering.** The audit log reports a stored tree that no longer matches what it
   signed and keeps recording decisions. The key log refuses: while its tree doesn't match, it takes no record (no
   new root version), and `/healthz` reports it degraded.
@@ -1273,14 +1282,23 @@ and 2 when it couldn't check (no answer, too few witness cosignatures, no admin 
   whether a leaf is there.
 - **No leaf goes unexplained.** A leaf that's no record the control plane lists is a finding. This is what catches a
   subject left out of its list (a device chain it doesn't show): its leaves still have to match something.
-- **Late leaves are shown, every time.** The leaves the control plane says it logged late (`key_log.backfill`) or again
-  (`key_log.rebuild`) are printed on a line each, and a gap before one is explained by it. These explanations are the
-  control plane's word, read from its audit log through `GET /v1/key-log/subjects` (admin token, read only; it also
-  lists each subject's newest record); the monitor can't prove them yet, so it takes them only where the control plane
-  ever logs late. A backfill explains only the records before a fleet key's or tenant's first leaf, never a device
-  chain's; leaves logged again from the log's first version are its first leaves, named before this device's first
-  clean check. Any other gap is a finding. It keeps every explanation it has seen, so one added for a leaf it already
-  checked, or one that moves or disappears, is a finding.
+- **Late leaves are read from the log, every time.** Each leaf logged late (backfilled) or again (from the log's
+  first version) is printed on a line of its own, from its marker in the log: a marker that doesn't bind its leaf's
+  bytes, or sits anywhere but just before it, is a finding, and so is a marker that marks nothing. A backfill explains
+  only the records before a fleet key's or tenant's first leaf, never a device chain's, and comes before every leaf
+  logged as taken; leaves logged again come before everything else, and a gap between two of them is the one the
+  log's first version left. Any other gap is a finding. The control plane's audit log, read through
+  `GET /v1/key-log/subjects` (admin token, read only; it also lists each subject's newest record), is a second record:
+  an entry with no marker, or a marker with no entry, is a finding. It keeps every mark it has seen, so one that moves
+  or disappears is a finding.
+- **A transition block is taken once.** In a log older than markers, the late markers come straight after its
+  transition leaf, which commits to them all; each names a leaf before it, and a marker in place before it, a second
+  transition or anything between the late markers is a finding. A device that followed the log before takes the block
+  only if it names exactly what it had kept: any late marker it never kept is a finding. A device that first checks
+  such a log takes the block only if a quorum of its pinned witnesses cosigned a checkpoint holding every leaf before
+  the transition before markers existed (14 December 2026). That's the one place it still takes the control plane's
+  word: for leaves logged before then, it can't tell late from hidden. On a log with no witnesses, the whole block is
+  the control plane's word, and each run says so.
 - **A finding stays until you deal with it.** A run that finds something doesn't move its checkpoint on, so the
   finding comes back every run, and the node's health shows it, until the log is clean again. Once you've looked into
   each one, `--accept` takes the log as checked from there (it asks at the terminal, so a scheduled run can't). It
@@ -1523,7 +1541,8 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
   plane serves, checked against this device's pin, and `sign-policy` moves the pin on to that fleet key and prints which
   version it checked against. Before anything else, it checks that version is the newest the
   [key log](#the-key-transparency-log) holds: logged with its hash, no newer version logged, and no gap before it that
-  a backfill [the monitor](#the-key-logs-monitor) checked doesn't explain. It checks against a checkpoint cosigned by
+  a backfill doesn't explain, marked in the log just before its first leaf or taken by [the monitor](#the-key-logs-monitor)
+  from a transition block. It checks against a checkpoint cosigned by
   the witnesses this device's monitor pinned, and grown from the one the monitor kept, by reading every leaf. So a
   control plane can't keep a device on an older fleet key, in which an admin since removed still is one, without the
   log showing it. Until this device's monitor has checked the log once, `sign-policy` refuses and gives the command

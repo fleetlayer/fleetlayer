@@ -1,4 +1,5 @@
 use super::*;
+use fleetlayer_tlog::key_leaf::{Marked, TRANSITION};
 
 const ROOT: &str = "fr_test";
 
@@ -38,8 +39,24 @@ fn log() -> (Head, Subjects, Vec<Opaque>) {
     (head(ROOT, 2, 'c'), s, leaves)
 }
 
+fn not_asked() -> FirstLate {
+    FirstLate::Refused("not asked".into())
+}
+
 fn run(root: &Head, s: &Subjects, leaves: &[Opaque]) -> Report {
-    analyse(ROOT, root, s, leaves, &BTreeMap::new(), 0).0
+    analyse(ROOT, root, s, leaves, &BTreeMap::new(), 0, &not_asked()).0
+}
+
+/// `kind` `subject` record `seq`'s leaf with hash `h`, and its marker saying it went in as `what`.
+fn marked(what: Marked, kind: Kind, subject: &str, seq: u64, h: char) -> [Opaque; 2] {
+    let l = fleetlayer_tlog::KeyLeaf {
+        root: ROOT.into(),
+        kind,
+        subject: subject.into(),
+        seq,
+        hash: h.to_string().repeat(64),
+    };
+    [fleetlayer_tlog::key_leaf::marker(what, &l).unwrap().opaque().unwrap(), l.opaque().unwrap()]
 }
 
 #[test]
@@ -79,42 +96,114 @@ fn a_hidden_head_is_a_finding() {
     assert!(r.findings.iter().any(|f| f.contains("policy default record 3 with another hash")), "{:?}", r.findings);
 }
 
-#[test]
-fn a_backfilled_leaf_is_shown_and_one_without_its_entry_is_a_finding() {
-    // A tenant whose policy was at 5 when logging began: only its head is logged.
-    let (root, mut s, mut leaves) = log();
-    leaves.push(leaf(Kind::Policy, "acme", 5, '5'));
+/// A tenant whose policy was at 5 when logging began: only its head is logged, backfilled with its marker before
+/// anything was taken, and the audit log says so too.
+fn backfilled() -> (Head, Subjects, Vec<Opaque>) {
+    let (root, mut s, leaves) = log();
+    let mut all = marked(Marked::Backfill, Kind::Policy, "acme", 5, '5').to_vec();
+    all.extend(leaves);
     s.policies.push(head("acme", 5, '5'));
-    let r = run(&root, &s, &leaves);
-    assert!(
-        r.findings.iter().any(|f| f.contains("no leaf for policy acme records 1 to 4, a gap before record 5")),
-        "{:?}",
-        r.findings
-    );
-    s.annotations.push(Annotation { what: "backfill".into(), kind: "policy".into(), subject: "acme".into(), seq: 5 });
-    let (r, seen) = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0);
+    s.annotations.push(note("backfill", "policy", "acme", 5));
+    (root, s, all)
+}
+
+#[test]
+fn a_backfill_is_read_from_its_marker_in_the_log() {
+    let (root, s, leaves) = backfilled();
+    let (r, seen) = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0, &not_asked());
     assert!(r.findings.is_empty(), "{:?}", r.findings);
-    assert!(
-        r.notes.iter().any(|n| n == "explained by the control plane: backfill, policy acme record 5 (leaf 6)"),
-        "{:?}",
-        r.notes
-    );
+    assert!(r.notes.iter().any(|n| n == "marked in the key log: backfill:policy:acme:5 (leaf 1)"), "{:?}", r.notes);
     assert!(
         r.notes.iter().any(|n| n.contains("policy acme: records 1 to 4 not logged, explained by its backfill")),
         "{:?}",
         r.notes
     );
-    assert_eq!(seen.get("backfill:policy:acme:5"), Some(&6));
-    // The next run: the same explanation is fine; one added for a leaf already checked, moved or dropped isn't.
-    assert!(analyse(ROOT, &root, &s, &leaves, &seen, 7).0.findings.is_empty());
-    let late = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 7).0;
-    assert!(late.findings.iter().any(|f| f.contains("explains leaf 6 only now")), "{:?}", late.findings);
-    let moved: BTreeMap<String, u64> = [("backfill:policy:acme:5".to_string(), 2)].into();
-    let r = analyse(ROOT, &root, &s, &leaves, &moved, 7).0;
-    assert!(r.findings.iter().any(|f| f.contains("moved from leaf 2 to 6")), "{:?}", r.findings);
-    s.annotations.clear();
-    let r = analyse(ROOT, &root, &s, &leaves, &seen, 7).0;
-    assert!(r.findings.iter().any(|f| f.contains("no longer explains leaf 6")), "{:?}", r.findings);
+    assert_eq!(seen.get("backfill:policy:acme:5"), Some(&1));
+    assert!(analyse(ROOT, &root, &s, &leaves, &seen, 8, &not_asked()).0.findings.is_empty(), "the next run");
+    // The plane's word alone explains nothing: without the marker it's a gap, and the audit log disagrees.
+    let mut bare = leaves.clone();
+    bare.remove(0);
+    let r = run(&root, &s, &bare);
+    assert!(
+        r.findings.iter().any(|f| f.contains("policy acme records 1 to 4, a gap before record 5")),
+        "{:?}",
+        r.findings
+    );
+    assert!(
+        r.findings.iter().any(|f| f.contains("audit log says backfill:policy:acme:5, and the key log has no marker")),
+        "{:?}",
+        r.findings
+    );
+    // A marker the audit log doesn't back.
+    let mut quiet = s.clone();
+    quiet.annotations.clear();
+    assert!(
+        run(&root, &quiet, &leaves)
+            .findings
+            .iter()
+            .any(|f| f.contains("marks backfill:policy:acme:5, and the control plane's audit log doesn't"))
+    );
+    // A kept mark that moved or went.
+    let moved: BTreeMap<String, u64> = [("backfill:policy:acme:5".to_string(), 3)].into();
+    let r = analyse(ROOT, &root, &s, &leaves, &moved, 8, &not_asked()).0;
+    assert!(r.findings.iter().any(|f| f.contains("moved from leaf 3 to 1")), "{:?}", r.findings);
+    let r = analyse(ROOT, &root, &quiet, &bare, &seen, 7, &not_asked()).0;
+    assert!(r.findings.iter().any(|f| f.contains("no longer marks leaf 1")), "{:?}", r.findings);
+}
+
+#[test]
+fn a_marker_names_its_leaf_exactly_and_sits_just_before_it() {
+    let (root, s, leaves) = backfilled();
+    // Another leaf's bytes.
+    let mut other = leaves.clone();
+    other[0] = marked(Marked::Backfill, Kind::Policy, "acme", 5, '6')[0].clone();
+    assert!(run(&root, &s, &other).findings.iter().any(|f| f.contains("doesn't name the bytes of leaf 1")));
+    // Not just before it, with no transition: moved to the end of the log.
+    let mut away = leaves.clone();
+    let m = away.remove(0);
+    away.push(m);
+    assert!(
+        run(&root, &s, &away).findings.iter().any(|f| f.contains("neither just before leaf 0")),
+        "{:?}",
+        run(&root, &s, &away).findings
+    );
+    // A way the monitor doesn't know is no marker: it matches nothing.
+    let (root, s, mut leaves) = log();
+    leaves.push(Opaque { tag: tag(ROOT, Kind::Marker, "imported:policy:default", 1).unwrap(), hash: "1".repeat(64) });
+    assert!(run(&root, &s, &leaves).findings.iter().any(|f| f.starts_with("leaf 6 (tag ")));
+    // A marker at the end naming a record the log doesn't hold.
+    let (root, s, mut leaves) = log();
+    leaves.push(marked(Marked::Rebuild, Kind::Policy, "default", 4, '4')[0].clone());
+    assert!(run(&root, &s, &leaves).findings.iter().any(|f| f.starts_with("leaf 6 (tag ")));
+}
+
+#[test]
+fn a_backfill_marks_only_a_fleet_keys_or_tenants_first_leaf_before_anything_taken() {
+    // A chain is never backfilled.
+    let (root, mut s, leaves) = log();
+    let mut all = marked(Marked::Backfill, Kind::ChainLink, "fc_2", 3, '3').to_vec();
+    all.extend(leaves);
+    s.chains.push(head("fc_2", 3, '3'));
+    s.annotations.push(note("backfill", "chain-link", "fc_2", 3));
+    let r = run(&root, &s, &all);
+    assert!(
+        r.findings.iter().any(|f| f.contains("only a fleet key's or tenant's first leaf ever is")),
+        "{:?}",
+        r.findings
+    );
+    assert!(r.findings.iter().any(|f| f.contains("chain-link fc_2 records 1 to 2, a gap")), "{:?}", r.findings);
+    // Nor a tenant's later record.
+    let (root, mut s, mut leaves) = log();
+    let m = marked(Marked::Backfill, Kind::Policy, "default", 2, 'e')[0].clone();
+    leaves.insert(4, m);
+    s.annotations.push(note("backfill", "policy", "default", 2));
+    assert!(run(&root, &s, &leaves).findings.iter().any(|f| f.contains("only a fleet key's or tenant's first leaf")));
+    // Backfill after a leaf logged as taken.
+    let (root, mut s, mut leaves) = log();
+    leaves.extend(marked(Marked::Backfill, Kind::Policy, "acme", 5, '5'));
+    s.policies.push(head("acme", 5, '5'));
+    s.annotations.push(note("backfill", "policy", "acme", 5));
+    assert!(run(&root, &s, &leaves).findings.iter().any(|f| f.contains("backfills leaf 7 after leaf 0")));
 }
 
 #[test]
@@ -232,73 +321,204 @@ fn note(what: &str, kind: &str, subject: &str, seq: u64) -> Annotation {
     Annotation { what: what.into(), kind: kind.into(), subject: subject.into(), seq }
 }
 
-#[test]
-fn an_explanation_covers_only_what_the_control_plane_ever_logs_late() {
-    // sc-11997: a policy appended at 6 after a gap, with an explanation for it, is still a gap.
-    let (root, mut s, mut leaves) = log();
-    leaves.push(leaf(Kind::Policy, "default", 6, '6'));
-    s.policies[0] = head("default", 6, '6');
-    for what in ["backfill", "rebuild"] {
-        s.annotations = vec![note(what, "policy", "default", 6)];
-        let r = run(&root, &s, &leaves);
-        assert!(
-            r.findings.iter().any(|f| f.contains("records 4 to 5, a gap before record 6")),
-            "{what}: {:?}",
-            r.findings
-        );
-    }
-    // A backfill explains only a fleet key's or a tenant's leading gap, never a chain's.
-    let (root, mut s, mut leaves) = log();
-    leaves.push(leaf(Kind::ChainLink, "fc_2", 3, '3'));
-    s.chains.push(head("fc_2", 3, '3'));
-    s.annotations = vec![note("backfill", "chain-link", "fc_2", 3)];
-    let r = run(&root, &s, &leaves);
-    assert!(r.findings.iter().any(|f| f.contains("no device chain is ever backfilled")), "{:?}", r.findings);
-    assert!(r.findings.iter().any(|f| f.contains("chain-link fc_2 records 1 to 2, a gap")), "{:?}", r.findings);
-    // An explanation of a kind the monitor doesn't know is a finding.
-    let (root, mut s, leaves) = log();
-    s.annotations = vec![note("imported", "policy", "default", 1)];
-    assert!(run(&root, &s, &leaves).findings.iter().any(|f| f.contains("doesn't know")));
+/// Version 1's leaves logged again first, each with its marker: the fleet key's first and the chain's first and
+/// third (version 1 left a gap at 2), then records taken.
+fn rebuilt() -> (Head, Subjects, Vec<Opaque>) {
+    let mut leaves = vec![];
+    leaves.extend(marked(Marked::Rebuild, Kind::Root, ROOT, 1, 'a'));
+    leaves.extend(marked(Marked::Rebuild, Kind::ChainLink, "fc_1", 1, 'd'));
+    leaves.extend(marked(Marked::Rebuild, Kind::ChainLink, "fc_1", 3, '9'));
+    leaves.extend([leaf(Kind::Policy, "default", 1, 'b'), leaf(Kind::Root, ROOT, 2, 'c')]);
+    let s = Subjects {
+        policies: vec![head("default", 1, 'b')],
+        chains: vec![head("fc_1", 3, '9')],
+        annotations: vec![
+            note("rebuild", "root", ROOT, 1),
+            note("rebuild", "chain-link", "fc_1", 1),
+            note("rebuild", "chain-link", "fc_1", 3),
+        ],
+    };
+    (head(ROOT, 2, 'c'), s, leaves)
 }
 
 #[test]
-fn rebuilt_leaves_are_the_logs_first_and_come_only_once() {
-    let (root, mut s, leaves) = log();
-    // Leaves 0 and 1 logged again from version 1: the log's first two.
-    s.annotations = vec![note("rebuild", "root", ROOT, 1), note("rebuild", "policy", "default", 1)];
-    let (r, seen) = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0);
+fn rebuilt_leaves_come_first_and_keep_version_1s_gaps_between_them() {
+    let (root, s, leaves) = rebuilt();
+    let r = run(&root, &s, &leaves);
     assert!(r.findings.is_empty(), "{:?}", r.findings);
-    // One past the first ones isn't.
-    s.annotations.push(note("rebuild", "policy", "default", 3));
-    let r = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0).0;
     assert!(
-        r.findings.iter().any(|f| f.contains("leaf 5") && f.contains("isn't among the log's first 3")),
+        r.notes.iter().any(|n| n.contains("chain-link fc_1: record 2 not logged by the log's first version")),
+        "{:?}",
+        r.notes
+    );
+    // A gap next to a leaf logged as taken isn't version 1's.
+    let (root, mut s, mut leaves) = rebuilt();
+    leaves.push(leaf(Kind::ChainLink, "fc_1", 5, '8'));
+    s.chains[0] = head("fc_1", 5, '8');
+    assert!(
+        run(&root, &s, &leaves).findings.iter().any(|f| f.contains("chain-link fc_1 record 4, a gap before record 5"))
+    );
+    // A rebuilt pair after a record taken.
+    let (root, s, mut leaves) = rebuilt();
+    let pair: Vec<Opaque> = leaves.drain(4..6).collect();
+    leaves.extend(pair);
+    assert!(
+        run(&root, &s, &leaves)
+            .findings
+            .iter()
+            .any(|f| f.contains("marked as logged again from its first version, after leaf"))
+    );
+}
+
+/// A log older than markers: version 1's fleet key logged again and a tenant backfilled, with no markers, then a
+/// record taken, then the transition block naming the two.
+fn upgraded() -> (Head, Subjects, Vec<Opaque>) {
+    let r1 = marked(Marked::Rebuild, Kind::Root, ROOT, 1, 'a');
+    let b5 = marked(Marked::Backfill, Kind::Policy, "acme", 5, '5');
+    let mut leaves = vec![r1[1].clone(), b5[1].clone(), leaf(Kind::Root, ROOT, 2, 'c')];
+    let late = vec![r1[0].clone(), b5[0].clone()];
+    let t = fleetlayer_tlog::key_leaf::transition(ROOT, &late).opaque().unwrap();
+    leaves.push(t);
+    leaves.extend(late);
+    let s = Subjects {
+        policies: vec![head("acme", 5, '5')],
+        chains: vec![],
+        annotations: vec![note("rebuild", "root", ROOT, 1), note("backfill", "policy", "acme", 5)],
+    };
+    (head(ROOT, 2, 'c'), s, leaves)
+}
+
+#[test]
+fn a_transition_block_names_what_a_log_older_than_markers_logged_late() {
+    let (root, s, leaves) = upgraded();
+    let kept: BTreeMap<String, u64> =
+        [("rebuild:root:fr_test:1".to_string(), 0), ("backfill:policy:acme:5".to_string(), 1)].into();
+    // A device that followed the log and kept the same explanations: clean, and nothing dropped.
+    let (r, seen) = analyse(ROOT, &root, &s, &leaves, &kept, 3, &not_asked());
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    assert_eq!(seen, kept);
+    // One that followed it and kept none, or another leaf: a late marker it never kept is a finding.
+    let r = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 3, &not_asked()).0;
+    assert!(
+        r.findings
+            .iter()
+            .any(|f| f.contains("names backfill:policy:acme:5 (leaf 1) as logged late, which this device never kept")),
         "{:?}",
         r.findings
     );
-    // After a clean checkpoint, a rebuild that wasn't there before is a finding, even of a leaf not checked yet.
-    s.annotations.pop();
-    let mut kept = seen.clone();
-    kept.remove("rebuild:policy:default:1");
-    let r = analyse(ROOT, &root, &s, &leaves, &kept, 1).0;
-    assert!(r.findings.iter().any(|f| f.contains("a new leaf logged again")), "{:?}", r.findings);
-    assert!(analyse(ROOT, &root, &s, &leaves, &seen, 6).0.findings.is_empty());
+    let mut other = kept.clone();
+    other.insert("backfill:policy:acme:5".into(), 2);
+    assert!(
+        analyse(ROOT, &root, &s, &leaves, &other, 3, &not_asked())
+            .0
+            .findings
+            .iter()
+            .any(|f| f.contains("where this device kept leaf 2"))
+    );
+    // A device that first sees it: only as its witnesses held it before markers, or with no witnesses at all.
+    let r = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0, &FirstLate::Witnessed).0;
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    assert!(r.notes.iter().any(|n| n.contains("acme:5 (leaf 1), witnessed before markers existed")), "{:?}", r.notes);
+    let r = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0, &FirstLate::NoWitnesses).0;
+    assert!(r.notes.iter().any(|n| n.contains("on the control plane's word")), "{:?}", r.notes);
+    let r = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0, &FirstLate::Refused("not before markers".into())).0;
+    assert!(r.findings.iter().any(|f| f.contains("as logged late, and not before markers")), "{:?}", r.findings);
 }
 
 #[test]
-fn two_rebuilt_leaves_never_share_one_position() {
-    // Two explanations naming the same leaf would leave a leaf of the first ones uncovered.
-    let (root, mut s, leaves) = log();
-    s.annotations = vec![note("rebuild", "root", ROOT, 1), note("rebuild", "root", ROOT, 1)];
-    let (r, seen) = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0);
-    assert!(r.findings.is_empty(), "the same explanation twice is one: {:?}", r.findings);
-    assert_eq!(seen.len(), 1);
-    // Kept explanations that both claim leaf 0, as a plane could forge them, are caught when they come back.
-    let forged: BTreeMap<String, u64> =
-        [("rebuild:root:fr_test:1".to_string(), 0), ("rebuild:policy:default:1".to_string(), 0)].into();
-    s.annotations = vec![note("rebuild", "root", ROOT, 1), note("rebuild", "policy", "default", 1)];
-    let r = analyse(ROOT, &root, &s, &leaves, &forged, 0).0;
-    assert!(r.findings.iter().any(|f| f.contains("moved from leaf 0 to 1")), "{:?}", r.findings);
+fn a_transition_block_is_one_whole_block_written_once() {
+    let (root, s, leaves) = upgraded();
+    let ok =
+        |leaves: &[Opaque]| analyse(ROOT, &root, &s, leaves, &BTreeMap::new(), 0, &FirstLate::Witnessed).0.findings;
+    assert!(ok(&leaves).is_empty());
+    // A second transition matches nothing.
+    let mut twice = leaves.clone();
+    twice.push(Opaque { tag: tag(ROOT, Kind::Marker, TRANSITION, 2).unwrap(), hash: "1".repeat(64) });
+    assert!(ok(&twice).iter().any(|f| f.starts_with("leaf 6 (tag ")), "{:?}", ok(&twice));
+    // A leaf between its late markers.
+    let mut between = leaves.clone();
+    between.insert(5, leaf(Kind::Root, ROOT, 3, 'z'));
+    assert!(ok(&between).iter().any(|f| f.contains("other leaves between its late markers")), "{:?}", ok(&between));
+    // A late marker it doesn't commit to: the transition's hash over the block, as written.
+    let mut short = leaves.clone();
+    short[3] = fleetlayer_tlog::key_leaf::transition(ROOT, &leaves[4..5]).opaque().unwrap();
+    assert!(ok(&short).iter().any(|f| f.contains("doesn't commit to the 2 late markers")), "{:?}", ok(&short));
+    // A late marker naming a leaf after the transition.
+    let (root, mut s, mut leaves) = upgraded();
+    let p = marked(Marked::Backfill, Kind::Policy, "zeta", 2, '2');
+    leaves.insert(4, p[0].clone());
+    leaves.push(p[1].clone());
+    s.policies.push(head("zeta", 2, '2'));
+    s.annotations.push(note("backfill", "policy", "zeta", 2));
+    let r = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0, &FirstLate::Witnessed).0;
+    assert!(
+        r.findings.iter().any(|f| f.contains("backfill:policy:zeta:2 (leaf 4) is neither just before leaf 7")),
+        "{:?}",
+        r.findings
+    );
+    // A marker in place before a transition: a log with markers never needs one.
+    let (root, mut s, leaves) = upgraded();
+    let mut all = marked(Marked::Backfill, Kind::Policy, "beta", 3, '3').to_vec();
+    all.extend(leaves);
+    let late: Vec<Opaque> = all[6..].to_vec();
+    all[5] = fleetlayer_tlog::key_leaf::transition(ROOT, &late).opaque().unwrap();
+    s.policies.push(head("beta", 3, '3'));
+    s.annotations.push(note("backfill", "policy", "beta", 3));
+    let r = analyse(ROOT, &root, &s, &all, &BTreeMap::new(), 0, &FirstLate::Witnessed).0;
+    assert!(
+        r.findings.iter().any(|f| f.contains("marker in place (leaf 0) before its transition (leaf 5)")),
+        "{:?}",
+        r.findings
+    );
+}
+
+#[test]
+fn a_device_that_never_followed_the_log_takes_late_markers_only_witnessed_before_markers() {
+    use fleetlayer_tlog::cosign::CosignerKey;
+    let (_, _, leaves) = upgraded();
+    let signer = fleetlayer_tlog::key_leaf::log_signer(b"a test plane's key log key");
+    let log = signer.verifier();
+    let w = CosignerKey::from_seed("witness.test", &[7; 32]).unwrap();
+    let held = |n: usize, at: u64| {
+        let mut c = cp(&leaves[..n]);
+        c.origin = log.name.clone();
+        let mut note = c.sign(&signer).unwrap();
+        note.sigs.push(w.cosign(&note.text, at));
+        note.to_string()
+    };
+    let ws = [w.cosigner()];
+    assert_eq!(witnessed_before(&held(3, MARKER_CUTOFF - 1), 3, &leaves, &log, &ws, 1), FirstLate::Witnessed);
+    assert_eq!(
+        witnessed_before(&held(4, MARKER_CUTOFF - 1), 3, &leaves, &log, &ws, 1),
+        FirstLate::Witnessed,
+        "a later one holding them"
+    );
+    for (note, why) in [(held(3, MARKER_CUTOFF), "before markers existed"), (held(2, 1), "has 2 leaves")] {
+        match witnessed_before(&note, 3, &leaves, &log, &ws, 1) {
+            FirstLate::Refused(r) => assert!(r.contains(why), "{r}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // Another history under the same size.
+    let mut forged = leaves.clone();
+    forged[1] = leaf(Kind::Policy, "acme", 5, '0');
+    match witnessed_before(&held(3, 1), 3, &forged, &log, &ws, 1) {
+        FirstLate::Refused(r) => assert!(r.contains("another history"), "{r}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_fleet_keys_standing_takes_a_backfill_marked_in_place_or_kept() {
+    let r1 = marked(Marked::Backfill, Kind::Root, ROOT, 3, 'c');
+    let leaves = vec![r1[0].clone(), r1[1].clone()];
+    let h = head(ROOT, 3, 'c');
+    assert!(root_standing(&h, &leaves, &BTreeMap::new()).findings.is_empty());
+    // Without its marker, only a late one this device's monitor kept explains the gap.
+    let bare = vec![r1[1].clone()];
+    assert!(root_standing(&h, &bare, &BTreeMap::new()).findings.iter().any(|f| f.contains("records 1 to 2, a gap")));
+    let kept: BTreeMap<String, u64> = [("backfill:root:fr_test:3".to_string(), 0)].into();
+    assert!(root_standing(&h, &bare, &kept).findings.is_empty());
 }
 
 #[test]

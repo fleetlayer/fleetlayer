@@ -11,6 +11,12 @@
 //! many versions each has. Someone who knows a subject and the root's ID can test for its records: root IDs aren't
 //! secret, and the number of leaves isn't hidden either.
 //!
+//! **What the plane logged late or again says so in the log itself** (sc-11949). A head taken before the log existed
+//! (backfilled) or a leaf of the log's first version logged again (rebuilt) has a [`Kind::Marker`] leaf of its own
+//! just before it, naming it ([`marker`]), so the owner's monitor tells late from hidden by reading the log, signed
+//! and witnessed like every leaf, and not by taking the plane's word. A log older than markers names its late leaves
+//! once, in one block after a [`transition`] leaf.
+//!
 //! The bytes are the same line format as Fleetlayer's other signed records (a header, then `name len:value` lines),
 //! unsigned here: the log's checkpoint signs every leaf at once.
 //!
@@ -54,6 +60,93 @@ pub enum Kind {
     Policy,
     /// A version of the plane root (`fleetlayer_plane::root`): subject the root's ID, seq the version.
     Root,
+    /// What the plane says about another leaf ([`marker`]): subject `<what>:<kind>:<subject>`, seq the marked
+    /// record's; or the one [`transition`] leaf of a log older than markers.
+    Marker,
+}
+
+/// Why a leaf went in other than as its record was taken: what a [`Kind::Marker`] leaf says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Marked {
+    /// A head taken before the key log existed, logged at start: the plane root's or a tenant's policy's.
+    Backfill,
+    /// One of the log's first version's leaves, logged again with its subject hidden (sc-11064).
+    Rebuild,
+}
+
+impl Marked {
+    /// Every way a leaf can be marked: a marker saying anything else is no marker.
+    pub const ALL: [Marked; 2] = [Marked::Backfill, Marked::Rebuild];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Marked::Backfill => "backfill",
+            Marked::Rebuild => "rebuild",
+        }
+    }
+}
+
+/// What a marker's hash hashes first.
+pub const MARKER_DOMAIN: &str = "fleetlayer key log marker v1";
+/// What a transition's hash hashes first.
+pub const TRANSITION_DOMAIN: &str = "fleetlayer key log transition v1";
+/// The subject of the one transition leaf a log older than markers has (seq 1).
+pub const TRANSITION: &str = "transition";
+
+fn sha256_hex(parts: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for p in parts {
+        h.update(p);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The marker leaf saying `marked` went in as `what`: subject `<what>:<kind>:<subject>` (no way or kind name holds
+/// a `:`, so it splits one way, whatever the subject holds), seq the marked record's, and hash SHA-256 of
+/// [`MARKER_DOMAIN`] 0 what 0 the marked leaf's tag 0 its hash: it names that one leaf, by its bytes.
+pub fn marker(what: Marked, marked: &KeyLeaf) -> Result<KeyLeaf, String> {
+    if marked.kind == Kind::Marker {
+        return Err("a marker marks a record's leaf, never another marker".into());
+    }
+    let o = marked.opaque()?;
+    Ok(KeyLeaf {
+        root: marked.root.clone(),
+        kind: Kind::Marker,
+        subject: format!("{}:{}:{}", what.name(), marked.kind.name(), marked.subject),
+        seq: marked.seq,
+        hash: marker_hash(what, &o),
+    })
+}
+
+/// A [`marker`]'s hash, from the marked leaf as everyone reads it: what a monitor checks a marker against.
+pub fn marker_hash(what: Marked, marked: &Opaque) -> String {
+    sha256_hex(&[
+        MARKER_DOMAIN.as_bytes(),
+        b"\0",
+        what.name().as_bytes(),
+        b"\0",
+        marked.tag.as_bytes(),
+        b"\0",
+        marked.hash.as_bytes(),
+    ])
+}
+
+/// The transition leaf of a log older than markers on the plane root `root`: subject [`TRANSITION`], seq 1, hash
+/// SHA-256 of [`TRANSITION_DOMAIN`] 0 how many 0, then each late marker that follows it as tag 0 hash 0, in order. It
+/// commits to the whole block, so nothing can be added to it, taken out or put in between.
+pub fn transition(root: &str, late: &[Opaque]) -> KeyLeaf {
+    KeyLeaf { root: root.into(), kind: Kind::Marker, subject: TRANSITION.into(), seq: 1, hash: transition_hash(late) }
+}
+
+/// A [`transition`]'s hash over the late markers `late`.
+pub fn transition_hash(late: &[Opaque]) -> String {
+    let count = late.len().to_string();
+    let mut parts: Vec<&[u8]> = vec![TRANSITION_DOMAIN.as_bytes(), b"\0", count.as_bytes(), b"\0"];
+    for m in late {
+        parts.extend([m.tag.as_bytes(), b"\0".as_slice(), m.hash.as_bytes(), b"\0".as_slice()]);
+    }
+    sha256_hex(&parts)
 }
 
 impl Kind {
@@ -62,6 +155,7 @@ impl Kind {
             Kind::ChainLink => "chain-link",
             Kind::Policy => "policy",
             Kind::Root => "root",
+            Kind::Marker => "marker",
         }
     }
 
@@ -70,6 +164,7 @@ impl Kind {
             "chain-link" => Ok(Kind::ChainLink),
             "policy" => Ok(Kind::Policy),
             "root" => Ok(Kind::Root),
+            "marker" => Ok(Kind::Marker),
             other => Err(format!("a key log leaf of an unknown kind {other:?}")),
         }
     }
@@ -131,7 +226,10 @@ fn take<'a>(rest: &mut &'a str, name: &str) -> Result<&'a str, String> {
         .and_then(|r| r.strip_prefix(' '))
         .ok_or_else(|| format!("a key log leaf without its {name} line"))?;
     let (len, r) = r.split_once(':').ok_or_else(|| format!("a key log leaf's {name} line has no length"))?;
-    if len.is_empty() || len.len() > 6 || !len.bytes().all(|b| b.is_ascii_digit()) || (len.len() > 1 && len.starts_with('0'))
+    if len.is_empty()
+        || len.len() > 6
+        || !len.bytes().all(|b| b.is_ascii_digit())
+        || (len.len() > 1 && len.starts_with('0'))
     {
         return Err(format!("a key log leaf's {name} line has a malformed length"));
     }
@@ -283,6 +381,36 @@ mod tests {
             KeyLeaf { hash: "ab".into(), ..leaf() },
         ] {
             assert!(l.encode().is_err(), "{l:?}");
+        }
+    }
+
+    #[test]
+    fn a_marker_names_one_leaf_by_its_bytes() {
+        let l = KeyLeaf { kind: Kind::Policy, subject: "t_1".into(), ..leaf() };
+        let m = marker(Marked::Backfill, &l).unwrap();
+        assert_eq!((m.kind, m.subject.as_str(), m.seq), (Kind::Marker, "backfill:policy:t_1", 4));
+        assert_eq!(m.hash, marker_hash(Marked::Backfill, &l.opaque().unwrap()));
+        // Its hash changes with the way, the marked leaf's tag and its hash; its tag with what and whose it is.
+        for other in [
+            marker(Marked::Rebuild, &l).unwrap(),
+            marker(Marked::Backfill, &KeyLeaf { seq: 5, ..l.clone() }).unwrap(),
+            marker(Marked::Backfill, &KeyLeaf { hash: "cd".repeat(32), ..l.clone() }).unwrap(),
+        ] {
+            assert_ne!(other.hash, m.hash, "{other:?}");
+        }
+        assert_ne!(marker(Marked::Rebuild, &l).unwrap().opaque().unwrap().tag, m.opaque().unwrap().tag);
+        assert!(marker(Marked::Rebuild, &m).is_err(), "a marker of a marker");
+        assert_eq!(Kind::parse("marker").unwrap(), Kind::Marker);
+    }
+
+    #[test]
+    fn a_transition_commits_to_its_whole_block() {
+        let a = Opaque { tag: "aa".repeat(32), hash: "bb".repeat(32) };
+        let b = Opaque { tag: "cc".repeat(32), hash: "dd".repeat(32) };
+        let t = transition("fr_abc", &[a.clone(), b.clone()]);
+        assert_eq!((t.kind, t.subject.as_str(), t.seq), (Kind::Marker, TRANSITION, 1));
+        for other in [vec![], vec![a.clone()], vec![b.clone(), a.clone()], vec![a.clone(), b.clone(), b.clone()]] {
+            assert_ne!(transition_hash(&other), t.hash, "{other:?}");
         }
     }
 }

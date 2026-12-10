@@ -193,6 +193,7 @@ async fn heads_taken_before_the_log_are_backfilled_once_and_never_after_a_leaf()
         .await
         .unwrap();
     // The root was logged when it was made: only the policy head is backfilled, and named in the audit log.
+    reopen_backfill(db).await;
     let done = crate::key_log::backfill(&app).await.unwrap();
     assert_eq!(
         done,
@@ -207,10 +208,37 @@ async fn heads_taken_before_the_log_are_backfilled_once_and_never_after_a_leaf()
     let size = crate::key_log::log().signed_size(db).await.unwrap().unwrap();
     let page = leaves_on(crate::key_log::log(), db, 0, size).await.unwrap();
     assert!(page.leaves.iter().any(|w| w.tag == done[0].opaque().unwrap().tag));
+    // Its marker just before it (sc-11949).
+    let at = page.leaves.iter().position(|w| w.tag == done[0].opaque().unwrap().tag).unwrap();
+    let m = fleetlayer_tlog::key_leaf::marker(fleetlayer_tlog::key_leaf::Marked::Backfill, &done[0])
+        .unwrap()
+        .opaque()
+        .unwrap();
+    assert_eq!(
+        (page.leaves[at - 1].tag.as_str(), page.leaves[at - 1].hash.as_str()),
+        (m.tag.as_str(), m.hash.as_str())
+    );
     assert!(crate::key_log::backfill(&app).await.unwrap().is_empty());
+    // Closed, a head with no leaf is refused, never backfilled.
+    crate::key_log::close_backfill(&app).await.unwrap();
+    let mut q = fleetlayer_plane::policy::Draft { tenant: "acme", ..d };
+    q.at = now() - 40;
+    let pa = fleetlayer_plane::policy::SignedPolicy::make(&q, &EdSigner::new(ed(1).0)).unwrap();
+    sqlx::query("INSERT INTO signed_policies (tenant, version, hash, body, at) VALUES ('acme', 1, ?, ?, ?)")
+        .bind(pa.hash())
+        .bind(serde_json::to_string(&pa).unwrap())
+        .bind(pa.at)
+        .execute(db)
+        .await
+        .unwrap();
+    let e = crate::key_log::backfill(&app).await.unwrap_err().to_string();
+    assert!(e.contains("policy acme has no leaf") && e.contains("backfill closed"), "{e}");
     // The monitor's list: the heads, and the backfill as the plane explains it, with the leaf it names.
     let s = crate::key_subjects::subjects(db).await.unwrap();
-    assert_eq!(s["policies"], serde_json::json!([{"subject": "default", "seq": 1, "hash": p.hash()}]));
+    assert_eq!(
+        s["policies"],
+        serde_json::json!([{"subject": "acme", "seq": 1, "hash": pa.hash()}, {"subject": "default", "seq": 1, "hash": p.hash()}])
+    );
     assert_eq!(s["root"]["subject"], root.as_str());
     let at = page.leaves.iter().position(|w| w.tag == done[0].opaque().unwrap().tag).unwrap();
     let a = &s["annotations"][0];
@@ -228,6 +256,18 @@ async fn heads_taken_before_the_log_are_backfilled_once_and_never_after_a_leaf()
     let mut h = axum::http::HeaderMap::new();
     h.insert("authorization", "Bearer admin-token".parse().unwrap());
     assert_eq!(get(h).await.unwrap().0, s);
+}
+
+/// Backfill open again, as on a plane that has heads from before the log (the migration closes it on a new one).
+async fn reopen_backfill(db: &sqlx::SqlitePool) {
+    sqlx::query("DROP TRIGGER key_log_markers_once").execute(db).await.unwrap();
+    sqlx::query("UPDATE key_log_markers SET backfill_closed_at = NULL").execute(db).await.unwrap();
+}
+
+/// A log from before markers, its transition not written yet.
+async fn before_markers(db: &sqlx::SqlitePool) {
+    sqlx::query("DROP TRIGGER key_log_markers_once").execute(db).await.unwrap();
+    sqlx::query("UPDATE key_log_markers SET transition = 'pending'").execute(db).await.unwrap();
 }
 
 /// A plane from before the key log's version 2: its version 1 rows, not logged again yet.
@@ -275,13 +315,18 @@ async fn version_1s_leaves_are_logged_again_once_in_order_and_never_twice() {
     append_with(db, first, true).await.unwrap();
     assert_eq!(crate::key_log::rebuild(&app).await.unwrap(), 2);
     let size = crate::key_log::log().signed_size(db).await.unwrap().unwrap();
-    assert_eq!(size, before + 3);
+    // Each one it logs has its marker just before it (sc-11949).
+    assert_eq!(size, before + 5);
     let tags: Vec<String> =
         leaves_on(crate::key_log::log(), db, before, size).await.unwrap().leaves.into_iter().map(|w| w.tag).collect();
-    let want: Vec<String> = [(Kind::ChainLink, "fc_y", 1), (Kind::Policy, "default", 1), (Kind::ChainLink, "fc_y", 2)]
-        .iter()
-        .map(|(k, s, n)| fleetlayer_tlog::key_leaf::tag(&root, *k, s, *n).unwrap())
-        .collect();
+    let t = |k: Kind, s: &str, n: u64| fleetlayer_tlog::key_leaf::tag(&root, k, s, n).unwrap();
+    let want = vec![
+        t(Kind::ChainLink, "fc_y", 1),
+        t(Kind::Marker, "rebuild:policy:default", 1),
+        t(Kind::Policy, "default", 1),
+        t(Kind::Marker, "rebuild:chain-link:fc_y", 2),
+        t(Kind::ChainLink, "fc_y", 2),
+    ];
     assert_eq!(tags, want);
     let audited: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'key_log.rebuild'")
         .fetch_one(db)
@@ -353,4 +398,65 @@ async fn nothing_is_logged_until_version_1_is_and_a_cut_short_rebuild_leaves_no_
     let e = append_with(db, leaf("default", Kind::Policy, 5, '9'), false).await.unwrap_err().to_string();
     assert!(e.contains("takes 4 next"), "{e}");
     append_with(db, leaf("default", Kind::Policy, 4, '9'), false).await.unwrap();
+}
+
+/// sc-11949: a log from before markers names what it logged late in one transition block, once, at its next start:
+/// a transition leaf committing to the late markers straight after it. Until then it takes no new record.
+#[tokio::test]
+async fn a_log_from_before_markers_names_its_late_leaves_once_in_one_block() {
+    use fleetlayer_tlog::key_leaf::{Marked, marker, transition_hash};
+    let (app, root) = planted().await;
+    let db = &app.db;
+    before_markers(db).await;
+    // Backfilled the old way: the leaf and its audit entry, no marker. And an entry whose leaf a crash kept out.
+    let late =
+        KeyLeaf { root: root.clone(), kind: Kind::Policy, subject: "default".into(), seq: 3, hash: "b".repeat(64) };
+    append_with(db, late.clone(), true).await.unwrap();
+    for target in ["policy:default:3", "policy:ghost:1"] {
+        let entry = crate::audit::Entry {
+            decision: "changed".into(),
+            subject: "control-plane".into(),
+            verb: "key_log.backfill".into(),
+            target: target.into(),
+            reason: "logged at start".into(),
+        };
+        app.audit.record(db, crate::db::DEFAULT_TENANT, entry).await.unwrap();
+    }
+    let next = KeyLeaf { seq: 4, hash: "c".repeat(64), ..late.clone() };
+    let e = append_with(db, next.clone(), false).await.unwrap_err().to_string();
+    assert!(e.contains("logs late"), "{e}");
+    let before = crate::key_log::log().signed_size(db).await.unwrap().unwrap();
+    assert_eq!(crate::key_log::transition(&app).await.unwrap(), 1);
+    let size = crate::key_log::log().signed_size(db).await.unwrap().unwrap();
+    assert_eq!(size, before + 2);
+    let page = leaves_on(crate::key_log::log(), db, before, size).await.unwrap().leaves;
+    let m = marker(Marked::Backfill, &late).unwrap().opaque().unwrap();
+    let t = fleetlayer_tlog::key_leaf::tag(&root, Kind::Marker, "transition", 1).unwrap();
+    assert_eq!(page[0].tag, t);
+    assert_eq!(page[0].hash, transition_hash(std::slice::from_ref(&m)));
+    assert_eq!((page[1].tag.as_str(), page[1].hash.as_str()), (m.tag.as_str(), m.hash.as_str()));
+    // Once: never again, and the table won't go back to pending.
+    assert_eq!(crate::key_log::transition(&app).await.unwrap(), 0);
+    assert_eq!(crate::key_log::log().signed_size(db).await.unwrap().unwrap(), size);
+    sqlx::query(
+        "CREATE TRIGGER key_log_markers_once BEFORE UPDATE ON key_log_markers WHEN OLD.transition != 'pending' AND \
+         NEW.transition != OLD.transition BEGIN SELECT RAISE(ABORT, 'once'); END",
+    )
+    .execute(db)
+    .await
+    .unwrap();
+    assert!(sqlx::query("UPDATE key_log_markers SET transition = 'pending'").execute(db).await.is_err());
+    // And now it takes records again.
+    append_with(db, next, false).await.unwrap();
+}
+
+/// A new plane's log needs no transition: its first start writes none and says so.
+#[tokio::test]
+async fn a_new_log_writes_no_transition() {
+    let (app, _) = planted().await;
+    let before = crate::key_log::log().signed_size(&app.db).await.unwrap();
+    assert_eq!(crate::key_log::transition(&app).await.unwrap(), 0);
+    assert_eq!(crate::key_log::log().signed_size(&app.db).await.unwrap(), before);
+    let state: String = sqlx::query_scalar("SELECT transition FROM key_log_markers").fetch_one(&app.db).await.unwrap();
+    assert_eq!(state, "none");
 }
