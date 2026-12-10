@@ -213,7 +213,10 @@ impl Builder<'_> {
         {
             let mut out = String::new();
             for img in imgs {
-                out.push_str(&format!(r#"<div style="margin:0 0 20px">{}"#, self.image(&img.src, &img.alt)));
+                out.push_str(&format!(
+                    r#"<div class="t" style="margin:0 0 20px;font:15px/24px {SANS};color:{INK}">{}"#,
+                    self.image(&img.src, &img.alt)
+                ));
                 if !img.alt.is_empty() && self.cids.contains_key(&img.src) {
                     out.push_str(&format!(
                         r#"<p class="t3" style="margin:8px 0 0;font:13px/18px {SANS};color:{INK_3}">{}</p>"#,
@@ -250,7 +253,7 @@ impl Builder<'_> {
                 Event::TaskListMarker(done) => {
                     let (mark, color) = if *done { ("&#10003;", OK) } else { ("&#9675;", INK_3) };
                     evs.push(Event::InlineHtml(CowStr::from(format!(
-                        r#"<span style="color:{color};font-weight:600">{mark}</span>&nbsp;"#
+                        r#"<span data-task style="color:{color};font-weight:600">{mark}</span>&nbsp;"#
                     ))));
                 }
                 e => evs.push(e.clone()),
@@ -279,7 +282,7 @@ fn styled(html: &str) -> String {
         (
             format!("<blockquote class=\"markdown-alert-{kind}\">"),
             format!(
-                r#"<blockquote style="margin:0 0 16px;padding:12px 16px;border-left:3px solid {color};background:{SURFACE_2};border-radius:0 8px 8px 0" class="code"><p class="t" style="margin:0 0 4px;font:600 13px/18px {SANS};color:{INK}">{label}</p>"#
+                r#"<blockquote style="margin:0 0 16px;padding:12px 16px 0;border-left:3px solid {color};background:{SURFACE_2};border-radius:0 8px 8px 0" class="code"><p class="t" style="margin:0 0 4px;font:600 13px/18px {SANS};color:{INK}">{label}</p>"#
             ),
         )
     };
@@ -342,6 +345,11 @@ fn styled(html: &str) -> String {
             "padding:8px 10px;border-bottom:1px solid {RULE};font:{weight} 14px/20px {SANS};color:{INK};text-align:left;vertical-align:top"
         )
     };
+    // A task's mark stands in for the bullet.
+    out = out.replace(
+        "<li style=\"margin:0 0 4px\"><span data-task",
+        "<li style=\"margin:0 0 4px;list-style:none;margin-left:-18px\"><span data-task",
+    );
     // A list item that holds paragraphs keeps them tight.
     out = out.replace(
         "<li style=\"margin:0 0 4px\">\n<p class=\"t\" style=\"margin:0 0 16px",
@@ -618,6 +626,8 @@ mod tests {
         );
         assert!(e.html.contains(">Note</p>") && e.html.contains("Sent by qa on build-server"));
         assert!(e.html.contains("Stop page emails"));
+        assert_eq!(e.html.matches("list-style:none").count(), 3, "the three tasks have marks, not bullets");
+        assert!(e.html.contains(r#"<div class="t" style="margin:0 0 20px;font:15px/24px Inter"#), "{}", e.html);
         assert!(!e.html.contains("<p>") && !e.html.contains("<td>"), "every tag styled: {}", e.html);
         for tag in e.html.split('<') {
             let tag = tag.split('>').next().unwrap_or_default();
