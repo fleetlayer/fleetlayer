@@ -746,9 +746,13 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     });
   };
 
+  // Framed in Chrome's side panel only the conversation scrolls (dashboard.css); everywhere else the page does.
   const page = document.documentElement;
-  const atBottom = () => window.innerHeight + window.scrollY >= page.scrollHeight - 96;
-  const toBottom = () => window.scrollTo(0, page.scrollHeight);
+  const box = document.body.classList.contains("framed") ? chat.querySelector(".chat-scroll") : null;
+  const scroller = box || window;
+  const scrollHeight = () => (box || page).scrollHeight;
+  const atBottom = () => (box ? box.clientHeight + box.scrollTop : window.innerHeight + window.scrollY) >= scrollHeight() - 96;
+  const toBottom = () => scroller.scrollTo(0, scrollHeight());
   const fetchJson = async (q) => {
     const res = await fetch(`${url}?${q}`, { credentials: "same-origin", headers: { Accept: "application/json" } });
     if (signin.out(res)) {
@@ -847,7 +851,7 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
   });
   // A picture or a font that arrives after the page opened makes it taller: a reader at the newest message stays there.
   let stuck = false;
-  window.addEventListener("scroll", () => {
+  scroller.addEventListener("scroll", () => {
     stuck = atBottom();
     if (jump && !jump.hidden && stuck) jump.hidden = true;
   }, { passive: true });
@@ -1214,9 +1218,9 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     earlier.classList.add("is-loading");
     try {
       const data = await fetchJson(`before=${offset}&epoch=${encodeURIComponent(epoch)}`);
-      const before = page.scrollHeight;
+      const before = scrollHeight();
       rows.prepend(nodes(data.html));
-      window.scrollBy(0, page.scrollHeight - before);
+      scroller.scrollBy(0, scrollHeight() - before);
       offset = Number(data.offset || 0);
       if (offset <= 0) {
         earlier.className = "chat-start";
