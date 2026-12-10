@@ -197,6 +197,7 @@ fn the_overview_puts_needs_you_first_and_marks_rented_machines() {
 fn approvals(s: &Snapshot, c: &Ctx) -> String {
     crate::todo::page(
         &crate::todo::entries(&[], &s.pending_approvals(), &s.sessions),
+        &[],
         None,
         None,
         Default::default(),

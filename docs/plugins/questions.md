@@ -122,7 +122,11 @@ notices such a turn and nudges the session once to ask.
 
 The phone's Needs you tab and the dashboard's Needs you page are one list of everything waiting for the person: approvals
 they may decide, questions, `--done` tasks, pages to look at and sessions stopped on a harness prompt, in the order
-they were asked. It's the same list on every device, read from `GET /v1/todo`:
+they were asked. It's the same list on every device, read from `GET /v1/todo`. When a linked machine's questions
+can't be read (its questions plugin is restarting, broken or reports a problem, or the machine has stopped
+reporting), the dashboard's page says so in one quiet line above the list, so a missing question isn't taken for an
+answered one; `fleetlayer ask pending` says the same. With nothing else waiting, the page then reads "Nothing waiting
+from your other machines", its squares grey, never "All caught up".
 
 ```json
 {"rev": "…", "count": 3, "presence": "away",

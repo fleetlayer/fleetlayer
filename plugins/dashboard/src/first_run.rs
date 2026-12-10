@@ -45,6 +45,8 @@ pub mod sessions {
 
 pub mod todo {
     pub const TITLE: &str = "All caught up";
+    /// With nothing waiting but a machine whose questions can't be read (sc-12174).
+    pub const PARTIAL: &str = "Nothing waiting from your other machines";
 }
 
 pub mod common {

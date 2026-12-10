@@ -18,6 +18,9 @@ pub enum Fleet {
     One,
     /// No computer yet: the very first screen.
     None,
+    /// The first run's laptop and a build machine whose questions plugin stopped, nothing waiting: Needs you can't say
+    /// "All caught up" (sc-12174).
+    Unread,
 }
 
 impl Fleet {
@@ -26,6 +29,7 @@ impl Fleet {
             "full" => Some(Fleet::Full),
             "one" => Some(Fleet::One),
             "none" => Some(Fleet::None),
+            "unread" => Some(Fleet::Unread),
             _ => None,
         }
     }
@@ -140,7 +144,7 @@ impl Demo {
     pub fn start_options(&self) -> Value {
         match self.fleet {
             Fleet::Full => {}
-            Fleet::One => {
+            Fleet::One | Fleet::Unread => {
                 return json!({"suggested": "laptop", "nodes": [
                     {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
                      "folders": ["/Users/alex/code/site"], "full": null, "room": null, "sessions": 0, "ask": false}]});
@@ -292,6 +296,20 @@ impl Demo {
             Fleet::Full => full,
             Fleet::One => first_run(full, &["laptop"]),
             Fleet::None => first_run(full, &[]),
+            Fleet::Unread => {
+                let mut s = first_run(full, &["laptop", "build"]);
+                let at = jiff::Timestamp::from_millisecond(now - 40_000).map(|t| t.to_string()).unwrap_or_default();
+                let data = json!({"plugins": [{"name": "questions", "state": "broken", "reason": "exit code 1"}]});
+                s.readings.retain(|r| !(r.kind == "node.status" && r.node == "build"));
+                s.readings.push(crate::model::Reading {
+                    kind: "node.status".into(),
+                    key: "build".into(),
+                    node: "build".into(),
+                    at,
+                    data,
+                });
+                s
+            }
         }
     }
 
@@ -1308,7 +1326,7 @@ mod tests {
         assert!(m.contains("1 machine.") && !m.contains("A node is"), "{m}");
         let x = sessions(&s, &c, Default::default());
         assert!(x.contains("Your sessions show up here") && x.contains(r#"href="/sessions/new""#), "{x}");
-        let a = crate::todo::page(&[], None, None, Default::default(), Ok(()), &c);
+        let a = crate::todo::page(&[], &[], None, None, Default::default(), Ok(()), &c);
         assert!(a.contains("All caught up"), "one quiet line: {a}");
         assert!(crate::views::approver_devices(&s, &c).is_empty(), "no devices to speak of yet");
         assert_eq!(super::Demo::of(super::Fleet::One).start_options()["suggested"], "laptop");
@@ -1318,6 +1336,15 @@ mod tests {
         assert!(overview(&none, &c).contains("Add your first computer"));
         assert!(super::Demo::of(super::Fleet::None).answered(0).is_empty());
         assert_eq!(super::Fleet::parse("one"), Some(super::Fleet::One));
+        // A machine whose questions can't be read: Needs you names it and doesn't say "All caught up" (sc-12174).
+        let s = super::Demo::of(super::Fleet::Unread).snapshot_at(1_796_299_200_000);
+        let unread = crate::todo::unread(&s, 1_796_299_200_000);
+        assert_eq!(unread.len(), 1, "{unread:?}");
+        let none = |_: &str| None;
+        let c = crate::views::Ctx { can_act: true, csrf: "t", now: 1_796_299_200_000, stepup: &none, here: "/needs-you" };
+        let a = crate::todo::page(&[], &unread, None, None, Default::default(), Ok(()), &c);
+        assert!(a.contains("Questions on build can't be read right now") && a.contains("is-partial"), "{a}");
+        assert!(a.contains("Nothing waiting from your other machines") && !a.contains("All caught up"), "{a}");
         assert_eq!(super::Fleet::parse("some"), None);
     }
 
@@ -1343,6 +1370,7 @@ mod tests {
                     let pending = s.pending_approvals();
                     crate::todo::page(
                         &crate::todo::entries(&waiting, &pending, &s.sessions),
+                        &[],
                         s.done.as_deref(),
                         None,
                         Default::default(),

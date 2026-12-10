@@ -158,7 +158,10 @@ fn trouble(as_json: bool, why: &str) {
 
 fn print(list: &[Value], nodes: &Value, as_json: bool) {
     if as_json {
-        crate::to_stdout(format_args!("{}\n", json!({"questions": list, "nodes": nodes})));
+        crate::to_stdout(format_args!(
+            "{}\n",
+            json!({"questions": list, "nodes": nodes, "unreachable": unreachable(nodes)})
+        ));
         return;
     }
     if list.is_empty() {
@@ -175,6 +178,15 @@ fn print(list: &[Value], nodes: &Value, as_json: bool) {
         crate::to_stdout(format_args!(
             "Offline now (their questions show once they're back): {}.\n",
             offline.join(", ")
+        ));
+    }
+    for u in unreachable(nodes).as_array().into_iter().flatten() {
+        let back = matches!(u["state"].as_str(), Some("silent" | "restarting"));
+        crate::to_stdout(format_args!(
+            "Questions on {} can't be read right now: {}.{}\n",
+            u["node"].as_str().unwrap_or("?"),
+            u["error"].as_str().unwrap_or("?"),
+            if back { " They show once it's back." } else { "" }
         ));
     }
     for q in list {
@@ -201,10 +213,38 @@ pub fn nodes(fleet: &Value, list: &[Value]) -> Value {
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|n| n["name"].as_str().map(|name| (name, n["online"] == true)))
-        .map(|(name, online)| {
+        .filter_map(|n| n["name"].as_str().map(|name| (name, n)))
+        .map(|(name, n)| {
             let questions = list.iter().filter(|q| q["node"] == name).count();
-            json!({"node": name, "online": online, "questions": questions})
+            let mut v = json!({"node": name, "online": n["online"] == true, "questions": questions});
+            if let Some(e) = n["questionsError"].as_str() {
+                v["error"] = json!(e);
+                v["state"] = n["questionsState"].clone();
+                if n["questionsReason"].is_string() {
+                    v["reason"] = n["questionsReason"].clone();
+                }
+            }
+            v
+        })
+        .collect();
+    json!(out)
+}
+
+/// The linked nodes whose questions can't be read now, and why: `[{node, error, state, reason?}]` (`state`: silent,
+/// restarting, stopped or problem; `reason` the plugin's own, such as an exit code; sc-12174). Their questions are
+/// missing from the list, not answered.
+pub fn unreachable(nodes: &Value) -> Value {
+    let out: Vec<Value> = nodes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["online"] == true && n["error"].is_string())
+        .map(|n| {
+            let mut u = json!({"node": n["node"], "error": n["error"], "state": n["state"]});
+            if n["reason"].is_string() {
+                u["reason"] = n["reason"].clone();
+            }
+            u
         })
         .collect();
     json!(out)
@@ -259,6 +299,21 @@ mod tests {
                 {"node": "quiet", "online": true, "questions": 0}])
         );
         assert_eq!(nodes(&json!({"sessions": []}), &[]), json!([]));
+    }
+
+    /// A linked node whose questions can't be read is named with why, apart from an empty one (sc-12174).
+    #[test]
+    fn a_linked_node_whose_questions_cant_be_read_is_unreachable() {
+        let fleet = json!({"nodes": [{"name": "mac", "online": true, "questionsError": "mac last reported at 07:12 UTC",
+            "questionsState": "silent"},
+            {"name": "quiet", "online": true}, {"name": "box", "online": false}], "sessions": []});
+        let n = nodes(&fleet, &[]);
+        assert_eq!(n[0]["error"], "mac last reported at 07:12 UTC");
+        assert!(n[1].get("error").is_none());
+        assert_eq!(
+            unreachable(&n),
+            json!([{"node": "mac", "error": "mac last reported at 07:12 UTC", "state": "silent"}])
+        );
     }
 
     #[test]

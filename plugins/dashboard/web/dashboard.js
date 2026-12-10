@@ -240,7 +240,7 @@ const todoApply = () => {
     // The whole empty state with nothing waiting; only its line otherwise (Nathan, 10 Dec 2026).
     box.classList.toggle("is-caught-up", caughtUp);
     const title = none.querySelector(".todo-none-title") || none;
-    title.textContent = f.q.length ? "Nothing matches" : caughtUp ? "All caught up" : "Nothing here";
+    title.textContent = f.q.length ? "Nothing matches" : caughtUp ? none.dataset.caughtUp || "All caught up" : "Nothing here";
   }
   document.querySelectorAll(".todo-filters [data-kind]").forEach((a) => {
     const kind = a.dataset.kind;

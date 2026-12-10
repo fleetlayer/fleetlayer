@@ -1202,6 +1202,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
             };
             crate::todo::page(
                 &crate::todo::entries(&waiting, &pending, &snap.sessions),
+                &crate::todo::unread(&snap, c.now),
                 snap.done.as_deref(),
                 q.item.as_deref(),
                 filter,
