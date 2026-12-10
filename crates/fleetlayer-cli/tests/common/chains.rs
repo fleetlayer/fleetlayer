@@ -426,6 +426,17 @@ impl Fleet {
         t.finish()
     }
 
+    /// `m`'s key log monitor checks the log with no witnesses and no admin token, as a hosted owner does: it reads the
+    /// subjects with proofs signed by `m`'s device key, typing `passphrase` when asked. Whether it was clean, and what
+    /// it said.
+    pub fn check_as_device(&self, m: &Machine, passphrase: &str) -> (bool, String) {
+        let args = ["plane", "root", "key-log", "check", "--url", &self.url, "--no-witnesses"];
+        let mut t = Tty::spawn(m, &args, &[]);
+        t.expect("This device's passphrase: ");
+        t.send(passphrase);
+        t.finish()
+    }
+
     /// `m`'s key log monitor checks the log, with no witnesses.
     pub fn check(&self, m: &Machine) -> Output {
         m.fleetlayer(&[

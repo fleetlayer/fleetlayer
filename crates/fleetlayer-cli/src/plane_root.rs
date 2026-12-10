@@ -30,9 +30,11 @@ pub enum KeyLogCommand {
     Check {
         #[arg(long)]
         url: String,
-        /// The control plane's admin token file: it lists every subject the log holds.
+        /// The control plane's admin token file, to list every subject the log holds with it: for an unattended run
+        /// where the token is on hand. Without it, this device's admin key signs for each read, asking for its
+        /// passphrase.
         #[arg(long, value_name = "FILE")]
-        admin_token_file: PathBuf,
+        admin_token_file: Option<PathBuf>,
         /// A witness that must cosign. `<name>+<id>+<key>`, repeatable, pinned on the first run.
         #[arg(long = "witness", value_name = "KEY")]
         witnesses: Vec<String>,
@@ -412,6 +414,40 @@ fn rules_in(path: &Path) -> anyhow::Result<fleetlayer_protocol::session_rules::R
         }
     }
     Ok(rules)
+}
+
+/// Proofs for reading `GET /v1/key-log/subjects` on the control plane `plane` of `root` as this device's admin key
+/// (sc-12342): one fresh proof a call, good for that one request. The key is opened at the first call, asking for the
+/// passphrase then, so a run that never gets that far never asks.
+pub(crate) fn key_log_reader(
+    dir: &Path,
+    id: &str,
+    root: &str,
+    plane: &str,
+) -> impl FnMut() -> anyhow::Result<String> + Send + use<> {
+    let (path, root, plane) = (device_path(dir, id), root.to_string(), plane.to_string());
+    let mut keys: Option<DeviceKeys> = None;
+    move || {
+        let k = match keys.take() {
+            Some(k) => k,
+            None => {
+                let sealed = std::fs::read(&path)
+                    .with_context(|| format!("this device has no key for control plane {plane}"))?;
+                let passphrase = match env_passphrase() {
+                    Some(p) => Secret::new(p),
+                    None => Secret::new(ask("This device's passphrase: ", true)?),
+                };
+                open_device_key(&sealed, &passphrase)?.0
+            }
+        };
+        let k = keys.insert(k);
+        let admin = Admin::new(Alg::EdDSA, &k.sign.public()).map_err(|e| anyhow!(e))?;
+        let signer = Borrowed { key: &k.sign, admin };
+        let route = (fleetlayer_plane::key_log_read::METHOD, fleetlayer_plane::key_log_read::SUBJECTS);
+        let p = fleetlayer_plane::key_log_read::ReadProof::make(&root, &plane, route, &signer, now())
+            .map_err(|e| anyhow!(e))?;
+        Ok(p.to_header())
+    }
 }
 
 /// The admin key as a signer, borrowed so its seed isn't copied.

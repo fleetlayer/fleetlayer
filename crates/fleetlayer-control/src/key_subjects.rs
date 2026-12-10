@@ -1,4 +1,4 @@
-//! `GET /v1/key-log/subjects` (admin token, read only): what the owner's key log monitor checks the log against
+//! `GET /v1/key-log/subjects` (admin token, or a fleet key admin device's proof; read only): what the owner's key log monitor checks the log against
 //! (sc-11086, `fleetlayer plane root key-log check`). The control plane's heads, the newest record it serves for each
 //! subject (the fleet key, each tenant's signed policy, each device chain), and the leaves its audit log says it
 //! logged late (`key_log.backfill`) or again (`key_log.rebuild`).
@@ -9,13 +9,21 @@
 //! log (sc-11949), and the monitor reports an annotation with no marker, or a marker with no annotation, as a finding.
 //! Subject names are data: never hand this answer to an agent as
 //! instructions.
+//!
+//! A hosted control plane's owner never holds its admin token, so a fleet key admin's device may read this instead
+//! with a [`ReadProof`] (sc-12342): one per request, bound to this route, this control plane and the root, signed in
+//! the last minute, by an admin of the root now. Each is taken once ([`Seen`]); nothing else reads that kind of proof,
+//! so it opens no other route and writes nothing.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use axum::Json;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{OriginalUri, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use fleetlayer_plane::key_log_read::{AHEAD_S, ReadProof, Request, SKEW_S};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::App;
 use crate::api::Scope;
@@ -28,12 +36,76 @@ fn internal(e: impl std::fmt::Display) -> Refusal {
     (StatusCode::INTERNAL_SERVER_ERROR, "the key log's subjects couldn't be read".into())
 }
 
-/// `GET /v1/key-log/subjects`.
-pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Json<Value>, Refusal> {
-    match crate::api::scope_of(&app, &headers).await {
-        Some(Scope::Admin) => {}
-        Some(_) => return Err((StatusCode::FORBIDDEN, "an admin token is needed".into())),
-        None => return Err((StatusCode::UNAUTHORIZED, "an admin token is needed".into())),
+/// How many proofs [`SEEN`] holds at most: far more than any owner's monitor sends in a window.
+const SEEN_MAX: usize = 4_096;
+
+/// The proofs taken, by the hash of their signature, until their window ends: each is good for one request.
+pub(crate) struct Seen {
+    until: HashMap<[u8; 32], i64>,
+    max: usize,
+}
+
+static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new(Seen::new(SEEN_MAX)));
+
+impl Seen {
+    pub(crate) fn new(max: usize) -> Seen {
+        Seen { until: HashMap::new(), max }
+    }
+
+    /// Take the proof signed `sig` at `at`, seen at `now`: called only once it has passed every other check, so only a
+    /// fleet key admin can fill this. A proof taken before is refused, and so is a new one while every slot holds one
+    /// still in its window, rather than forgetting one that could then be replayed.
+    pub(crate) fn take(&mut self, sig: &str, at: i64, now: i64) -> Result<(), Refusal> {
+        self.until.retain(|_, until| *until >= now);
+        let key: [u8; 32] = Sha256::digest(sig.as_bytes()).into();
+        if self.until.contains_key(&key) {
+            return Err((StatusCode::CONFLICT, "that proof was used before: sign one for each request".into()));
+        }
+        if self.until.len() >= self.max {
+            return Err((
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many proofs in the last minute: try again shortly".into(),
+            ));
+        }
+        self.until.insert(key, at.max(now) + SKEW_S + AHEAD_S);
+        Ok(())
+    }
+}
+
+/// `GET /v1/key-log/subjects`: with the admin token, or a fleet key admin device's [`ReadProof`] in the
+/// `fleetlayer-admin-proof` header.
+pub async fn get(
+    State(app): State<Arc<App>>,
+    method: Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<Value>, Refusal> {
+    let proof = headers.get(fleetlayer_plane::policy_read::HTTP_HEADER);
+    match (crate::api::scope_of(&app, &headers).await, proof) {
+        (Some(Scope::Admin), _) => {}
+        (Some(_), None) => return Err((StatusCode::FORBIDDEN, "an admin token is needed".into())),
+        (None, None) => {
+            return Err((
+                StatusCode::UNAUTHORIZED,
+                "an admin token or a fleet key admin device's proof is needed (`fleetlayer plane root key-log check` \
+                 sends one)"
+                    .into(),
+            ));
+        }
+        (_, Some(h)) => {
+            let s = crate::plane_root::state(&app.db)
+                .await
+                .map_err(internal)?
+                .ok_or((StatusCode::CONFLICT, "this control plane has no fleet key yet".to_string()))?;
+            let unauthorized = |why: String| (StatusCode::UNAUTHORIZED, why);
+            let p =
+                ReadProof::from_header(h.to_str().map_err(|e| unauthorized(e.to_string()))?).map_err(unauthorized)?;
+            let plane = crate::plane::own_id().unwrap_or_else(|| s.plane.clone());
+            let req = Request { plane: &plane, method: method.as_str(), path: uri.path(), query: uri.query() };
+            let now = jiff::Timestamp::now().as_second();
+            p.check(&req, &s, now).map_err(|e| (StatusCode::FORBIDDEN, e))?;
+            SEEN.lock().unwrap_or_else(|e| e.into_inner()).take(&p.sig, p.at, now)?;
+        }
     }
     Ok(Json(subjects(&app.db).await.map_err(internal)?))
 }

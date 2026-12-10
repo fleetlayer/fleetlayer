@@ -1543,7 +1543,7 @@ async fn sign_policy_signs_only_on_the_key_logs_newest_root() {
     // No monitor state yet: the command to run, this plane's address filled in. --unlogged-root isn't for a plane
     // that serves a log.
     let e = run_in(&cfg, sign(false), false, inputs()).await.unwrap_err().to_string();
-    assert!(e.contains(&format!("key-log check --url {url} --admin-token-file <file> --witness")), "{e}");
+    assert!(e.contains(&format!("key-log check --url {url} --witness")), "{e}");
     assert!(!e.contains("--unlogged-root"), "never suggested where a log is served: {e}");
     let e = run_in(&cfg, sign(true), false, inputs()).await.unwrap_err().to_string();
     assert!(e.contains("only for a control plane that serves no key log"), "{e}");

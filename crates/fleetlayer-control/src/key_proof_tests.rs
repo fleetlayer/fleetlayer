@@ -250,8 +250,8 @@ async fn heads_taken_before_the_log_are_backfilled_once_and_never_after_a_leaf()
         (Some("backfill"), Some("policy"), Some("default"), Some(1))
     );
     assert_eq!(a["index"].as_u64(), Some(at as u64));
-    // Read with the admin token only: subject names are no one else's to list.
-    let get = |h: axum::http::HeaderMap| crate::key_subjects::get(axum::extract::State(app.clone()), h);
+    // Read with the admin token, or an admin device's proof: subject names are no one else's to list.
+    let get = |h: axum::http::HeaderMap| subjects_at(&app, "/v1/key-log/subjects", h);
     assert_eq!(get(Default::default()).await.unwrap_err().0, axum::http::StatusCode::UNAUTHORIZED);
     let mut h = axum::http::HeaderMap::new();
     h.insert("authorization", "Bearer not-the-token".parse().unwrap());
@@ -536,4 +536,85 @@ async fn a_sealing_key_binding_sent_again_is_answered_but_audited_once() {
     .unwrap();
     assert_eq!(post_seal_key(State(app.clone()), body(&other)).await.unwrap_err().0, StatusCode::CONFLICT);
     assert_eq!(audited(&app.db, "seal.key").await, 1);
+}
+
+fn subjects_at(
+    app: &Arc<App>,
+    uri: &str,
+    h: axum::http::HeaderMap,
+) -> impl std::future::Future<Output = Result<axum::Json<serde_json::Value>, (axum::http::StatusCode, String)>> {
+    crate::key_subjects::get(
+        axum::extract::State(app.clone()),
+        axum::http::Method::GET,
+        axum::extract::OriginalUri(uri.parse().unwrap()),
+        h,
+    )
+}
+
+fn with_proof(p: &fleetlayer_plane::key_log_read::ReadProof) -> axum::http::HeaderMap {
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(fleetlayer_plane::policy_read::HTTP_HEADER, p.to_header().parse().unwrap());
+    h
+}
+
+#[tokio::test]
+async fn a_fleet_key_admin_device_reads_the_subjects_once_per_proof() {
+    use axum::http::StatusCode;
+    use fleetlayer_plane::key_log_read::{METHOD, ReadProof, SUBJECTS};
+    let (app, root) = planted().await;
+    let plane = crate::plane_root::state(&app.db).await.unwrap().unwrap().plane;
+    let plane = crate::plane::own_id().unwrap_or(plane);
+    let admin = EdSigner::new(ed(1).0);
+    let proof = || ReadProof::make(&root, &plane, (METHOD, SUBJECTS), &admin, now()).unwrap();
+    let want = crate::key_subjects::subjects(&app.db).await.unwrap();
+    // A proof reads, once.
+    let p = proof();
+    assert_eq!(subjects_at(&app, SUBJECTS, with_proof(&p)).await.unwrap().0, want);
+    let e = subjects_at(&app, SUBJECTS, with_proof(&p)).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::CONFLICT, "{}", e.1);
+    // A fresh one reads again.
+    assert!(subjects_at(&app, SUBJECTS, with_proof(&proof())).await.is_ok());
+    // Not an admin of the root: refused, naming the key.
+    let stranger = EdSigner::new(ed(2).0);
+    let p = ReadProof::make(&root, &plane, (METHOD, SUBJECTS), &stranger, now()).unwrap();
+    let e = subjects_at(&app, SUBJECTS, with_proof(&p)).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::FORBIDDEN);
+    assert!(e.1.contains(&ed(2).1.kid) && e.1.contains("admins now"), "{}", e.1);
+    // The request's own path and query, exactly: a query, a trailing slash or another plane is refused.
+    for uri in ["/v1/key-log/subjects?x=1", "/v1/key-log/subjects/", "/v1/key-log/%73ubjects"] {
+        let e = subjects_at(&app, uri, with_proof(&proof())).await.unwrap_err();
+        assert_eq!(e.0, StatusCode::FORBIDDEN, "{uri}: {}", e.1);
+    }
+    let p = ReadProof::make(&root, "fp_elsewhere", (METHOD, SUBJECTS), &admin, now()).unwrap();
+    assert!(subjects_at(&app, SUBJECTS, with_proof(&p)).await.unwrap_err().1.contains("fp_elsewhere"));
+    // Old, or a policy read proof: refused as such.
+    let p = ReadProof::make(&root, &plane, (METHOD, SUBJECTS), &admin, now() - 120).unwrap();
+    assert!(subjects_at(&app, SUBJECTS, with_proof(&p)).await.unwrap_err().1.contains("clock"));
+    let policy = fleetlayer_plane::policy_read::ReadProof::make(&root, "default", &admin, now()).unwrap();
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(fleetlayer_plane::policy_read::HTTP_HEADER, policy.to_header().parse().unwrap());
+    let e = subjects_at(&app, SUBJECTS, h).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::UNAUTHORIZED);
+    assert!(e.1.starts_with("wrong kind of proof"), "{}", e.1);
+    // And the policy history refuses this kind as such.
+    let mut h = axum::http::HeaderMap::new();
+    h.insert(fleetlayer_plane::policy_read::HTTP_HEADER, proof().to_header().parse().unwrap());
+    let q = axum::extract::Query::try_from_uri(&"/v1/policy/versions?tenant=default".parse().unwrap()).unwrap();
+    let e = crate::signed_policy::get_versions(axum::extract::State(app.clone()), h, q).await.unwrap_err();
+    assert!(e.1.starts_with("wrong kind of proof"), "{}", e.1);
+}
+
+#[test]
+fn a_proof_is_taken_once_and_a_full_store_forgets_none() {
+    use axum::http::StatusCode;
+    let mut seen = crate::key_subjects::Seen::new(2);
+    assert!(seen.take("a", 1_000, 1_000).is_ok());
+    assert_eq!(seen.take("a", 1_000, 1_001).unwrap_err().0, StatusCode::CONFLICT);
+    assert!(seen.take("b", 1_000, 1_001).is_ok());
+    // Full of proofs still in their window: a new one waits, rather than an old one being forgotten.
+    assert_eq!(seen.take("c", 1_000, 1_002).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(seen.take("a", 1_000, 1_002).unwrap_err().0, StatusCode::CONFLICT);
+    // Once their window has passed, they're no use to a replay and make room.
+    let past = 1_000 + fleetlayer_plane::key_log_read::SKEW_S + fleetlayer_plane::key_log_read::AHEAD_S + 1;
+    assert!(seen.take("c", past, past).is_ok());
 }

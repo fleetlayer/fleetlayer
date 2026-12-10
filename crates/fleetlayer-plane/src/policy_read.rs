@@ -59,6 +59,9 @@ impl ReadProof {
     /// A proof from its HTTP header's value.
     pub fn from_header(value: &str) -> Result<ReadProof, String> {
         let raw = unb64(value.trim())?;
+        if let Some(k) = crate::key_log_read::kind_of(&raw) {
+            return Err(format!("wrong kind of proof: a {k} proof, and this route takes a policy read proof"));
+        }
         serde_json::from_slice(&raw).map_err(|e| format!("not an admin proof: {e}"))
     }
 

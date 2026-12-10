@@ -23,6 +23,7 @@ pub mod hosted;
 pub mod join;
 pub mod key_log;
 pub mod key_log_monitor;
+pub mod key_log_read;
 pub mod kit;
 pub mod link;
 pub mod policy;
