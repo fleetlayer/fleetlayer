@@ -595,6 +595,13 @@ main.wrap:has(> .session-top) {
 .chat-older, .chat-start { margin: 0 0 var(--space-sm); text-align: center; font-size: var(--text-sm); color: var(--color-ink-3); }
 .chat-older.is-loading .btn { opacity: 0.6; pointer-events: none; }
 .chat-empty { text-align: center; }
+/* The conversation while the script reads it (sc-12016): an outline of messages where they'll show, at the end of the
+   chat, by the message box. */
+.chat-loading { display: grid; gap: var(--space-sm); margin-top: auto; padding: var(--space-sm) 0; }
+.chat-loading .bone { display: block; height: 2.75rem; width: 72%; border-radius: var(--radius-lg); background: var(--color-surface-2); animation: chat-bone 1.6s ease-in-out infinite; }
+.chat-loading .bone.is-you { justify-self: end; width: 48%; height: 2rem; }
+.chat-loading .bone.is-long { height: 5rem; width: 88%; }
+@keyframes chat-bone { 50% { opacity: 0.55; } }
 .msg { min-width: 0; }
 .msg-user, .msg-peer { display: grid; justify-items: end; }
 .msg-peer { justify-items: start; }

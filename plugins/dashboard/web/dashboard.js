@@ -761,7 +761,7 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
   const rows = chat && chat.querySelector(".chat-rows");
   if (!chat || !rows) return;
   const url = chat.dataset.chat;
-  const epoch = chat.dataset.epoch || "";
+  let epoch = chat.dataset.epoch || "";
   const jump = chat.querySelector(".chat-jump");
   const status = document.getElementById("session-status");
   let busy = chat.dataset.busy === "true";
@@ -1249,7 +1249,7 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
   });
 
   // Older messages: the Earlier link loads them in place (it still works as a link without script).
-  const earlier = chat.querySelector(".chat-older");
+  let earlier = chat.querySelector(".chat-older");
   let loading = false;
   async function loadOlder() {
     if (loading || !earlier || offset <= 0) return;
@@ -1272,23 +1272,77 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       loading = false;
     }
   }
-  if (earlier) {
-    earlier.addEventListener("click", (e) => { if (e.target.closest("a")) { e.preventDefault(); loadOlder(); } });
-  }
 
-  localTimes(chat);
-  tail = null;
-  // Opens at the newest message, unless the page was opened at a part of it (#share). Details, open or not, stays in
-  // the page's head, which stays at the top.
-  if (!location.hash) {
-    toBottom();
-    stuck = true;
+  // A page sent before its conversation (sc-12016): the newest page of it is read here, in place of its outline, then
+  // the chat goes on as any other. A read that fails says why, with Try again.
+  const readTail = async () => {
+    const res = await fetch(`${url}?tail=1`, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    if (signin.out(res)) {
+      signin.lost(null);
+      throw new Error("You're signed out.");
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.message || `The dashboard answered ${res.status}.`);
+    return data;
+  };
+  async function start() {
+    const outline = chat.querySelector(".chat-loading");
+    if (outline) {
+      let data;
+      try {
+        data = await readTail();
+      } catch (e) {
+        const note = document.createElement("div");
+        note.className = "chat-loading-failed";
+        note.innerHTML = `<p class="notice is-bad" role="alert"></p><p><button type="button" class="btn btn-sm">Try again</button></p>`;
+        note.querySelector(".notice").textContent = `Couldn't read the conversation. ${e.message}`;
+        note.querySelector("button").addEventListener("click", () => { note.remove(); outline.hidden = false; start(); });
+        outline.hidden = true;
+        outline.after(note);
+        return;
+      }
+      epoch = data.epoch || "";
+      offset = Number(data.offset || 0);
+      busy = Boolean(data.busy);
+      outline.remove();
+      rows.removeAttribute("aria-busy");
+      rows.append(nodes(data.html || ""));
+      if (offset > 0) {
+        earlier = document.createElement("p");
+        earlier.className = "chat-older";
+        earlier.innerHTML = `<a class="btn btn-sm" href="${location.pathname}?before=${offset}">Earlier messages</a>`;
+        rows.before(earlier);
+      } else if (rows.children.length) {
+        const start = document.createElement("p");
+        start.className = "chat-start";
+        start.textContent = "The start of the conversation.";
+        rows.before(start);
+      } else {
+        const empty = document.createElement("p");
+        empty.className = "empty chat-empty";
+        empty.textContent = "Nothing said yet.";
+        rows.after(empty);
+      }
+    }
+    if (earlier) {
+      earlier.addEventListener("click", (e) => { if (e.target.closest("a")) { e.preventDefault(); loadOlder(); } });
+    }
+
+    localTimes(chat);
+    tail = null;
+    // Opens at the newest message, unless the page was opened at a part of it (#share). Details, open or not, stays in
+    // the page's head, which stays at the top.
+    if (!location.hash) {
+      toBottom();
+      stuck = true;
+    }
+    if (earlier && "IntersectionObserver" in window) {
+      // Only once the page has settled at the bottom, so opening it doesn't read the whole history.
+      setTimeout(() => new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) loadOlder(); }, { rootMargin: "200px 0px 0px 0px" }).observe(earlier), 600);
+    }
+    schedule();
   }
-  if (earlier && "IntersectionObserver" in window) {
-    // Only once the page has settled at the bottom, so opening it doesn't read the whole history.
-    setTimeout(() => new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) loadOlder(); }, { rootMargin: "200px 0px 0px 0px" }).observe(earlier), 600);
-  }
-  schedule();
+  start();
 })();
 
 // Signing out forgets the drafts this browser kept for unsent messages, so the next person here never sees them.

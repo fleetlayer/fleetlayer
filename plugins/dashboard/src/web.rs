@@ -1456,6 +1456,9 @@ struct SessionQuery {
     /// What a send from the message box did, or why it didn't go (with `t`), when the page went without script.
     said: Option<String>,
     unsaid: Option<String>,
+    /// The conversation in the page itself, read before it's sent: the page without script (its `<noscript>` link).
+    /// Otherwise the page goes at once and its script reads the conversation (`/chat?tail=1`, sc-12016).
+    full: Option<String>,
 }
 
 fn enc(s: &str) -> String {
@@ -1501,7 +1504,14 @@ async fn page_session(
         let to = if tier_qs.is_empty() { here.clone() } else { format!("{here}?{}", &tier_qs[1..]) };
         return Redirect::to(&to).into_response();
     }
-    let transcript = read_timeline(&app, &v, &node, &id, &x.name(), q.before.map(Read::Before)).await;
+    // The conversation comes from the agent's own computer, through the control plane: a second or more for a session
+    // on a laptop (sc-12016). The page doesn't wait for it: its script reads it (`/chat?tail=1`). An earlier page
+    // (`before`) and the page without script (`full`) still read it first.
+    let transcript = if q.before.is_none() && q.full.is_none() {
+        None
+    } else {
+        Some(read_timeline(&app, &v, &node, &id, &x.name(), q.before.map(Read::Before)).await)
+    };
     let handoffs = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(d), _) => d.handoffs(),
         (Source::Control(c), Some(person)) => c
@@ -1568,7 +1578,7 @@ async fn page_session(
     let mut main = views::session_page(
         x,
         &c,
-        transcript.as_ref().map_err(String::as_str),
+        transcript.as_ref().map(|t| t.as_ref().map_err(String::as_str)),
         &handoffs,
         q.before,
         views::SessionParts { sharing: &sharing, details_open, waiting: &waiting, foot: &foot },
@@ -1646,6 +1656,8 @@ struct ChatQuery {
     before: Option<u64>,
     /// The transcript the page shows: another means the conversation was replaced (cleared), and the page reloads.
     epoch: Option<String>,
+    /// The newest page, for a session page sent without it (sc-12016): its rows, epoch and offset.
+    tail: Option<u8>,
 }
 
 /// `GET /_/sessions/<node>/<session ID>/chat`: the session page's live updates (sc-9814), as JSON for its script.
@@ -1670,16 +1682,17 @@ async fn session_chat(
         )
             .into_response();
     };
-    let read = match (q.before, q.after) {
-        (Some(b), _) => Read::Before(b),
-        (None, a) => Read::After(a.unwrap_or(0)),
+    let read = match (q.tail, q.before, q.after) {
+        (Some(_), _, _) => None,
+        (None, Some(b), _) => Some(Read::Before(b)),
+        (None, None, a) => Some(Read::After(a.unwrap_or(0))),
     };
-    let t = match read_timeline(&app, &v, &node, &id, &x.name(), Some(read)).await {
+    let t = match read_timeline(&app, &v, &node, &id, &x.name(), read).await {
         Ok(t) => t,
         Err(why) => return (StatusCode::BAD_GATEWAY, axum::Json(serde_json::json!({"message": why}))).into_response(),
     };
     let epoch = t["epoch"].as_str().unwrap_or_default();
-    if q.epoch.as_deref().is_some_and(|e| e != epoch) {
+    if q.tail.is_none() && q.epoch.as_deref().is_some_and(|e| e != epoch) {
         return no_store(axum::Json(serde_json::json!({"reset": true})).into_response());
     }
     let items = t["items"].as_array().cloned().unwrap_or_default();
@@ -3200,7 +3213,19 @@ mod tests {
     #[tokio::test]
     async fn a_session_page_reads_the_conversation_as_the_person() {
         let (app, sam, _, seen) = signed_in_person("delegate").await;
-        let req = Request::get("/sessions/laptop/s1").header(header::COOKIE, &sam).body(Body::empty()).unwrap();
+        // Sent before its conversation (sc-12016): the page reads nothing of it, and its script reads the newest page
+        // as Sam.
+        let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
+        assert!(page.contains(r#"data-load="tail""#) && !page.contains("Shipped the api."), "{page}");
+        assert!(
+            !seen.lock().unwrap().iter().any(|(what, _)| what.starts_with("timeline")),
+            "the page waits on no conversation"
+        );
+        let (status, _, body) = get(&app, "/_/sessions/laptop/s1/chat?tail=1", Some(&sam)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("Shipped the api.") && body.contains(r#""offset":300"#), "{body}");
+        assert!(seen.lock().unwrap().contains(&("timeline s1@laptop".into(), Some("p_sam".into()))), "read as Sam");
+        let req = Request::get("/sessions/laptop/s1?full=1").header(header::COOKIE, &sam).body(Body::empty()).unwrap();
         let r = router(app.clone()).oneshot(req).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[header::CACHE_CONTROL], "no-store, no-transform", "a conversation is never cached");
@@ -3498,7 +3523,20 @@ mod tests {
         assert!(body.contains("api-refactor@workers") && body.contains("Handed over from"), "{body}");
         // Its heading names it as the copy deck does: the name, then its computer in grey (sc-11543).
         assert!(body.contains(r#"<h1><span class="named" title="api-refactor@workers"><span class="nm">api-refactor</span> <span class="on">on <span class="mach">workers</span></span></span></h1>"#), "{body}");
-        assert!(body.contains("cargo test -p billing"), "{body}");
+        // Sent before its conversation (sc-12016): an outline where the messages go, which the script fills.
+        assert!(
+            body.contains(r#"data-load="tail""#)
+                && body.contains("chat-loading")
+                && !body.contains("cargo test -p billing"),
+            "{body}"
+        );
+        assert!(
+            body.contains(r#"href="/sessions/workers/d1f0?full=1""#),
+            "the page without script links to the full one: {body}"
+        );
+        let (status, _, body) = get(&app, "/sessions/workers/d1f0?full=1", None).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("cargo test -p billing") && !body.contains(r#"data-load="tail""#), "{body}");
         let (status, _, body) = get(&app, "/sessions/workers/d1f0?before=4120", None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("Pick up api-refactor") && body.contains("Newest messages"), "{body}");
@@ -3512,11 +3550,22 @@ mod tests {
     #[tokio::test]
     async fn the_demo_chat_updates_and_shows_an_agents_picture() {
         let app = demo();
-        let (_, _, page) = get(&app, "/sessions/workers/d1f0", None).await;
+        let (_, _, page) = get(&app, "/sessions/workers/d1f0?full=1", None).await;
         assert!(
             page.contains(r#"data-chat="/_/sessions/workers/d1f0/chat""#) && page.contains(r#"data-epoch="demo""#),
             "{page}"
         );
+        let (_, _, sent_first) = get(&app, "/sessions/workers/d1f0", None).await;
+        fleetlayer_web::check_page(&sent_first, Some("/_/assets/dashboard.css")).unwrap();
+
+        // The newest page, for a page sent before it: its rows, epoch and offset, as the full page has them.
+        let (status, _, body) = get(&app, "/_/sessions/workers/d1f0/chat?tail=1", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let v: Value = serde_json::from_str(&body).unwrap();
+        assert!(v["epoch"] == "demo" && v["offset"].as_u64().is_some_and(|o| o > 0), "{v}");
+        assert!(v["html"].as_str().unwrap().contains(r#"data-at="8020""#) && page.contains(r#"data-offset=""#), "{v}");
+        let full_offset = page.split(r#"data-offset=""#).nth(1).and_then(|r| r.split('"').next()).unwrap();
+        assert_eq!(v["offset"].to_string(), full_offset, "the tail starts where the full page's does");
         assert!(
             page.contains(
                 r#"src="/_/sessions/workers/d1f0/image?at=8020&amp;path=%2Ftmp%2Fapi-refactor%2Ftotals.png""#
