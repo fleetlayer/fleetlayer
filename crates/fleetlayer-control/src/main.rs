@@ -1207,7 +1207,8 @@ async fn main() -> anyhow::Result<()> {
                 authz: authz::Authz::default(),
                 audit: audit::Audit::new(audit_key.clone())
                     .with_anchors(audit_anchor_dir.clone())
-                    .with_witnesses(settings.audit_witnesses.clone()),
+                    .with_witnesses(settings.audit_witnesses.clone())
+                    .with_retention(audit_retention(&settings)),
             });
             if audit_key.is_none() {
                 tracing::warn!(
@@ -1994,7 +1995,9 @@ async fn main() -> anyhow::Result<()> {
             }
         }
         Command::Audit { command: AuditCommand::Verify { key_file, anchors } } => {
-            let a = audit::Audit::new(read_key(key_file.as_deref())?).with_witnesses(settings.audit_witnesses.clone());
+            let a = audit::Audit::new(read_key(key_file.as_deref())?)
+                .with_witnesses(settings.audit_witnesses.clone())
+                .with_retention(audit_retention(&settings));
             let (report, ok) = audit::verify(&a, &db, anchors.as_deref()).await?;
             for l in &report {
                 println!("{l}");
@@ -2916,6 +2919,13 @@ async fn main() -> anyhow::Result<()> {
             db::set_fallback(&db, t, &channel, target.as_deref()).await
         }
     }
+}
+
+/// The audit log's retention from the settings file, if one is set.
+fn audit_retention(settings: &settings::Settings) -> Option<audit::retention::Retention> {
+    settings
+        .audit_retention_days
+        .map(|days| audit::retention::Retention { days, archive: settings.audit_archive_dir.clone() })
 }
 
 fn read_key(path: Option<&std::path::Path>) -> anyhow::Result<Option<Vec<u8>>> {

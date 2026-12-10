@@ -978,6 +978,27 @@ entry's signature and every published checkpoint. The server does the same for a
 `GET /v1/audit/verify`. Entries written before the log became a tree keep their HMAC chain, which `audit verify`
 still checks.
 
+### How long entries are kept
+
+Every entry is kept unless the settings file says otherwise. With `audit_retention_days` (30 at least), the control
+plane prunes older entries once a day:
+
+- **Only entries someone outside has seen.** It prunes only up to the latest checkpoint published to
+  `audit_anchor_dir` or cosigned by a witness. With neither, it prunes anyway, and `audit verify` says the pruned
+  entries were never committed outside the database.
+- **The tree stays whole.** The newest pruned position, the horizon, keeps its entry and its signature, and every one
+  of the tree's hashes stays (about 64 bytes an entry). `audit verify` starts from the horizon and checks it the way it
+  checks every entry: against the stored hashes and its signature. It also checks the horizon against the retention,
+  against the published checkpoints and cosignatures, and against the prune's own entry.
+- **Each prune is in the log.** A `pruned` entry names the horizon, how many entries went, the retention and whether
+  they were archived. With `audit_anchor_dir`, the horizon is also written to its `horizons/` folder, never
+  overwritten. A lookup of a pruned entry says "pruned (before the horizon of …)".
+- **An archive, if you want one.** With `audit_archive_dir`, the entries go there first, one gzip file of JSON lines
+  per prune (mode 0600), and a failed write stops the prune. The files hold everything the entries held, so keep them
+  as safe as the database. `audit verify` checks them against the tree.
+
+A prune that fails reports the control plane degraded in `/healthz` until one succeeds (it tries again hourly).
+
 ### Statements nodes sign
 
 A node signs what it does for others into the audit log, so the log holds the control plane to what the node said, not only
