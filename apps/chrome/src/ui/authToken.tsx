@@ -48,6 +48,15 @@ export function useAuthToken(): [string, () => void] {
 
 // Where Fleetlayer's guide keeps it: the setting `token_file:` names it on the browser tool.
 export const TOKEN_FILE = '~/.config/fleetlayer/browser-token';
+const GUIDE = 'https://fleetlayer.ai/docs/guides/browser/';
+
+// What to do with the token, in the same words everywhere it's shown.
+export const TokenHint: React.FC = () => (
+  <p className='token-hint'>Paste it to the agent setting up your browser tool. It saves it in <code>{TOKEN_FILE}</code>,
+    and then your agents connect without asking you each time. <a href={GUIDE} target='_blank' rel='noreferrer'>How it's set up</a></p>
+);
+
+export const ROTATE_NOTE = 'A new token makes this one invalid. Agents already connected stay connected until you disconnect them.';
 
 export const TokenField: React.FC<{ token: string }> = ({ token }) => {
   const [copied, setCopied] = useState<'yes' | 'failed'>();
@@ -55,7 +64,7 @@ export const TokenField: React.FC<{ token: string }> = ({ token }) => {
   useEffect(() => {
     if (copied !== 'yes')
       return;
-    const timeout = setTimeout(() => setCopied(undefined), 3000);
+    const timeout = setTimeout(() => setCopied(undefined), 2000);
     return () => clearTimeout(timeout);
   }, [copied]);
   const copy = () => navigator.clipboard.writeText(token).then(() => setCopied('yes'), () => setCopied('failed'));
@@ -77,11 +86,11 @@ export const AuthTokenSection: React.FC = () => {
         <h2 className='card-title'>Browser tool token</h2>
       </div>
       <div className='card-body'>
-        <div className='muted'>Agents whose browser tool has this token connect without asking you each time. Fleetlayer's guide keeps it in <code>{TOKEN_FILE}</code>.</div>
+        <div className='muted'><TokenHint /></div>
         <TokenField token={token} />
       </div>
       <div className='card-footer'>
-        <div className='muted'>A new token makes this one invalid. Agents already connected stay connected until you disconnect them.</div>
+        <div className='muted'>{ROTATE_NOTE}</div>
         <Button variant='default' onClick={rotate}>Rotate token</Button>
       </div>
     </div>

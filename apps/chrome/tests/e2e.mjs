@@ -122,9 +122,15 @@ await setup.evaluate(() => {
   navigator.clipboard.writeText = async text => { window.copied = text; };
 });
 await shoot(setup, 'panel-setup', false);
+const copyBox = await setup.getByRole('button', { name: 'Copy' }).boundingBox();
 await setup.getByRole('button', { name: 'Copy' }).click();
 await setup.getByRole('button', { name: 'Copied' }).waitFor();
 check((await setup.evaluate(() => window.copied)) === token, 'Copy copies exactly what the token file holds');
+const copiedBox = await setup.getByRole('button', { name: 'Copied' }).boundingBox();
+check(JSON.stringify(copyBox) === JSON.stringify(copiedBox), 'Copied keeps the button its size');
+await setup.getByRole('button', { name: 'Copy', exact: true }).waitFor({ timeout: 3000 });
+check(true, 'Copied turns back into Copy after a moment');
+check(await setup.evaluate(() => document.activeElement?.id !== 'dashboard'), "the first run doesn't focus the dashboard's field");
 check(!/playwright/i.test(await setup.locator('body').innerText()), "the panel doesn't say Playwright");
 await setup.close();
 

@@ -23,9 +23,10 @@ The extension isn't in the Chrome Web Store, so Chrome loads it from a folder:
 Then click the extension's icon in the toolbar (pin it from the puzzle-piece menu). Chrome's side panel opens on
 **Set up Fleetlayer for Chrome**, in two steps:
 
-1. **Give your browser tool this token.** Click **Copy** and save it in your browser tool's token file,
-   `~/.config/fleetlayer/browser-token` (step 1 of [Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)).
-   With it, agents connect without asking you each time. A new install has a new token, so save it again after
+1. **Give your browser tool this token.** Click **Copy** and paste it to the agent setting up your browser tool,
+   which saves it in `~/.config/fleetlayer/browser-token`, or save it there yourself (step 1 of
+   [Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)). With it, agents connect without asking
+   you each time. A new install has a new token, so save it again after
    switching from Microsoft's extension.
 2. **Connect your dashboard.** Paste the address you open your Fleetlayer dashboard at.
 

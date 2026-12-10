@@ -24,7 +24,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 
-import { TOKEN_FILE, TOKEN_USED_KEY, TokenField, tokenUsed, useAuthToken } from './authToken';
+import { ROTATE_NOTE, TOKEN_USED_KEY, TokenField, TokenHint, tokenUsed, useAuthToken } from './authToken';
 
 import type { TabContext } from '../sessions';
 import type { PageMessage } from '../types';
@@ -98,8 +98,6 @@ const Invite: React.FC<{ dashboard: string, tab: ActiveTab, onInvited: () => voi
   );
 };
 
-const GUIDE = 'https://fleetlayer.ai/docs/guides/browser/';
-
 const Links: React.FC<{ onToken: () => void, onChangeDashboard?: () => void }> = ({ onToken, onChangeDashboard }) => (
   <div className='panel-links'>
     <button type='button' onClick={onToken}>Browser tool token</button>
@@ -108,24 +106,20 @@ const Links: React.FC<{ onToken: () => void, onChangeDashboard?: () => void }> =
   </div>
 );
 
-// Where the token goes, in one sentence.
-const TokenHint: React.FC = () => (
-  <p>With it, your agents' browser tool connects without asking you each time. Save it in <code>{TOKEN_FILE}</code>,
-    as <a href={GUIDE} target='_blank' rel='noreferrer'>Share your browser</a> sets up.</p>
-);
-
 // The token on its own: one click from every view of the panel.
 const TokenView: React.FC<{ onBack: () => void }> = ({ onBack }) => {
   const [token, rotate] = useAuthToken();
   return (
     <main className='panel-state'>
+      <div className='panel-links'>
+        <button type='button' onClick={onBack}>‹ Back</button>
+      </div>
       <h1>Browser tool token</h1>
       <TokenHint />
       <TokenField token={token} />
-      <p>Rotating makes this token invalid. Agents already connected stay connected until you disconnect them.</p>
-      <div className='panel-links'>
-        <button type='button' onClick={rotate}>Rotate token</button>
-        <button type='button' onClick={onBack}>Back</button>
+      <div className='rotate'>
+        <p>{ROTATE_NOTE}</p>
+        <button type='button' className='btn' onClick={rotate}>Rotate token</button>
       </div>
     </main>
   );
@@ -149,12 +143,10 @@ const SetDashboard: React.FC<{ current?: string, withToken: boolean, onSet: (ori
       <form onSubmit={submit} noValidate>
         <label className='label' htmlFor='dashboard'>Your Fleetlayer dashboard's address</label>
         <input id='dashboard' className='input' type='url' inputMode='url' autoComplete='url' spellCheck={false}
-          placeholder='https://dashboard.example.com' value={typed} autoFocus
+          placeholder='https://dashboard.example.com' value={typed} autoFocus={!withToken}
           aria-invalid={error ? 'true' : undefined} aria-describedby={error ? 'dashboard-error' : undefined}
           onChange={e => { setTyped(e.target.value); setError(undefined); }} />
-        {error
-          ? <p className='field-error' id='dashboard-error' role='alert'>{error}</p>
-          : <p className='field-hint'>The address you open your dashboard at.</p>}
+        {error && <p className='field-error' id='dashboard-error' role='alert'>{error}</p>}
         <button className={`btn btn-block${withToken ? '' : ' btn-primary'}`} type='submit'>Connect</button>
       </form>
   );
