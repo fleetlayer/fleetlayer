@@ -97,7 +97,7 @@ const PAGES: Record<string, { pageTitle: string; description: string }> = {
   },
   "SSO Sign-in": {
     pageTitle: page("One sign-in for everything"),
-    description: "One passkey for every service your fleet runs.",
+    description: "One passkey signs you in to every service your fleet runs, and your company's sign-in works too.",
   },
   "Status page": {
     pageTitle: page("Your laptop's status page"),
