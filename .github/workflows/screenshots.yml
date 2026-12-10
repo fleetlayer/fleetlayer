@@ -160,7 +160,7 @@ jobs:
           for _ in $(seq 1 100); do curl -sf http://127.0.0.1:7689/ >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/site.mjs http://127.0.0.1:7689 screenshots
       - name: Send them to VisualCI
-        if: always() && env.VISUALCI_TOKEN != ''
+        if: ${{ !cancelled() && env.VISUALCI_TOKEN != '' }}
         run: |
           visualci upload --platform chromium-linux
           visualci upload --allow-empty --platform webkit-linux/iphone-13 --prefix pages-phone/iphone/ screenshots-phone/iphone
