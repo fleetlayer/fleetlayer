@@ -32,14 +32,15 @@ page.on("pageerror", (e) => fail(`a script error on the page: ${e.message}`));
 
 // The chat's live update, as the session would answer it: working or not.
 let working = false;
-const since = new Date(Date.now() - 12000).toISOString();
+// The turn started 12 seconds before the page opened: each answer says how long it has run by then, as the dashboard's.
+const started = Date.now() - 12000;
 await page.route("**/_/sessions/*/*/chat?*", async (route) => {
   const res = await route.fetch();
   const data = await res.json();
   if (!data.reset) {
     data.working = working;
     data.busy = working;
-    data.since = working ? since : null;
+    data.elapsed = working ? Math.floor((Date.now() - started) / 1000) : null;
     data.tool = working ? "cargo test" : null;
     if (working) data.status = '<span class="dot busy" role="img" aria-label="Working" title="Working"></span> Working · Claude Code';
   }
@@ -47,6 +48,8 @@ await page.route("**/_/sessions/*/*/chat?*", async (route) => {
 });
 
 await page.goto(`${base}/sessions/workers/d1f0`, { waitUntil: "load" });
+// The frozen demo marks the line still (its clock doesn't move); a real dashboard's counts on, which is what's checked.
+await page.evaluate(() => { delete document.getElementById("chat-working")?.dataset.still; });
 check(await page.evaluate(() => document.body.classList.contains("framed")), "the page is laid out for the panel");
 
 // 1.

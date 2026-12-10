@@ -16,18 +16,18 @@ fn a_finished_turn_with_work_running_says_so_and_the_working_line_follows_status
     let st = session_status(&x, 0);
     assert!(
         st.contains("Finished")
-            && st.ends_with(r#" · <span class="session-bg">1 task running in the background</span>"#),
+            && st.ends_with(r#" ·&nbsp;<span class="session-bg">1 task running in the background</span>"#),
         "last, so a phone's second line never cuts off how long ago: {st}"
     );
     assert!(!st.contains("alive"), "named under Details, never only on hover: {st}");
     let now = iso_ms("2026-12-10T00:01:05Z").unwrap();
     let call = vec![serde_json::json!({"kind": "tool", "tool": {"name": "Bash", "summary": "cargo test"}})];
     let idle = working_line(&x, &call, now);
-    assert!(idle.contains(r#"role="status" data-since="" hidden>"#), "{idle}");
+    assert!(idle.contains(r#"role="status" data-elapsed="" hidden>"#), "{idle}");
     x.meta.status = Some("working".into());
     assert!(!session_status(&x, 0).contains("in the background"), "working says it all");
     let w = working_line(&x, &call, now);
-    assert!(w.contains(r#"data-since="2026-12-10T00:00:00Z">"#) && w.contains("<i></i><i></i><i></i>"), "{w}");
+    assert!(w.contains(r#"data-elapsed="65">"#) && w.contains("<i></i><i></i><i></i>"), "{w}");
     assert!(w.contains(r#"<b>Working</b><span class="chat-working-time"> · 1m 5s</span>"#), "{w}");
     assert!(w.contains(r#"<span class="chat-working-tool"> · running <code>cargo test</code>"#), "{w}");
     let answered = vec![
