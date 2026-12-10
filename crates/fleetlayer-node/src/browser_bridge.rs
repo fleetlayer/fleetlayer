@@ -2513,6 +2513,7 @@ mod tests {
         let out = b.on_extension(answer(&try2["id"], json!({})));
         let probe = sent(&out)[0]["id"].clone();
         let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        let out = answer_look(&mut b, &out);
         assert_eq!(*out.extension.last().unwrap(), waiting);
         // Long after, nothing gives it up.
         assert!(b.expire(start + REATTACH_FRAME_FOR * 2).relay.is_empty());
