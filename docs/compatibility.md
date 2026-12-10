@@ -207,15 +207,24 @@ release.
 ## Old and new together
 
 The Compat workflow runs on each push to main that touches the code: it downloads the last release's Linux tarball
-(checked against its `SHA256SUMS`), and links this build's control plane with the release's node, then the release's
+(checked against its `SHA256SUMS` and its build attestation, by `scripts/compat-old`), and links this build's control plane with the release's node, then the release's
 control plane with this build's node. Each pair should link, or be refused cleanly with a message naming the side to
 upgrade; a node that neither links nor is told why is a bug. The run's summary page says how each pair went. During
 alpha it's information only, and a pair refused by design (after a break) is expected.
 
-Run it yourself with a release unpacked somewhere:
+Then it upgrades a whole fleet. A control plane with device chains and chain-signed approvals, its plane signer, an
+admin's device with its node, a second device and a second node are set up on the last release: the fleet key, a
+signed policy, a chain with both devices, the key log monitor's checks and an approved run. Then the plane, its signer
+and the first node are restarted on this build, keeping their state, while the second device and node stay on the
+release. Everything set up before must still be there, the monitor must go on cleanly from the state it kept, a new
+policy version must sign, and one-time approvals must still work through the upgraded node and the old one. Unlike the
+pairs, this one must pass: a failed upgrade turns the run red.
+
+Run them yourself with a release unpacked somewhere (`scripts/compat-old` fetches and checks the last one, and prints
+its folder), after `cargo build --workspace --bins`:
 
 ```sh
-FLEETLAYER_COMPAT_OLD=<folder> cargo test -p fleetlayer-cli --test compat -- --ignored --nocapture
+FLEETLAYER_COMPAT_OLD=$(scripts/compat-old) cargo test -p fleetlayer-cli --test compat --test upgrade -- --ignored --nocapture
 ```
 
 ## Changing a contract
