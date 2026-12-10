@@ -547,16 +547,20 @@ main.wrap:has(> .session-top) {
 .session-details[open] > summary { background: var(--color-surface-2); }
 /* Open, it's a sheet attached flush under the head, its full width, over the conversation, which is dimmed below it
    (a click there or Escape closes it); it scrolls on its own when it's long (Nathan, 10 Dec 2026: a floating card left
-   slivers of the chat showing around it). The dim covers the page's own column under the head (z-index 5), never
-   the sidebar. */
+   slivers of the chat showing around it). The dim is the sheet's own shadow, clipped to start at its top edge, so
+   everything above it (the top bar, the breadcrumbs, the head) stays bright and only the page's column below is dimmed,
+   never the sidebar. Its bottom edge is rounded and lifted, and a long one fades out where it scrolls, so it reads as
+   a sheet with more in it rather than cut off. */
 .session-details-body {
   position: absolute; top: 100%; left: 0; right: 0;
-  max-height: calc(100dvh - 8rem); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-md) var(--gutter);
-  border-bottom: 1px solid var(--color-rule); background: var(--color-surface); box-shadow: var(--shadow-pop);
-}
-main.wrap:has(> .session-top .session-details[open]) { position: relative; }
-main.wrap:has(> .session-top .session-details[open])::after {
-  content: ""; position: absolute; inset: 0; z-index: 4; background: color-mix(in oklch, var(--color-ink) 28%, transparent);
+  max-height: calc(100dvh - 10rem); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-md) var(--gutter);
+  border-bottom: 1px solid var(--color-rule); border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  background:
+    linear-gradient(transparent, var(--color-surface) 70%) center bottom / 100% 2.5rem no-repeat local,
+    linear-gradient(transparent, color-mix(in oklch, var(--color-ink) 14%, transparent)) center bottom / 100% 1.25rem no-repeat scroll,
+    var(--color-surface);
+  box-shadow: var(--shadow-pop), 0 0 0 100vmax color-mix(in oklch, var(--color-ink) 28%, transparent);
+  clip-path: inset(0 -100vmax -100vmax 0);
 }
 .session-details-body .sharing { margin: var(--space-md) 0 0; }
 @media (max-width: 47.99rem) {
