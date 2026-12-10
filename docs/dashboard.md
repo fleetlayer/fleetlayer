@@ -136,7 +136,8 @@ own address as before:
   session's model](harnesses.md#changing-a-running-sessions-model)), a few at a time, and the page then says how many
   moved and names any that didn't with why. The panel stays open, ticks and all, while the page updates, and on the
   Models tab **Change settings** opens it with that model's sessions ticked. Someone who can't write to
-  sessions sees the Models tab without it. Each session has a **page of its own**: its
+  sessions sees the Models tab without it. Each session has a **page of its own**, which opens at once and reads
+  its conversation from the agent's computer after (an outline stands in for it meanwhile): its
   conversation as a chat that updates while you watch (every second and a half while the agent works), with your
   words and other sessions' as bubbles, the agent's answers in Markdown with the pictures it shows, each run of tool
   calls and reasoning folded into one line ("Ran 3 shell commands · 12s") that opens into each call and its result,

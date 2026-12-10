@@ -1476,16 +1476,15 @@ pub struct SessionParts<'a> {
     pub foot: &'a str,
 }
 
-/// A session's own page (sc-9814): its conversation as a chat, live, with what it is (folder, ID, handoffs) folded
-/// away above it. `transcript` is the control plane's timeline answer, read as the person signed in (or why it
-/// can't be shown); `handoffs` the ones this session is an end of, as that person may see them; `before`, the page
-/// being shown when it's an earlier one (the pager that works without script); `sharing`, the Share pane, inside
-/// Details, which `details_open` opens (the pane open, or what a share just did); `composer`, the queue and the
-/// message box under the newest messages.
+/// A session's own page (sc-9814): its chat, live, with what it is (folder, ID, handoffs) folded away above it.
+/// `transcript`: the timeline, read as the person signed in (or why it can't be), or none when the page goes first and
+/// its script reads it over an outline (`/chat?tail=1`, sc-12016; `?full=1` without script); `handoffs` the ones this
+/// session is an end of, as that person may see them; `before`, the earlier page shown (the pager without script);
+/// `sharing`, the Share pane in Details, which `details_open` opens; `composer`, the queue and the message box.
 pub fn session_page(
     x: &Session,
     c: &Ctx,
-    transcript: Result<&serde_json::Value, &str>,
+    transcript: Option<Result<&serde_json::Value, &str>>,
     handoffs: &[serde_json::Value],
     before: Option<u64>,
     parts: SessionParts,
@@ -1556,14 +1555,25 @@ pub fn session_page(
     let w = crate::chat::Where { node: &x.node, id: &x.session_id };
     let here = format!("/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
     match transcript {
-        Err(why) => {
+        None => {
+            let _ = write!(
+                o,
+                r#"<section class="chat" aria-label="Conversation" data-chat="{}/chat" data-epoch="" data-offset="0" data-busy="{}" data-load="tail" data-node="{}"><div class="chat-scroll" tabindex="0"><ol class="chat-rows" aria-busy="true"></ol><div class="chat-loading" role="status" aria-label="Reading the conversation"><i class="bone"></i><i class="bone is-you"></i><i class="bone is-long"></i><i class="bone"></i></div><noscript><p class="chat-older"><a class="btn btn-sm" href="{}?full=1">Show the conversation</a></p></noscript>{waiting}</div><button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button><div class="chat-foot">{composer}</div></section>"#,
+                esc(&w_base(&w)),
+                session_busy(x),
+                esc(&x.node),
+                esc(&here),
+                icon("arrow-down")
+            );
+        }
+        Some(Err(why)) => {
             let _ = write!(
                 o,
                 r#"<section class="chat" aria-label="Conversation"><p class="hint" role="note">{}</p></section>"#,
                 esc(why)
             );
         }
-        Ok(t) => {
+        Some(Ok(t)) => {
             let items = t["items"].as_array().cloned().unwrap_or_default();
             let offset = t["offset"].as_u64().unwrap_or(0);
             let live = before.is_none();

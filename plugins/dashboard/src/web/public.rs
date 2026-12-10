@@ -38,7 +38,11 @@ impl Public {
 
 /// The public demo's layer: the per-address limit (the visitor's address from Cloudflare's `CF-Connecting-IP`, else
 /// the connection's), and a visitor cookie for a browser that has none.
-pub(super) async fn public_layer(State(app): St, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+pub(super) async fn public_layer(
+    State(app): St,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
     let Some(p) = &app.public else { return next.run(req).await };
     let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip());
     let ip = req

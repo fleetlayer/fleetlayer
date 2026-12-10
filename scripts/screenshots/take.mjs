@@ -99,6 +99,8 @@ const widths = [
 async function sessionWindow(page, theme, width, path = "/sessions/workers/d1f0", name = "session-end") {
   await page.goto(base + path, { waitUntil: "networkidle" });
   await page.evaluate(() => document.fonts.ready);
+  // A session's page is sent before its conversation, which its script reads (sc-12016): shot once it's in.
+  await page.waitForFunction(() => !document.querySelector(".chat-loading"));
   for (const at of ["middle", "end"]) {
     const got = await page.evaluate((at) => {
       const doc = document.documentElement;
@@ -293,6 +295,8 @@ try {
       for (const [name, path] of pages) {
         await page.goto(base + path, { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
+        // A session's page is sent before its conversation, which its script reads (sc-12016): shot once it's in.
+        await page.waitForFunction(() => !document.querySelector(".chat-loading"));
         // From the top: a page that scrolls itself (a session's chat opens at its newest message) would otherwise
         // catch the sticky sidebar or top bar partway down the full-page shot.
         await page.evaluate(() => window.scrollTo(0, 0));
