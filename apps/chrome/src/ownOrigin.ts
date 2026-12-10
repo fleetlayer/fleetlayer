@@ -38,19 +38,47 @@ export function isOwnPage(url: unknown): boolean {
 }
 
 type History = { entries?: { id: number, url: string }[] };
+type FrameTree = { frame?: { url?: string, urlFragment?: string }, childFrames?: FrameTree[] };
+
+// The addresses a client may send a tab or a frame to: web pages, data and a blank page. Anything else (javascript:,
+// file:, another extension's or Chrome's own pages) is refused before it runs, however its address was put together.
+export function checkNavigationUrl(url: unknown): void {
+  if (url === undefined || url === '')
+    return;
+  if (typeof url !== 'string' || isOwnPage(url))
+    throw new Error(OWN_PAGE_ERROR);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Not an address an agent may open: ${url.slice(0, 80)}`);
+  }
+  const blank = parsed.protocol === 'about:' && parsed.pathname === 'blank';
+  if (!blank && !['http:', 'https:', 'data:'].includes(parsed.protocol))
+    throw new Error(`An agent may open only web pages (http, https), data and about:blank, not ${parsed.protocol}`);
+}
+
+// Whether a tab's frames include one of the extension's pages, at any depth.
+export function frameTreeHasOwnPage(tree: FrameTree | undefined): boolean {
+  if (!tree)
+    return false;
+  if (isOwnPage(tree.frame?.url))
+    return true;
+  return (tree.childFrames ?? []).some(frameTreeHasOwnPage);
+}
 
 // A command that would take a tab, or a frame in it, to one of the extension's pages.
 export async function checkOwnPageCommand(method: string, params: any, history: () => Promise<History>): Promise<void> {
   switch (method) {
     case 'Page.navigate':
     case 'Target.createTarget':
-      if (isOwnPage(params?.url))
-        throw new Error(OWN_PAGE_ERROR);
+      checkNavigationUrl(params?.url);
       return;
     case 'Page.navigateToHistoryEntry': {
       const entry = (await history()).entries?.find(entry => entry.id === params?.entryId);
-      if (!entry || isOwnPage(entry.url))
+      if (!entry)
         throw new Error(OWN_PAGE_ERROR);
+      checkNavigationUrl(entry.url);
       return;
     }
   }

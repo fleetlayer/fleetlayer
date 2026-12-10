@@ -42,7 +42,10 @@ export class TabRegistry {
         this._tabs.get(tabId)?.didNavigate(tab);
     });
     listeners.add(chrome.debugger.onEvent, (source, method, params) => {
-      // Before the client hears of it: a tab on one of the extension's own pages is let go of.
+      // Before the client hears of it: a tab on one of the extension's own pages is let go of. Nothing more leaves a
+      // tainted tab.
+      if (this._tabs.get(source.tabId!)?.tainted)
+        return;
       if (eventShowsOwnPage(method, params)) {
         void this.letGoOfOwnPage(source.tabId!);
         return;
@@ -113,8 +116,11 @@ export class TabRegistry {
 
   // A tab on one of the extension's own pages is no agent's: let go of, and out of its group.
   async letGoOfOwnPage(tabId: number): Promise<void> {
-    if (!this._tabs.has(tabId))
+    const tab = this._tabs.get(tabId);
+    if (!tab)
       return;
+    // At once, before anything awaits: from here no command reaches the tab and no event leaves it.
+    tab.tainted = true;
     await this.release(tabId);
     await chrome.tabs.ungroup(tabId).catch(() => {});
   }
