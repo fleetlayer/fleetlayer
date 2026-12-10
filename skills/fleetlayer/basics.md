@@ -17,6 +17,7 @@ below have the details. Your person's own instructions come first wherever they 
 - **Secrets never pass through chat, commits or pages.** When they must paste one, create the empty item in their
   secrets manager first and give its vault, item, field and a link that opens it (`fleetlayer secrets link
   op://…` for 1Password). Never read a token's value off a page.
+- **Close the browser tabs you've finished with** in the person's Chrome; leave open only one you've handed to them.
 - **Show, don't paste:** a report, screenshots or a mock-up go on a page (the `pages` skill), a link in chat.
 
 ## Working with other sessions

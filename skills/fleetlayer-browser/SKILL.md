@@ -37,6 +37,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
 
 - **You get your own tab group** in their Chrome, named after your session. Stay in it: don't touch the person's own
   tabs, and expect them to be watching.
+- **Close each tab as soon as you've finished with it** (`browser_tabs` with `close`, or `browser_close`). The only
+  tab you leave open is one you're handing to the person (a step for them to do or check), and you close that too once
+  they've answered. Tabs left behind clutter their tab bar, and they'd have to close them by hand.
 - **Your tabs open and work in the background.** The person keeps the tab they're in, and Chrome stays behind
   whatever app they're using. Everything works there: clicking, typing, snapshots, screenshots. You never need a tab
   in front to do your own work, and `browser_tabs` with `select` only changes which tab your calls go to.
