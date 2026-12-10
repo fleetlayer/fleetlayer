@@ -973,6 +973,12 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .todo-text { display: grid; gap: 0.125rem; min-width: 0; }
 .todo-title { font-weight: 600; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .todo-who { font-size: var(--text-sm); color: var(--color-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A row's second line: who asked, then how long ago at its right end (Nathan, 10 Dec), which never wraps; the asker
+   gives way first. */
+.todo-sub { display: flex; align-items: baseline; gap: var(--space-xs); min-width: 0; }
+.todo-sub .todo-who { flex: 1; min-width: 0; }
+.todo-age { flex: none; margin-left: auto; font-size: var(--text-xs); color: var(--color-ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.todo-when { color: var(--color-ink-3); white-space: nowrap; }
 .todo-pane { display: grid; gap: var(--space-sm); min-width: 0; position: sticky; top: var(--space-md); }
 .todo-pane .chat-prompt { margin: 0; }
 /* The pane is already the focus: a plain card, with the orange bar that marks an agent's words (not the amber fill). */

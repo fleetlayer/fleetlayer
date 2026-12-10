@@ -379,7 +379,7 @@ pub fn page(
         let tags: String = needs.iter().map(|n| format!(r#"<span class="todo-need">{}</span>"#, n.label())).collect();
         let _ = write!(
             o,
-            r#"<a class="todo-row" role="listitem" data-find="{}" href="/needs-you?item={}" data-kind="{}" data-needs="{}"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}{}</span></span>{}</a>"#,
+            r#"<a class="todo-row" role="listitem" data-find="{}" href="/needs-you?item={}" data-kind="{}" data-needs="{}"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-sub"><span class="todo-who">{}{}</span>{}</span></span>{}</a>"#,
             esc(&e.find()),
             esc(&enc(&e.key())),
             e.kind().key(),
@@ -390,6 +390,8 @@ pub fn page(
             e.title(),
             e.who(),
             if tags.is_empty() { String::new() } else { format!(r#"<span class="todo-needs">{tags}</span>"#) },
+            // How long ago it was asked, at the end of the line (Nathan, 10 Dec).
+            age_label(e.at(), c.now, "todo-age"),
             icon("chevron-right"),
         );
     }
@@ -556,6 +558,39 @@ fn next_after(entries: &[Entry<'_, '_>], sel: usize) -> Option<String> {
     entries.get(sel + 1).or_else(|| sel.checked_sub(1).and_then(|i| entries.get(i))).map(Entry::key)
 }
 
+/// How long ago something was asked, short enough for the end of a list row (Nathan, 10 Dec 2026): "just now", "5m ago",
+/// "2h ago", "yesterday", then the day ("3 Dec", with the year once it isn't this one's).
+pub(crate) fn short_ago(ms: i64, now: i64) -> String {
+    let s = (now - ms).max(0) / 1000;
+    match s {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{}m ago", s / 60),
+        3600..=86_399 => format!("{}h ago", s / 3600),
+        86_400..=172_799 => "yesterday".into(),
+        _ => {
+            let (Ok(t), Ok(n)) = (jiff::Timestamp::from_millisecond(ms), jiff::Timestamp::from_millisecond(now)) else {
+                return String::new();
+            };
+            let year = |x: jiff::Timestamp| x.strftime("%Y").to_string();
+            if year(t) == year(n) { t.strftime("%-d %b").to_string() } else { t.strftime("%-d %b %Y").to_string() }
+        }
+    }
+}
+
+/// [`short_ago`] as a small muted label, the exact time in its tooltip (UTC here, the browser's own time zone once the
+/// page's script has read `data-asked`); `class` places it.
+fn age_label(ms: i64, now: i64, class: &str) -> String {
+    let t = jiff::Timestamp::from_millisecond(ms).ok();
+    let exact = t.map(|t| t.strftime("%-d %b %Y, %H:%M UTC").to_string()).unwrap_or_default();
+    let iso = t.map(|t| t.to_string()).unwrap_or_default();
+    format!(
+        r#"<span class="{class}" data-asked="{}" title="{}">{}</span>"#,
+        esc(&iso),
+        esc(&exact),
+        esc(&short_ago(ms, now))
+    )
+}
+
 fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx) -> String {
     match e {
         Entry::Asked(w) => {
@@ -576,8 +611,9 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
                 }
             };
             format!(
-                r#"<div class="todo-from"><span>{}</span><a class="btn btn-sm btn-ghost" href="{href}">Open session</a></div>{card}"#,
+                r#"<div class="todo-from"><span>{} · {}</span><a class="btn btn-sm btn-ghost" href="{href}">Open session</a></div>{card}"#,
                 session_title(x),
+                age_label(e.at(), c.now, "todo-when"),
             )
         }
         Entry::Approval(a, asker) => {
@@ -585,9 +621,10 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
             let back = next.map(|k| format!("/needs-you?item={}", enc(k))).unwrap_or_else(|| "/needs-you".into());
             let c = &Ctx { can_act: c.can_act, csrf: c.csrf, now: c.now, stepup: c.stepup, here: &back };
             format!(
-                r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{}</span></div><div class="todo-ask">{}{}</div>{}{}<div class="todo-actions">{}</div></section>"#,
+                r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{} · {}</span></div><div class="todo-ask">{}{}</div>{}{}<div class="todo-actions">{}</div></section>"#,
                 ask_title(a),
                 asker_title(&a.from),
+                age_label(e.at(), c.now, "todo-when"),
                 views::plain_request(a, None)
                     .or_else(|| {
                         a.detail.as_deref().filter(|d| !d.trim().is_empty()).map(|d| {
