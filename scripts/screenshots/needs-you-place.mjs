@@ -24,6 +24,12 @@
 //     at once with no request, the open item stays open while it still matches, Esc clears it.
 // 11. Done, with his settings: a switch shows what's done with no request, the filter box finds a done one from
 //     Waiting, and a follow-up stays on the one it follows up.
+// 12. A page left open across a deploy (the dashboard now serves another build of its styles and script): it reloads
+//     itself, but never while words typed in it aren't sent; once they're gone and nothing is focused, it does
+//     (Nathan, 10 Dec: the filter bar fell apart in a window opened before the filter box shipped).
+// 13. An answer being typed outlives its question (sc-12196: a long answer vanished when its question was withdrawn):
+//     it's kept as a draft and comes back after a reload; withdrawn under him (gone from a live update), the card
+//     stays with his words, says so, comes back after a reload, and sends them to the session as a message.
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -383,6 +389,90 @@ check(new URL(phone.url()).searchParams.get("where") === "away", `the phone's ad
 const desk = await phone.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].some((r) => /\b(desk|touch-id|browser)\b/.test(r.dataset.needs)));
 check(!desk, "nothing that needs the desk shows on the phone");
 await phone.close();
+
+// 12. A deploy while the page is open.
+{
+  const stale = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  stale.on("pageerror", (e) => fail(`a script error on the stale page: ${e.message}`));
+  await stale.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
+  check(Boolean(await stale.evaluate(() => document.body.dataset.assets)), "the page names the build it loaded");
+  await stale.route("**/needs-you?fragment=1*", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, headers: { ...res.headers(), "x-fleetlayer-assets": "a-newer-build" } });
+  });
+  await stale.evaluate(() => { window.sameDocument = true; });
+  const box = stale.locator(".todo-item:not([hidden]) textarea").first();
+  await box.fill("half an answer");
+  await stale.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+  await stale.waitForTimeout(4500);
+  check(await stale.evaluate(() => window.sameDocument === true), "the page waited: words typed and not sent");
+  await box.fill("");
+  await stale.evaluate(() => document.activeElement && document.activeElement.blur());
+  await stale.waitForFunction(() => window.sameDocument !== true, null, { timeout: 8000 })
+    .catch(() => fail("the stale page didn't reload once it was quiet"));
+  await stale.close();
+}
+
+// 13. A question withdrawn while he types.
+{
+  const w = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark", reducedMotion: "reduce" });
+  w.on("pageerror", (e) => fail(`a script error on the drafts page: ${e.message}`));
+  await w.goto(`${base}/needs-you?kind=questions`, { waitUntil: "networkidle" });
+  const href = await w.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].find((r) => {
+    const card = document.querySelector(`.todo-item[data-item="${CSS.escape(new URL(r.href).searchParams.get("item"))}"] .q-form textarea`);
+    return card;
+  })?.getAttribute("href"));
+  check(Boolean(href), "a question with a box for his own words");
+  await w.goto(new URL(href, base).href, { waitUntil: "networkidle" });
+  const box = w.locator(".todo-item:not([hidden]) .q-form textarea").first();
+  const words = "A long answer with feedback, the kind that takes a while to write.";
+  await box.fill(words);
+  const form = await w.evaluate(() => document.querySelector(".todo-item:not([hidden]) .q-form").dataset.form);
+  check(await w.evaluate((f) => (localStorage.getItem(`fleetlayer-draft:q:${f}`) || "").includes("long answer"), form), "the answer is kept as a draft while he types");
+  await w.reload({ waitUntil: "networkidle" });
+  check(await w.locator(".todo-item:not([hidden]) .q-form textarea").first().inputValue() === words, "the draft is back after a reload");
+  // Withdrawn: the next live update hasn't the question.
+  const esc = form.replaceAll("&", "&amp;");
+  await w.route("**/needs-you?fragment=1*", async (route) => {
+    const res = await route.fetch();
+    let body = await res.text();
+    const at = body.indexOf(`data-form="${esc}"`);
+    if (at >= 0) body = body.slice(0, body.lastIndexOf("<section", at)) + body.slice(body.indexOf("</section>", at) + 10);
+    await route.fulfill({ response: res, body });
+  });
+  await w.locator(".todo-item:not([hidden]) .q-form textarea").first().blur();
+  const answered = w.waitForResponse((r) => r.url().includes("/needs-you?fragment=1"));
+  await w.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await answered;
+  await w.waitForTimeout(500);
+  const kept = w.locator(".q-form.is-withdrawn");
+  check(await kept.count() === 1, "the withdrawn question's card stays");
+  check(await kept.locator("textarea").first().inputValue() === words, "with his words in it");
+  check(/withdrew this question/.test(await kept.locator(".q-withdrawn-note").innerText()), "and says it was withdrawn");
+  check(await kept.locator('button[type="submit"]').count() === 0, "its own Send and Dismiss are gone");
+  // A reload (the question still gone): the card is back, withdrawn, with his words.
+  await w.route(/\/needs-you(\?|$)/, async (route) => {
+    const res = await route.fetch();
+    let body = await res.text();
+    const at = body.indexOf(`data-form="${esc}"`);
+    if (at >= 0) body = body.slice(0, body.lastIndexOf("<section", at)) + body.slice(body.indexOf("</section>", at) + 10);
+    await route.fulfill({ response: res, body });
+  });
+  await w.reload({ waitUntil: "networkidle" });
+  check(await kept.count() === 1, "the withdrawn card is back after a reload");
+  check(await kept.locator("textarea").first().inputValue() === words, "with his words");
+  check(/withdrew this question/.test(await kept.locator(".q-withdrawn-note").innerText()), "still saying it was withdrawn");
+  let sent = null;
+  await w.route("**/_/sessions/*/*/say", async (route) => {
+    sent = new URLSearchParams(route.request().postData() || "").get("text");
+    await route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":true}' });
+  });
+  await kept.locator("[data-w-send]").click();
+  await w.waitForFunction(() => (document.querySelector(".q-form.is-withdrawn .q-withdrawn-note")?.textContent || "").startsWith("Sent to "));
+  check((sent || "").includes(words), `his words went to the session as a message: ${sent}`);
+  check(await w.evaluate((f) => localStorage.getItem(`fleetlayer-draft:q:${f}`) === null, form), "and the draft is cleared");
+  await w.close();
+}
 
 await browser.close();
 console.log("needs-you-place: ok");
