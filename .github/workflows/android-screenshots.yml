@@ -126,10 +126,6 @@ jobs:
         run: |
           curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Start a VisualCI build
-        if: env.VISUALCI_TOKEN != ''
-        timeout-minutes: 2
-        run: echo "VISUALCI_BUILD_ID=$(visualci build create --name android)" >> "$GITHUB_ENV"
       # A try that failed to download (Maven Central refusing a busy runner) runs again after a pause, twice
       # (scripts/ci/retry-downloads); any other failure is reported at once.
       - name: Draw the pictures
@@ -143,11 +139,14 @@ jobs:
           exit $status
       # The platform names what draws them: Robolectric's Android version and the screen (ScreenshotsTest's @Config).
       # A new one starts its own baselines.
-      # Only pictures that were drawn: an empty folder after a failed build would fail here too and hide the cause.
+      # Only pictures that were drawn: an empty folder after a failed build would fail here too and hide the cause. The
+      # build is made here, once they are, so a cancelled or failed run leaves no build open to time out (as the iPhone's).
       - name: Send them to VisualCI
-        if: always() && env.VISUALCI_BUILD_ID != '' && steps.draw.outcome == 'success'
+        if: ${{ !cancelled() && env.VISUALCI_TOKEN != '' && steps.draw.outcome == 'success' }}
         timeout-minutes: 5
         run: |
+          VISUALCI_BUILD_ID=$(visualci build create --name android)
+          export VISUALCI_BUILD_ID
           visualci upload --platform robolectric-34/w411dp-420dpi --prefix android/ apps/mobile/out/screenshots
           visualci build finalize
       - name: Keep them with the run

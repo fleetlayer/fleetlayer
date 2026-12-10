@@ -127,9 +127,6 @@ jobs:
         run: |
           curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Start a VisualCI build
-        if: env.VISUALCI_TOKEN != ''
-        run: echo "VISUALCI_BUILD_ID=$(visualci build create --name ios)" >> "$GITHUB_ENV"
       # The shared app people run (iosApp), the same screens as the Android app's pictures (sc-11874).
       - name: Take the pictures
         working-directory: apps/mobile/iosApp
@@ -138,9 +135,14 @@ jobs:
             -scheme Fleetlayer -destination "id=$SIM" -derivedDataPath "$RUNNER_TEMP/build" \
             -only-testing:FleetlayerUITests/ShotsTests
           ls "$GITHUB_WORKSPACE/screenshots/ios"
+      # The build is made here, once the pictures are taken, and never by a cancelled run (a newer commit took over, or
+      # the merge queue was done with this one): made before, a cancel left it to fail with "reading screenshots/ios: No
+      # such file" while the run still looked in progress (build 3812). Pictures from a run whose tests failed still go.
       - name: Send them to VisualCI
-        if: always() && env.VISUALCI_BUILD_ID != ''
+        if: ${{ !cancelled() && env.VISUALCI_TOKEN != '' }}
         run: |
+          VISUALCI_BUILD_ID=$(visualci build create --name ios)
+          export VISUALCI_BUILD_ID
           visualci upload --platform "$PLATFORM" --prefix ios/ screenshots/ios
           visualci build finalize
       - name: Keep them with the run
