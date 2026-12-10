@@ -28,7 +28,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::chain::Kind;
+use crate::chain::{Kind, Link, Op, Owner, State};
 
 pub use android::android_challenge;
 
@@ -45,7 +45,7 @@ pub const MAX_BYTES: usize = 32 * 1024;
 
 /// What a link carries beside its signatures. Byte fields are base64url without padding.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "format")]
+#[serde(tag = "format", deny_unknown_fields)]
 pub enum Attestation {
     /// Apple App Attest: the attestation object (CBOR) and the App Attest key's ID (SHA-256 of its public key).
     #[serde(rename = "apple-app-attest")]
@@ -262,6 +262,109 @@ pub fn confirm(
         (_, Kind::Cli | Kind::Browser) => Err(no(Reason::Kind, "command lines and browsers are never confirmed")),
         (_, kind) => Err(no(Reason::Kind, format!("that attestation doesn't fit a {}", kind.name()))),
     }
+}
+
+/// Whether a live device on a chain is confirmed, and why not when it isn't.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Confirmation {
+    /// The device's signing key ID.
+    pub kid: String,
+    pub confirmed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Reason>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// Whether each live device on a chain is confirmed, in the order of `state.devices`: by the attestation beside the
+/// link that added it or rotated it in, checked at that link's own time. `links` are the links `state` was replayed
+/// from. What a device shows and what the plane's gate checks, each with its own pins and its newest revocation list
+/// at its own `clock`, so the answer is a function of the chain, the root and that list.
+pub fn of_chain(
+    links: &[Link],
+    state: &State,
+    pins: &Pins,
+    revocations: Option<&Revocations>,
+    clock: i64,
+) -> Vec<Confirmation> {
+    state
+        .devices
+        .iter()
+        .map(|live| {
+            let r = live_device(links, state, live, pins, revocations, clock);
+            Confirmation {
+                kid: live.device.key.kid.clone(),
+                confirmed: r.is_ok(),
+                reason: r.as_ref().err().map(|e| e.reason),
+                why: r.err().map(|e| e.message),
+            }
+        })
+        .collect()
+}
+
+fn live_device(
+    links: &[Link],
+    state: &State,
+    live: &crate::chain::Live,
+    pins: &Pins,
+    revocations: Option<&Revocations>,
+    clock: i64,
+) -> Result<(), Unconfirmed> {
+    let kind = live.device.kind;
+    if !matches!(kind, Kind::Phone | Kind::Mac) {
+        return Err(no(Reason::Kind, format!("a {} is never confirmed: only phones and Macs are", kind.name())));
+    }
+    let Owner::Person { id } = &state.owner else {
+        return Err(no(Reason::Kind, "only a person's devices are confirmed"));
+    };
+    // The link at the device's sequence number, which must be the one that brought this very device in.
+    let link = usize::try_from(live.seq)
+        .ok()
+        .and_then(|seq| seq.checked_sub(1))
+        .and_then(|i| links.get(i))
+        .filter(|l| l.link.seq == live.seq && l.link.chain.as_deref().is_none_or(|c| c == state.chain))
+        .ok_or_else(|| no(Reason::Malformed, "the link that added the device isn't among the links given"))?;
+    match &link.link.op {
+        Op::Add { device } | Op::Rotate { device, .. } if *device == live.device => {}
+        _ => return Err(no(Reason::Malformed, "the link at the device's place didn't bring it in")),
+    }
+    let key = live.device.key.public().map_err(|e| no(Reason::Kind, e))?;
+    let bytes = link.link.bytes();
+    let owner = format!("person:{id}");
+    let subject = Subject {
+        kind,
+        device_key: &key,
+        link_bytes: &bytes,
+        plane: &state.plane,
+        root: &state.root,
+        owner: &owner,
+        at: link.link.at,
+        now: None,
+        clock,
+    };
+    confirm(link.attestation.as_ref(), &subject, pins, revocations)
+}
+
+/// Whether every certificate an attestation carries is valid at `t`: what a plane checks against its own clock when
+/// it takes a link, since the link's `at` is the signer's to choose (a backdated one could otherwise get an expired
+/// certificate counted). The pinned roots, which stand in for the chains' copies, are checked by [`confirm`] at the
+/// link's time, and outlive any link: replacing one is a release.
+pub fn current_at(attestation: &Attestation, t: i64) -> Result<(), Unconfirmed> {
+    let chain = match attestation {
+        Attestation::AndroidKey { chain } => decode_all(chain)?,
+        Attestation::AppleAppAttest { object, .. } => apple::object(&decode(object)?)?.1,
+    };
+    if chain.is_empty() || chain.len() > MAX_CHAIN {
+        return Err(no(Reason::Path, format!("a certificate chain holds at most {MAX_CHAIN} certificates")));
+    }
+    let at = x509_parser::prelude::ASN1Time::from_timestamp(t).map_err(|_| no(Reason::Malformed, "the clock"))?;
+    for (i, cert) in path::parse(&chain)?.iter().enumerate() {
+        if !cert.validity().is_valid_at(at) {
+            return Err(no(Reason::Expired, format!("certificate {i} isn't valid at the control plane's clock")));
+        }
+    }
+    Ok(())
 }
 
 fn decode(s: &str) -> Result<Vec<u8>, Unconfirmed> {

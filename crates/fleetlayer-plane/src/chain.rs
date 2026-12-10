@@ -281,6 +281,11 @@ pub struct Link {
     /// A new login key's own signature over the same bytes, for a link that brings one in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login_proof: Option<String>,
+    /// The platform's attestation of the device an `add` or `rotate` brings in ([`crate::attestation`]). Outside the
+    /// signed bytes and the hash: it only decides whether the device is confirmed, never whether the link is valid, so
+    /// a plane that drops it only leaves the device unconfirmed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<crate::attestation::Attestation>,
 }
 
 impl Link {
@@ -428,12 +433,18 @@ impl Draft {
 
     /// Attach the signatures, made here or on a device (raw bytes; base64url in the link).
     pub fn signed(self, sig: &[u8], proof: Option<&[u8]>) -> Link {
-        Link { link: self, sig: b64(sig), proof: proof.map(b64), login_proof: None }
+        Link { link: self, sig: b64(sig), proof: proof.map(b64), login_proof: None, attestation: None }
     }
 
     /// The same, for a link that also brings in a login key, with that key's proof.
     pub fn signed_with_login(self, sig: &[u8], proof: Option<&[u8]>, login_proof: &[u8]) -> Link {
-        Link { link: self, sig: b64(sig), proof: proof.map(b64), login_proof: Some(b64(login_proof)) }
+        Link {
+            link: self,
+            sig: b64(sig),
+            proof: proof.map(b64),
+            login_proof: Some(b64(login_proof)),
+            attestation: None,
+        }
     }
 
     /// The fields' own checks, before anything about the chain.
@@ -824,6 +835,11 @@ pub fn check(before: Option<&State>, l: &Link, roots: Roots, now: i64) -> Result
         }
         (None, None) => {}
     }
+    // An attestation rides only beside a device coming in; whether it confirms the device is worked out apart
+    // ([`crate::attestation::of_chain`]), never here.
+    if l.attestation.is_some() && !matches!(d.op, Op::Add { .. } | Op::Rotate { .. }) {
+        return fail(ErrorKind::Kind, "only a link that adds or rotates in a device carries an attestation");
+    }
 
     // What it does.
     match &d.op {
@@ -1020,4 +1036,4 @@ pub fn kid(public: &[u8]) -> String {
 
 #[cfg(test)]
 #[path = "chain_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -367,10 +367,18 @@ by 23:device eeeeffffgggghhhh
   chain's ID is `fc_` and 26 base32 characters of SHA-256 of `fleetlayer-device-chain-id/1`, a zero byte, then the
   first link's signed bytes.
 
-As JSON, a link is `{link: {plane, root, owner, chain, seq, prev, at, op: {kind, …}, by}, sig, proof, login_proof}`.
-`sig` is the signer's signature, `proof` the new key's and `login_proof` a new login key's: ASN.1 DER for ES256, 64
-bytes for EdDSA, base64url. `proof` is left out when a fleet admin adds its own key, and both proofs when the link
-brings in no key. An unknown field is refused anywhere in it.
+As JSON, a link is `{link: {plane, root, owner, chain, seq, prev, at, op: {kind, …}, by}, sig, proof, login_proof,
+attestation}`. `sig` is the signer's signature, `proof` the new key's and `login_proof` a new login key's: ASN.1 DER for
+ES256, 64 bytes for EdDSA, base64url. `proof` is left out when a fleet admin adds its own key, and both proofs when the
+link brings in no key. An unknown field is refused anywhere in it.
+
+`attestation` is the phone's or Mac's platform attestation of the device an `add` or `rotate` brings in, and only those
+links carry one: `{format: "apple-app-attest", object, keyId}` (App Attest over the link's signed bytes) or
+`{format: "android-key", chain}` (Key Attestation of the device key, leaf first). It's outside the signed bytes and the
+link's hash, and never decides whether a link is valid: it decides only whether the device counts as confirmed, which
+every verifier works out for itself from the chain, its own pins and Google's revocation list. A control plane keeps it
+only while every certificate in it is valid at the plane's own clock, so a link dated in the past can't bring in an
+expired one; one it drops leaves the device unconfirmed, and the link is taken all the same.
 
 Signing in uses its own header, so a sign-in signature can't be taken for a link:
 
