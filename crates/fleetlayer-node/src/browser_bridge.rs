@@ -1146,6 +1146,10 @@ impl Bridge {
     pub fn on_extension(&mut self, text: String) -> Out {
         let mut out = Out::default();
         let Some(mut text) = self.view_scrub(text) else { return out };
+        // Never the forward-auth cookie, in an event's headers or an answer (sc-12049).
+        if let Some(stripped) = self.guard.without_forward_auth(&text) {
+            text = stripped;
+        }
         // A cookie read's answer, without the fleet's own cookies (sc-12034).
         if self.guard.reads_answer(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
