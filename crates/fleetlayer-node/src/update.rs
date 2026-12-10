@@ -59,7 +59,7 @@ use sha2::{Digest, Sha256};
 
 use crate::Node;
 
-const REPO: &str = "fleetlayer/fleetlayer";
+use crate::update_source::REPO;
 /// Every binary a release ships: the same as release.yml's `BINARIES` (and main-macos.yml's, which main-build.yml
 /// reads too), which a test checks. One missing here is never updated (sc-10501: mail, plane-signer and cells stayed at
 /// their first-installed version).
@@ -430,13 +430,12 @@ pub fn self_installed(home: &Path) -> bool {
         .is_ok_and(|p| p.starts_with(lib_dir(home).canonicalize().unwrap_or_else(|_| lib_dir(home))))
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// A release or main build to update to: its files are its download URLs (`update_source::download_url`).
+#[derive(Debug, Clone)]
 struct Release {
     tag_name: String,
-    assets: Vec<Asset>,
-    #[serde(default)]
     draft: bool,
-    #[serde(default)]
+    /// When it was published (a main build: its `builtAt`).
     published_at: Option<String>,
 }
 
@@ -449,12 +448,9 @@ pub struct Build {
     pub height: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub migrations: Option<u64>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct Asset {
-    name: String,
-    browser_download_url: String,
+    /// When main-build built it (RFC 3339): how old it is, for `min_age_minutes`.
+    #[serde(default, rename = "builtAt", skip_serializing_if = "Option::is_none")]
+    pub built_at: Option<String>,
 }
 
 pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
@@ -486,15 +482,22 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
     // Said at once, not only when a release comes out: the check is on and can't run.
     set_problem(judge_round(0, Round::Quiet, cosign_missing()).1);
     let mut failures = 0;
-    let client = match reqwest::Client::builder()
-        .user_agent(concat!("fleetlayer-node/", env!("CARGO_PKG_VERSION")))
-        .timeout(Duration::from_secs(120))
-        .build()
-    {
-        Ok(c) => c,
-        Err(e) => return tracing::error!("update: {e}"),
+    let builder = || {
+        reqwest::Client::builder()
+            .user_agent(concat!("fleetlayer-node/", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(120))
     };
-    tokio::time::sleep(Duration::from_secs(300)).await;
+    // The latest release is where github.com redirects: read from the redirect, never followed (sc-12166).
+    let (client, no_redirect) = match (builder().build(), builder().redirect(reqwest::redirect::Policy::none()).build())
+    {
+        (Ok(c), Ok(n)) => (c, n),
+        (Err(e), _) | (_, Err(e)) => return tracing::error!("update: {e}"),
+    };
+    let interval = Duration::from_secs(cfg.every_hours.max(1) * 3600);
+    // Nodes that start together don't check together (sc-12166): the first check comes at a random point of the first
+    // interval, after five minutes.
+    tokio::time::sleep(Duration::from_secs(300) + interval.mul_f64(random_fraction())).await;
+    let mut checks = Checks::default();
     loop {
         // Nothing new while a build is on trial, nor while the node isn't linked to its plane: a build that then can't
         // link was most likely the cause, and the build before it is the one that's known to work.
@@ -502,7 +505,7 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
         let waiting = crate::update_trial::on_trial(&lib) || (node.has_control && node.link.peer().await.is_none());
         let found = match cfg.channel {
             _ if waiting && installs => Ok(None),
-            Channel::Releases => check(&client, &node.home).await.map(|r| r.map(|r| (r, None))),
+            Channel::Releases => check(&no_redirect, &node.home).await.map(|r| r.map(|r| (r, None))),
             Channel::Main => {
                 let plane = node.link.plane_commit().await;
                 let untrusted = crate::hosted::untrusted(&node).then_some(&*node);
@@ -558,29 +561,83 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
                 );
                 Round::Quiet
             }
-            Ok(None) => Round::Quiet,
+            Ok(None) => {
+                checks.passed();
+                Round::Quiet
+            }
             Err(e) => {
                 tracing::warn!("update check: {e}");
+                checks.failed(e.to_string(), jiff::Timestamp::now().as_second());
                 Round::Quiet
             }
         };
+        if !matches!(round, Round::Quiet) {
+            checks.passed();
+        }
         let (n, problem) = judge_round(failures, round, cosign_missing());
         failures = n;
-        set_problem(problem);
-        tokio::time::sleep(Duration::from_secs(cfg.every_hours.max(1) * 3600)).await;
+        set_problem(problem.or_else(|| checks.problem(interval, jiff::Timestamp::now().as_second())));
+        tokio::time::sleep(checks.next_wait(interval, random_fraction())).await;
     }
 }
 
-/// The latest release, when it's newer than this binary and wasn't rolled back here.
+/// The first retry after a failed check, doubled each time it fails again, up to the interval.
+const RETRY_FIRST: Duration = Duration::from_secs(300);
+
+/// Failed update checks in a row (sc-12166): retried soon, and a problem in the node's health once they've failed for
+/// longer than one interval, so a node falling behind is heard about, not found half a day later.
+#[derive(Debug, Default)]
+struct Checks {
+    /// When the first of these failures was (seconds), and the last one's error.
+    failing: Option<(i64, String)>,
+    retry: Option<Duration>,
+}
+
+impl Checks {
+    fn passed(&mut self) {
+        *self = Checks::default();
+    }
+
+    fn failed(&mut self, why: String, now: i64) {
+        let since = self.failing.as_ref().map_or(now, |(t, _)| *t);
+        self.failing = Some((since, why));
+    }
+
+    fn problem(&self, interval: Duration, now: i64) -> Option<String> {
+        let (since, why) = self.failing.as_ref()?;
+        let hours = (now - since) / 3600;
+        (now - since >= interval.as_secs() as i64).then(|| {
+            format!("this node's update checks have failed for {hours} hours, so it may be falling behind: {why}")
+        })
+    }
+
+    /// How long to wait for the next check: soon after a failure (backing off), else about an interval (±10%,
+    /// `fraction` from 0 to 1), so nodes drift apart.
+    fn next_wait(&mut self, interval: Duration, fraction: f64) -> Duration {
+        if self.failing.is_some() {
+            let wait = self.retry.unwrap_or(RETRY_FIRST).min(interval);
+            self.retry = Some((wait * 2).min(interval));
+            return wait;
+        }
+        interval.mul_f64(0.9 + 0.2 * fraction)
+    }
+}
+
+/// A random number from 0 to 1.
+fn random_fraction() -> f64 {
+    let mut b = [0u8; 8];
+    if getrandom::fill(&mut b).is_err() {
+        return 0.5;
+    }
+    (u64::from_le_bytes(b) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// The latest release, when it's newer than this binary and wasn't rolled back here. `client` doesn't follow
+/// redirects: the latest release is where github.com redirects (`update_source::latest_tag`), not GitHub's API.
 async fn check(client: &reqwest::Client, home: &Path) -> anyhow::Result<Option<Release>> {
-    let r: Release = client
-        .get(format!("https://api.github.com/repos/{REPO}/releases/latest"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    let held = crate::update_trial::is_held(&lib_dir(home), &r.tag_name);
+    let tag = crate::update_source::latest_tag(client).await?;
+    let held = crate::update_trial::is_held(&lib_dir(home), &tag);
+    let r = Release { tag_name: tag, draft: false, published_at: None };
     Ok((newer(&r.tag_name, env!("CARGO_PKG_VERSION")) && !held).then_some(r))
 }
 
@@ -626,20 +683,25 @@ fn ripe<'a>(list: &'a [Release], lib: &Path, min_age: u64, now: jiff::Timestamp)
         .collect()
 }
 
-async fn fetch_build(client: &reqwest::Client, r: &Release) -> anyhow::Result<Build> {
-    let url = r
-        .assets
-        .iter()
-        .find(|a| a.name == "build.json")
-        .ok_or_else(|| anyhow::anyhow!("{} has no build.json", r.tag_name))?;
-    let b: Build = client.get(&url.browser_download_url).send().await?.error_for_status()?.json().await?;
-    anyhow::ensure!(b.tag == r.tag_name, "{}'s build.json names {}", r.tag_name, b.tag);
+/// A main build's `build.json`, from its download URL (a draft's, still being built, isn't there yet).
+async fn fetch_build(client: &reqwest::Client, tag: &str) -> anyhow::Result<Build> {
+    let url = crate::update_source::download_url(tag, "build.json");
+    let b: Build = client.get(&url).send().await?.error_for_status()?.json().await?;
+    anyhow::ensure!(b.tag == tag, "{tag}'s build.json names {}", b.tag);
     Ok(b)
 }
 
-/// Whether commit `build` is the plane's commit or one before it on main (GitHub's compare: the plane at or ahead).
-/// None when GitHub can't compare them: neither, and no sign the plane is behind.
-async fn at_or_before(client: &reqwest::Client, build: &str, plane: &str) -> anyhow::Result<Option<bool>> {
+/// Whether commit `build` is the plane's commit or one before it on main: from main's history here, else GitHub's
+/// compare (the plane at or ahead). None when they can't be compared: neither, and no sign the plane is behind.
+async fn at_or_before(
+    client: &reqwest::Client,
+    history: Option<&crate::update_source::History>,
+    build: &str,
+    plane: &str,
+) -> anyhow::Result<Option<bool>> {
+    if let Some(h) = history {
+        return Ok(h.at_or_before(build, plane).await);
+    }
     let v = compare(client, build, plane).await?;
     Ok(v.map(|v| matches!(v["status"].as_str(), Some("ahead" | "identical"))))
 }
@@ -659,7 +721,16 @@ async fn compare(client: &reqwest::Client, base: &str, head: &str) -> anyhow::Re
 /// Whether `b`'s height is what main says: as many commits after `own`'s as GitHub counts from `own.commit` to
 /// `b.commit` (sc-10227). A build.json with a made-up height, signed or not, would otherwise rank above every real build
 /// and stop a node updating for good.
-async fn height_holds(client: &reqwest::Client, own: &Build, b: &Build) -> anyhow::Result<bool> {
+async fn height_holds(
+    client: &reqwest::Client,
+    history: Option<&crate::update_source::History>,
+    own: &Build,
+    b: &Build,
+) -> anyhow::Result<bool> {
+    if let Some(h) = history {
+        let ahead = h.ahead_by(&own.commit, &b.commit).await;
+        return Ok(ahead.is_some_and(|n| Some(n) == b.height.checked_sub(own.height)));
+    }
     let v = compare(client, &own.commit, &b.commit).await?;
     Ok(v.is_some_and(|v| height_matches(&v, own, b)))
 }
@@ -674,7 +745,8 @@ pub fn commit_ok(c: &str) -> bool {
     (12..=40).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// How many ripe builds a round reads (each a `build.json`), and how many it compares with the plane's commit.
+/// How many builds a round reads (each a `build.json`; the feed lists about ten), and how many it compares with the
+/// plane's commit.
 const READ_BUILDS: usize = 20;
 const COMPARE_BUILDS: usize = 8;
 
@@ -709,33 +781,33 @@ async fn check_main(
     } else {
         plane_named(home);
     }
-    let list: Vec<Release> = client
-        .get(format!("https://api.github.com/repos/{REPO}/releases?per_page=60"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    // The newest builds from the releases feed, each by its build.json (sc-12166: never GitHub's API).
     let lib = lib_dir(home);
-    let mut builds = vec![];
-    for r in ripe(&list, &lib, min_age, now).into_iter().take(READ_BUILDS) {
-        match fetch_build(client, r).await {
-            Ok(b) => builds.push((b, r)),
+    let mut fetched: Vec<(Release, Build)> = vec![];
+    let tags = crate::update_source::feed(client).await?;
+    for tag in tags.iter().filter(|t| is_main_tag(t) && !crate::update_trial::is_held(&lib, t)).take(READ_BUILDS) {
+        match fetch_build(client, tag).await {
+            Ok(b) => {
+                fetched.push((Release { tag_name: tag.clone(), draft: false, published_at: b.built_at.clone() }, b))
+            }
             Err(e) => tracing::warn!("skipping a main build: {e}"),
         }
     }
+    let list: Vec<Release> = fetched.iter().map(|(r, _)| r.clone()).collect();
+    let ripe_tags: Vec<String> = ripe(&list, &lib, min_age, now).into_iter().map(|r| r.tag_name.clone()).collect();
+    let mut builds: Vec<(Build, &Release)> =
+        fetched.iter().filter(|(r, _)| ripe_tags.contains(&r.tag_name)).map(|(r, b)| (b.clone(), r)).collect();
     builds.sort_by_key(|(b, _)| std::cmp::Reverse(b.height));
     // This node's own build: the one it installed, else its commit's main build when there is one.
     let own = match own_build(&lib) {
         Some(b) => Some(b),
         None => match fleetlayer_protocol::build::commit() {
-            Some(c) => match list.iter().find(|r| r.tag_name == format!("main-{c}") && !r.draft) {
-                Some(r) => fetch_build(client, r).await.ok(),
-                None => None,
-            },
+            Some(c) => fetch_build(client, &format!("main-{c}")).await.ok(),
             None => None,
         },
     };
+    // Main's history, to compare commits without GitHub's API; GitHub's compare only where git isn't installed.
+    let history = if builds.is_empty() { None } else { crate::update_source::History::fetched(home).await? };
     let mut compared = 0;
     // The oldest newer build passed over because the plane isn't on it yet, by when it was published.
     let mut behind: Option<(String, i64)> = None;
@@ -748,7 +820,7 @@ async fn check_main(
                 break;
             }
             compared += 1;
-            match at_or_before(client, &b.commit, p).await? {
+            match at_or_before(client, history.as_ref(), &b.commit, p).await? {
                 Some(true) => {}
                 // A build GitHub can't compare with the plane's commit: skipped, and no plane update would fix it.
                 None => continue,
@@ -782,7 +854,7 @@ async fn check_main(
                 break;
             }
             compared += 1;
-            if !height_holds(client, o, &b).await? {
+            if !height_holds(client, history.as_ref(), o, &b).await? {
                 tracing::warn!(
                     "skipping {}: its height ({}) isn't main's count from this node's build",
                     b.tag,
@@ -792,7 +864,7 @@ async fn check_main(
             }
         }
         set_held(None);
-        return Ok(Some((r.clone(), b)));
+        return Ok(Some(((*r).clone(), b)));
     }
     set_held(hold_problem(None, behind.as_ref().map(|(t, at)| (t.as_str(), *at)), now.as_second()));
     Ok(None)
@@ -857,14 +929,8 @@ async fn install(
 ) -> Result<(), Refused> {
     let target = target().ok_or_else(|| anyhow::anyhow!("no release is built for this platform"))?;
     let tarball = format!("fleetlayer-{}-{target}.tar.gz", release.tag_name);
-    let asset = |name: &str| {
-        release
-            .assets
-            .iter()
-            .find(|a| a.name == name)
-            .map(|a| a.browser_download_url.clone())
-            .ok_or_else(|| anyhow::anyhow!("the release has no {name}"))
-    };
+    let asset =
+        |name: &str| -> anyhow::Result<String> { Ok(crate::update_source::download_url(&release.tag_name, name)) };
     let sums = client.get(asset("SHA256SUMS")?).send().await?.error_for_status()?.text().await?;
     let lib = lib_dir(home);
     let staging = lib.join(format!(".staging-{}", release.tag_name));
@@ -1158,7 +1224,7 @@ mod tests {
     use super::*;
 
     fn rel(tag: &str, published: &str, draft: bool) -> Release {
-        Release { tag_name: tag.into(), assets: vec![], draft, published_at: Some(published.into()) }
+        Release { tag_name: tag.into(), draft, published_at: Some(published.into()) }
     }
 
     #[test]
@@ -1198,6 +1264,7 @@ mod tests {
             version: v.into(),
             height: h,
             migrations: None,
+            built_at: None,
         };
         let own = b(100, "0.1.0-3-gabc");
         assert!(newer_build(&b(101, "0.0.1"), Some(&own)));
@@ -1347,6 +1414,30 @@ mod tests {
         assert!(p.starts_with("main-0123456789ab has been out 1.5 days"), "{p}");
     }
 
+    /// A failed check is tried again soon, backing off up to the interval; once checks have failed for an interval it's a
+    /// problem in the node's health; a check that works ends both (sc-12166).
+    #[test]
+    fn failed_checks_are_retried_soon_and_said_after_an_interval() {
+        let hour = Duration::from_secs(3600);
+        let interval = 3 * hour;
+        let mut c = Checks::default();
+        let wait = c.next_wait(interval, 0.5);
+        assert!((interval.mul_f64(0.9)..=interval.mul_f64(1.1)).contains(&wait), "about an interval: {wait:?}");
+        assert_eq!(c.next_wait(interval, 0.0), interval.mul_f64(0.9));
+        c.failed("403 rate limit exceeded".into(), 1_000);
+        let waits: Vec<u64> = (0..7).map(|_| c.next_wait(interval, 0.5).as_secs()).collect();
+        assert_eq!(waits, [300, 600, 1200, 2400, 4800, 9600, 10800], "backing off to the interval");
+        assert_eq!(c.problem(interval, 1_000 + 3600), None, "not yet: under an interval");
+        c.failed("403 rate limit exceeded".into(), 1_000 + 3 * 3600);
+        let p = c.problem(interval, 1_000 + 3 * 3600).unwrap();
+        assert!(p.contains("failed for 3 hours") && p.contains("403"), "{p}");
+        c.passed();
+        assert_eq!(c.problem(interval, 1_000 + 4 * 3600), None);
+        assert_eq!(c.next_wait(interval, 1.0), interval.mul_f64(1.1));
+        let r = random_fraction();
+        assert!((0.0..1.0).contains(&r), "{r}");
+    }
+
     #[test]
     fn a_height_must_match_mains_count_of_commits() {
         let b = |h: u64| Build {
@@ -1355,6 +1446,7 @@ mod tests {
             version: "0.4.29-1-gabc".into(),
             height: h,
             migrations: None,
+            built_at: None,
         };
         let cmp = |status: &str, n: u64| serde_json::json!({"status": status, "ahead_by": n});
         assert!(height_matches(&cmp("ahead", 5), &b(100), &b(105)));
