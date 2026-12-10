@@ -137,6 +137,9 @@ released for being idle. The relay's page names the address abuse reports go to.
   and that Tailscale needs no relay. Alert on it: it means people can't set up their phones through the relay. Ask
   Let's Encrypt to raise the limit (their rate limit adjustment form) and raise `names_per_week` to match once they
   have.
+- **`newNameRefusalsLastHour` in `/healthz`** counts refused `POST /v1/names` over the last hour, by reason:
+  `dailyLimit` (an address past its names for the day), `weekFull`, `blockedKey` and `blockedClient`. Alert when one
+  climbs past what your relay normally sees: someone is hammering it, or the limits are too tight for real use.
 - A container check that only opens a TCP connection to `listen` shows the process is up, not that it routes.
 
 ## Browsers and the relay's operator

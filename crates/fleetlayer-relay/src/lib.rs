@@ -17,6 +17,7 @@ pub mod names;
 pub mod proxy;
 
 mod api;
+mod refusals;
 mod route;
 
 use std::collections::HashMap;
@@ -84,6 +85,8 @@ pub struct Relay {
     /// The relay has given out `names_per_week` new names in the last 7 days, shown in `/healthz`: set by a refused
     /// claim, and worked out again every minute so it clears once the week frees up.
     pub(crate) week_full: AtomicBool,
+    /// New-name refusals over the last hour, by reason, shown in `/healthz`.
+    pub(crate) refusals: Mutex<refusals::Refusals>,
     started: Instant,
 }
 
@@ -256,6 +259,7 @@ pub async fn start(cfg: Config, own_tls: bool) -> anyhow::Result<Running> {
         blocked_clients: std::sync::RwLock::new(blocked_clients),
         generation: AtomicU64::new(0),
         week_full: AtomicBool::new(false),
+        refusals: Mutex::default(),
         started: Instant::now(),
         cfg,
     });
@@ -304,6 +308,11 @@ impl Relay {
     fn label_of<'a>(&self, host: &'a str) -> Option<&'a str> {
         let label = host.strip_suffix(&self.cfg.name)?.strip_suffix('.')?;
         names::is_label(label).then_some(label)
+    }
+
+    /// Notes a refused claim for `/healthz`.
+    pub(crate) fn refused(&self, reason: refusals::Reason) {
+        self.refusals.lock().expect("refusals").add(reason, Self::now());
     }
 
     /// The client's address for a request the API got from `peer`.
@@ -419,6 +428,7 @@ impl Relay {
                 .map(|(l, _)| l.clone())
                 .collect::<Vec<_>>(),
             "newNamesFullThisWeek": self.week_full.load(Ordering::Relaxed),
+            "newNameRefusalsLastHour": self.refusals.lock().expect("refusals").last_hour(Self::now()),
             "uptimeSeconds": self.started.elapsed().as_secs(),
         })
     }

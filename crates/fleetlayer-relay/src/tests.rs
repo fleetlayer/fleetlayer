@@ -222,6 +222,8 @@ async fn limits_a_name_past_its_bytes_or_connections() {
     client::claim(&api, &Key::load_or_create(&dir.path().join("k2")).unwrap()).await.unwrap();
     let third = client::claim(&api, &Key::load_or_create(&dir.path().join("k3")).unwrap()).await;
     assert!(third.unwrap_err().to_string().contains("429"));
+    // Counted in /healthz, where an uptime check can alert on a flood of them.
+    assert_eq!(running.relay.health()["newNameRefusalsLastHour"]["dailyLimit"], 1);
 }
 
 #[tokio::test]
@@ -282,7 +284,8 @@ async fn a_stranger_flooding_a_name_uses_only_their_own_share() {
     let limits = Limits { client_connections_per_second: 2, connections_per_second: 100, ..Limits::default() };
     let (running, host, cert, seen) = relay_with_plane(dir.path(), limits).await;
 
-    let flood = futures::future::join_all((0..8).map(|_| visit_from(running.public, "198.51.100.7", &host, &cert))).await;
+    let flood =
+        futures::future::join_all((0..8).map(|_| visit_from(running.public, "198.51.100.7", &host, &cert))).await;
     let through = flood.iter().filter(|r| r.is_ok()).count();
     assert!((1..8).contains(&through), "the stranger gets their burst, not all 8: {through}");
     // The owner, from another address, gets through at once.
