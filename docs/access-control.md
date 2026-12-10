@@ -1295,8 +1295,8 @@ and 2 when it couldn't check (no answer, too few witness cosignatures, no admin 
   transition leaf, which commits to them all; each names a leaf before it, and a marker in place before it, a second
   transition or anything between the late markers is a finding. A device that followed the log before takes the block
   only if it names exactly what it had kept: any late marker it never kept is a finding. A device that first checks
-  such a log takes the block only if a quorum of its pinned witnesses cosigned a checkpoint holding every leaf before
-  the transition before markers existed (14 December 2026). That's the one place it still takes the control plane's
+  such a log takes the block only if a quorum of its pinned witnesses cosigned a checkpoint holding every leaf the
+  block names before markers existed (11 December 2026). That's the one place it still takes the control plane's
   word: for leaves logged before then, it can't tell late from hidden. On a log with no witnesses, the whole block is
   the control plane's word, and each run says so.
 - **A finding stays until you deal with it.** A run that finds something doesn't move its checkpoint on, so the

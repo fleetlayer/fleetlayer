@@ -163,8 +163,8 @@ pub fn continuity(leaves: &[Opaque], cp: &Checkpoint, kept: Option<(u64, [u8; 32
 /// leaves the log held before markers, which only the plane can say were late.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstLate {
-    /// Its pinned witnesses cosigned a checkpoint holding every leaf before the transition, each before
-    /// [`MARKER_CUTOFF`]: whatever the late markers name was logged by a plane older than markers.
+    /// Its pinned witnesses cosigned a checkpoint holding every leaf the late markers name, each before
+    /// [`MARKER_CUTOFF`]: whatever they name was logged by a plane older than markers.
     Witnessed,
     /// The log has no witnesses: the late markers are the plane's word.
     NoWitnesses,
@@ -172,9 +172,10 @@ pub enum FirstLate {
     Refused(String),
 }
 
-/// Before this time (Unix seconds), the only control planes were older than markers (sc-11949): a transition block may
-/// name only leaves its witnesses cosigned before it, so "the plane's word" reaches no further back than that.
-pub const MARKER_CUTOFF: u64 = 1_797_206_400;
+/// Before this time (Unix seconds, 11 December 2026 00:00 UTC), the only control planes were older than markers
+/// (sc-11949): to a device checking a log for the first time, a transition block may name only leaves its witnesses
+/// cosigned before then. It's in the past, so nothing logged since can be named late (hosted audit, #399).
+pub const MARKER_CUTOFF: u64 = 1_796_947_200;
 
 /// A record's leaf found in the log: its seq, its index and its hash.
 #[derive(Debug, Clone)]
@@ -796,8 +797,8 @@ async fn run_once(
 }
 
 /// How a device that never checked this log takes its transition block, if it has one: by a checkpoint holding every
-/// leaf before it that a quorum of its pinned witnesses cosigned before [`MARKER_CUTOFF`], or on the plane's word when
-/// the log has no witnesses.
+/// leaf the block names that a quorum of its pinned witnesses cosigned before [`MARKER_CUTOFF`], or on the plane's word
+/// when the log has no witnesses.
 async fn first_late(
     client: &reqwest::Client,
     base: &str,
@@ -814,21 +815,37 @@ async fn first_late(
     if quorum == 0 {
         return Ok(FirstLate::NoWitnesses);
     }
-    let url = format!("{base}/v1/key-log/checkpoint?cosigned={quorum}&cosigned_from={at}");
+    let Some(need) = late_reach(leaves, at) else {
+        return Ok(FirstLate::Refused("its block names no leaf before it".into()));
+    };
+    let url = format!("{base}/v1/key-log/checkpoint?cosigned={quorum}&cosigned_from={need}");
     let reply: l::KeyCheckpoint = fetch(client, &url, None).await?;
     let Some(note) = reply.checkpoint else {
         return Ok(FirstLate::Refused(format!(
-            "its witnesses cosigned no checkpoint holding the {at} leaves before it"
+            "its witnesses cosigned no checkpoint holding the {need} leaves its block reaches back over"
         )));
     };
-    Ok(witnessed_before(&note, at as u64, leaves, log, cosigners, quorum))
+    Ok(witnessed_before(&note, need, leaves, log, cosigners, quorum))
 }
 
-/// Whether `note` is a checkpoint of at least `at` of `leaves`, signed by `log`, giving their root, with `quorum` of
+/// How many leaves a checkpoint must hold to hold every leaf the late markers after the transition at `t` name: one
+/// past the furthest, or None when the block names none. Matched by hash, which binds the marked leaf's tag and hash;
+/// anything else wrong with the block is `analyse`'s to find.
+pub fn late_reach(leaves: &[Opaque], t: usize) -> Option<u64> {
+    let mut named: HashMap<String, usize> = HashMap::new();
+    for (i, l) in leaves.iter().enumerate().take(t) {
+        for what in Marked::ALL {
+            named.insert(marker_hash(what, l), i);
+        }
+    }
+    leaves.iter().skip(t + 1).map_while(|m| named.get(&m.hash)).max().map(|i| *i as u64 + 1)
+}
+
+/// Whether `note` is a checkpoint of at least `need` of `leaves`, signed by `log`, giving their root, with `quorum` of
 /// `cosigners` cosigning it before [`MARKER_CUTOFF`].
 pub fn witnessed_before(
     note: &str,
-    at: u64,
+    need: u64,
     leaves: &[Opaque],
     log: &NoteVerifier,
     cosigners: &[Cosigner],
@@ -837,9 +854,9 @@ pub fn witnessed_before(
     let Ok((cp, note)) = Checkpoint::open(note, log) else {
         return FirstLate::Refused("the checkpoint its witnesses held it in isn't signed by the log's key".into());
     };
-    if cp.size < at || cp.size > leaves.len() as u64 {
+    if cp.size < need || cp.size > leaves.len() as u64 {
         return FirstLate::Refused(format!(
-            "the checkpoint its witnesses held it in has {} leaves, not {at} to {}",
+            "the checkpoint its witnesses held it in has {} leaves, not {need} to {}",
             cp.size,
             leaves.len()
         ));
@@ -859,7 +876,7 @@ pub fn witnessed_before(
     let before = cosigners.iter().filter(|c| c.cosigned(&note).is_some_and(|at| at < MARKER_CUTOFF)).count();
     if before < quorum {
         return FirstLate::Refused(format!(
-            "only {before} of the {quorum} witnesses needed held the leaves before it before markers existed: it can't \
+            "only {before} of the {quorum} witnesses needed held the leaves it names before markers existed: it can't \
              be told from history the control plane hid and named late since"
         ));
     }

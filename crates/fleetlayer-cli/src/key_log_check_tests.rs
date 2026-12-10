@@ -499,6 +499,52 @@ fn a_device_that_never_followed_the_log_takes_late_markers_only_witnessed_before
             other => panic!("{other:?}"),
         }
     }
+    // Its block names leaves 0 and 1, so a checkpoint of those two will do; one of only the first won't.
+    assert_eq!(late_reach(&leaves, 3), Some(2));
+    assert_eq!(witnessed_before(&held(2, MARKER_CUTOFF - 1), 2, &leaves, &log, &ws, 1), FirstLate::Witnessed);
+    match witnessed_before(&held(1, MARKER_CUTOFF - 1), 2, &leaves, &log, &ws, 1) {
+        FirstLate::Refused(r) => assert!(r.contains("has 1 leaves"), "{r}"),
+        other => panic!("{other:?}"),
+    }
+    // A block naming a leaf logged since the cutoff (root 2, leaf 2: a policy's first leaf hiding its v1, say): no
+    // checkpoint cosigned before then holds it, and one cosigned since is refused.
+    let mut since = leaves[..3].to_vec();
+    let late = vec![
+        fleetlayer_tlog::key_leaf::marker(
+            Marked::Backfill,
+            &fleetlayer_tlog::KeyLeaf {
+                root: ROOT.into(),
+                kind: Kind::Root,
+                subject: ROOT.into(),
+                seq: 2,
+                hash: "c".repeat(64),
+            },
+        )
+        .unwrap()
+        .opaque()
+        .unwrap(),
+    ];
+    since.push(fleetlayer_tlog::key_leaf::transition(ROOT, &late).opaque().unwrap());
+    since.extend(late);
+    assert_eq!(since[2], leaf(Kind::Root, ROOT, 2, 'c'));
+    assert_eq!(late_reach(&since, 3), Some(3));
+    let held_since = |n: usize, at: u64| {
+        let mut c = cp(&since[..n]);
+        c.origin = log.name.clone();
+        let mut note = c.sign(&signer).unwrap();
+        note.sigs.push(w.cosign(&note.text, at));
+        note.to_string()
+    };
+    for (note, why) in
+        [(held_since(2, MARKER_CUTOFF - 1), "has 2 leaves"), (held_since(3, MARKER_CUTOFF), "before markers existed")]
+    {
+        match witnessed_before(&note, 3, &since, &log, &ws, 1) {
+            FirstLate::Refused(r) => assert!(r.contains(why), "{r}"),
+            other => panic!("{other:?}"),
+        }
+    }
+    // A block naming nothing reaches back over nothing.
+    assert_eq!(late_reach(&leaves[..4], 3), None);
     // Another history under the same size.
     let mut forged = leaves.clone();
     forged[1] = leaf(Kind::Policy, "acme", 5, '0');
