@@ -1,9 +1,9 @@
 # Fleetlayer
 
-Give your agents jobs, not tasks.
+The missing layer for your fleet of AI agents.
 
-Fleetlayer turns the Claude Code and Codex sessions on all your machines into a team. Each agent owns a job and they can
-send each other messages. CI results, alerts and mail get delivered straight to the agent that owns them.
+Fleetlayer connects the Claude Code and Codex sessions on all your machines to each other, and to your CI, alerts and
+email. Open source, on hardware you own.
 
 Free and open source (Apache 2.0): https://github.com/fleetlayer/fleetlayer. Works with herdr, tmux, Rex and Orca, and with
 Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Hosted Fleetlayer is on the way: join the waitlist (below).
