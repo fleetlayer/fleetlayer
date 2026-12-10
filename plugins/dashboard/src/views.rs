@@ -1476,12 +1476,11 @@ pub struct SessionParts<'a> {
     pub foot: &'a str,
 }
 
-/// A session's own page (sc-9814): its conversation as a chat, live, with what it is (folder, ID, handoffs) folded
-/// away above it. `transcript` is the control plane's timeline answer, read as the person signed in (or why it
-/// can't be shown); `handoffs` the ones this session is an end of, as that person may see them; `before`, the page
-/// being shown when it's an earlier one (the pager that works without script); `sharing`, the Share pane, inside
-/// Details, which `details_open` opens (the pane open, or what a share just did); `composer`, the queue and the
-/// message box under the newest messages.
+/// A session's own page (sc-9814): its chat, live, with what it is (folder, ID, handoffs) folded away above it.
+/// `transcript`: the timeline, read as the person signed in (or why it can't be), or none when the page goes first and
+/// its script reads it over an outline (`/chat?tail=1`, sc-12016; `?full=1` without script); `handoffs` the ones this
+/// session is an end of, as that person may see them; `before`, the earlier page shown (the pager without script);
+/// `sharing`, the Share pane in Details, which `details_open` opens; `composer`, the queue and the message box.
 pub fn session_page(
     x: &Session,
     c: &Ctx,
@@ -1556,7 +1555,6 @@ pub fn session_page(
     let w = crate::chat::Where { node: &x.node, id: &x.session_id };
     let here = format!("/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
     match transcript {
-        // Sent before its conversation (sc-12016): the script reads it (`/chat?tail=1`) over an outline; else ?full=1.
         None => {
             let _ = write!(
                 o,
