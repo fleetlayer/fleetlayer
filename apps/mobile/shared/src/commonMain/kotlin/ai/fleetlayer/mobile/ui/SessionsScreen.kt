@@ -411,33 +411,32 @@ private fun Counts(now: Instant) {
     val model = LocalModel.current
     val counts = model.counts(now)
     val marks = model.fleet.sessions.filter { it.running }.map { statusMark(it, now, model.settings.justFinishedFor) }.glanceOrder()
-    Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        if (marks.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                marks.take(GLANCE_SQUARES).chunked(4).forEach { line ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { line.forEach { MarkView(it, 14.dp, glyphs = false) } }
+    Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 4.dp)) {
+        // The counts centre on the squares alone: how many more is a line of its own under them (Nathan, 10 Dec).
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+            if (marks.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    marks.take(GLANCE_SQUARES).chunked(4).forEach { line ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) { line.forEach { MarkView(it, 14.dp, glyphs = false) } }
+                    }
                 }
-                if (marks.size > GLANCE_SQUARES) {
-                    Txt("+${marks.size - GLANCE_SQUARES}", Type.caption.weight(FontWeight.SemiBold), colours.secondary, maxLines = 1)
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                listOf(
+                    Triple(counts.needYou, if (counts.needYou == 1) "needs you" else "need you", colours.warnInk),
+                    Triple(counts.working, "working", colours.accent),
+                    Triple(counts.finished, "done", colours.green),
+                ).forEach { (n, title, ink) ->
+                    Column {
+                        Txt("$n", Type.count.copy(fontFeatureSettings = "tnum"), if (n == 0) colours.tertiary else ink, maxLines = 1)
+                        Spacer(Modifier.height(3.dp))
+                        Txt(title, Type.footnote, colours.secondary, maxLines = 1)
+                    }
                 }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-            listOf(
-                Triple(counts.needYou, if (counts.needYou == 1) "needs you" else "need you", colours.warnInk),
-                Triple(counts.working, "working", colours.accent),
-                Triple(counts.finished, "done", colours.green),
-            ).forEach { (n, title, ink) ->
-                Column {
-                    Txt("$n", Type.count.copy(fontFeatureSettings = "tnum"), if (n == 0) colours.tertiary else ink, maxLines = 1)
-                    Spacer(Modifier.height(3.dp))
-                    Txt(title, Type.footnote, colours.secondary, maxLines = 1)
-                }
-            }
+        if (marks.size > GLANCE_SQUARES) {
+            Txt("+${marks.size - GLANCE_SQUARES}", Type.caption.weight(FontWeight.SemiBold), colours.secondary, Modifier.padding(top = 5.dp), maxLines = 1)
         }
     }
 }
