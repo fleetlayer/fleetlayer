@@ -473,7 +473,10 @@ message's ID, never the words, and it writes no line of its own in front of them
   in the plugin's grants, and the policy naming it in `act_for_people`). The session's node takes such a message only
   from a node whose key is anchored at the sign-in service (never one it first meets), and only when that node is the
   person's own or has the same owner as the session's node. On a node a person owns, only that person may be spoken
-  for. Each person gets at most 30 vouched messages a minute.
+  for, and only by a node of theirs. Between nodes a team or the organisation owns, or nodes nobody owns, the person
+  is whoever the vouching node's plugin says is signed in, as far as the control plane lets it act for them
+  (`act_for_people`): nothing personal binds it, so give such plugins a node of their own. Each person gets at most
+  30 messages a minute that check out (a message whose signature or signer fails doesn't count).
 - **What the node checks.** That it opens with its keys, is for this node, this session and this message, was
   sealed in the last ten minutes, and hasn't been taken before (its hash is remembered like a sealed address's
   delivery ID). Then it writes the line naming the speaker itself, `From <name> (<where>): `, unless the person

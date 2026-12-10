@@ -112,13 +112,15 @@ pub async fn open(
     drop(opened);
     let plain: SayPlain = serde_json::from_str(&signed.body).map_err(|_| refused("not a person's message".into()))?;
     check_plain(&plain, &node.name, session_id, id, now_ms()).map_err(refused)?;
-    if !person_say_allowed(&plain.person, now_ms()) {
-        return Err(refused("too many sealed messages from this person this minute: try again shortly".into()));
-    }
     match (&signed.device, &signed.node) {
         (Some(device), None) => device_check(node, device, &plain, &signed).await.map_err(refused)?,
         (None, Some(signer)) => node_check(node, signer, &plain, &signed).await.map_err(refused)?,
         _ => return Err(refused("it's signed by a device or a node, one of them".into())),
+    }
+    // Counted only once its signature and signer check out: anyone with this node's public key can seal a message
+    // naming a person, and mustn't use up their minute. Before it's taken, so a message refused here can be tried again.
+    if !person_say_allowed(&plain.person, now_ms()) {
+        return Err(refused("too many sealed messages from this person this minute: try again shortly".into()));
     }
     // Taken once: the plane can't hand the same sealed copy over again.
     let hash = hex::encode(sha2::Sha256::digest(signed.body.as_bytes()));
