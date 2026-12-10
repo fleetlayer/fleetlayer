@@ -686,6 +686,14 @@ pub struct Place {
     pub handle: Option<String>,
     /// A chat's session (`ORCA_AGENT_SESSION_ID`): Orca's chat panel runs its agent with that and no terminal.
     pub chat: Option<String>,
+    /// Whether the process is Claude Code itself (its name is `claude`), not a shell or tool that inherited the pane's
+    /// variables and took the PID of a registration whose Claude Code has gone.
+    pub claude: bool,
+}
+
+/// Whether a process's name (its first argument, as `ps` shows it) is Claude Code's.
+pub fn is_claude(argv0: &str) -> bool {
+    argv0.rsplit('/').next() == Some("claude")
 }
 
 pub fn place_in(environ: &[u8]) -> Place {
@@ -707,7 +715,10 @@ pub fn place_in(environ: &[u8]) -> Place {
 /// user's own processes). None for a process of another user or one that's gone.
 pub fn place_of(pid: u32) -> Option<Place> {
     if cfg!(target_os = "linux") {
-        return std::fs::read(format!("/proc/{pid}/environ")).ok().map(|e| place_in(&e));
+        let mut place = std::fs::read(format!("/proc/{pid}/environ")).ok().map(|e| place_in(&e))?;
+        let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+        place.claude = cmdline.split(|b| *b == 0).next().is_some_and(|a| is_claude(&String::from_utf8_lossy(a)));
+        return Some(place);
     }
     let out = std::process::Command::new("/bin/ps")
         .args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()])
@@ -718,16 +729,21 @@ pub fn place_of(pid: u32) -> Option<Place> {
     }
     // `ps` runs the variables together with spaces: Orca's values hold none.
     let text = String::from_utf8_lossy(&out.stdout).replace(' ', "\0");
-    Some(place_in(text.as_bytes()))
+    let mut place = place_in(text.as_bytes());
+    place.claude = text.split('\0').next().is_some_and(is_claude);
+    Some(place)
 }
 
 /// Claude Code's session in an agent's terminal or chat: the registration whose process runs in that pane, or for
-/// that chat.
+/// that chat. When several do, the one whose process is Claude Code itself: a registration left by a Claude Code
+/// that has gone can name a PID a shell or tool in the same pane took since, and that process has the pane's
+/// variables too.
 pub fn claude_session(a: &Agent, placed: &[(Registration, Place)], known: &[String]) -> Option<String> {
-    let (r, _) = placed.iter().find(|(_, p)| match &a.chat {
+    let here = |p: &Place| match &a.chat {
         Some(chat) => p.chat.as_deref().is_some_and(|c| c == chat || a.handle.strip_prefix(CHAT) == Some(c)),
         None => p.pane_key.as_deref() == Some(a.pane_key.as_str()) || p.handle.as_deref() == Some(a.handle.as_str()),
-    })?;
+    };
+    let (r, _) = placed.iter().find(|(_, p)| p.claude && here(p)).or_else(|| placed.iter().find(|(_, p)| here(p)))?;
     Some(
         fleetlayer_plugin::claude::shown_session(
             &r.session_id,
@@ -1020,7 +1036,7 @@ mod tests {
         let env = b"HOME=/h\0ORCA_PANE_KEY=tab1:leaf1\0ORCA_TERMINAL_HANDLE=term_a\0PATH=/bin\0";
         assert_eq!(
             place_in(env),
-            Place { pane_key: Some("tab1:leaf1".into()), handle: Some("term_a".into()), chat: None }
+            Place { pane_key: Some("tab1:leaf1".into()), handle: Some("term_a".into()), ..Place::default() }
         );
         let chat = b"ORCA_STRUCTURED_SESSION=1\0ORCA_AGENT_SESSION_ID=s-2\0";
         assert_eq!(place_in(chat), Place { chat: Some("s-2".into()), ..Place::default() });
@@ -1048,14 +1064,28 @@ mod tests {
             host: None,
         };
         let reg = |pid, id: &str| Registration { pid, session_id: id.into(), parked_job_id: None };
-        let at =
-            |pane: &str, handle: &str| Place { pane_key: Some(pane.into()), handle: Some(handle.into()), chat: None };
+        let at = |pane: &str, handle: &str| Place {
+            pane_key: Some(pane.into()),
+            handle: Some(handle.into()),
+            ..Place::default()
+        };
         let known = vec!["s1".to_string(), "s2".to_string()];
         let placed = vec![(reg(1, "s1"), at("tab9:leaf9", "term_other")), (reg(2, "s2"), at("tab1:leaf1", "term_old"))];
         assert_eq!(claude_session(&a, &placed, &known), Some("s2".into()), "its pane, though its handle was re-minted");
         let by_handle = vec![(reg(3, "s3"), Place { handle: Some("term_new".into()), ..Place::default() })];
         assert_eq!(claude_session(&a, &by_handle, &known), Some("s3".into()));
         assert_eq!(claude_session(&a, &placed[..1], &known), None, "no process in that pane");
+
+        // A stale registration whose PID a shell in the same pane took since loses to Claude Code's own (F04), in
+        // either order; with no Claude Code there, the pane's match still counts.
+        let claude = |p: Place| Place { claude: true, ..p };
+        let shell = (reg(7, "stale"), at("tab1:leaf1", "term_new"));
+        let live = (reg(8, "live"), claude(at("tab1:leaf1", "term_new")));
+        assert_eq!(claude_session(&a, &[shell.clone(), live.clone()], &known), Some("live".into()));
+        assert_eq!(claude_session(&a, &[live, shell.clone()], &known), Some("live".into()));
+        assert_eq!(claude_session(&a, &[shell], &known), Some("stale".into()));
+        assert!(is_claude("claude") && is_claude("/home/a/.local/bin/claude"));
+        assert!(!is_claude("bash") && !is_claude("/bin/claude-wrapper") && !is_claude(""));
 
         // A chat's agent is found by the chat's session, now or as it began (before a /clear).
         let chat = Agent { handle: format!("{CHAT}c-root"), chat: Some("c-now".into()), ..a };

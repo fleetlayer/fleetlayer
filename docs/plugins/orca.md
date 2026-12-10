@@ -26,7 +26,8 @@ have no channel of their own.
   it (`fix-login@laptop`). When one worktree runs several agents, each is `<worktree>/<pane>`, after the title the
   agent gave its terminal (Claude Code's is its conversation's title). A pane you named in Orca goes by that name. A
   Claude Code session is known by its own session ID, read from Claude Code's session registry and matched to its Orca
-  terminal. Other agents go by their terminal (`@term_…`).
+  terminal by the process running there (Claude Code's own, when an old entry's process number now belongs to a shell
+  in the same terminal). Other agents go by their terminal (`@term_…`).
 - **Chats.** An agent in Orca's chat panel is a session too, named the same way (`<worktree>/<the chat's title>` beside
   other agents), from its first message on. Its address is the chat's conversation (`@orca_session_id:…`), which stays
   the same after a `/clear`, and a Claude Code chat is matched to its own session ID like a terminal's. Messages go
