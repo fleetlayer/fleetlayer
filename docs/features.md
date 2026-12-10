@@ -100,7 +100,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
 - [What needs you first on the dashboard's overview, rented machines marked with a pill, and a Sync tab: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
 - [An Architecture tab: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in seven layouts (among them a matrix of who may use what, where every secret is kept and which nodes it reaches, and each machine's networks with the ports it opens on each), light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
-- [Fleetlayer's iPhone app, free on the App Store](https://fleetlayer.ai/phone/): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose, and Needs you: every approval, question, step and page waiting for you in one list, with what needs your desk folded away while you're out and each item snoozed as you choose (an answer written with no signal goes once there is one)
+- [Fleetlayer's phone app](https://fleetlayer.ai/phone/), free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose, and Needs you: every approval, question, step and page waiting for you in one list, with what needs your desk folded away while you're out and each item snoozed as you choose (an answer written with no signal goes once there is one)
 - [Your family on your fleet: their own private agents, a project you build together, and the app on their phone](guides/family.md)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
@@ -196,7 +196,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 ### Coming soon
 
-- Fleetlayer's Android app (built, not yet on Google Play), and notifications from the phone apps
+- Notifications from the phone apps
 - Pairing the iPhone app from a QR code that `fleetlayer up` prints (`up` prints it now; the app that reads it comes in its next App Store build)
 - Slack approval buttons
 - Paseo's agents in your fleet

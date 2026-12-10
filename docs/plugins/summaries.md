@@ -91,7 +91,7 @@ the admins' machines seal each new summary to the phone too, and the phone shows
 summary only when it's sealed to it, it's for the node and session it's shown under, and that node's signing key
 signed it, the key the fleet lists for the node and that the phone pinned the first time it opened one from it (a
 changed key isn't believed). Summaries it can't open show no line. The iPhone app has it from iOS 26 (its key in the
-phone's own Keychain, never synced), and so does the Android app (built, not yet on Google Play); the Mac app comes
+phone's own Keychain, never synced), and so does the Android app; the Mac app comes
 later.
 
 **A person's own devices.** A machine a person owns (as an admin confirmed it at the sign-in service) also seals each

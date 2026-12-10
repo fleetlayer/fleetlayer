@@ -1,0 +1,1 @@
+- **The Android app is on Google Play.** Fleetlayer for Android, free on [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app), is the same app as the iPhone one. The homepage, the phone page, the Features page and the getting-started steps link to it.

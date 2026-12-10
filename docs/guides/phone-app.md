@@ -1,8 +1,7 @@
 # Building the phone app
 
 Fleetlayer's phone app is one Kotlin Multiplatform project with shared Compose Multiplatform screens, for the iPhone
-and Android alike; it's the iPhone app on the App Store from version 0.2.0, and the Android app is built but not yet on
-Google Play. Before it, the apps were SwiftUI on the iPhone and Jetpack Compose on Android, with one Swift core
+and Android alike; it's the iPhone app on the App Store and the Android app on Google Play, both from version 0.2.0. Before it, the apps were SwiftUI on the iPhone and Jetpack Compose on Android, with one Swift core
 underneath, and several of the traps below come from them. Building them turned up the same kind of trap again and
 again: something an agent can't see without a phone in its hand, a SwiftUI default that looks right in a preview and
 breaks in use, or a step of Apple's publishing that nothing warns you about. This page collects them, each as the trap, why it

@@ -64,7 +64,7 @@ Your agents keep working while you're away from your desk. Fleetlayer's iPhone a
 machine: who needs you, who's working, who's finished. Read a conversation with the tool calls folded away, answer a
 question or a permission prompt, send a photo, or stop an agent that's gone the wrong way. Messages you send while an
 agent works wait their turn, and you can still edit or withdraw them. It's free on the
-[App Store](https://apps.apple.com/app/fleetlayer/id6841242922). Android coming soon.
+[App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app).
 
 ## Approve from wherever you are
 
