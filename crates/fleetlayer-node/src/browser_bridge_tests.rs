@@ -298,6 +298,30 @@ fn a_tab_taken_away_is_got_back_with_playwrights_setup_and_the_waiting_commands(
     assert_eq!(methods.iter().filter(|m| m.contains("addScriptToEvaluateOnNewDocument")).count(), 0, "{methods:?}");
 }
 
+/// Fleetlayer for Chrome lets go of a tab the bridge is getting back (`released`, from #301): the command waiting
+/// for it is answered with an error at once, and Playwright hears the detach with its real reason, instead of the
+/// command hanging until its caller gives up (sc-11973 follow-up).
+#[test]
+fn a_tab_released_while_being_got_back_answers_what_waited() {
+    for reason in ["released", "canceled_by_user"] {
+        let mut b = guarded_7();
+        b.on_extension(detach(7, "target_closed"));
+        let waiting = command(20, 7, "Runtime.evaluate", json!({"expression": "1"}));
+        assert_eq!(b.on_relay(waiting), Out::default(), "the command waits");
+        let out = b.on_extension(detach(7, reason));
+        let answered: Vec<Value> = out.relay.iter().filter_map(|m| serde_json::from_str(m).ok()).collect();
+        assert!(
+            answered
+                .iter()
+                .any(|m| m["id"] == 20 && m["error"].to_string().contains(&format!("let go ({reason})"))),
+            "{reason}: {:?}",
+            out.relay
+        );
+        assert!(out.relay.iter().any(|m| m.contains(ON_DETACH) && m.contains(reason)), "{reason}: {:?}", out.relay);
+        assert!(b.events.iter().any(|e| e.contains("let go")), "{:?}", b.events);
+    }
+}
+
 /// A bridge with the guard on that has attached tab 7, on an ordinary page.
 fn guarded_7() -> Bridge {
     let mut b = Bridge::new(None);
