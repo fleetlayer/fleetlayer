@@ -449,4 +449,36 @@ mod tests {
         assert!(sqlx::query("UPDATE audit_log SET reason = 'x' WHERE seq = 5").execute(&db).await.is_err());
         assert!(sqlx::query("DELETE FROM audit_horizon").execute(&db).await.is_err());
     }
+
+    /// A horizon naming a row the log doesn't hold, or one past the tree's hashes, is a finding, never silence or an
+    /// error.
+    #[tokio::test]
+    async fn a_horizon_without_its_row_or_past_the_hashes_fails_verify() {
+        let anchors = tempfile::tempdir().unwrap();
+        let (a, db) = log(6, anchors.path(), None).await;
+        a.publish(&db, anchors.path()).await.unwrap();
+        let mut conn = db.acquire().await.unwrap();
+        let root = a.log.stored_root(&mut conn, 4).await.unwrap();
+        drop(conn);
+        let set = |seq: i64| {
+            sqlx::query("INSERT INTO audit_horizon (seq, root, at, pruned_at) VALUES (?, ?, 1, ?)")
+                .bind(seq)
+                .bind(root.as_slice())
+                .bind(now_ms())
+                .execute(&db)
+        };
+        // Row 4 deleted by hand below a later horizon's reach: first a horizon at 5, then row 4's place is empty.
+        set(5).await.unwrap();
+        sqlx::query("DELETE FROM audit_log WHERE seq < 5").execute(&db).await.unwrap();
+        sqlx::query("DROP TRIGGER audit_log_no_delete").execute(&db).await.unwrap();
+        sqlx::query("DELETE FROM audit_log WHERE seq = 5").execute(&db).await.unwrap();
+        let (report, ok) = verified(&a, &db, anchors.path()).await;
+        assert!(!ok);
+        assert!(report.iter().any(|l| l.contains("the horizon names row 5, which isn't in the log")), "{report:#?}");
+        // Past the end of the tree: reported, not an error.
+        set(100).await.unwrap();
+        let (report, ok) = verified(&a, &db, anchors.path()).await;
+        assert!(!ok);
+        assert!(report.iter().any(|l| l == "the horizon at row 100 is past the tree's hashes"), "{report:#?}");
+    }
 }

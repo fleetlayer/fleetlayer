@@ -625,6 +625,11 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
     // hashes, and take older published or cosigned sizes' roots from those hashes too.
     let horizon = retention::horizon(db).await?;
     let start = horizon.as_ref().map_or(0, |h| h.seq - 1);
+    // A horizon past the tree's hashes can't be started from: that's the finding.
+    if start > 0 && leaves_for(audit.log.hash_count(db).await?).unwrap_or(0) <= start {
+        let why = format!("the horizon at row {} is past the tree's hashes", start + 1);
+        return Ok((vec![format!("Audit log: {why}"), why, "Result: FAILED".into()], false));
+    }
     if start > 0 {
         let mut conn = db.acquire().await?;
         for &size in wanted.iter().filter(|&&size| size <= start) {
@@ -898,6 +903,7 @@ async fn retention_report(
         problems.add(format!("the horizon's time isn't row {s}'s own"));
     }
     match (audit.retention(), row_at) {
+        (_, None) => problems.add(format!("the horizon names row {s}, which isn't in the log")),
         (None, _) => problems.add(format!("rows before {s} were pruned, but no audit_retention_days is set")),
         (Some(r), Some(at)) if at > h.pruned_at - i64::from(r.days) * 86_400_000 => problems.add(format!(
             "row {s}, the horizon, is from {}: newer than the retention of {} days allowed when it was set",
