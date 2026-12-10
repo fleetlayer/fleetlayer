@@ -165,9 +165,16 @@ fn form_marks(f: &Form, now: i64) -> String {
 pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: i64) -> String {
     let key = form_key(&x.node, &x.session_id, &f.id, f.version);
     let dom = format!("q-{}", dom_id(&key));
+    // Which question it is, whatever its version (`data-form`: the draft of an answer is kept by it, so a new version
+    // starts with what was typed), who asked, and where a message to them goes: what the page needs to keep the words
+    // when the question is withdrawn under them (sc-12196).
     let mut o = format!(
-        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" aria-label="{}">"#,
+        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" data-form="{}" data-asker="{}" data-say="/_/sessions/{}/{}/say" aria-label="{}">"#,
         esc(&key),
+        esc(&format!("{}/{}/{}", x.node, x.session_id, f.id)),
+        esc(&fleetlayer_protocol::plain::one_line(&x.name())),
+        esc(&enc(&x.node)),
+        esc(&enc(&x.session_id)),
         esc(f.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Question"))
     );
     o.push_str(&form_marks(f, now));
