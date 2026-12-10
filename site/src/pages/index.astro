@@ -334,21 +334,22 @@ const archLayouts = [
           </p>
         </div>
         <form class="wform" method="get" action="https://app.fleetlayer.ai/">
-          <label for="waitlist-email">Email</label>
-          <div class="wform__row">
-            <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
-              placeholder="you@example.com" />
-            <button type="submit" class="btn btn--primary">Join the waitlist</button>
-          </div>
-          <fieldset>
+          <fieldset class="wform__for">
             <legend>Who's it for? <span>Optional</span></legend>
-            <label><input type="radio" name="for" value="own" /> My own agents</label>
-            <label><input type="radio" name="for" value="team" /> My team's agents</label>
+            <div class="seg">
+              <label><input type="radio" name="for" value="own" /><span>My own agents</span></label>
+              <label><input type="radio" name="for" value="team" /><span>My team's agents</span></label>
+            </div>
           </fieldset>
-          <p class="wform__note">
-            Next you can tell us what you'd use it for, then confirm your address by email. We'll only email you about
-            hosted Fleetlayer, and every email has a link to leave the list.
-          </p>
+          <div class="wform__email">
+            <label for="waitlist-email">Email</label>
+            <div class="wform__row">
+              <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
+                placeholder="you@example.com" />
+              <button type="submit" class="btn btn--primary">Join the waitlist</button>
+            </div>
+          </div>
+          <p class="wform__note">One email to confirm. Only news about hosted Fleetlayer; leave any time.</p>
         </form>
       </div>
     </section>

@@ -895,64 +895,107 @@
   gap: 64px;
   align-items: start;
 }
+/* The waitlist card: an optional choice, then the email and its button on one line (stacked on a phone), then one line
+   of small print. Field and button share the control height (Nathan, 10 Dec 2026: the card was cramped, the field
+   squashed beside a huge button, the choice after the button and the small print the biggest block). */
 .front .wform {
+  --control-h: 2.75rem;
   display: grid;
-  gap: 14px;
+  gap: 22px;
   padding: 28px;
   border-radius: 18px;
   background: var(--paper);
   border: 1px solid var(--rule);
 }
-.front .wform > label {
+.front .wform legend,
+.front .wform__email > label {
+  display: block;
+  margin-bottom: 8px;
+  padding: 0;
   font: 600 0.875rem var(--font-body);
+}
+.front .wform legend span {
+  margin-left: 4px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.front .wform fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+/* A segmented choice, not radio dots: the radios stay for keyboards and screen readers, the segments show them. */
+.front .wform .seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: var(--paper-2);
+  border: 1px solid var(--rule);
+}
+.front .wform .seg label {
+  position: relative;
+  display: grid;
+}
+.front .wform .seg input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.front .wform .seg span {
+  display: grid;
+  place-items: center;
+  min-height: calc(var(--control-h) - 10px);
+  padding: 0 12px;
+  border-radius: 999px;
+  font: 500 0.875rem var(--font-body);
+  color: var(--ink-2);
+  text-align: center;
+}
+.front .wform .seg label:hover span {
+  color: var(--ink);
+}
+.front .wform .seg input:checked + span {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 1px 2px oklch(0% 0 0 / 0.08), 0 0 0 1px var(--rule);
+}
+.front .wform .seg input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .front .wform__row {
   display: flex;
   gap: 10px;
 }
 .front .wform input[type="email"] {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  height: 44px;
-  padding: 0 14px;
-  border-radius: 12px;
+  height: var(--control-h);
+  padding: 0 18px;
+  border-radius: 999px;
   border: 1px solid var(--color-rule-2);
   background: var(--paper);
   color: var(--ink);
-  font: 0.9375rem var(--font-body);
+  font: 1rem var(--font-body);
 }
 .front .wform input[type="email"]:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.front .wform fieldset {
-  border: 0;
-  padding: 0;
-  margin: 0;
-  display: flex;
-  gap: 20px;
-  flex-wrap: wrap;
-  font-size: 0.906rem;
-}
-.front .wform legend {
-  font: 600 0.875rem var(--font-body);
-  margin-bottom: 8px;
-  padding: 0;
-  width: 100%;
-}
-.front .wform legend span {
-  font-weight: 400;
-  color: var(--muted);
-}
-.front .wform fieldset label {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-.front .wform input[type="radio"] {
-  accent-color: var(--accent);
+.front .wform__row .btn {
+  flex: none;
+  height: var(--control-h);
+  min-height: 0;
+  padding: 0 20px;
+  white-space: nowrap;
 }
 .front .wform__note {
+  margin: -6px 0 0;
   font-size: 0.8125rem;
   line-height: 1.5;
   color: var(--muted);
@@ -1073,8 +1116,16 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 6px;
   }
+  .front .wform {
+    padding: 20px;
+  }
   .front .wform__row {
     flex-direction: column;
+  }
+  .front .wform input[type="email"],
+  .front .wform__row .btn {
+    flex: none;
+    width: 100%;
   }
   .front .sec--start .links {
     flex-direction: column;
