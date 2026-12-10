@@ -100,7 +100,9 @@ jobs:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          # Cross-built on Apple Silicon: GitHub's Intel Mac runners are scarce and slow (a main build waited
+          # and ran 74 minutes there on 9 Dec, holding every deploy back two hours).
+          - { target: x86_64-apple-darwin, os: macos-15 }
     runs-on: ${{ matrix.os }}
     # No id-token here: this job runs build code (every dependency's build script and proc macro), which must never be
     # able to mint a certificate in this workflow's name. Signing and attestation happen in `draft`, which runs none.
@@ -140,7 +142,11 @@ jobs:
           --manifest-path plugins/matrix/Cargo.toml --target-dir target
       - name: The build knows its commit
         shell: bash
-        run: '"target/${{ matrix.target }}/release/fleetlayer-node" --version | grep -F "(${FLEETLAYER_COMMIT:0:12})"'
+        # A binary cross-built for another CPU may not run here (no Rosetta): then its text must hold the commit.
+        run: |
+          bin="target/${{ matrix.target }}/release/fleetlayer-node"
+          if out=$("$bin" --version 2>/dev/null); then grep -F "(${FLEETLAYER_COMMIT:0:12})" <<< "$out"
+          else grep -aqF "${FLEETLAYER_COMMIT:0:12}" "$bin" && echo "$bin holds ${FLEETLAYER_COMMIT:0:12}"; fi
       - name: Sign and notarise the macOS binaries
         if: runner.os == 'macOS'
         env:

@@ -22,7 +22,9 @@ jobs:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04 }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm }
           - { target: aarch64-apple-darwin, os: macos-15 }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          # Cross-built on Apple Silicon: GitHub's Intel Mac runners are scarce and slow (a main build waited
+          # and ran 74 minutes there on 9 Dec, holding every deploy back two hours).
+          - { target: x86_64-apple-darwin, os: macos-15 }
     runs-on: ${{ matrix.os }}
     # No id-token here: this job runs build code (every dependency's build script and proc macro), which must never be
     # able to mint a certificate in this workflow's name. Signing and attestation happen in `publish`, which runs none.
