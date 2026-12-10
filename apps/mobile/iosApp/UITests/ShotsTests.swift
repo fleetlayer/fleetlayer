@@ -18,10 +18,6 @@ final class ShotsTests: XCTestCase {
         var then: ((XCUIApplication) -> Void)? = nil
     }
 
-    /** A draft long enough to wrap onto several lines, with a line break in it: Android's picture has the same. */
-    private static let longDraft =
-        "Before you merge, run the EU tests again with the parser fix and check the invoice totals match last month's.\n\nThen tell me which of the three failing cases are flaky and which are real."
-
     private static let screens: [Screen] = [
         // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
         Screen(name: "signin", arguments: ["-fresh"], shows: "Use a device token"),
@@ -41,9 +37,14 @@ final class ShotsTests: XCTestCase {
         // latest message sits above the box, never over it.
         Screen(
             name: "composer-long",
-            arguments: ["-demoWorking", "-demoDraft", ShotsTests.longDraft, "-place.sessions", "planning-1@server"],
+            arguments: ["-demoWorking", "-demoDraft", "long", "-place.sessions", "planning-1@server"],
             shows: "Why do some rows show twice?",
-            then: { app in app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))) }),
+            // Up the conversation, past the 300 points that bring Latest.
+            then: { app in
+                let window = app.windows.firstMatch
+                window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                    .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+            }),
         // A file sent with a message: named under it, never opened.
         Screen(
             name: "conversation-file", arguments: ["-demoExtras", "-place.sessions", "release-1@studio"], shows: "error-rates.csv",

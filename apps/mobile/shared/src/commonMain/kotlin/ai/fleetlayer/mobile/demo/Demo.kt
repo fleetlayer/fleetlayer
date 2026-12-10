@@ -138,7 +138,10 @@ data class DemoOptions(
     val typed: String? = null,
     /** Nothing waiting in Needs you (`-demoCaughtUp`): its empty screen, with what was answered lately (sc-12075). */
     val caughtUp: Boolean = false,
-    /** Words already in the opened conversation's message box (`-demoDraft "…"`), for the composer's pictures. */
+    /**
+     * Words already in the opened conversation's message box, for the composer's pictures: `-demoDraft long`, a draft of
+     * two paragraphs. Named, not passed: the iPhone's UI tests lose the launch arguments after one holding a line break.
+     */
     val draft: String? = null,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
@@ -164,6 +167,9 @@ data class DemoOptions(
                 ),
             ),
         )
+
+        /** `-demoDraft long`: a draft that wraps onto several lines, with a line break in it. */
+        const val LONG_DRAFT = "Before you merge, run the EU tests again with the parser fix and check the invoice totals match last month's.\n\nThen tell me which of the three failing cases are flaky and which are real."
         const val SECOND = "https://work.invalid"
 
         /** Read from the launch arguments the iPhone app's pictures and tests use. */
@@ -194,7 +200,7 @@ data class DemoOptions(
                 working = "-demoWorking" in arguments,
                 typed = after("-demoTyped"),
                 caughtUp = "-demoCaughtUp" in arguments,
-                draft = after("-demoDraft"),
+                draft = after("-demoDraft")?.let { if (it == "long") LONG_DRAFT else it },
             )
         }
     }

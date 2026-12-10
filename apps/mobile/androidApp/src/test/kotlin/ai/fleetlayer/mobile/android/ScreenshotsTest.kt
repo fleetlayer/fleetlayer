@@ -56,9 +56,6 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
     )
 
     companion object {
-        /** A draft long enough to wrap onto several lines, with a line break in it. */
-        const val LONG_DRAFT = "Before you merge, run the EU tests again with the parser fix and check the invoice totals match last month's.\n\nThen tell me which of the three failing cases are flaky and which are real."
-
         private val SCREENS = linkedMapOf(
             // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
             "signin" to Screen(listOf("-fresh"), "Use a device token"),
@@ -73,7 +70,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             },
             // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
             // latest message sits above the box, never over it.
-            "composer-long" to Screen(listOf("-demoWorking", "-demoDraft", LONG_DRAFT, "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
+            "composer-long" to Screen(listOf("-demoWorking", "-demoDraft", "long", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
                 onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeDown() }
                 waitForIdle()
             },
