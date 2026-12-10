@@ -14,7 +14,8 @@
  * limitations under the License.
  */
 // Modified by Fleetlayer (2026): an agent closing a tab the person gave it lets go of it; an agent's first new tab
-// closes the blank tab it was given if it never used it.
+// closes the blank tab it was given if it never used it; a tab Chrome detached for a moment attaches again when the
+// client asks (sc-11973), and the client hears why a tab was detached.
 
 
 import { checkCdpMethod } from './cdpPolicy';
@@ -49,6 +50,8 @@ export class ClientSession {
   private _registry: TabRegistry;
   private _attachableTabIds = new Set<number>();
   private _targets = new Map<number, Target>();
+  // Attaches under way, so two (the client's and the extension's own announcement) never race for one tab.
+  private _attaching = new Map<number, Promise<Target>>();
   private _autoAttach = false;
   private _lastSessionId = 0;
   private _didInitialize!: () => void;
@@ -85,8 +88,9 @@ export class ClientSession {
       void this._attach(tab.id!).catch(() => {});
   }
 
-  // The client lost the tab, the tab closed, or Chrome detached the debugger.
-  tabDetached(tabId: number): void {
+  // The client lost the tab, the tab closed, or Chrome detached the debugger. `reason` is Chrome's (target_closed,
+  // canceled_by_user), or `released` when the extension let go of the tab (it left the group, another client has it).
+  tabDetached(tabId: number, reason = 'target_closed'): void {
     this._attachableTabIds.delete(tabId);
     const target = this._targets.get(tabId);
     if (!target)
@@ -94,7 +98,8 @@ export class ClientSession {
     this._targets.delete(tabId);
     this._channel.send({
       method: 'Target.detachedFromTarget',
-      params: { sessionId: target.sessionId, targetId: target.targetInfo.targetId },
+      // `detachReason` is Fleetlayer's: CDP's event has no reason, and the version 2 layer passes it on.
+      params: { sessionId: target.sessionId, targetId: target.targetInfo.targetId, detachReason: reason },
     });
   }
 
@@ -136,6 +141,10 @@ export class ClientSession {
         if (sessionId)
           break;
         return {};
+      case 'Fleetlayer.reattachTab':
+        if (sessionId)
+          break;
+        return await this._reattach(params?.tabId);
       case 'Target.createTarget':
         return await this._createTarget(params?.url, params?.background);
       case 'Target.closeTarget':
@@ -212,10 +221,37 @@ export class ClientSession {
     return target;
   }
 
+  // Fleetlayer (sc-11973): a tab of this client's that Chrome detached for a moment (another extension's frame in it, a
+  // password manager filling a sign-in) stays the client's, and attaches again when the client asks: Chrome's own
+  // error while the tab is still taken, "No tab" once it has closed. The node's browser bridge asks, and replays its
+  // setup into the tab, so the agent keeps its page.
+  private async _reattach(tabId: unknown): Promise<object> {
+    if (typeof tabId !== 'number')
+      throw new Error('No tab id');
+    if (!await chrome.tabs.get(tabId).catch(() => undefined))
+      throw new Error(`No tab with given id ${tabId}.`);
+    await this._attach(tabId);
+    this._attachableTabIds.add(tabId);
+    return {};
+  }
+
   private async _attach(tabId: number): Promise<Target> {
     const existing = this._targets.get(tabId);
     if (existing)
       return existing;
+    const pending = this._attaching.get(tabId);
+    if (pending)
+      return await pending;
+    const attaching = this._attachOnce(tabId);
+    this._attaching.set(tabId, attaching);
+    try {
+      return await attaching;
+    } finally {
+      this._attaching.delete(tabId);
+    }
+  }
+
+  private async _attachOnce(tabId: number): Promise<Target> {
     const tab = this._registry.ownedTab(tabId);
     if (tab?.session !== this)
       throw new Error(`Tab ${tabId} is not owned by this client`);

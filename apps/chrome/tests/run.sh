@@ -36,6 +36,6 @@ docker run --rm --init --ipc=host --network host \
     Xvfb :99 -screen 0 1280x900x24 >/dev/null 2>&1 &
     mkdir -p /tmp/deps && cd /tmp/deps
     npm init -y >/dev/null
-    npm install --no-audit --no-fund --silent playwright@1.65.2 @playwright/mcp@$mcp_version
+    npm install --no-audit --no-fund --silent playwright@1.65.2 @playwright/mcp@$mcp_version ws@8.18.3
     node /tests/e2e.mjs
   "

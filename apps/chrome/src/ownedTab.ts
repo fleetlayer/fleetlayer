@@ -13,7 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): Fleetlayer's badge colour and wording.
+// Modified by Fleetlayer (2026): Fleetlayer's badge colour and wording; Chrome's detach reason goes to the client.
 
 
 import type { ClientSession } from './clientSession';
@@ -76,7 +76,7 @@ export class OwnedTab {
 
   didDetachDebugger(reason: string): void {
     this._setAttached(false);
-    this.session.tabDetached(this.tabId);
+    this.session.tabDetached(this.tabId, reason);
     // Chrome reports target_closed for a tab that stays open, for example when a subframe goes to an unknown scheme.
     if (reason === 'target_closed')
       this._reannounceLater();

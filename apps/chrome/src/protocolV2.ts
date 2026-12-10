@@ -13,6 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): a tab Chrome detached attaches again as the same tab (sc-11973), and onDetach carries
+// the real reason.
 
 
 import type { Channel, ClientChannel } from './channel';
@@ -41,6 +43,10 @@ export class ProtocolV2Channel implements ClientChannel {
   private _lastId = 0;
   private _pendingCreates = 0;
   private _unannouncedTabs: V2Tab[] = [];
+  // Fleetlayer (sc-11973): tabs Chrome detached that the client may attach again, and those it's attaching again now,
+  // which come back as the same tab, with no chrome.tabs.onCreated.
+  private _detachedTabIds = new Set<number>();
+  private _reattachingTabIds = new Set<number>();
 
   constructor(channel: Channel) {
     this._channel = channel;
@@ -90,7 +96,22 @@ export class ProtocolV2Channel implements ClientChannel {
   private async _runCommand(method: string, params: any[]): Promise<unknown> {
     switch (method) {
       case 'chrome.debugger.attach': {
-        // The session attaches the debugger to each tab of the client.
+        // The session attaches the debugger to each tab of the client. A tab Chrome detached attaches again here: the
+        // session asks Chrome, and its error (the tab is still taken) is the answer.
+        const tabId = params[0]?.tabId;
+        if (typeof tabId === 'number' && !this._tabs.has(tabId) && this._detachedTabIds.has(tabId)) {
+          this._reattachingTabIds.add(tabId);
+          try {
+            await this._sendCdp('Fleetlayer.reattachTab', { tabId });
+            this._detachedTabIds.delete(tabId);
+          } catch (error: any) {
+            if ((error?.message ?? '').startsWith('No tab'))
+              this._detachedTabIds.delete(tabId);
+            throw error;
+          } finally {
+            this._reattachingTabIds.delete(tabId);
+          }
+        }
         this._tab(params[0]);
         return;
       }
@@ -139,6 +160,10 @@ export class ProtocolV2Channel implements ClientChannel {
       const tab = { id: tabId, sessionId: params.sessionId, targetId, url, title };
       this._tabs.set(tabId, tab);
       this._tabIdBySessionId.set(tab.sessionId, tabId);
+      this._detachedTabIds.delete(tabId);
+      // A tab the client is attaching again is the one it had: nothing to announce.
+      if (this._reattachingTabIds.has(tabId))
+        return;
       this._unannouncedTabs.push(tab);
       this._announceTabs();
       return;
@@ -153,7 +178,11 @@ export class ProtocolV2Channel implements ClientChannel {
           this._tabIdBySessionId.delete(sessionId);
       }
       this._unannouncedTabs = this._unannouncedTabs.filter(tab => tab.id !== tabId);
-      this._sendEvent('chrome.debugger.onDetach', [{ tabId }, 'target_closed']);
+      const reason = typeof params.detachReason === 'string' ? params.detachReason : 'target_closed';
+      // One the extension let go of is gone for good; one Chrome detached may come back.
+      if (reason !== 'released')
+        this._detachedTabIds.add(tabId);
+      this._sendEvent('chrome.debugger.onDetach', [{ tabId }, reason]);
     }
   }
 
