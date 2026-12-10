@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::names::{self, Claim};
+use crate::refusals::Reason;
 use crate::{Frame, Relay};
 
 /// How long a control plane has to sign the tunnel's nonce.
@@ -73,6 +74,7 @@ async fn claim(
     };
     let client = relay.client_ip(peer);
     if relay.client_blocked(client) {
+        relay.refused(Reason::BlockedClient);
         return (StatusCode::FORBIDDEN, "this address is blocked").into_response();
     }
     let by = names::address_hash(&relay.salt, client);
@@ -88,9 +90,11 @@ async fn claim(
             (status, Json(json!({ "label": label, "address": relay.address(&label) }))).into_response()
         }
         Ok(Claim::TooMany) => {
+            relay.refused(Reason::DailyLimit);
             (StatusCode::TOO_MANY_REQUESTS, "this address has claimed its names for today").into_response()
         }
         Ok(Claim::WeekFull { frees_at }) => {
+            relay.refused(Reason::WeekFull);
             if !relay.week_full.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 tracing::warn!(
                     per_week = limits.names_per_week,
@@ -100,7 +104,10 @@ async fn claim(
             }
             (StatusCode::SERVICE_UNAVAILABLE, week_full_message(frees_at)).into_response()
         }
-        Ok(Claim::Blocked(_)) => (StatusCode::FORBIDDEN, "this key's name is blocked").into_response(),
+        Ok(Claim::Blocked(_)) => {
+            relay.refused(Reason::BlockedKey);
+            (StatusCode::FORBIDDEN, "this key's name is blocked").into_response()
+        }
         Err(e) => {
             tracing::error!(error = %e, "claiming a name failed");
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
