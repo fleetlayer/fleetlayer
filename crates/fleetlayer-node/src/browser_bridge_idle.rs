@@ -43,6 +43,17 @@ pub fn close_idle(value: Option<&str>) -> Option<Duration> {
     Some(v.parse::<u64>().ok().filter(|m| *m > 0).map_or(CLOSE_IDLE_DEFAULT, |m| Duration::from_secs(m * 60)))
 }
 
+/// The tabs a relay command names: `params[0].tabId`, or `params[0]` as a tab or a list of them (`chrome.tabs.remove`
+/// takes either, `[params[0]].flat()` in the extension).
+fn named_tabs(v: &Value) -> Vec<i64> {
+    let first = &v["params"][0];
+    match (first["tabId"].as_i64(), first.as_i64(), first.as_array()) {
+        (Some(tab), _, _) | (None, Some(tab), _) => vec![tab],
+        (None, None, Some(list)) => list.iter().filter_map(Value::as_i64).collect(),
+        _ => vec![],
+    }
+}
+
 /// The bridge's log line for the setting.
 pub(super) fn describe(close_idle: Option<Duration>) -> String {
     match close_idle {
@@ -113,11 +124,15 @@ impl Bridge {
     /// Playwright closing a tab (`chrome.tabs.remove`): one handed to the person is let go of instead, and stays open.
     /// Playwright gets its answer and hears the tab went, so it closes the session's other tabs as before.
     pub(super) fn let_go_of_handed(&mut self, v: &Value) -> Option<Out> {
-        let tab = v["params"][0].as_i64()?;
-        if !self.handed(tab) {
+        let tabs = named_tabs(v);
+        if !tabs.iter().any(|tab| self.handed(*tab)) {
             return None;
         }
         let id = v["id"].as_u64()?;
+        // Playwright closes one tab at a time: a list that holds a handed tab is refused whole, never half closed.
+        let [tab] = tabs[..] else {
+            return Some(Out { relay: vec![json!({"id": id, "error": LET_GO}).to_string()], ..Default::default() });
+        };
         self.events.push(format!("left tab {tab} open for the person: it was handed to them"));
         self.tabs.remove(&tab);
         self.sent.retain(|_, t| *t != tab);
@@ -136,11 +151,7 @@ impl Bridge {
             return None;
         }
         let v = serde_json::from_str::<Value>(text).ok()?;
-        let first = &v["params"][0];
-        let tab = first["tabId"].as_i64().or_else(|| first.as_i64())?;
-        if !self.let_go.contains(&tab) {
-            return None;
-        }
+        let tab = named_tabs(&v).into_iter().find(|tab| self.let_go.contains(tab))?;
         self.events.push(format!("refused a command for tab {tab}: it was left open for the person"));
         let mut out = Out::default();
         if let Some(id) = v.get("id").filter(|id| !id.is_null()) {
@@ -257,9 +268,17 @@ mod tests {
         assert!(refused.extension.is_empty() && refused.relay[0].contains("\"id\":34"), "{refused:?}");
         let update = json!({"id": 35, "method": "chrome.tabs.update", "params": [7, {"active": true}]}).to_string();
         assert!(b.on_relay(update).extension.is_empty());
+        // A remove with a list (the extension takes either) is refused when any of its tabs is the person's.
+        let listed = json!({"id": 36, "method": "chrome.tabs.remove", "params": [[9, 7]]}).to_string();
+        assert!(b.on_relay(listed).extension.is_empty());
         // Given back by the extension (the person handed it over again): the session's once more.
         b.on_extension(json!({"method": ON_CREATED, "params": [{"id": 7, "url": "https://example.com/"}]}).to_string());
         assert_eq!(b.on_relay(attach.clone()).extension, vec![attach]);
+        // A list naming a handed tab, before any let-go, is refused whole.
+        let mut b = attached_to_7();
+        b.shown(7, Instant::now());
+        let listed = b.on_relay(json!({"id": 37, "method": "chrome.tabs.remove", "params": [[9, 7]]}).to_string());
+        assert!(listed.extension.is_empty() && listed.relay[0].contains("\"error\""), "{listed:?}");
         // A tab the agent is still using closes as asked.
         let mut b = attached_to_7();
         b.on_relay(command(31, 7, "Runtime.evaluate", json!({"expression": "1"})));
