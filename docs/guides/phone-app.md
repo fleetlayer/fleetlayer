@@ -658,7 +658,10 @@ works out the sender's town from the connection's IP address on its side, whatev
 project's "Prevent Storing of IP Addresses" (Security & Privacy). A debug build launched with `-crashReportTest`
 crashes once on purpose, so you can read in Sentry exactly what a report carries. Settings has "Send crash reports" to turn them off. When a build starts sending them, App Store
 Connect's App Privacy answers must say "Crash Data, not linked to you" before it's submitted, and the privacy manifest
-declares the same.
+declares the same. **Notifications** add one more: once they're on, the push relay keeps the
+phone's push token (Apple's or Google's) to wake it, so App Privacy also says "Device ID, not linked to you, App
+Functionality", and the manifest declares that too. What's in a notification never reaches the relay readable: it's
+sealed to the phone's own key.
 
 What stops the first upload:
 
@@ -727,7 +730,8 @@ What the Play Console asks, and where it trips you:
   a demo fleet"). The instructions field takes 500 characters at most.
 - **Data safety:** crash logs and diagnostics, collected, not shared, optional (Settings turns them off), encrypted in
   transit, for analytics, deleted within 90 days. No account is created; the sign-in is to the person's own server
-  ("other").
+  ("other"). Once the Android app turns notifications on (it sends its push token to the push relay), add "Device or
+  other IDs: collected, not shared, optional, for app functionality" in the same release.
 - **Content rating:** the questionnaire's "online content" question is about content made by users or AI; an app that
   shows what AI agents write answers yes. Press Save before Next, or Next stays greyed out.
 - **Financial features:** a separate declaration that's easy to miss ("My app doesn't provide any financial features").
