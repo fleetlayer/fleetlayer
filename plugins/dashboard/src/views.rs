@@ -1886,6 +1886,7 @@ mod tests {
         crate::todo::page(
             &crate::todo::entries(&[], &s.pending_approvals(), &s.sessions),
             None,
+            None,
             Default::default(),
             Ok(()),
             c,

@@ -679,3 +679,54 @@ impl App {
         self.snapshot(v).await
     }
 }
+
+/// `POST /_/todo/done/<id>/note`: Needs you's Follow up box on something done (sc-11953), the person's words to the
+/// session that asked, through the control plane, which resumes the session when it has ended. Always answered as
+/// JSON, as the page's script sends it.
+pub(super) async fn done_note(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    axum::Form(f): axum::Form<std::collections::HashMap<String, String>>,
+) -> Response {
+    let said = |ok: bool, words: String| {
+        let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+        no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response())
+    };
+    let v = match viewer(&app, &headers, "/needs-you?view=done").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, f.get("csrf").map(String::as_str).unwrap_or_default()) {
+        return said(false, "That page had expired: reload it and send again.".into());
+    }
+    if let Err(why) = can_say(&app, &v) {
+        return said(false, why.to_string());
+    }
+    let text = f.get("text").map(|t| t.replace("\r\n", "\n")).unwrap_or_default();
+    if text.trim().is_empty() {
+        return said(false, "Write something first.".into());
+    }
+    if text.chars().count() > SAY_MAX {
+        return said(false, format!("That's too long to send: at most {SAY_MAX} characters."));
+    }
+    let mut body = serde_json::json!({"text": text});
+    if let Some(m) = f.get("messageId").filter(|m| {
+        (8..=64).contains(&m.len()) && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    }) {
+        body["key"] = Value::String(m.clone());
+    }
+    let answer = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => Ok(serde_json::json!({"done": "said"})),
+        (Source::Control(c), person) => c.post_for(&format!("/v1/todo/done/{}/note", enc(&id)), &body, person).await,
+    };
+    match answer {
+        Ok(a) => {
+            tracing::info!(who = %v.label(), done = %id, "followed up something done from the dashboard");
+            app.cache.forget().await;
+            let words = if a["done"] == "resumed" { "Sent: it picks up where it left off." } else { "Sent." };
+            said(true, words.into())
+        }
+        Err(e) => said(false, act_refused(&e)),
+    }
+}

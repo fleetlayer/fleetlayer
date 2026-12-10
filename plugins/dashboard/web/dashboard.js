@@ -200,11 +200,15 @@ const todoGo = (item) => {
 const TODO_DESK = ["desk", "touch-id", "browser"];
 const todoFilter = () => {
   const p = new URLSearchParams(location.search);
-  return { kind: p.get("kind") || "all", where: p.get("where") || "all", q: (p.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean) };
+  return { view: p.get("view") === "done" ? "done" : "waiting", kind: p.get("kind") || "all", where: p.get("where") || "all", q: (p.get("q") || "").toLowerCase().split(/\s+/).filter(Boolean) };
 };
 const todoShows = (row, f) => {
   if (todoGoing.has(todoKeyOf(row))) return false;
+  // Waiting or Done (Nathan, 10 Dec); words in the filter box look through both, Done's after.
+  const done = row.dataset.view === "done";
+  if (!f.q?.length && done !== (f.view === "done")) return false;
   if (f.kind !== "all" && row.dataset.kind !== f.kind) return false;
+  if (done) return !f.q?.length || f.q.every((w) => (row.dataset.find || "").includes(w));
   // The filter box: every word somewhere in what it asks, who asked or its title.
   if (f.q?.length && !f.q.every((w) => (row.dataset.find || "").includes(w))) return false;
   const desk = (row.dataset.needs || "").split(" ").some((n) => TODO_DESK.includes(n));
@@ -231,7 +235,8 @@ const todoApply = () => {
   const none = box.querySelector(".todo-none");
   if (none) {
     none.hidden = shown.length > 0;
-    none.textContent = !rows.some((r) => !todoGoing.has(todoKeyOf(r))) ? "All caught up" : f.q.length ? "Nothing matches" : "Nothing here";
+    const waiting = rows.some((r) => r.dataset.view !== "done" && !todoGoing.has(todoKeyOf(r)));
+    none.textContent = f.q.length ? "Nothing matches" : f.view === "waiting" && !waiting ? "All caught up" : "Nothing here";
   }
   document.querySelectorAll(".todo-filters [data-kind]").forEach((a) => {
     const kind = a.dataset.kind;
@@ -242,6 +247,14 @@ const todoApply = () => {
   });
   document.querySelectorAll(".todo-filters [data-where]").forEach((a) => {
     if (a.dataset.where === f.where) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  // Where you are says nothing about what's done.
+  const where = document.querySelector('.todo-filters nav[aria-label="Where you are"]');
+  if (where) where.hidden = f.view === "done";
+  document.querySelectorAll(".todo-filters [data-view]").forEach((a) => {
+    if (a.dataset.view === f.view) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+    const c = a.querySelector(".seg-count");
+    if (c) c.textContent = String(rows.filter((r) => r.dataset.view !== "done" && todoShows(r, { ...f, view: "waiting", kind: "all", q: [] })).length);
   });
 };
 // The open item's box, ready to type in.
@@ -313,6 +326,7 @@ if (todoOn()) {
     const seg = e.target.closest?.(".todo-filters a");
     if (seg) {
       e.preventDefault();
+      if (seg.dataset.view) todoSet({ view: seg.dataset.view === "done" ? "done" : null, item: null });
       if (seg.dataset.kind) todoSet({ kind: seg.dataset.kind === "all" ? null : seg.dataset.kind });
       if (seg.dataset.where) todoSet({ where: seg.dataset.where === "all" && !window.matchMedia("(max-width: 48rem)").matches ? null : seg.dataset.where });
       todoApply();
@@ -1371,7 +1385,8 @@ document.addEventListener("submit", (e) => {
           delete f.dataset.dirty;
           say.classList.remove("is-bad");
           say.textContent = "Sent.";
-          if (todoOn() && was) todoOnward(false, was);
+          // A follow-up on something done stays on it: there's no next one to go to.
+          if (todoOn() && was && !("stay" in f.dataset)) todoOnward(false, was);
         } else {
           failed(data.words || "That didn't go through: try again.");
         }
