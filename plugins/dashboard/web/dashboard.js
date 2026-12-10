@@ -11,6 +11,49 @@ if (document.body.classList.contains("framed")) {
   };
 }
 
+// A page left open across a deploy (web.rs ASSETS_VERSION): every answer says which build of the stylesheet and script
+// the dashboard serves, and once that isn't this page's, its live updates would bring new markup into old styles and
+// an old script (Nathan, 10 Dec 2026: the filter bar fell apart in a window opened before the filter box shipped). So
+// the page reloads, at the first quiet moment: nothing focused to type in, nothing typed and not sent, nothing being
+// sent. Until then it keeps working as it is.
+(() => {
+  const mine = document.body.dataset.assets;
+  if (!mine) return;
+  let stale = false;
+  const own = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const res = await own(input, init);
+    const theirs = res.headers.get("x-fleetlayer-assets");
+    if (theirs && theirs !== mine && !stale) {
+      stale = true;
+      // Once a minute for the same build at most: a reload that still meets another build (two dashboards behind one
+      // address, mid-deploy) mustn't become a loop.
+      const KEY = "fleetlayer-assets-reload";
+      let last = {};
+      try { last = JSON.parse(sessionStorage.getItem(KEY) || "{}"); } catch { /* none kept */ }
+      if (last.build !== theirs || Date.now() - (last.at || 0) > 60000) {
+        reloadWhenQuiet(() => { try { sessionStorage.setItem(KEY, JSON.stringify({ build: theirs, at: Date.now() })); } catch { /* private mode */ } });
+      }
+    }
+    return res;
+  };
+  const typing = (e) => e && (e.isContentEditable || /^(TEXTAREA|SELECT)$/.test(e.tagName)
+    || (e.tagName === "INPUT" && !/^(button|submit|reset|checkbox|radio|hidden)$/.test(e.type)));
+  const quiet = () => {
+    if (document.hidden === false && typing(document.activeElement)) return false;
+    if (document.querySelector(".is-busy, .is-sending, dialog[open]")) return false;
+    // Words typed and not sent, anywhere on the page (a search box's words come back from the address).
+    return ![...document.querySelectorAll("textarea, input:not([type]), input[type=text]")]
+      .some((f) => f.value.trim() !== "" && f.value !== f.defaultValue);
+  };
+  function reloadWhenQuiet(before) {
+    if (quiet()) {
+      before();
+      location.reload();
+    } else setTimeout(() => reloadWhenQuiet(before), 2000);
+  }
+})();
+
 // Signed out while on a page. The session usually outlives restarts and slides with use, but it can still lapse (a tab
 // left for more than 12 hours, 14 days since the passkey). Then whatever finds out (an answer, a message, the live
 // view's read) calls `signin.lost`: everything typed on the page is kept in this browser, with which Send was pressed,
