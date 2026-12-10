@@ -299,7 +299,8 @@ async fn bindings_of(db: &Db, key: &str) -> anyhow::Result<Vec<Value>> {
 }
 
 /// Take an admin's binding of the key log's key: signed by an admin of the root now, for this plane's root and this
-/// log's key, and newer than the one kept from that admin.
+/// log's key, and newer than the one kept from that admin, or that one again: an admin who vouches twice in a second
+/// (`root init`, then `key-log`) signs the same body twice, since Ed25519 signatures are deterministic.
 pub async fn accept(db: &Db, b: &Binding, now: i64) -> Result<(), Refusal> {
     let s = crate::plane_root::state(db)
         .await
@@ -319,7 +320,7 @@ pub async fn accept(db: &Db, b: &Binding, now: i64) -> Result<(), Refusal> {
     let done = sqlx::query(
         "INSERT INTO key_log_bindings (signer, log_key, body, at) VALUES (?, ?, ?, ?)
          ON CONFLICT (signer) DO UPDATE SET log_key = excluded.log_key, body = excluded.body, at = excluded.at
-         WHERE excluded.at > key_log_bindings.at",
+         WHERE excluded.at > key_log_bindings.at OR excluded.body = key_log_bindings.body",
     )
     .bind(&b.signer.kid)
     .bind(&b.key)

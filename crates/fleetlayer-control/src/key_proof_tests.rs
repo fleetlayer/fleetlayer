@@ -101,6 +101,11 @@ async fn only_a_current_admin_binds_the_key_logs_key_and_only_this_planes_key() 
     assert_eq!(bindings(db).await.unwrap(), vec![serde_json::to_value(&b).unwrap()]);
     let older = Binding::make(&root, &key, &admin, now() - 20).unwrap();
     assert_eq!(accept(db, &older, now()).await.unwrap_err().0, StatusCode::CONFLICT);
+    // The same binding again (an admin vouching twice in one second signs the same body) is taken, and changes nothing.
+    let again = Binding::make(&root, &key, &admin, now() - 10).unwrap();
+    assert_eq!(serde_json::to_value(&again).unwrap(), serde_json::to_value(&b).unwrap(), "Ed25519 is deterministic");
+    accept(db, &again, now()).await.unwrap();
+    assert_eq!(bindings(db).await.unwrap(), vec![serde_json::to_value(&b).unwrap()]);
     // It comes with every checkpoint.
     let r = checkpoint_on(crate::key_log::log(), db, None, None).await.unwrap();
     assert_eq!(r.bindings, vec![serde_json::to_value(&b).unwrap()]);
@@ -459,4 +464,20 @@ async fn a_new_log_writes_no_transition() {
     assert_eq!(crate::key_log::log().signed_size(&app.db).await.unwrap(), before);
     let state: String = sqlx::query_scalar("SELECT transition FROM key_log_markers").fetch_one(&app.db).await.unwrap();
     assert_eq!(state, "none");
+}
+
+#[tokio::test]
+async fn a_sealing_key_binding_is_taken_again_unchanged_but_never_an_older_one() {
+    let (app, root) = planted().await;
+    let db = &app.db;
+    let admin = EdSigner::new(ed(1).0);
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    let make = |at: i64| fleetlayer_plane::envelope::Binding::make(&root, &admin, &recipient, at).unwrap();
+    let b = make(now() - 10);
+    crate::plane_root::accept_seal_key(db, &b, now()).await.unwrap();
+    // The same binding again, as from `root init` then `seal-key` in one second: taken, nothing changes.
+    crate::plane_root::accept_seal_key(db, &make(now() - 10), now()).await.unwrap();
+    assert_eq!(crate::plane_root::seal_keys(db).await.unwrap().len(), 1);
+    let older = crate::plane_root::accept_seal_key(db, &make(now() - 20), now()).await.unwrap_err();
+    assert_eq!(older.0, StatusCode::CONFLICT);
 }

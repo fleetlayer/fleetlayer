@@ -446,7 +446,7 @@ pub async fn accept_seal_key(db: &Db, b: &Binding, at: i64) -> Result<(), Refusa
     let done = sqlx::query(
         "INSERT INTO seal_keys (tenant, signer, recipient, body, at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (tenant, signer) DO UPDATE SET recipient = excluded.recipient, body = excluded.body, at = excluded.at
-         WHERE excluded.at > seal_keys.at",
+         WHERE excluded.at > seal_keys.at OR excluded.body = seal_keys.body",
     )
     .bind(DEFAULT_TENANT)
     .bind(&b.signer.kid)
