@@ -1,1 +1,2 @@
 - **A long message on the phone gets the whole box.** Once what you're typing runs past one line, the words take the box's full width and +, Stop and Send move to a row under them. The box grows to about ten lines before it scrolls.
+- **Latest on the phone matches the dashboard.** The way back to the newest message is now a pill centred above the message box, saying Latest, and VoiceOver and TalkBack read it as a button.
