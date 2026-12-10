@@ -64,8 +64,9 @@ fn label_for(relay: &str, names: &[String]) -> anyhow::Result<String> {
     }
 }
 
-/// Starts the tunnel to `relay` for this plane's name, carrying connections to `listen` (the TLS listener).
-pub fn start(relay: &str, dir: &Path, names: &[String], listen: SocketAddr) -> anyhow::Result<()> {
+/// Starts the tunnel to `relay` for this plane's name, carrying connections to `listen` (the TLS listener), and gives
+/// back that name.
+pub fn start(relay: &str, dir: &Path, names: &[String], listen: SocketAddr) -> anyhow::Result<String> {
     let label = label_for(relay, names)?;
     let key = Arc::new(Key::load_or_create(&key_path(dir))?);
     let target =
@@ -73,8 +74,10 @@ pub fn start(relay: &str, dir: &Path, names: &[String], listen: SocketAddr) -> a
     let (tx, rx) = watch::channel(Status::default());
     let _ = STATUS.set(rx);
     tracing::info!(relay, label, "relay: carrying this control plane's name");
+    let host = url::Url::parse(relay)?.host_str().unwrap_or_default().to_ascii_lowercase();
+    let name = format!("{label}.{host}");
     tokio::spawn(client::run(relay.to_owned(), key, label, target, tx));
-    Ok(())
+    Ok(name)
 }
 
 /// The tunnel's state for `/healthz`, or none without a relay.

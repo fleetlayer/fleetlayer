@@ -23,6 +23,7 @@ mod chain_enrolments;
 mod chains;
 mod checkpoint;
 mod commit_summary;
+mod ct;
 mod db;
 mod devices;
 mod directory;

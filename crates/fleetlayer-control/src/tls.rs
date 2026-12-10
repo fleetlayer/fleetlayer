@@ -43,6 +43,9 @@ pub struct TlsFile {
     acme_root: Option<String>,
     /// A relay to carry the name under it (`<label>.fleetlayer.link`): the control plane keeps a tunnel open to it.
     relay: Option<String>,
+    /// With a relay: watch Certificate Transparency for certificates for its name on someone else's key (on unless
+    /// false).
+    ct_watch: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +58,7 @@ pub struct TlsSettings {
     acme_directory: Names,
     acme_root: Option<PathBuf>,
     pub relay: Option<String>,
+    pub ct_watch: bool,
 }
 
 /// Values given in the settings, or a file read at start (one per line, `#` comments and blank lines ignored).
@@ -113,6 +117,7 @@ impl TlsFile {
             )?,
             acme_root: self.acme_root.as_deref().map(&expand),
             relay: self.relay,
+            ct_watch: self.ct_watch.unwrap_or(true),
         })
     }
 }
@@ -200,6 +205,14 @@ const FIRST_WARN: u64 = 86_400;
 const FIRST_DEGRADED: u64 = 3 * 86_400;
 
 /// `/healthz`'s view of HTTPS: (degraded, warnings, the certificate's state), all empty without `tls`.
+/// The pins of the certificate this plane serves: its key's, once it has one (sc-11359).
+fn pins() -> Vec<String> {
+    match RUNNING.get().map(|t| t.status()) {
+        Some(fleetlayer_tls::Status::Ready { pin, .. }) => vec![pin],
+        _ => vec![],
+    }
+}
+
 pub fn health() -> (Vec<String>, Vec<String>, Option<fleetlayer_tls::Status>) {
     let Some(tls) = RUNNING.get() else { return (vec![], vec![], None) };
     let stopped = STOPPED.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -209,6 +222,9 @@ pub fn health() -> (Vec<String>, Vec<String>, Option<fleetlayer_tls::Status>) {
     let (relay_degraded, relay_warnings) = crate::relay::health(now);
     degraded.extend(relay_degraded);
     warnings.extend(relay_warnings);
+    let (ct_degraded, ct_warnings) = crate::ct::health(now);
+    degraded.extend(ct_degraded);
+    warnings.extend(ct_warnings);
     (degraded, warnings, Some(status))
 }
 
@@ -277,7 +293,10 @@ async fn start_one(settings: &TlsSettings, db: &Db, db_path: Option<&Path>) -> a
     let names = tls.names().to_vec();
     let api = tokio::net::TcpListener::bind(settings.listen).await?;
     if let Some(relay) = &settings.relay {
-        crate::relay::start(relay, &dir, &names, api.local_addr()?)?;
+        let name = crate::relay::start(relay, &dir, &names, api.local_addr()?)?;
+        if settings.ct_watch {
+            crate::ct::start(name, &dir, crate::ct::floor(&crate::relay::key_path(&dir)), pins);
+        }
     }
     let hooks = match settings.hooks_listen {
         Some(a) => Some(tokio::net::TcpListener::bind(a).await?),

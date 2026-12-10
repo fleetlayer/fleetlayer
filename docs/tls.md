@@ -59,6 +59,7 @@ tls:
   dir: ~/.local/state/fleetlayer/control/tls   # optional: the keys' directory (default: tls/ beside the database)
   acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional
   relay: https://fleetlayer.link           # optional: a name under it reaches this control plane through the relay
+  ct_watch: true                           # with a relay: watch Certificate Transparency for its name (default true)
 ```
 
 - One certificate covers `names` and `hooks_names`. The ingress sends each name to its listener.

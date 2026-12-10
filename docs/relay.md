@@ -138,3 +138,22 @@ released for being idle. The relay's page names the address abuse reports go to.
   Let's Encrypt to raise the limit (their rate limit adjustment form) and raise `names_per_week` to match once they
   have.
 - A container check that only opens a TCP connection to `listen` shows the process is up, not that it routes.
+
+## Browsers and the relay's operator
+
+The phone app checks the control plane's key, from the pin in the QR code, so whoever runs the relay can't stand in
+for your control plane there. Browsers can't: through the relay, your dashboard and sign-in pages trust any publicly
+valid certificate for the name, and the relay's operator controls the name. So each control plane on a relay watches
+Certificate Transparency for its own name:
+
+- **What it catches:** every logged certificate covering the name, wildcards (`*.fleetlayer.link`) and
+  precertificates included, whose key isn't the control plane's. Chrome and Safari accept only logged certificates,
+  so that's every certificate they'd accept.
+- **Who's told:** the control plane's owner. Its `/healthz` goes degraded, naming the certificate, until that
+  certificate expires. The relay isn't told.
+- **How:** every four hours it asks Cert Spotter's free API (SSLMate) about its name, with no account. It starts
+  from when its relay key was made, so nothing issued since the name was claimed is missed, and it keeps its place
+  in `ct-watch.json` in the TLS keys' directory. No answer for a day shows as a warning.
+- **What it tells SSLMate:** that your control plane's address goes with its name. The name is public in the logs
+  anyway, but the address isn't. `ct_watch: false` under `tls:` turns the watch off. crt.sh answers the same question,
+  should Cert Spotter's free use change.
