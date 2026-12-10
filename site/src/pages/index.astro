@@ -459,8 +459,24 @@ const archLayouts = [
 
     const top = document.querySelector<HTMLCanvasElement>("[data-field=top]");
     const bottom = document.querySelector<HTMLCanvasElement>("[data-field=bottom]");
-    if (top) field(top, false, 11);
-    if (bottom) field(bottom, true, 23);
+    // Drawn at the canvas's size, and again whenever that changes (fonts and screenshots load, a phone's address bar
+    // hides): a canvas only scaled by CSS stretched its squares into tall pills (Nathan, 10 Dec 2026). Each draw
+    // starts from the same seed, so the picture stays the same.
+    const keep = (canvas: HTMLCanvasElement | null, fromBottom: boolean, seed: number) => {
+      if (!canvas) return;
+      let drawn = "";
+      const draw = () => {
+        const r = canvas.getBoundingClientRect();
+        const now = `${Math.round(r.width)}x${Math.round(r.height)}`;
+        if (now === drawn || !r.width || !r.height) return;
+        drawn = now;
+        field(canvas, fromBottom, seed);
+      };
+      draw();
+      new ResizeObserver(() => requestAnimationFrame(draw)).observe(canvas);
+    };
+    keep(top, false, 11);
+    keep(bottom, true, 23);
 
     // The layout tabs above the diagram: click or arrow keys to show another layout.
     const tabs = [...document.querySelectorAll<HTMLButtonElement>(".layouts__tabs [role=tab]")];
