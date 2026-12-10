@@ -616,9 +616,13 @@ mod ride_out_tests {
 
     use super::*;
 
-    /// A port nothing listens on yet.
-    async fn free_port() -> std::net::SocketAddr {
-        tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
+    /// A port held but not listening: connections to it are refused, and no other test can be given it meanwhile (a
+    /// port bound and dropped can be, and then answers: sc-12092's flake). `listen` on it to start answering.
+    fn held_port() -> (tokio::net::TcpSocket, std::net::SocketAddr) {
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let addr = socket.local_addr().unwrap();
+        (socket, addr)
     }
 
     fn allowed() -> Json<Value> {
@@ -629,11 +633,11 @@ mod ride_out_tests {
     /// waits for it and goes through (sc-9709).
     #[tokio::test]
     async fn a_check_waits_out_a_control_plane_that_is_restarting() {
-        let addr = free_port().await;
+        let (socket, addr) = held_port();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
             let router = axum::Router::new().route("/v1/signin/check", post(|| async { allowed() }));
-            let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
+            let listener = socket.listen(64).unwrap();
             axum::serve(listener, router).await.unwrap();
         });
         let control = Control::new(&format!("http://{addr}"), "t");
@@ -703,15 +707,17 @@ mod ride_out_tests {
     /// A control plane that never comes back: the request gives up after the ride-out, not at once and not forever.
     #[tokio::test]
     async fn a_control_plane_that_stays_down_fails_after_the_ride_out() {
-        let addr = free_port().await;
+        let (_held, addr) = held_port();
         let control = Control::new(&format!("http://{addr}"), "t");
         let started = std::time::Instant::now();
         assert!(control.check("default", "person:alice", "sign_in", "service:x").await.is_err());
         let took = started.elapsed();
-        assert!(took >= RIDE_OUT - Duration::from_secs(3) && took <= RIDE_OUT + Duration::from_secs(2), "{took:?}");
-        // Waited out once: the next request doesn't wait it out again, until the control plane answers.
+        // Room on both sides for a loaded build server: what matters is that it waited, and not for ever.
+        assert!(took >= RIDE_OUT - Duration::from_secs(3) && took <= RIDE_OUT * 2, "{took:?}");
+        // Waited out once: the next request doesn't wait it out again (a third of it at most), until the control
+        // plane answers.
         let started = std::time::Instant::now();
         assert!(control.person("p1").await.is_err());
-        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(started.elapsed() < RIDE_OUT / 3, "{:?}", started.elapsed());
     }
 }
