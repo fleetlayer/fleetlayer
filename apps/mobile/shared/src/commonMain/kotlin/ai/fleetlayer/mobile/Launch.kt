@@ -1,5 +1,8 @@
 package ai.fleetlayer.mobile
 
+import ai.fleetlayer.mobile.app.memoryStores
+import ai.fleetlayer.mobile.app.Chats
+import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.app.Account
 import ai.fleetlayer.mobile.app.Chains
 import ai.fleetlayer.mobile.app.Endpoint
@@ -285,6 +288,16 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
             if (options.root && account.address == DemoOptions.ADDRESS) DemoPlane.roots(client, account.address, rootless = options.page == "planeroot.new") { options.launched.epochSeconds } else null
         },
         secretSenderFor = { _, _ -> DemoSecretSender() },
+        // A question typed into and withdrawn: its draft on the phone before the fleet is first read.
+        stores = memoryStores().let { make ->
+            { account ->
+                make(account).also { store ->
+                    if (options.withdrawn && account.id.isEmpty() && store.read(Chats.ANSWER_DRAFTS) == null) {
+                        store.write(Chats.ANSWER_DRAFTS, AnswerDraft.mapToJson(mapOf(DemoOptions.WITHDRAWN_ID to DemoOptions.WITHDRAWN.copy(at = options.launched.toEpochMilliseconds()))).toString())
+                    }
+                }
+            }
+        },
     )
     if (options.approver) scope.launch { model.approvals?.setUp() }
     if (options.page == "planeroot.kit") model.rootKit = DemoPlane.kit(DemoOptions.ADDRESS)

@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.FormAnswer
@@ -402,6 +403,27 @@ class ChatsTests {
         assertEquals("Half a thought", model(store).chats().drafts[planning.address])
         chats.draft(planning.address, "")
         assertNull(chats.drafts[planning.address])
+    }
+
+    @Test
+    fun aQuestionsDraftIsKeptWhileItHasWordsAndGoesWhenItsDoneWith() = runTest {
+        val store = MemoryStore()
+        val chats = model(store).chats()
+        val asked = AnswerDraft.Asked("Which setup first?", listOf(AnswerDraft.Asked.Option(0, "Mac"), AnswerDraft.Asked.Option(1, "Server")), picks = setOf(1))
+        // A pick alone isn't kept, as the dashboard keeps only drafts with words.
+        chats.answerDraft(AnswerDraft("form:server:docs-1:f-1", "Setup", "docs@server", "s1@server", listOf(asked)))
+        assertNull(chats.answerDrafts["form:server:docs-1:f-1"])
+        val typed = asked.copy(typed = "Lead with the Mac, then the server.")
+        chats.answerDraft(AnswerDraft("form:server:docs-1:f-1", "Setup", "docs@server", "s1@server", listOf(typed)))
+        chats.keepDrafts()
+        // There after the app starts again, words, pick and all.
+        val again = model(store).chats().answerDrafts.getValue("form:server:docs-1:f-1")
+        assertEquals(listOf(typed), again.questions)
+        assertEquals("docs@server", again.asker)
+        // Answered, dismissed or discarded: gone from the phone at once.
+        chats.dropAnswerDraft("form:server:docs-1:f-1")
+        assertNull(chats.answerDrafts["form:server:docs-1:f-1"])
+        assertNull(store.read("answer-drafts"))
     }
 
     @Test

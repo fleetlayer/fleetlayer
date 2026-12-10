@@ -319,6 +319,11 @@ class Todos(
         note = TodoNote(from, text, now())
     }
 
+    /** A note about something done for a question that's gone from the list (a withdrawn one's words sent on), by who asked. */
+    fun told(from: String?, text: String) {
+        note = TodoNote(from, text, now())
+    }
+
     /** The note, while it's fresh. */
     fun freshNote(): TodoNote? = note?.takeIf { now() - it.at < NOTE_SHOWN_MS }
 

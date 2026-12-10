@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.demo
 
+import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.ShareLevel
@@ -73,6 +74,11 @@ data class DemoOptions(
      * the iPhone app's.
      */
     val extras: Boolean = false,
+    /**
+     * A question the person had typed into, withdrawn under them (`-demoWithdrawn`, sc-12201): its draft kept on the
+     * phone, its question gone from the list. Opened as `-demoPage todo:<WITHDRAWN_ID>`.
+     */
+    val withdrawn: Boolean = false,
     /** As just installed, with no fleet (`-fresh`): the sign-in screen. */
     val fresh: Boolean = false,
     /** The phone's lock over the app (`-demoLocked`), its prompt cancelled: the lock screen's picture. */
@@ -137,6 +143,25 @@ data class DemoOptions(
 
     companion object {
         const val ADDRESS = "https://demo.invalid"
+
+        /** The Needs you item of the question withdrawn under the person with `-demoWithdrawn`. */
+        const val WITHDRAWN_ID = "form:studio:release-1:f-7"
+
+        /** What the person had typed into it before `release` withdrew it. */
+        val WITHDRAWN = AnswerDraft(
+            id = WITHDRAWN_ID,
+            title = "Should the release notes lead with the new Usage screen?",
+            asker = "release-1@studio",
+            questions = listOf(
+                AnswerDraft.Asked(
+                    "Should the release notes lead with the new Usage screen?",
+                    listOf(AnswerDraft.Asked.Option(0, "Lead with Usage"), AnswerDraft.Asked.Option(1, "Lead with the fixes")),
+                    picks = setOf(0),
+                    typed = "Lead with Usage, but put the sync fix right under it: three people asked about that bug this week, " +
+                        "and they'll look for it first.",
+                ),
+            ),
+        )
         const val SECOND = "https://work.invalid"
 
         /** Read from the launch arguments the iPhone app's pictures and tests use. */
@@ -152,6 +177,7 @@ data class DemoOptions(
                 search = after("-demoSearch"),
                 session = after("-place.sessions"),
                 extras = "-demoExtras" in arguments,
+                withdrawn = "-demoWithdrawn" in arguments,
                 fresh = "-fresh" in arguments,
                 locked = "-demoLocked" in arguments,
                 approver = "-demoApprover" in arguments,
