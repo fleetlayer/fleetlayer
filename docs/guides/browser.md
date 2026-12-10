@@ -390,6 +390,9 @@ Fleetlayer's browser bridge enforces it, in the path between Playwright and its 
   typing, runs no script, and gives no snapshot or screenshot until it's somewhere else.
 - A request to go there (`browser_navigate`, a new tab) is refused at once. The agent is told why: those pages are
   yours, it should ask you, and it mustn't look for another way in.
+- Their cookies never reach an agent. Asking the browser for cookies (Playwright's `context.cookies()`, in any tab)
+  answers with everyone's but theirs, and setting, deleting or clearing their cookies, or reading or changing their
+  storage, is refused.
 - Playwright MCP's `browser_run_code_unsafe`, which runs any code inside the MCP server, is refused on every shared
   tool, whatever its `tools:` rules say. Code there could read the dashboard's cookies through the browser's debugger,
   where no request check sees it. Only `allow_fleet_pages: true` lifts it.
