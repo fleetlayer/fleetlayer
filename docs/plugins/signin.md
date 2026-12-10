@@ -264,7 +264,9 @@ page they land on, to install the app and type that address. It asks the control
 it first. Through Fleetlayer's [relay](../relay.md), today's App Store app can't check that it's talking to your
 control plane, so the page leaves out the address and the link: it points them to the dashboard (`dashboard:`) and
 tells them whoever invited them can connect the fleet with Tailscale. When the control plane doesn't answer, the
-page names no address either.
+page names no address either. Point `control_plane` at the control plane itself, never at its relay address: through a relay you
+run yourself, the page trusts what the control plane's `/healthz` says about the relay, and at the relay's name
+that answer could come from whoever holds a certificate for it.
 
 Everyone may sign in from it by default: the device acts as its person only, so it opens nothing they couldn't
 reach already. To keep someone out of the app, deny it:
