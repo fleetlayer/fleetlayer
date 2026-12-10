@@ -7,6 +7,11 @@
 
 /// File, how many times it calls `sealed_names::on(`, and why each is safe.
 const ALLOWED: &[(&str, usize, &str)] = &[
+    (
+        "last_tabs.rs",
+        1,
+        "link/session_tab answers on the asking control plane's own connection, and answers no tab while names are sealed",
+    ),
     ("link.rs", 3, "the hello's sealedNames flag (a bool, no name), and two tests"),
     (
         "sealed_directory.rs",

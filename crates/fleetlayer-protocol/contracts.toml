@@ -49,6 +49,9 @@ capabilities = [
   # /v1/sessions/model) and reports each session's model (`meta.model`): the plane sends the action only to a node
   # that agreed it (sc-10674).
   { name = "set-model", since = 1 },
+  # The node answers `link/session_tab`: the tab one of its sessions last had, by ID, so the plane decides a resume of
+  # a session it has no tab for under the session's own name (sc-12076). Asked only of a node that agreed it.
+  { name = "session-tab", since = 1 },
 ]
 
 [contract.plugin]

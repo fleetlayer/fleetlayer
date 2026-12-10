@@ -43,3 +43,73 @@ pub async fn resume_as_person_with(
     let t = person_start(node, spec);
     start_checked(app, tenant, person, t, "resume", None).await
 }
+
+/// How long a node's word on an ended session's tab is kept: one resume asks for it twice (its tab, then its checks).
+const VOUCHED_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
+/// How long the plane waits for that word before deciding as it would without it.
+const VOUCHED_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Every name the session `id` on `node` goes by, for a resume of it ([`crate::authz::session_names`]), with its tab
+/// first. When the plane has no tab for it (an ended session its node no longer lists), its node is asked for the tab it
+/// last had (`link/session_tab`, sc-12076): the node reports its sessions' tabs anyway, so its word here is worth what
+/// its sessions list is. Without an answer (an older node, names sealed, offline, none kept), just the ID, as before.
+pub(super) async fn resumed_names(app: &App, tenant: &str, id: &str, node: &str) -> Vec<String> {
+    let at_id = format!("{id}@{node}");
+    let mut names = crate::authz::session_names(app, tenant, &at_id).await;
+    if names.first().is_some_and(|n| *n != at_id) || names_sealed_on(app, tenant, node).await {
+        return names;
+    }
+    if let Some(tab) = vouched_tab(app, tenant, id, node).await {
+        let named = format!("{tab}@{node}");
+        names.retain(|n| *n != named);
+        names.insert(0, named);
+    }
+    names
+}
+
+/// The tab the session `id` on `node` goes by, as [`resumed_names`] finds it: none when nobody knows one.
+pub(super) async fn own_tab(app: &App, tenant: &str, id: &str, node: &str) -> Option<String> {
+    let names = resumed_names(app, tenant, id, node).await;
+    let (tab, _) = names.first()?.rsplit_once('@')?;
+    (tab != id && !tab.is_empty()).then(|| tab.to_string())
+}
+
+/// `node`'s answer to `link/session_tab` for `id`, kept for [`VOUCHED_KEPT`]; asked only of a node that agreed
+/// `session-tab`. A tab that isn't a session's name (reserved, empty, the ID itself, too long) counts as none.
+async fn vouched_tab(app: &App, tenant: &str, id: &str, node: &str) -> Option<String> {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use tokio::time::Instant;
+    type Kept = HashMap<(String, String, String), (Option<String>, Instant)>;
+    static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Default::default);
+    let key = (tenant.to_string(), node.to_string(), id.to_string());
+    {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        kept.retain(|_, (_, at)| at.elapsed() < VOUCHED_KEPT);
+        if let Some((tab, _)) = kept.get(&key) {
+            return tab.clone();
+        }
+    }
+    let agreed = app
+        .links
+        .contracts
+        .lock()
+        .await
+        .get(&(tenant.to_string(), node.to_string()))
+        .is_some_and(|c| c.capabilities.iter().any(|c| c == "session-tab"));
+    let peer = app.links.peer(tenant, node).await.filter(|_| agreed)?;
+    let answer: Value =
+        peer.request_within(l::method::SESSION_TAB, &json!({"sessionId": id}), VOUCHED_TIMEOUT).await.ok()?;
+    let tab = answer["tab"]
+        .as_str()
+        .filter(|t| {
+            !t.is_empty()
+                && *t != id
+                && t.len() <= 128
+                && !t.contains('@')
+                && !fleetlayer_protocol::ext::reserved_session_tab(t)
+        })
+        .map(str::to_string);
+    KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (tab.clone(), Instant::now()));
+    tab
+}

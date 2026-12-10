@@ -531,9 +531,9 @@ async fn start_checked(
             )));
         }
     }
-    // A resume with no tab goes under the session's own, as the plane knows it, never one the node picks (its own record
-    // of the tab, or `resumed <id>`): a name nobody checked (sc-11233). The node refuses a tab that's taken, never
-    // opening it under another. Not for a person or the session's own node's shell, who may rename it anyway (a
+    // A resume with no tab goes under the session's own, as the plane knows it or, for one it lists no more, as the
+    // node says it was (sc-12076): the name its checks were decided under, never one the node picks after them (a
+    // `resumed <id>`, sc-11233). The node refuses a tab that's taken, never opening it under another. Not for a person or the session's own node's shell, who may rename it anyway (a
     // subscription's resume goes under the tab its node knows).
     let mut t = t;
     if let Some(id) = t.spec.resume.clone()
@@ -541,7 +541,7 @@ async fn start_checked(
         && !caller.starts_with("person:")
         && caller != format!("-@{}", t.node)
         && t.address.is_none()
-        && let Some(own) = own_tab(app, tenant, &id, &t.node).await
+        && let Some(own) = resume::own_tab(app, tenant, &id, &t.node).await
     {
         t.spec.tab = Some(own);
     }
@@ -606,13 +606,6 @@ async fn start_checked(
         tracing::warn!(child = %format!("{}@{child_node}", s.tab), "recording a session's parent: {e}");
     }
     started
-}
-
-/// The tab the session `id` on `node` has now, as its node last reported: none when the plane knows no tab for it.
-async fn own_tab(app: &App, tenant: &str, id: &str, node: &str) -> Option<String> {
-    let names = crate::authz::session_names(app, tenant, &format!("{id}@{node}")).await;
-    let (tab, _) = names.first()?.rsplit_once('@')?;
-    (tab != id && !tab.is_empty()).then(|| tab.to_string())
 }
 
 /// The name a started session goes by for the control plane: its tab, or its session ID when it was started by sealed
@@ -753,8 +746,7 @@ async fn check_start(
     // A resume is decided as a start of the session it resumes, under that session's own names, as well as of the tab
     // it's given: a new tab name never takes it outside what the caller may start.
     if let Some(id) = &t.spec.resume {
-        let resumed = format!("{id}@{}", t.node);
-        let resumed_names = crate::authz::session_names(app, tenant, &resumed).await;
+        let resumed_names = resume::resumed_names(app, tenant, id, &t.node).await;
         let out = crate::authz::check_names(app, tenant, caller, "start", &resumed_names, Some(call()), why).await?;
         if let Some(e) = out.refusal {
             return Err(e);
@@ -763,8 +755,9 @@ async fn check_start(
         let own_shell = caller == format!("-@{}", t.node);
         // Under another tab than its own, the session would go by a name whose allow rules are someone else's (allow
         // rules are decided under the tab a session has now): taking it there takes it over, so that still needs
-        // `close` and `read` of it, as a resume always did before sc-11233. A session the plane hasn't seen with a
-        // tab counts as renamed by any tab, and so does a sealed tab. Not asked of a person, nor of the session's own
+        // `close` and `read` of it, as a resume always did before sc-11233. A session whose tab neither the plane nor
+        // its node knows (sc-12076: the node is asked about one the plane lists no more) counts as renamed by any tab,
+        // and so does a sealed tab. Not asked of a person, nor of the session's own
         // node's shell.
         // A sealed tab can't be compared, and with no tab the session takes whatever the node gives it (its own tab is
         // filled in already when the plane knows one).
@@ -1939,6 +1932,8 @@ use relink::{RELINK_WAIT, node_peer};
 mod model_tests;
 #[cfg(test)]
 mod relink_tests;
+#[cfg(test)]
+mod resume_tab_tests;
 #[cfg(test)]
 mod tests;
 
