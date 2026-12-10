@@ -309,6 +309,33 @@ async function caughtUp(page, theme, width) {
   await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
 }
 
+// The message box with a long draft of several lines (Nathan, 10 Dec 2026: Stop and Send squeezed a multi-line message
+// into a narrow column). Past one line the text takes the box's whole width, with the buttons on a row under it: a
+// narrower text column fails the run. The draft is cleared after, so no other shot starts with it.
+async function composerDraft(page, theme, width) {
+  await page.goto(base + "/sessions/workers/d1f0", { waitUntil: "networkidle" });
+  await page.evaluate(() => document.fonts.ready);
+  const text = page.locator(".composer-text");
+  await text.fill(
+    "Before you merge, three things:\n\n1. Run the EU tests again with the cache off, since the rounding change touches both regions.\n2. Keep the old behaviour behind a flag until the March invoices are out.\n3. Add a line to the changelog under Unreleased.",
+  );
+  // "Latest", as when the reader has scrolled up and a message arrives: it sits above the box, never over the draft
+  // (Nathan, 10 Dec 2026).
+  await page.evaluate(() => { document.querySelector(".chat-jump").hidden = false; });
+  await quiet(page);
+  const got = await page.evaluate(() => {
+    const box = document.querySelector(".composer-box").getBoundingClientRect();
+    const text = document.querySelector(".composer-text").getBoundingClientRect();
+    const jump = document.querySelector(".chat-jump").getBoundingClientRect();
+    return { box: box.width, text: text.width, boxTop: box.top, jumpBottom: jump.bottom };
+  });
+  if (got.text < got.box * 0.85) throw new Error(`composer, ${theme} ${width}px: a long draft is ${Math.round(got.text)}px wide in a ${Math.round(got.box)}px box`);
+  if (got.jumpBottom > got.boxTop) throw new Error(`composer, ${theme} ${width}px: Latest ends at ${Math.round(got.jumpBottom)}px, over the message box at ${Math.round(got.boxTop)}px`);
+  await page.screenshot({ path: `${out}/session-composer-draft-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+  await page.evaluate(() => { document.querySelector(".chat-jump").hidden = true; });
+  await text.fill("");
+}
+
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 try {
@@ -348,6 +375,7 @@ try {
         await sessionWindow(page, theme, width);
         await sessionWindow(page, theme, width, "/sessions/workers/44aa", "session-asked-end");
         await caughtUp(page, theme, width);
+        await composerDraft(page, theme, width);
         // The Share form on its own: its "For" sits below the fold of the Details panel in session-share (sc-11058).
         await page.goto(base + "/sessions/workers/d1f0?share=1", { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);

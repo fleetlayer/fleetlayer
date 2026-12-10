@@ -1561,15 +1561,25 @@ pub fn session_page(
             let into = h["toSessionId"].as_str() == Some(x.session_id.as_str());
             let other = if into { h["from"].as_str() } else { h["to"].as_str() }.unwrap_or_default();
             let other_id = if into { h["fromSessionId"].as_str() } else { h["toSessionId"].as_str() };
+            let other_name = if into { h["fromName"].as_str() } else { h["toName"].as_str() };
             let other_html = match (other.is_empty(), other_id, other.rsplit_once('@')) {
                 (true, _, _) => "a session you can't see".to_string(),
-                (false, Some(id), Some((_, node))) => {
-                    format!(r#"<a href="/sessions/{}/{}">{}</a>"#, esc(&enc(node)), esc(&enc(id)), addr(other))
-                }
+                // The session by its name, "on" its machine; its ID only in Details' own rows (Nathan, 10 Dec 2026).
+                (false, Some(id), Some((_, node))) => format!(
+                    r#"<a href="/sessions/{}/{}"><span class="nm">{}</span> <span class="on">on <span class="mach">{}</span></span></a>"#,
+                    esc(&enc(node)),
+                    esc(&enc(id)),
+                    esc(other_name.unwrap_or(other.rsplit_once('@').map_or(other, |(t, _)| t))),
+                    esc(node)
+                ),
                 _ => addr(other),
             };
-            let by =
-                h["by"].as_str().filter(|b| !b.is_empty()).map(|b| format!(" · by {}", addr(b))).unwrap_or_default();
+            let by = h["by"]
+                .as_str()
+                .filter(|b| !b.is_empty())
+                .map(|b| format!(" · from {}", crate::model::who_plain(b)))
+                .map(|b| esc(&b))
+                .unwrap_or_default();
             let _ = write!(
                 facts,
                 r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {other_html}</p><p class="row-sub">{}{by}</p></div></div>"#,
@@ -1660,7 +1670,7 @@ pub fn session_page(
             if live {
                 let _ = write!(
                     o,
-                    r#"<button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button><div class="chat-foot">{composer}</div>"#,
+                    r#"<div class="chat-foot"><button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button>{composer}</div>"#,
                     icon("arrow-down")
                 );
             }

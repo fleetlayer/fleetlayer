@@ -966,7 +966,19 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     const send = form.querySelector(".composer-send");
     const key = `fleetlayer-draft:${form.dataset.draft}`;
     const save = () => { try { if (box.value) localStorage.setItem(key, box.value); else localStorage.removeItem(key); } catch { /* private mode */ } };
-    const grow = () => { box.style.height = "auto"; box.style.height = `${Math.min(box.scrollHeight, 240)}px`; };
+    // A draft past one line takes the box's whole width, with the buttons on a row under it (as in ChatGPT and
+    // Claude), and keeps that shape until it's emptied, so it never flips back and forth as it wraps.
+    const shape = form.querySelector(".composer-box");
+    const grow = () => {
+      if (!box.value) shape.classList.remove("is-multiline");
+      else if (!shape.classList.contains("is-multiline")) {
+        const line = parseFloat(getComputedStyle(box).lineHeight) || 24;
+        box.style.height = "auto";
+        if (box.value.includes("\n") || box.scrollHeight > line * 1.6) shape.classList.add("is-multiline");
+      }
+      box.style.height = "auto";
+      box.style.height = `${Math.min(box.scrollHeight, 240)}px`;
+    };
     try { const d = localStorage.getItem(key); if (d && !box.value) box.value = d; } catch { /* private mode */ }
     grow();
     // On a phone the placeholder is "Message" alone: a session's name cut off mid-word is worse than none.
@@ -1752,3 +1764,11 @@ document.addEventListener("keydown", (e) => {
   to.focus();
   to.scrollIntoView({ block: "nearest", inline: "nearest" });
 });
+
+// Details on a session's page is a sheet over the dimmed conversation: a click outside it or Escape closes it.
+(() => {
+  const d = document.querySelector(".session-details");
+  if (!d) return;
+  document.addEventListener("click", (e) => { if (d.open && !d.contains(e.target)) { d.open = false; e.preventDefault(); } }, true);
+  document.addEventListener("keydown", (e) => { if (d.open && e.key === "Escape") { d.open = false; d.querySelector("summary").focus(); } });
+})();

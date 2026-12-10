@@ -232,13 +232,13 @@ impl Session {
         Some(without_session_prefix(s))
     }
 
-    /// `started by planning@laptop` (or resumed, handed off), when it has a recorded parent.
+    /// `started by planning@laptop` (or resumed, handed off from), when it has a recorded parent.
     pub fn parent_line(&self) -> Option<String> {
         let p = self.parent.as_ref()?;
-        let who = p["subject"].as_str()?;
+        let who = who_plain(p["subject"].as_str()?);
         Some(match p["via"].as_str() {
             Some("resume") => format!("resumed by {who}"),
-            Some("handoff") => format!("handed off by {who}"),
+            Some("handoff") => format!("handed off from {who}"),
             // `session switch`: the same work, in another agent, still owed to whoever started it.
             Some("switch") => format!("switched to {} for {who}", self.harness()),
             _ => format!("started by {who}"),
@@ -1221,6 +1221,15 @@ impl Cache {
     }
 }
 
+/// Who did something, in words: a machine's own shell (`-@laptop`) is "a shell on laptop", never the raw `-@` form
+/// (Nathan, 10 Dec 2026); anyone else stays as given.
+pub fn who_plain(who: &str) -> String {
+    match who.strip_prefix("-@") {
+        Some(node) => format!("a shell on {node}"),
+        None => who.to_string(),
+    }
+}
+
 #[cfg(test)]
 impl Cache {
     /// Make every kept snapshot `by` older, as if the page had stopped refreshing that long ago.
@@ -1570,6 +1579,15 @@ mod tests {
             "parent": {"subject": "planning@laptop", "via": "switch"}}))
         .unwrap();
         assert_eq!(s.parent_line().as_deref(), Some("switched to codex for planning@laptop"));
+    }
+
+    #[test]
+    fn a_handoff_from_a_machines_shell_says_a_shell_on_it() {
+        let s: Session = serde_json::from_value(serde_json::json!({"sessionId": "n", "node": "laptop",
+            "meta": {"harness": "claude", "tab": "worker"},
+            "parent": {"subject": "-@laptop", "via": "handoff"}}))
+        .unwrap();
+        assert_eq!(s.parent_line().as_deref(), Some("handed off from a shell on laptop"));
     }
 }
 
