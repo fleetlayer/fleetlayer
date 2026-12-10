@@ -499,7 +499,7 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
 
 /// The index just past the top-level block that starts at `i`: its matching end, or `i + 1` for an event that is a
 /// block of its own (a rule, text left from raw HTML).
-fn block_end(events: &[Event], i: usize) -> usize {
+pub(crate) fn block_end(events: &[Event], i: usize) -> usize {
     if !matches!(events[i], Event::Start(_)) {
         return i + 1;
     }

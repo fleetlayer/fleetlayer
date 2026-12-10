@@ -14,7 +14,7 @@ use base64::Engine;
 use fleetlayer_protocol::ext::MailInline;
 use pulldown_cmark::{CowStr, Event, Tag, TagEnd};
 
-use crate::render::{self, Dest, esc};
+use crate::render::{self, Dest, block_end, esc};
 
 /// The most an email's images may weigh, decoded (the mail plugin refuses more: Postmark takes 10 MB per message,
 /// and base64 makes images a third bigger).
@@ -116,26 +116,6 @@ pub fn preview(e: &Email) -> String {
         html = html.replace(&format!("cid:{}", i.cid), &format!("data:{};base64,{}", i.content_type, i.data));
     }
     html
-}
-
-fn block_end(events: &[Event], i: usize) -> usize {
-    if !matches!(events[i], Event::Start(_)) {
-        return i + 1;
-    }
-    let mut depth = 0usize;
-    for (k, e) in events.iter().enumerate().skip(i) {
-        match e {
-            Event::Start(_) => depth += 1,
-            Event::End(_) => {
-                depth -= 1;
-                if depth == 0 {
-                    return k + 1;
-                }
-            }
-            _ => {}
-        }
-    }
-    events.len()
 }
 
 struct Builder<'a> {
