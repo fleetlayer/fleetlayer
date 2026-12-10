@@ -27,6 +27,9 @@ pub async fn open(path: &Path) -> anyhow::Result<Db> {
     let opts = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
+        // Free pages can be given back to the disk (`vacuum`, sc-12254): set before WAL, so a new database starts
+        // with it; an existing one keeps its mode until a VACUUM (`vacuum::at_start`, `fleetlayer-control vacuum`).
+        .auto_vacuum(sqlx::sqlite::SqliteAutoVacuum::Incremental)
         .journal_mode(SqliteJournalMode::Wal)
         .busy_timeout(BUSY_TIMEOUT)
         // In WAL mode, NORMAL syncs at checkpoints rather than at every commit: a commit no longer waits for the disk

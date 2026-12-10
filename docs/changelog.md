@@ -8,6 +8,9 @@ latest release.
 
 Most releases need only the installer or a node's own update. These need more, once:
 
+- **Unreleased, on a plane whose database is over 256 MiB:** stop the control plane once and run
+  `fleetlayer-control vacuum`, so its database file shrinks after pruning from then on (`/healthz` says
+  `autoVacuum: "none"` and warns until then). A smaller database is converted at the next start by itself.
 - **Unreleased, on a plane with key log witnesses:** the key log starts again under a new origin
   (`fleetlayer-keys-v2/…`), its old leaves logged again at start. Register the new origin and key
   (`GET /.well-known/fleetlayer-key-log`) with each witness, and have an admin sign the key's binding again

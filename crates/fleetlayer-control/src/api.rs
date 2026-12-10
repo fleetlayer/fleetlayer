@@ -2467,7 +2467,7 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 }
 
 /// `/healthz`: ok when the database answers, with the number of linked nodes (whose hello was welcomed).
-/// `{ok, linkedNodes, degraded: [reason], warnings: [line], memory: {rss, peak, limit}, database: {bytes, walBytes}}` (bytes; the limit is the cgroup's, null without one; `database` as the last checkpoint left it, for an alert on growth). 200 while the server can answer, so Kubernetes' probes don't restart it
+/// `{ok, linkedNodes, degraded: [reason], warnings: [line], memory: {rss, peak, limit}, database: {bytes, walBytes, freeBytes, autoVacuum}}` (bytes; the limit is the cgroup's, null without one; `database` as the last checkpoint left it, for an alert on growth). 200 while the server can answer, so Kubernetes' probes don't restart it
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
 /// last five minutes, a policy file couldn't be applied, the database was busy: no connection free within two
 /// seconds, a webhook parser failed within the hour or dropped every delivery for a day, or a subscription couldn't
@@ -2564,6 +2564,7 @@ pub async fn healthz(
     warnings.extend(older);
     warnings.extend(tls_warnings);
     warnings.extend(crate::key_log::warnings());
+    warnings.extend(crate::checkpoint::warnings());
     if db_free {
         warnings.extend(crate::link_alerts::refused_warnings(&app).await);
         // One subscription's session that can't start is its owner's to fix, not the plane's health (sc-10725).
