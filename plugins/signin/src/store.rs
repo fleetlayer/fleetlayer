@@ -161,6 +161,12 @@ pub fn now_ms() -> i64 {
     frozen().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
 }
 
+/// The time zone pages say days in: UTC with a pinned clock (the demo and its screenshots, the same on every
+/// machine), this machine's otherwise.
+pub fn zone() -> jiff::tz::TimeZone {
+    if frozen().is_some() { jiff::tz::TimeZone::UTC } else { jiff::tz::TimeZone::system() }
+}
+
 pub fn sha256_hex(s: &str) -> String {
     hex::encode(Sha256::digest(s.as_bytes()))
 }
