@@ -170,6 +170,9 @@ pub(super) mod start {
                 let tab = match p["sessionId"].as_str() {
                     Some("id-ended") => json!("emreach"),
                     Some("id-sneaky") => json!("plugin:runner"),
+                    Some("id-star") => json!("*"),
+                    Some("id-spaced") => json!(" * "),
+                    Some("id-dash") => json!("-"),
                     _ => Value::Null,
                 };
                 return Ok(json!({"tab": tab}));

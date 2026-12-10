@@ -51,9 +51,10 @@ async fn a_resume_of_a_session_only_its_node_remembers_goes_under_its_own_tab() 
     assert!(start_session(&app, "default", "laptop", resume("id-ended")).await.is_err());
     crate::authz::store(&app.db, "default", policy).await.unwrap();
     // A tab that can't be a session's name counts as none, and one the node doesn't know as well.
-    for id in ["id-sneaky", "id-gone"] {
+    // A wildcard's shape never becomes a session's name either (`*@home` is a pattern and the pair approvals' subject).
+    for id in ["id-sneaky", "id-star", "id-spaced", "id-dash", "id-gone"] {
         let e = start_session(&app, "default", "laptop", resume(id)).await.unwrap_err();
         assert!(e.message.contains("takes it over"), "{id}: {}", e.message);
     }
-    assert_eq!(home.served.lock().await.len(), 4, "asked twice more, nothing started");
+    assert_eq!(home.served.lock().await.len(), 7, "asked once each, nothing started");
 }

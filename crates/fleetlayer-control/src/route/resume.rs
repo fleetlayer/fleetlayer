@@ -107,7 +107,7 @@ async fn vouched_tab(app: &App, tenant: &str, id: &str, node: &str) -> Option<St
                 && *t != id
                 && t.len() <= 128
                 && !t.contains('@')
-                && !fleetlayer_protocol::ext::reserved_tab(t)
+                && !fleetlayer_protocol::ext::reserved_session_tab(t)
         })
         .map(str::to_string);
     KEPT.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (tab.clone(), Instant::now()));
