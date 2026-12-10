@@ -28,8 +28,8 @@ Orca runs you. On a machine whose node has the Orca plugin:
 
 ## Setting it up for the person
 
-`fleetlayer up` adds it on a fresh setup when Orca has run for the user. Otherwise add to `node.yaml` on the machine
-running Orca, under the same Unix user as Orca:
+`fleetlayer up` adds it on a fresh setup when Orca has run for the user. On a machine set up before that, run
+`fleetlayer up --add orca` there, as the same Unix user as Orca, or add to `node.yaml` by hand:
 
 ```yaml
 plugins:
