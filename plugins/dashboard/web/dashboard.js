@@ -425,7 +425,7 @@ function qSaveDraft(card) {
   const picked = [...card.querySelectorAll("input:checked")].map((i) => `${i.name}=${i.value}`);
   try {
     const was = JSON.parse(localStorage.getItem(key) || "null");
-    if (Object.keys(text).length) localStorage.setItem(key, JSON.stringify({ text, picked, ...(was?.withdrawn ? { withdrawn: was.withdrawn } : {}) }));
+    if (Object.keys(text).length) localStorage.setItem(key, JSON.stringify({ text, picked, at: Date.now(), ...(was?.withdrawn ? { withdrawn: was.withdrawn } : {}) }));
     else localStorage.removeItem(key);
   } catch { /* private mode */ }
 }
@@ -466,7 +466,7 @@ function qAnswerText(card) {
 function qWithdrawn(card, kept = false) {
   if (card.classList.contains("is-withdrawn")) return;
   // The card as it was asked, with the draft, so it's back after a reload until he sends, copies away or discards it
-  // (a week at most).
+  // (a week since he last typed in it at most).
   if (!kept) {
     qSaveDraft(card);
     const key = qDraftKey(card);
@@ -518,19 +518,19 @@ function qWithdrawn(card, kept = false) {
 
 // After a reload: the cards of questions withdrawn under him, with his words, where they were (Needs you; a session's
 // page for its own questions), unless the question is back.
-const Q_WITHDRAWN_DAYS = 7;
+const Q_WITHDRAWN_DAYS = 7; // and every draft's
 function qBringBack() {
   const pane = document.querySelector(".todo-pane");
   const forms = document.getElementById("chat-forms");
-  if (!pane && !forms) return;
   let keys = [];
   try { keys = Object.keys(localStorage).filter((k) => k.startsWith("fleetlayer-draft:q:")); } catch { return; }
   for (const key of keys) {
     let d = null;
     try { d = JSON.parse(localStorage.getItem(key) || "null"); } catch { /* none */ }
+    // A draft (and so a withdrawn card) lasts a week since it was last typed in, as on the phone.
+    if (Date.now() - (d?.at || d?.withdrawn?.at || 0) > Q_WITHDRAWN_DAYS * 86_400_000) { localStorage.removeItem(key); continue; }
     const w = d?.withdrawn;
     if (!w?.html) continue;
-    if (Date.now() - (w.at || 0) > Q_WITHDRAWN_DAYS * 86_400_000) { localStorage.removeItem(key); continue; }
     const holder = document.createElement("div");
     holder.innerHTML = w.html;
     const card = holder.firstElementChild;
