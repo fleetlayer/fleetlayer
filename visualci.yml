@@ -36,7 +36,7 @@ gallery:
       include: ["overview-light*", "overview-dark*", "needs-you-light*", "needs-you-dark*", "sessions-light*", "sessions-dark*", "session-light*", "session-dark*", "machines-light*", "machines-dark*", "events-light*", "events-dark*", "access-light*", "access-dark*", "usage-light*", "usage-dark*", "capacity-light*", "capacity-dark*", "architecture-light*", "architecture-dark*"]
     - name: Architecture
       title: Architecture diagrams
-      include: ["architecture/cloud-light*", "architecture/cloud-dark*", "architecture/zones-light*", "architecture/zones-dark*", "architecture/access-light*", "architecture/access-dark*", "architecture/secrets-light*", "architecture/secrets-dark*"]
+      include: ["architecture/cloud-light*", "architecture/cloud-dark*", "architecture/zones-light*", "architecture/zones-dark*", "architecture/radial-light*", "architecture/radial-dark*", "architecture/access-light*", "architecture/access-dark*", "architecture/secrets-light*", "architecture/secrets-dark*"]
     - name: iPhone
       title: The iPhone app
       include: ["ios/sessions-light*", "ios/sessions-dark*", "ios/conversation-light*", "ios/conversation-dark*", "ios/needs-you-light*", "ios/needs-you-dark*", "ios/approval-light*", "ios/approval-dark*", "ios/usage-light*", "ios/usage-dark*", "ios/machines-light*", "ios/machines-dark*"]

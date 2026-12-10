@@ -39,6 +39,7 @@ export const KNOWN: Record<string, [string, string]> = {
   // The Architecture page's layouts, each as its export draws it.
   "architecture/cloud": ["Where everything runs", "Your machines and services in nested boxes, like a cloud provider's diagram."],
   "architecture/zones": ["Trust zones, ready for an audit", "Numbered flows between trust zones, with a table of each one."],
+  "architecture/radial": ["Your fleet around its control plane", "The control plane in the middle, machines and outside services around it."],
   "architecture/access": ["Who can reach what", "Every role against everything it could use, as your policy decides."],
   "architecture/secrets": ["Where every secret goes", "Where each secret is kept, and the machines it reaches, sealed to each."],
   // The iPhone app.
