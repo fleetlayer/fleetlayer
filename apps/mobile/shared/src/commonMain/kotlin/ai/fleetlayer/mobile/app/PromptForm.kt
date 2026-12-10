@@ -68,6 +68,26 @@ class PromptForm(
         typed[q] = text
     }
 
+    /** Each question's picks, as they stand: for keeping a draft. */
+    fun picks(q: Int): Set<Int> = picks[q].orEmpty()
+
+    /**
+     * Puts back a kept draft (sc-12201): each question's picks and typed words, by its place. A question that isn't
+     * there any more (a new version asked fewer), or an option it no longer has, is left out.
+     */
+    fun restore(kept: List<Pair<Set<Int>, String?>>) {
+        kept.forEachIndexed { q, (p, words) ->
+            if (q !in questions.indices) return@forEachIndexed
+            val known = questions[q].options.map { it.n }.toSet()
+            val still = p.filter { it in known }.toSet()
+            if (still.isNotEmpty()) picks[q] = if (isMulti(q)) still else setOf(still.first())
+            if (words != null && offersOther(q)) {
+                if (!isMulti(q)) picks.remove(q)
+                typed[q] = words
+            }
+        }
+    }
+
     /** One question's answer so far, or null while it has none. */
     fun answer(q: Int): PromptAnswer? {
         val words = typed[q]?.trim()?.ifEmpty { null }

@@ -5,6 +5,9 @@ import ai.fleetlayer.mobile.app.TODO_UNREACHED
 import ai.fleetlayer.mobile.app.TodoGroups
 import ai.fleetlayer.mobile.app.TodoState
 import ai.fleetlayer.mobile.app.Todos
+import ai.fleetlayer.mobile.core.AnswerDraft
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.drop
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.FORM_ENDED_MARK
 import ai.fleetlayer.mobile.core.OutboxMessage
@@ -72,6 +75,9 @@ fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, open
     // What the person answered, beside what's waiting (sc-12075): only from a control plane that keeps it.
     val done = todos?.done
     var showDone by rememberSaveable { mutableStateOf(false) }
+    // Questions withdrawn under the person after they'd typed into them, kept with their words until they send, copy or
+    // discard them (sc-12201): at the top, even after the app was closed.
+    val withdrawn = if (todos?.loaded == true) model.chats?.answerDrafts?.values?.filter { it.hasWords && !groups.has(it.id) }?.sortedBy { it.at }.orEmpty() else emptyList()
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
         TopTitle("Needs you")
         if (done != null) {
@@ -99,9 +105,10 @@ fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, open
             ScrollsToTop(list)
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
                 // With nothing waiting, the empty state says it instead.
-                todos?.freshNote()?.takeIf { !groups.isEmpty }?.let { note ->
+                todos?.freshNote()?.takeIf { !groups.isEmpty || withdrawn.isNotEmpty() }?.let { note ->
                     item("note") { Notice(NoticeKind.INFO, note.line, Modifier.padding(horizontal = Measure.cardSide).padding(bottom = 14.dp)) }
                 }
+                if (withdrawn.isNotEmpty()) withdrawnRows(withdrawn, open, below = groups.list.isNotEmpty())
                 todoRows("list", groups.list, open)
                 if (groups.desk.isNotEmpty()) {
                     item("desk") {
@@ -117,9 +124,35 @@ fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, open
                 }
             }
             ScrollBar(list, bottom = LocalBottomClearance.current)
-            if (todos?.loaded == true && groups.isEmpty) {
+            if (todos?.loaded == true && groups.isEmpty && withdrawn.isEmpty()) {
                 CaughtUp(model.fleet.sessions, done, todos.freshNote()?.line, openSessions, openDone, allDone = { showDone = true })
             }
+        }
+    }
+}
+
+/** The questions withdrawn under the person with their words still here, each opening its card (Send, Copy, Discard). */
+private fun LazyListScope.withdrawnRows(drafts: List<AnswerDraft>, open: (TodoItem) -> Unit, below: Boolean) {
+    itemsIndexed(drafts, key = { _, draft -> "withdrawn:${draft.id}" }) { i, draft ->
+        CardRow(
+            Place.of(i, drafts.size),
+            modifier = if (i == drafts.lastIndex && below) Modifier.padding(bottom = 22.dp) else Modifier,
+            padding = Measure.rowInsets(false),
+            minHeight = Measure.rowHeight(false),
+            // Opened as its question, which, gone with the person's words kept, is the withdrawn card.
+            onClick = { open(TodoItem(id = draft.id, kind = TodoItem.Kind.QUESTION, title = draft.title, from = TodoItem.From(draft.asker))) },
+        ) {
+            Symbol(Symbols.bubbleLeft, colours.orange, 20.dp)
+            Spacer(Modifier.width(14.dp))
+            Column(
+                Modifier.weight(1f).padding(vertical = Measure.rowPadding(false)),
+                verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false)),
+            ) {
+                Txt(draft.title, Measure.name(false), maxLines = 2)
+                Txt("${draft.askerName} withdrew this question", Measure.detail(false), colours.secondary, maxLines = 1)
+            }
+            Spacer(Modifier.width(12.dp))
+            Chevron()
         }
     }
 }
@@ -184,7 +217,14 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     // Gone: done here, or finished elsewhere and read back. The next item opens in its place. Not before the list has
     // been read: opened from a notification, it isn't there yet.
     val gone = item == null && todos?.loaded == true
-    LaunchedEffect(gone) { if (gone) leave() }
+    // Unless the person had typed into it: a question withdrawn under them stays, with their words (sc-12201).
+    val draft = model.chats?.answerDrafts?.get(id)
+    val withdrawn = gone && draft?.hasWords == true
+    LaunchedEffect(gone, withdrawn) { if (gone && !withdrawn) leave() }
+    if (withdrawn && draft != null) {
+        WithdrawnAnswer(draft, back, leave)
+        return
+    }
     if (todos == null || item == null) {
         Blank()
         return
@@ -201,7 +241,18 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     var note by rememberSaveable(id) { mutableStateOf("") }
     var snoozing by remember(id) { mutableStateOf(false) }
     val form = item.form
-    val answers = remember(form) { form?.let { PromptForm(it.asPrompt()) } }
+    // What was typed and chosen before, kept on the phone, comes back: after leaving, a restart, or in a new version of
+    // the question (sc-12201).
+    val answers = remember(form) {
+        form?.let { f ->
+            PromptForm(f.asPrompt()).also { answers -> model.chats?.answerDrafts?.get(id)?.let { kept -> answers.restore(kept.questions.map { it.picks to it.typed }) } }
+        }
+    }
+    if (form != null && answers != null && item.kind == TodoItem.Kind.QUESTION) {
+        LaunchedEffect(answers) {
+            snapshotFlow { answerDraft(item, form, answers) }.drop(1).collect { model.chats?.answerDraft(it) }
+        }
+    }
     val noteKey = rememberSaveable(id) { OutboxMessage.newID() }
     // The item stays, with a spinner on what was pressed, until the control plane takes it; a done one then leaves the
     // list (and this screen with it), a snoozed one moves.
@@ -305,6 +356,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                             answering = false
                             // Taken: it leaves the list now, as the control plane's next read will say.
                             if (problem == null) {
+                                chats.dropAnswerDraft(id)
                                 chats.formNote(session)?.let { todos.noted(id, it) }
                                 todos.finish(id)
                                 leave()
@@ -353,6 +405,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                                 problem = chats.dismissForm(session, form)
                                 dismissing = false
                                 if (problem == null) {
+                                    chats.dropAnswerDraft(id)
                                     todos.finish(id)
                                     leave()
                                 }
@@ -401,7 +454,7 @@ private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, ena
 
 /** Plain accent words that act, centred under the buttons. */
 @Composable
-private fun TextLink(title: String, enabled: Boolean, go: () -> Unit) {
+internal fun TextLink(title: String, enabled: Boolean, go: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
         Txt(
             title,
@@ -412,6 +465,22 @@ private fun TextLink(title: String, enabled: Boolean, go: () -> Unit) {
         )
     }
 }
+
+/** What's typed and chosen in a question so far, as it's kept on the phone ([AnswerDraft]). */
+internal fun answerDraft(item: TodoItem, form: SessionForm, answers: PromptForm): AnswerDraft = AnswerDraft(
+    id = item.id,
+    title = item.title,
+    asker = item.from.session.let { if ('@' in it || item.from.node == null) it else "$it@${item.from.node}" },
+    sessionId = item.sessionId,
+    questions = form.questions.indices.map { q ->
+        AnswerDraft.Asked(
+            question = form.questions[q].question,
+            options = answers.options(q).map { AnswerDraft.Asked.Option(it.n, it.label) },
+            picks = answers.picks(q),
+            typed = if (answers.typing(q)) answers.typed(q) else null,
+        )
+    },
+)
 
 /** The snooze menu's choices: until the desk, an hour, this evening (while it's still to come), tomorrow morning. */
 internal fun snoozeChoices(id: String, now: Instant, act: (TodoAction) -> Unit): List<MenuItem> = buildList {

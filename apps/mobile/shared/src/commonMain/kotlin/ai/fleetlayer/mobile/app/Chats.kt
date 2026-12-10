@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.Capabilities
 import ai.fleetlayer.mobile.core.Backoff
@@ -120,6 +121,9 @@ data class ChatEntry(val id: String, val kind: Kind) {
 }
 
 /** What a question shows while its answer waits for the control plane: it goes again by itself. */
+/** Where a fleet's question drafts are kept ([Chats.answerDrafts]). */
+internal const val ANSWER_DRAFTS_FILE = "answer-drafts"
+
 const val ANSWER_UNREACHED = "Not sent: your fleet couldn't be reached. Trying again."
 
 /**
@@ -170,6 +174,13 @@ class Chats(
     var draftFiles: Map<String, DraftFiles> by mutableStateOf(emptyMap())
         private set
 
+    /**
+     * What's typed and chosen in each question in Needs you, by its item's ID (sc-12201): kept on the phone as the
+     * person goes, so a question withdrawn or replaced under them never takes their words with it.
+     */
+    var answerDrafts: Map<String, AnswerDraft> by mutableStateOf(emptyMap())
+        private set
+
     /** A message taken back to be changed, by its session's address: the message box takes it and clears this. */
     var edits: Map<String, String> by mutableStateOf(emptyMap())
 
@@ -217,6 +228,10 @@ class Chats(
         draftFiles = store.read(DRAFT_FILES)?.let { text ->
             runCatching { (Json.parseToJsonElement(text) as JsonObject).mapValues { DraftFiles.fromJson(it.value) } }.getOrNull()
         } ?: emptyMap()
+        // Old ones go: a question unanswered for a fortnight has had its chance.
+        answerDrafts = store.read(ANSWER_DRAFTS)?.let { text ->
+            runCatching { AnswerDraft.mapFromJson(Json.parseToJsonElement(text)) }.getOrNull()
+        }.orEmpty().filterValues { clock().toEpochMilliseconds() - it.at < ANSWER_DRAFT_KEPT_MS }
         queuedFormAnswers = store.read(FORM_ANSWERS)?.let { text ->
             runCatching { (Json.parseToJsonElement(text) as JsonArray).map { QueuedFormAnswer.fromJson(it) } }.getOrNull()
         } ?: emptyList()
@@ -312,6 +327,28 @@ class Chats(
         draft(from, "")
     }
 
+    /**
+     * What's typed and chosen in a question, kept once typing pauses; one with no words in it goes (as the dashboard
+     * keeps only drafts with words). Stamped now, so old ones can go.
+     */
+    fun answerDraft(draft: AnswerDraft) {
+        val next = if (draft.hasWords) answerDrafts + (draft.id to draft.copy(at = clock().toEpochMilliseconds())) else answerDrafts - draft.id
+        if (next.keys == answerDrafts.keys && next.all { (k, v) -> answerDrafts[k]?.questions == v.questions }) return
+        answerDrafts = next
+        savingDrafts?.cancel()
+        savingDrafts = scope.launch {
+            delay(400.milliseconds)
+            saveDrafts()
+        }
+    }
+
+    /** A question's draft is done with: its answer was taken, it was dismissed, or the person let it go. Written at once. */
+    fun dropAnswerDraft(id: String) {
+        if (id !in answerDrafts) return
+        answerDrafts = answerDrafts - id
+        store.write(ANSWER_DRAFTS, if (answerDrafts.isEmpty()) null else AnswerDraft.mapToJson(answerDrafts).toString())
+    }
+
     /** What's typed is written now: the app is going to the background, where it may be ended without a word. */
     fun keepDrafts() {
         savingDrafts?.cancel()
@@ -320,6 +357,7 @@ class Chats(
 
     private fun saveDrafts() {
         store.write(DRAFTS, JsonObject(drafts.mapValues { JsonPrimitive(it.value) }).toString())
+        store.write(ANSWER_DRAFTS, if (answerDrafts.isEmpty()) null else AnswerDraft.mapToJson(answerDrafts).toString())
     }
 
     // Conversations
@@ -1136,6 +1174,10 @@ class Chats(
         const val OUTBOX = "outbox"
         const val SENT = "sent"
         const val DRAFTS = "drafts"
+        const val ANSWER_DRAFTS = ANSWER_DRAFTS_FILE
+
+        /** How long a question's draft is kept without being typed in: a week, as the dashboard keeps a withdrawn card. */
+        const val ANSWER_DRAFT_KEPT_MS = 7L * 24 * 60 * 60 * 1000
         const val DRAFT_FILES = "draft-files"
         const val FORM_ANSWERS = "form-answers"
         const val TRIES = "say-tries"

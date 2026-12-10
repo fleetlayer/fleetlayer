@@ -106,6 +106,9 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
                 onAllNodesWithText("Which setup should the quick start lead with?").onFirst().performClick()
                 waitForIdle()
             },
+            // A question typed into and withdrawn under the person (sc-12201): it stays with their words.
+            "needs-you-withdrawn" to Screen(listOf("-demoWithdrawn", "-demoPage", "todo:form:studio:release-1:f-7"), "withdrew this question"),
+            "needs-you-withdrawn-list" to Screen(listOf("-demoWithdrawn", "-place.tab", "5"), "withdrew this question"),
             // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),

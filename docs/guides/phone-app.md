@@ -250,6 +250,13 @@ is the number waiting.
   On an approval the box writes to the agent that asked without deciding.
 - **At your desk or away:** while the fleet reads you as away, the items that need your desk or one machine fold into
   one row ("3 for your desk"). At your desk it's one list in the order they were asked. With no reading, nothing folds.
+- **What you type into a question is kept** on the phone as you type (`answer-drafts.json` in the fleet's files), so
+  it's there after you leave the question, restart the app, or the agent asks a new version of it
+  (`fleetlayer ask --replaces`). It's cleared once the answer goes, when you dismiss the question, and at sign-out.
+- **A question withdrawn while you were answering it keeps your words:** it stays open saying "<session> withdrew this
+  question. Your answer is still here.", with **Send it to <session> as a message**, **Copy** and **Discard**, as on the
+  dashboard. One withdrawn while the app was closed waits at the top of Waiting until you do one of the three, for up
+  to a week, as on the dashboard.
 - **Snooze is per item:** until you're at your desk, for an hour, until this evening or until tomorrow morning.
 - **Nothing leaves until it's taken:** sending words, Done and Snooze keep the item where it is, with a spinner on the
   button pressed, until the control plane takes it; only then does it leave the list or move. Each is written to the
