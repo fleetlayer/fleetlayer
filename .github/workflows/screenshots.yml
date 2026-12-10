@@ -3,34 +3,17 @@ name: Screenshots
 # The dashboard's main pages, the pages site's (a page, its history, the editor, and its chat on an iPhone in WebKit
 # and an Android phone in Chromium), the AI auth hub's, sign-in's and the status page's, light and dark, wide and
 # phone-sized, sent to VisualCI (visualci.yml). A changed screen
-# never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change. Runs only
-# when something the dashboard shows can have changed.
+# never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change, and main's
+# merge queue requires it, so an unreviewed change never merges.
+#
+# It runs on every push, pull request and merge queue commit, so the check always arrives, but takes the screenshots
+# only when something the dashboard shows can have changed (a queue commit against the main it's built on);
+# otherwise a quick job sends an empty build (`--subset`, `--allow-empty`) that carries the last screenshots forward.
 on:
   push:
     branches: [main]
-    paths:
-      - "plugins/dashboard/**"
-      - "plugins/pages/**"
-      - "plugins/ai-auth/**"
-      - "crates/fleetlayer-gateway/**"
-      - "plugins/signin/**"
-      - "web/**"
-      - "crates/fleetlayer-web/**"
-      - "scripts/screenshots/**"
-      - "visualci.yml"
-      - ".github/workflows/screenshots.yml"
   pull_request:
-    paths:
-      - "plugins/dashboard/**"
-      - "plugins/pages/**"
-      - "plugins/ai-auth/**"
-      - "crates/fleetlayer-gateway/**"
-      - "plugins/signin/**"
-      - "web/**"
-      - "crates/fleetlayer-web/**"
-      - "scripts/screenshots/**"
-      - "visualci.yml"
-      - ".github/workflows/screenshots.yml"
+  merge_group:
   # On demand (`gh workflow run screenshots.yml`): new baselines when VisualCI's have gone, which fleetlayer.ai's
   # screenshots page needs to build.
   workflow_dispatch:
@@ -43,7 +26,56 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      screens: ${{ steps.filter.outputs.screens }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A merge queue commit is compared with the main it's built on (merge_group.base_sha), fetched as needed.
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        id: filter
+        with:
+          filters: |
+            screens:
+              - "plugins/dashboard/**"
+              - "plugins/pages/**"
+              - "plugins/ai-auth/**"
+              - "crates/fleetlayer-gateway/**"
+              - "plugins/signin/**"
+              - "web/**"
+              - "crates/fleetlayer-web/**"
+              - "scripts/screenshots/**"
+              - "visualci.yml"
+              - ".github/workflows/screenshots.yml"
+
+  unchanged:
+    needs: changes
+    if: needs.changes.outputs.screens != 'true' && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Carry the last screenshots forward
+        if: env.VISUALCI_TOKEN != ''
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --subset)
+          export VISUALCI_BUILD_ID
+          "$RUNNER_TEMP/visualci" build finalize --allow-empty
+
   dashboard:
+    needs: changes
+    if: needs.changes.outputs.screens == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:

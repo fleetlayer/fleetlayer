@@ -6,12 +6,16 @@ name: Android screenshots
 # android`, check "VisualCI: android"). A changed screen never fails this; it waits for review on VisualCI. Approved
 # shots on main are published in the gallery (visualci.yml, group "Android") for fleetlayer.ai/screenshots/.
 #
-# It runs on every push and pull request, so the check always arrives, but draws only when the app changed; otherwise
-# a quick job sends an empty build (`--subset`, `--allow-empty`) that carries the last pictures forward.
+# It runs on every push, pull request and merge queue commit, so the check always arrives, but draws only when the app
+# changed; otherwise a quick job sends an empty build (`--subset`, `--allow-empty`) that carries the last pictures
+# forward.
 on:
   push:
     branches: [main]
   pull_request:
+  # Main's merge queue requires the check, so it runs on each queue commit too (compared with the main it's
+  # built on).
+  merge_group:
   # On demand (`gh workflow run android-screenshots.yml`): pictures whatever changed, for new baselines.
   workflow_dispatch:
 
