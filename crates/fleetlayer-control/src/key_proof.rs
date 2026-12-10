@@ -299,8 +299,11 @@ async fn bindings_of(db: &Db, key: &str) -> anyhow::Result<Vec<Value>> {
 }
 
 /// Take an admin's binding of the key log's key: signed by an admin of the root now, for this plane's root and this
-/// log's key, and newer than the one kept from that admin.
-pub async fn accept(db: &Db, b: &Binding, now: i64) -> Result<(), Refusal> {
+/// log's key, and newer than the one kept from that admin. True when it was stored; false when it's byte for byte the one
+/// kept already (an admin who vouches twice in a second, `root init` then `key-log`, signs the same body twice, since
+/// Ed25519 signatures are deterministic), which changes nothing and so is no change to audit: anyone can replay a
+/// public binding.
+pub async fn accept(db: &Db, b: &Binding, now: i64) -> Result<bool, Refusal> {
     let s = crate::plane_root::state(db)
         .await
         .map_err(internal)?
@@ -316,6 +319,7 @@ pub async fn accept(db: &Db, b: &Binding, now: i64) -> Result<(), Refusal> {
     if b.at > now + fleetlayer_plane::root::SKEW_SECS {
         return Err((StatusCode::BAD_REQUEST, "that binding is dated in the future".into()));
     }
+    let body = serde_json::to_string(b).map_err(internal)?;
     let done = sqlx::query(
         "INSERT INTO key_log_bindings (signer, log_key, body, at) VALUES (?, ?, ?, ?)
          ON CONFLICT (signer) DO UPDATE SET log_key = excluded.log_key, body = excluded.body, at = excluded.at
@@ -323,15 +327,23 @@ pub async fn accept(db: &Db, b: &Binding, now: i64) -> Result<(), Refusal> {
     )
     .bind(&b.signer.kid)
     .bind(&b.key)
-    .bind(serde_json::to_string(b).map_err(internal)?)
+    .bind(&body)
     .bind(b.at)
     .execute(db)
     .await
     .map_err(internal)?;
-    if done.rows_affected() != 1 {
-        return Err((StatusCode::CONFLICT, "a newer binding from that admin is kept already".into()));
+    if done.rows_affected() == 1 {
+        return Ok(true);
     }
-    Ok(())
+    let kept: Option<String> = sqlx::query_scalar("SELECT body FROM key_log_bindings WHERE signer = ?")
+        .bind(&b.signer.kid)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?;
+    if kept.as_deref() == Some(body.as_str()) {
+        return Ok(false);
+    }
+    Err((StatusCode::CONFLICT, "a newer binding from that admin is kept already".into()))
 }
 
 /// `GET /.well-known/fleetlayer-key-log`: the key log's key and its admins' bindings. Public, like the root: it holds
@@ -355,7 +367,9 @@ pub async fn post(
     }
     let b: Binding =
         serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("not a key log binding: {e}")))?;
-    accept(&app.db, &b, jiff::Timestamp::now().as_second()).await?;
+    if !accept(&app.db, &b, jiff::Timestamp::now().as_second()).await? {
+        return Ok(Json(json!({"ok": true})));
+    }
     let entry = crate::audit::Entry {
         decision: "changed".into(),
         subject: format!("device:{}", b.signer.kid),

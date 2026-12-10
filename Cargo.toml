@@ -66,9 +66,9 @@ opt-level = 3
 [profile.dev.package.bincode]
 opt-level = 3
 
-# age seals a device's keys with scrypt at a work factor it times on the machine, and refuses to open a file whose
-# work factor is far above what it would choose there. Unoptimised, scrypt is so slow that a debug build refuses a key
-# a release build sealed, as the upgrade test's last-release devices are (sc-12304).
+# Device keys are sealed with scrypt at 2^18 (sc-12326), and unoptimised it's slow enough to make every test that seals
+# or opens one take seconds. Before sc-12326, keys were sealed at a factor timed on the machine and a debug build
+# refused a key a release build sealed, as the upgrade test's last-release devices still are (sc-12304).
 [profile.dev.package.scrypt]
 opt-level = 3
 [profile.dev.package.salsa20]

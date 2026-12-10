@@ -50,15 +50,51 @@ fn pins_are_kept_per_plane() {
     assert_eq!(pins["fp_two"].root, "fr_b");
 }
 
+/// The scrypt work factor in a sealed key's age header (`-> scrypt <salt> <log_n>`).
+pub(crate) fn sealed_log_n(sealed: &[u8]) -> u8 {
+    let text = String::from_utf8_lossy(sealed);
+    let line = text.lines().find(|l| l.starts_with("-> scrypt ")).expect("an scrypt stanza");
+    // (The header is text; the payload after it isn't, hence the lossy read.)
+    line.rsplit(' ').next().unwrap().parse().unwrap()
+}
+
 #[test]
 fn a_device_key_opens_only_with_its_passphrase() {
     let k = DeviceKeys::generate().unwrap();
     let sealed = seal_device_key(&k, "correct horse battery").unwrap();
+    // Every machine seals at the same work factor, whatever its speed (sc-12326).
+    assert_eq!(sealed_log_n(&sealed), SEAL_LOG_N);
     let (back, upgraded) = open_device_key(&sealed, "correct horse battery").unwrap();
     assert!(!upgraded);
     assert_eq!(back.sign.public(), k.sign.public());
     assert_eq!(back.seal.to_public().to_string(), k.seal.to_public().to_string());
-    assert!(open_device_key(&sealed, "wrong passphrase").is_err());
+    let err = open_device_key(&sealed, "wrong passphrase").err().unwrap().to_string();
+    assert_eq!(err, "that passphrase doesn't open this device's key");
+}
+
+#[test]
+fn a_key_sealed_with_more_work_than_allowed_says_so() {
+    let k = DeviceKeys::generate().unwrap();
+    // The same plain key file, sealed at another work factor.
+    let i = age::scrypt::Identity::new(age::secrecy::SecretString::from(PASS.to_string()));
+    let plain = age::decrypt(&i, &seal_device_key(&k, PASS).unwrap()).unwrap();
+    let seal_at = |log_n: u8| {
+        let mut r = age::scrypt::Recipient::new(age::secrecy::SecretString::from(PASS.to_string()));
+        r.set_work_factor(log_n);
+        age::encrypt(&r, &plain).unwrap()
+    };
+    // A key a fast machine sealed by timing, above what a slow machine measures for itself, still opens.
+    let (back, _) = open_device_key(&seal_at(SEAL_LOG_N + 1), PASS).unwrap();
+    assert_eq!(back.sign.public(), k.sign.public());
+    // Past every ceiling: refused as too much work, never as a wrong passphrase, and before any work is done.
+    // (The header says 2^40; age refuses on the number, before its MAC or any scrypt work.)
+    let mut heavy = seal_device_key(&k, PASS).unwrap();
+    let from = format!(" {SEAL_LOG_N}\n");
+    let at = heavy.windows(from.len()).position(|w| w == from.as_bytes()).expect("the scrypt stanza's work factor");
+    heavy[at + 1..at + 3].copy_from_slice(b"40");
+    let err = open_device_key(&heavy, PASS).err().unwrap().to_string();
+    assert!(err.contains("sealed with more work (2^40) than this machine will spend"), "{err}");
+    assert!(!err.contains("passphrase"), "{err}");
 }
 
 #[test]
@@ -784,6 +820,7 @@ async fn init_then_recover_against_a_plane() {
     use sha2::Digest;
     fleetlayer_plane::kit::check(&proof, &v1, &sha2::Sha256::digest(signer.public())).unwrap();
     let sealed = std::fs::read(device_path(&cfg, &id)).unwrap();
+    assert_eq!(sealed_log_n(&sealed), SEAL_LOG_N);
     let (device, _) = open_device_key(&sealed, PASS).unwrap();
     assert_eq!(pin.device.as_deref(), Some(device.sign.kid().as_str()));
     // Its sealing key was published, bound to its admin key.
@@ -809,7 +846,9 @@ async fn init_then_recover_against_a_plane() {
     .unwrap();
     std::fs::write(device_path(&cfg, &id), old).unwrap();
     run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("")).await.unwrap();
-    let (again, upgraded) = open_device_key(&std::fs::read(device_path(&cfg, &id)).unwrap(), PASS).unwrap();
+    let resealed = std::fs::read(device_path(&cfg, &id)).unwrap();
+    assert_eq!(sealed_log_n(&resealed), SEAL_LOG_N);
+    let (again, upgraded) = open_device_key(&resealed, PASS).unwrap();
     assert!(!upgraded);
     assert_eq!(again.sign.public(), device.sign.public());
     let last = fake.lock().unwrap().bindings.last().unwrap().clone();
@@ -828,6 +867,7 @@ async fn init_then_recover_against_a_plane() {
     assert_eq!((pin2.root.as_str(), pin2.version), (pin.root.as_str(), 2));
     assert_ne!(pin2.device, pin.device);
     assert!(device_path(&cfg, &id).with_extension("age.before-v2").exists());
+    assert_eq!(sealed_log_n(&std::fs::read(device_path(&cfg, &id)).unwrap()), SEAL_LOG_N);
     // The used kit is spent.
     let kit3 = dir.path().join("kit3.txt");
     let err = run_in(&cfg, recover(&kit, &kit3), false, inputs("")).await.unwrap_err().to_string();

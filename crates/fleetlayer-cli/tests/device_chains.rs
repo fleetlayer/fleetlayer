@@ -79,6 +79,16 @@ fn walk(kit: bool) {
     f.add_device_b();
     let chain = ok("chain show", f.with(&f.b, &["plane", "chain", "show", "--url", url]));
     assert_eq!(chain.matches(" cli ").count(), 2, "both devices on Ana's chain:\n{chain}");
+    // Both devices' keys are sealed at the one fixed scrypt work factor, the joining device's too (sc-12326).
+    for home in [&f.a.home, &f.b.home] {
+        let devices = home.join(".config/fleetlayer/devices");
+        let keys: Vec<_> = std::fs::read_dir(&devices).unwrap().map(|e| e.unwrap().path()).collect();
+        assert_eq!(keys.len(), 1, "one key in {}", devices.display());
+        let sealed = std::fs::read(&keys[0]).unwrap();
+        let header = String::from_utf8_lossy(&sealed);
+        let stanza = header.lines().find(|l| l.starts_with("-> scrypt ")).expect("an scrypt stanza");
+        assert!(stanza.ends_with(" 18"), "{}: {stanza}", keys[0].display());
+    }
 
     let run = |name: &str| f.run("a", name);
     let approve = |id: &str, passphrase: &str| f.approve(id, passphrase);

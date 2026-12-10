@@ -419,8 +419,10 @@ pub async fn seal_keys(db: &Db) -> Result<Vec<Binding>, String> {
     Ok(out)
 }
 
-/// Take a sealing key's binding: signed by one of the root's current admins, and newer than the one kept for it.
-pub async fn accept_seal_key(db: &Db, b: &Binding, at: i64) -> Result<(), Refusal> {
+/// Take a sealing key's binding: signed by one of the root's current admins, and newer than the one kept for it. True
+/// when it was stored; false when it's byte for byte the one kept already (sent again within a second), which changes
+/// nothing and so is no change to audit: anyone can replay a public binding.
+pub async fn accept_seal_key(db: &Db, b: &Binding, at: i64) -> Result<bool, Refusal> {
     let s = state(db)
         .await
         .map_err(internal)?
@@ -443,6 +445,7 @@ pub async fn accept_seal_key(db: &Db, b: &Binding, at: i64) -> Result<(), Refusa
     if let Some(other) = taken {
         return Err((StatusCode::CONFLICT, format!("that sealing key is bound to another device ({other})")));
     }
+    let body = serde_json::to_string(b).map_err(internal)?;
     let done = sqlx::query(
         "INSERT INTO seal_keys (tenant, signer, recipient, body, at) VALUES (?, ?, ?, ?, ?)
          ON CONFLICT (tenant, signer) DO UPDATE SET recipient = excluded.recipient, body = excluded.body, at = excluded.at
@@ -451,15 +454,24 @@ pub async fn accept_seal_key(db: &Db, b: &Binding, at: i64) -> Result<(), Refusa
     .bind(DEFAULT_TENANT)
     .bind(&b.signer.kid)
     .bind(&b.recipient)
-    .bind(serde_json::to_string(b).map_err(internal)?)
+    .bind(&body)
     .bind(b.at)
     .execute(db)
     .await
     .map_err(internal)?;
-    if done.rows_affected() != 1 {
-        return Err((StatusCode::CONFLICT, "a newer binding for that device is kept already".into()));
+    if done.rows_affected() == 1 {
+        return Ok(true);
     }
-    Ok(())
+    let kept: Option<String> = sqlx::query_scalar("SELECT body FROM seal_keys WHERE tenant = ? AND signer = ?")
+        .bind(DEFAULT_TENANT)
+        .bind(&b.signer.kid)
+        .fetch_optional(db)
+        .await
+        .map_err(internal)?;
+    if kept.as_deref() == Some(body.as_str()) {
+        return Ok(false);
+    }
+    Err((StatusCode::CONFLICT, "a newer binding for that device is kept already".into()))
 }
 
 /// `GET /v1/seal-keys`: the sealing keys bound to the root's admins, `{bindings}`. Public: public keys only.
@@ -474,7 +486,9 @@ pub async fn post_seal_key(State(app): State<Arc<App>>, body: axum::body::Bytes)
     }
     let b: Binding = serde_json::from_slice(&body)
         .map_err(|e| (StatusCode::BAD_REQUEST, format!("not a sealing key binding: {e}")))?;
-    accept_seal_key(&app.db, &b, now()).await?;
+    if !accept_seal_key(&app.db, &b, now()).await? {
+        return Ok(Json(json!({"ok": true})));
+    }
     let target = format!("seal-key:{}", b.signer.kid);
     if let Err(e) =
         record(&app, &format!("device:{}", b.signer.kid), "seal.key", &target, "a sealing key bound".into()).await

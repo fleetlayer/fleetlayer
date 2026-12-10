@@ -15,7 +15,9 @@ runs the machines a control plane lives on can reach its signer, so the fleet ke
 
 - **Admins:** up to 16 device keys. The phone app's key lives in its secure hardware (the Secure Enclave, the Android
   Keystore) and never leaves it (P-256). The Mac app has none yet.
-  The command line's key is a file encrypted with a passphrase you choose (Ed25519).
+  The command line's key is a file encrypted with a passphrase you choose (Ed25519), with age's scrypt at the same
+  work factor on every machine (2^18: about half a second on a recent Mac, three seconds on a Raspberry Pi 4), so a
+  key file moved to a slower machine still opens there.
 - **The recovery key's hash.** The recovery key itself is given to you once, as a recovery kit, and kept nowhere on the
   control plane.
 - **Versions.** Version 1 lists your first device and is signed by it. Each later version names the one before it by
