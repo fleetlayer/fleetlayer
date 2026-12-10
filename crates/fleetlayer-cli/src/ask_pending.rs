@@ -220,6 +220,9 @@ pub fn nodes(fleet: &Value, list: &[Value]) -> Value {
             if let Some(e) = n["questionsError"].as_str() {
                 v["error"] = json!(e);
                 v["state"] = n["questionsState"].clone();
+                if n["questionsReason"].is_string() {
+                    v["reason"] = n["questionsReason"].clone();
+                }
             }
             v
         })
@@ -227,8 +230,8 @@ pub fn nodes(fleet: &Value, list: &[Value]) -> Value {
     json!(out)
 }
 
-/// The linked nodes whose questions can't be read now, and why: `[{node, error, state}]` (`state`: silent,
-/// restarting, stopped or problem; sc-12174). Their questions are
+/// The linked nodes whose questions can't be read now, and why: `[{node, error, state, reason?}]` (`state`: silent,
+/// restarting, stopped or problem; `reason` the plugin's own, such as an exit code; sc-12174). Their questions are
 /// missing from the list, not answered.
 pub fn unreachable(nodes: &Value) -> Value {
     let out: Vec<Value> = nodes
@@ -236,7 +239,13 @@ pub fn unreachable(nodes: &Value) -> Value {
         .into_iter()
         .flatten()
         .filter(|n| n["online"] == true && n["error"].is_string())
-        .map(|n| json!({"node": n["node"], "error": n["error"], "state": n["state"]}))
+        .map(|n| {
+            let mut u = json!({"node": n["node"], "error": n["error"], "state": n["state"]});
+            if n["reason"].is_string() {
+                u["reason"] = n["reason"].clone();
+            }
+            u
+        })
         .collect();
     json!(out)
 }

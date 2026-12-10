@@ -266,10 +266,11 @@ fn a_machine_whose_questions_cant_be_read_gets_a_quiet_line() {
     let c = Ctx { can_act: true, csrf: "tok", now, stepup: &none, here: "/needs-you" };
     let html = page(&[], &unread, None, None, Filter::default(), Ok(()), &c);
     assert!(
-        html.contains(
-            "Questions on mac can't be read right now: its questions plugin stopped (exit code 1) and won&#39;t start \
-             again by itself: restart Fleetlayer on mac (Restart on Machines)."
-        ),
+        html.contains(r#"<div class="notice is-warn todo-unread" role="status" title="exit code 1">"#)
+            && html.contains(
+                "Questions on mac can't be read right now: its questions plugin stopped and won&#39;t start again \
+                 by itself. Restart Fleetlayer on mac from <a href=\"/fleet\">Machines</a>."
+            ),
         "{html}"
     );
     // A machine that went quiet: when, in the page's own words.
@@ -279,6 +280,8 @@ fn a_machine_whose_questions_cant_be_read_gets_a_quiet_line() {
     // Not "All caught up" while a machine is unread: what is known, its squares grey.
     assert!(html.contains("Nothing waiting from your other machines") && !html.contains("All caught up"), "{html}");
     assert!(html.contains(r#"<div class="todo is-caught-up is-partial">"#), "{html}");
+    // The frame stays: the filters, as with something waiting.
+    assert!(html.contains("todo-filters"), "{html}");
 }
 
 #[test]

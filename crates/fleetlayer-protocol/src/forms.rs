@@ -713,20 +713,25 @@ impl Unreadable {
         matches!(self, Unreadable::Silent { .. } | Unreadable::Restarting { .. })
     }
 
-    /// Why, in a clause after "Questions on <node> can't be read right now: ": `since` is when it last reported, in
-    /// the reader's words ("at 07:12 UTC", "12 min ago"); `fix` the one way to restart Fleetlayer on `node`.
+    /// Why, after "Questions on <node> can't be read right now: ", up to the full stop the caller adds: `since` is when
+    /// it last reported, in the reader's words ("at 07:12 UTC", "12 min ago"); `fix` says where to restart Fleetlayer
+    /// on `node` ("from Machines"). The plugin's own reason (an exit code) isn't for the reader: see [`Self::reason`].
     pub fn words(&self, node: &str, since: &str, fix: &str) -> String {
-        let why = |r: &Option<String>| r.as_deref().map(|r| format!(" ({r})")).unwrap_or_default();
         match self {
             Unreadable::Silent { .. } => format!("{node} last reported {since}"),
-            Unreadable::Restarting { reason } => {
-                format!("its questions plugin stopped{}; Fleetlayer is restarting it", why(reason))
-            }
-            Unreadable::Stopped { reason } => format!(
-                "its questions plugin stopped{} and won't start again by itself: restart Fleetlayer on {node} ({fix})",
-                why(reason)
+            Unreadable::Restarting { .. } => "its questions plugin stopped, and Fleetlayer is restarting it".into(),
+            Unreadable::Stopped { .. } => format!(
+                "its questions plugin stopped and won't start again by itself. Restart Fleetlayer on {node} {fix}"
             ),
             Unreadable::Problem(p) => format!("its questions plugin reports: {p}"),
+        }
+    }
+
+    /// The plugin's own reason for stopping ("exit code 1"), for logs, `--json` and a tooltip.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Unreadable::Restarting { reason } | Unreadable::Stopped { reason } => reason.as_deref(),
+            _ => None,
         }
     }
 }
@@ -764,23 +769,22 @@ mod unreadable_tests {
         let at = |ago_ms: i64| Timestamp::from_millisecond(now - ago_ms).unwrap().to_string();
         let why = |ago: i64, q: serde_json::Value| questions_unreadable(&at(ago), &json!({"plugins": [q]}), now);
         let words = |u: Option<Unreadable>| {
-            u.map(|u| {
-                u.words("mac", "at 11:50 UTC", "Machines › mac › Restart on the dashboard, or restart its service")
-            })
+            u.map(|u| u.words("mac", "at 11:50 UTC", "from Machines on the dashboard, or restart its service"))
         };
         assert_eq!(why(30_000, json!({"name": "questions", "state": "running"})), None);
         let stopped = why(30_000, json!({"name": "questions", "state": "broken", "reason": "exit code 1"}));
         assert!(stopped.as_ref().is_some_and(|u| !u.comes_back() && u.key() == "stopped"));
+        assert_eq!(stopped.as_ref().and_then(Unreadable::reason), Some("exit code 1"));
         assert_eq!(
             words(stopped).as_deref(),
             Some(
-                "its questions plugin stopped (exit code 1) and won't start again by itself: restart Fleetlayer on mac \
-                 (Machines › mac › Restart on the dashboard, or restart its service)"
+                "its questions plugin stopped and won't start again by itself. Restart Fleetlayer on mac from \
+                 Machines on the dashboard, or restart its service"
             )
         );
         let restarting = why(30_000, json!({"name": "questions", "state": "restarting"}));
         assert!(restarting.as_ref().is_some_and(Unreadable::comes_back));
-        assert_eq!(words(restarting).as_deref(), Some("its questions plugin stopped; Fleetlayer is restarting it"));
+        assert_eq!(words(restarting).as_deref(), Some("its questions plugin stopped, and Fleetlayer is restarting it"));
         assert_eq!(
             words(why(30_000, json!({"name": "questions", "state": "running", "problem": "can't reach the store"})))
                 .as_deref(),

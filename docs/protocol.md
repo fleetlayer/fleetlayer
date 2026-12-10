@@ -840,9 +840,9 @@ enrolled with its token) are removed with it, however it goes. With it:
 - `GET /v1/fleet?forms=true` (any reader that isn't a device: the dashboard as a person, a read token) → only the live
   sessions with something waiting on a person, a question (`meta.forms`) or a harness prompt (`meta.prompt`), each
   with only `sessionId`, `node` and `meta` `{tab, title, cwd, forms, prompt}`, each node only as `{name, online,
-  questionsError?, questionsState?}`, with its `etag`. `questionsError` says why a linked node's questions can't be read
+  questionsError?, questionsState?, questionsReason?}`, with its `etag`. `questionsError` says why a linked node's questions can't be read
   now, in words (times in UTC), and `questionsState` which case it is: `silent` (its `node.status` is over 3 minutes
-  old), `restarting`, `stopped` (its questions plugin won't start again by itself) or `problem` (sc-12174). With
+  old), `restarting`, `stopped` (its questions plugin won't start again by itself) or `problem` (sc-12174); `questionsReason` is the plugin's own reason, such as an exit code. With
   `unless=<etag>&wait=<seconds>` (at most 60), as a device's, the answer comes when that view differs, so it moves only
   when a question or a prompt does (sc-10659). Without `forms`, `unless` and `wait` work the same on the whole fleet.
 - `GET /v1/readings` → readings from nodes they may read.

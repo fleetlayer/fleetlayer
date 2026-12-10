@@ -124,9 +124,12 @@ fn node_entry(n: &Value, trouble: &HashMap<String, Unreadable>) -> Value {
                 .unwrap_or_else(|_| "a while ago".into()),
             _ => String::new(),
         };
-        let fix = format!("Machines › {name} › Restart on the dashboard, or restart its service");
-        v["questionsError"] = json!(u.words(name, &since, &fix));
+        let fix = "from Machines on the dashboard, or restart its service";
+        v["questionsError"] = json!(u.words(name, &since, fix));
         v["questionsState"] = json!(u.key());
+        if let Some(r) = u.reason() {
+            v["questionsReason"] = json!(r);
+        }
     }
     v
 }
@@ -306,11 +309,12 @@ mod tests {
             "sessions": []});
         let v = forms_only(fleet, &t);
         assert_eq!(v["nodes"][0]["questionsState"], "stopped");
-        assert!(
-            v["nodes"][0]["questionsError"]
-                .as_str()
-                .is_some_and(|e| e.starts_with("its questions plugin stopped (exit code 1)"))
+        assert_eq!(
+            v["nodes"][0]["questionsError"],
+            "its questions plugin stopped and won't start again by itself. Restart Fleetlayer on broken from Machines \
+             on the dashboard, or restart its service"
         );
+        assert_eq!(v["nodes"][0]["questionsReason"], "exit code 1", "the plugin's own reason, apart");
         assert_eq!(v["nodes"][1], json!({"name": "stale", "online": false}));
     }
 }

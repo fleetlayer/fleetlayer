@@ -359,24 +359,32 @@ pub fn page(
     c: &Ctx,
 ) -> String {
     let mut o = String::from(r#"<div class="page-head"><h1>Needs you</h1></div>"#);
-    // A machine whose questions can't be read: its questions are missing here, not answered (sc-12174).
+    // A machine whose questions can't be read: its questions are missing here, not answered (sc-12174). The most
+    // important thing on the page, so a warning first under the title, as a withdrawn question's card is.
     for (node, u) in unread {
-        // "12 min ago" as a time tag, as every time on the page; the fix is the machine's Restart, on Machines.
+        // "12 min ago" as a time tag, as every time on the page; the fix is the machine's Restart, on Machines. The
+        // plugin's own reason (an exit code) is for the curious only: a tooltip.
         let since = match u {
             forms::Unreadable::Silent { since_ms } => views::time_tag(*since_ms, c.now),
             _ => String::new(),
         };
-        let words = esc(&u.words(node, "\u{1}", "Restart on Machines")).replace('\u{1}', &since);
+        let words = esc(&u.words(node, "\u{1}", "\u{2}"))
+            .replace('\u{1}', &since)
+            .replace('\u{2}', r#"from <a href="/fleet">Machines</a>"#);
+        let title = u.reason().map(|r| format!(r#" title="{}""#, esc(r))).unwrap_or_default();
         let _ = write!(
             o,
-            r#"<p class="hint todo-unread">Questions on {} can't be read right now: {words}.</p>"#,
+            r#"<div class="notice is-warn todo-unread" role="status"{title}>{}<p class="notice-text">Questions on {} can't be read right now: {words}.</p></div>"#,
+            icon("alert-triangle"),
             esc(node)
         );
     }
     // With a machine unread, "All caught up" isn't known: the empty state says what is, its squares grey (sc-12174).
     let partial = if unread.is_empty() { "" } else { " is-partial" };
     let caught_up = if unread.is_empty() { crate::first_run::todo::TITLE } else { crate::first_run::todo::PARTIAL };
-    if entries.is_empty() && done.is_none_or(<[Done]>::is_empty) {
+    // With nothing at all yet (a first run), the empty state alone; with a machine unread, the page keeps its frame
+    // (filters, Waiting and Done) as #331's empty state does, so it doesn't change shape when the last item goes.
+    if entries.is_empty() && done.is_none_or(<[Done]>::is_empty) && unread.is_empty() {
         let _ = write!(
             o,
             r#"<div class="todo is-caught-up{partial}"><div class="todo-list" role="list">{}</div></div>"#,
