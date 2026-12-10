@@ -517,7 +517,13 @@ pub fn is_problem(line: &str) -> bool {
         || line.ends_with("weren't checked")
         || line.starts_with("Result:")
         || line.ends_with("aren't published yet")
-        || line.ends_with("aren't signed yet"))
+        || line.ends_with("aren't signed yet")
+        // A horizon's own lines (`retention_report`): what was pruned and archived, not a finding.
+        || (line.starts_with("Rows 1..") && line.contains(" pruned on "))
+        || (line.starts_with("Archive ") && line.ends_with("pruned rows checked against the tree"))
+        || line.starts_with("No archive: ")
+        || line.starts_with("The pruned rows were never committed outside")
+        || line.ends_with("are left for the next one"))
 }
 
 /// A published checkpoint read back: where it is and what it says.
@@ -607,10 +613,14 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
         Some(dir) => read_published(dir, &log, &mut problems)?,
         None => (None, vec![]),
     };
+    // Every read below sees one snapshot of the database: rows appended or pruned while the check runs (the log grows
+    // all the time) would otherwise look like rows removed from the end or hashes past the last row (sc-12334). The
+    // anchor folder was read first, so it never names a size this snapshot hasn't reached.
+    let mut tx = db.begin().await?;
     // The witnesses' cosignatures, each checked against the tree at its size.
     let cosigs: Vec<(u64, NoteSignature)> =
         sqlx::query("SELECT size, cosigner, key_id, sig FROM audit_cosignatures ORDER BY size")
-            .fetch_all(db)
+            .fetch_all(&mut *tx)
             .await?
             .into_iter()
             .map(|r| {
@@ -623,34 +633,33 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
     let mut roots: HashMap<u64, Hash> = HashMap::new();
     // Below a horizon rows were pruned (`retention`): start from the tree just before row S, rebuilt from the stored
     // hashes, and take older published or cosigned sizes' roots from those hashes too.
-    let horizon = retention::horizon(db).await?;
+    let horizon = retention::horizon(&mut *tx).await?;
     let start = horizon.as_ref().map_or(0, |h| h.seq - 1);
     // A horizon past the tree's hashes can't be started from: that's the finding.
-    if start > 0 && leaves_for(audit.log.hash_count(db).await?).unwrap_or(0) <= start {
+    if start > 0 && leaves_for(audit.log.hash_count(&mut *tx).await?).unwrap_or(0) <= start {
         let why = format!("the horizon at row {} is past the tree's hashes", start + 1);
         return Ok((vec![format!("Audit log: {why}"), why, "Result: FAILED".into()], false));
     }
     if start > 0 {
-        let mut conn = db.acquire().await?;
         for &size in wanted.iter().filter(|&&size| size <= start) {
-            roots.insert(size, audit.log.stored_root(&mut conn, size).await?);
+            roots.insert(size, audit.log.stored_root(&mut tx, size).await?);
         }
     }
     let mut horizon_row_at: Option<i64> = None;
 
     // Rows from before the tree have no hashes until the control plane has sealed the log once: their chain covers
     // them until then.
-    let built = leaves_for(audit.log.hash_count(db).await?).unwrap_or(0);
+    let built = leaves_for(audit.log.hash_count(&mut *tx).await?).unwrap_or(0);
     let mut frontier = match start {
         0 => Frontier::new(),
-        n => retention::frontier_at(audit, db, n).await?,
+        n => retention::frontier_at(audit, &mut *tx, n).await?,
     };
     let (mut legacy_rows, mut legacy_prev, mut in_legacy) = (0u64, LEGACY_GENESIS.to_string(), start == 0);
     let mut signed = 0u64;
     // Every sign key nodes have had, for their statements: (tenant, node, kid) → key.
     let node_keys: HashMap<(String, String, String), String> =
         sqlx::query("SELECT tenant, node, kid, key FROM node_sign_keys")
-            .fetch_all(db)
+            .fetch_all(&mut *tx)
             .await?
             .into_iter()
             .map(|r| ((r.get(0), r.get(1), r.get(2)), r.get(3)))
@@ -661,7 +670,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
         )))
         .bind(frontier.size() as i64)
         .bind(PAGE)
-        .fetch_all(db)
+        .fetch_all(&mut *tx)
         .await?;
         let Some(last) = page.last() else { break };
         let from = tree::stored_count(frontier.size());
@@ -670,7 +679,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
             sqlx::query("SELECT idx, hash FROM audit_hashes WHERE idx >= ? AND idx < ?")
                 .bind(from as i64)
                 .bind(to as i64)
-                .fetch_all(db)
+                .fetch_all(&mut *tx)
                 .await?
                 .into_iter()
                 .map(|r| (r.get::<i64, _>(0) as u64, r.get::<Vec<u8>, _>(1)))
@@ -750,8 +759,10 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
         }
     }
     let rows = frontier.size();
-    let all: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE seq > ?").bind(start as i64).fetch_one(db).await?;
+    let all: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE seq > ?")
+        .bind(start as i64)
+        .fetch_one(&mut *tx)
+        .await?;
     if all as u64 > rows - start {
         problems.add(format!(
             "{} rows are outside the log's positions {}..{rows}",
@@ -759,7 +770,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
             start + 1
         ));
     }
-    let extra = audit.log.hash_count(db).await?.saturating_sub(tree::stored_count(rows));
+    let extra = audit.log.hash_count(&mut *tx).await?.saturating_sub(tree::stored_count(rows));
     if extra > 0 {
         problems.add(format!("the tree has {extra} hashes past the last row: rows were removed from the end"));
     }
@@ -774,7 +785,7 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
     )];
     if let Some(h) = &horizon {
         let outside = (anchors.is_some(), &published[..], &cosigs[..]);
-        retention_report(audit, db, h, horizon_row_at, outside, (&mut report, &mut problems)).await?;
+        retention_report(audit, &mut tx, h, (horizon_row_at, rows), outside, (&mut report, &mut problems)).await?;
     }
     if legacy_rows > 0 {
         report.push(format!(
@@ -838,14 +849,15 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
                     let path = dir.join(tile.path());
                     let Ok(data) = std::fs::read(&path) else {
                         // A history checkpoint's partial tiles are removed once a wider one is written; full tiles
-                        // and the latest checkpoint's stay.
-                        if tile.full() || Some(*size) == latest_published {
+                        // and the latest checkpoint's stay, until a publish while this runs widens the latest's.
+                        if tile.full() || (Some(*size) == latest_published && !crate::tlog::has_wider_copy(dir, &tile))
+                        {
                             problems.add(format!("{}: is missing", path.display()));
                         }
                         continue;
                     };
                     tiles_checked += 1;
-                    if audit.log.tile_data(db, &tile).await.ok().as_deref() != Some(data.as_slice()) {
+                    if audit.log.tile_data(&mut *tx, &tile).await.ok().as_deref() != Some(data.as_slice()) {
                         problems.add(format!("{}: doesn't match the tree", path.display()));
                     }
                 }
@@ -887,9 +899,9 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
 /// whether they're archived (checking the archive when there is one).
 async fn retention_report(
     audit: &Audit,
-    db: &Db,
+    conn: &mut sqlx::SqliteConnection,
     h: &retention::Horizon,
-    row_at: Option<i64>,
+    (row_at, rows): (Option<i64>, u64),
     (anchored, published, cosigs): (bool, &[Published], &[(u64, NoteSignature)]),
     (report, problems): (&mut Vec<String>, &mut Problems),
 ) -> anyhow::Result<()> {
@@ -918,7 +930,7 @@ async fn retention_report(
     .bind(retention::DECISION)
     .bind(retention::target(s))
     .bind(s as i64)
-    .fetch_one(db)
+    .fetch_one(&mut *conn)
     .await?;
     if recorded == 0 {
         problems.add(format!("the horizon at row {s} has no row of its own recording the prune"));
@@ -931,8 +943,11 @@ async fn retention_report(
     }
     match audit.retention().and_then(|r| r.archive.as_deref()) {
         Some(dir) => {
-            let (checked, found) = retention::check_archive(audit, db, dir).await?;
+            let (checked, newer, found) = retention::check_archive(audit, conn, dir, rows).await?;
             report.push(format!("Archive {}: {checked} pruned rows checked against the tree", dir.display()));
+            if newer > 0 {
+                report.push(format!("{newer} rows archived after this check began are left for the next one"));
+            }
             for p in found {
                 problems.add(p);
             }

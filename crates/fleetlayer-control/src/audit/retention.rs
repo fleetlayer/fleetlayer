@@ -49,7 +49,10 @@ pub struct Horizon {
     pub pruned_at: i64,
 }
 
-pub async fn horizon(db: &Db) -> anyhow::Result<Option<Horizon>> {
+pub async fn horizon<'c, E>(db: E) -> anyhow::Result<Option<Horizon>>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
     let Some(r) = sqlx::query("SELECT seq, root, at, pruned_at FROM audit_horizon ORDER BY seq DESC LIMIT 1")
         .fetch_optional(db)
         .await?
@@ -76,7 +79,10 @@ pub fn pruned_message(seq: u64, h: &Horizon) -> String {
 }
 
 /// The tree at `size` leaves, rebuilt from the stored hashes.
-pub async fn frontier_at(audit: &Audit, db: &Db, size: u64) -> anyhow::Result<Frontier> {
+pub async fn frontier_at<'c, E>(audit: &Audit, db: E, size: u64) -> anyhow::Result<Frontier>
+where
+    E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+{
     let need = tree::needed(|get| Frontier::resume(size, get).map(|_| ()));
     let have = audit.log.fetch_hashes(db, &need).await?;
     Ok(Frontier::resume(size, |i| have.get(&i).copied())?)
@@ -294,8 +300,15 @@ async fn delete_below(db: &Db) -> anyhow::Result<u64> {
     }
 }
 
-/// Check archived rows in `dir` against the tree's stored leaf hashes: (rows checked, problems).
-pub async fn check_archive(audit: &Audit, db: &Db, dir: &Path) -> anyhow::Result<(u64, Vec<String>)> {
+/// Check archived rows in `dir` up to row `rows` against the tree's stored leaf hashes: (rows checked, rows past
+/// `rows` left unchecked, problems). `rows` is the log as `audit verify`'s snapshot holds it: a prune running at the
+/// same time archives rows before it commits, and those are checked next time (sc-12334).
+pub async fn check_archive(
+    audit: &Audit,
+    conn: &mut sqlx::SqliteConnection,
+    dir: &Path,
+    rows: u64,
+) -> anyhow::Result<(u64, u64, Vec<String>)> {
     use base64::Engine as _;
     use std::io::BufRead as _;
     let b64 = base64::engine::general_purpose::STANDARD;
@@ -305,7 +318,7 @@ pub async fn check_archive(audit: &Audit, db: &Db, dir: &Path) -> anyhow::Result
         .filter(|p| p.to_string_lossy().ends_with(".jsonl.gz"))
         .collect();
     files.sort();
-    let (mut checked, mut problems) = (0u64, vec![]);
+    let (mut checked, mut newer, mut problems) = (0u64, 0u64, vec![]);
     for f in files {
         let reader = std::io::BufReader::new(flate2::read::GzDecoder::new(std::fs::File::open(&f)?));
         for line in reader.lines() {
@@ -321,15 +334,19 @@ pub async fn check_archive(audit: &Audit, db: &Db, dir: &Path) -> anyhow::Result
                 problems.push(format!("{}: row {}'s entry isn't base64", f.display(), a.seq));
                 continue;
             };
+            if a.seq > rows {
+                newer += 1;
+                continue;
+            }
             let idx = tree::stored_index(0, a.seq - 1);
-            let stored = audit.log.fetch_hashes(db, &[idx]).await?;
+            let stored = audit.log.fetch_hashes(&mut *conn, &[idx]).await?;
             if stored.get(&idx) != Some(&tree::leaf_hash(&bytes)) {
                 problems.push(format!("{}: row {} doesn't match the tree", f.display(), a.seq));
             }
             checked += 1;
         }
     }
-    Ok((checked, problems))
+    Ok((checked, newer, problems))
 }
 
 #[cfg(test)]
@@ -480,5 +497,54 @@ mod tests {
         let (report, ok) = verified(&a, &db, anchors.path()).await;
         assert!(!ok);
         assert!(report.iter().any(|l| l == "the horizon at row 100 is past the tree's hashes"), "{report:#?}");
+    }
+
+    /// verify reads one snapshot (sc-12334): a log that grows, publishes and prunes while it's checked passes every
+    /// time. Before, rows appended between the walk and the closing counts read as "hashes past the last row" or "rows
+    /// outside the log's positions", and a publish that widened the latest checkpoint's partial tile as a missing tile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn verify_passes_while_the_log_grows_publishes_and_prunes() {
+        let anchors = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let archive = tempfile::tempdir().unwrap();
+        let db = crate::db::open(&dir.path().join("control.db")).await.unwrap();
+        let a = std::sync::Arc::new(
+            Audit::new(Some(b"a key of at least thirty-two characters".to_vec()))
+                .with_anchors(Some(anchors.path().to_path_buf()))
+                .with_retention(Some(Retention { days: 30, archive: Some(archive.path().to_path_buf()) })),
+        );
+        for i in 0..40 {
+            a.record(&db, crate::db::DEFAULT_TENANT, e(&format!("t{i}@x"))).await.unwrap();
+        }
+        a.publish(&db, anchors.path()).await.unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = {
+            let (a, db, stop, anchors) = (a.clone(), db.clone(), stop.clone(), anchors.path().to_path_buf());
+            tokio::spawn(async move {
+                let r = a.retention().unwrap().clone();
+                let mut i = 0u64;
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    a.record(&db, crate::db::DEFAULT_TENANT, e(&format!("w{i}@x"))).await.unwrap();
+                    if i.is_multiple_of(3) {
+                        a.publish(&db, &anchors).await.unwrap();
+                    }
+                    if i % 25 == 24 {
+                        prune(&a, &db, &r, now_ms() + 40 * DAY).await.unwrap();
+                    }
+                    i += 1;
+                }
+                i
+            })
+        };
+        for _ in 0..40 {
+            let (report, ok) = verify(&a, &db, Some(anchors.path())).await.unwrap();
+            assert!(ok, "{report:#?}");
+            // GET /v1/audit/verify counts problems from these lines: a passing check has none.
+            assert!(!report.iter().any(|l| crate::audit::is_problem(l)), "{report:#?}");
+        }
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let written = writer.await.unwrap();
+        assert!(written > 25, "the log grew and was pruned while it was checked ({written} rows)");
+        assert!(horizon(&db).await.unwrap().is_some());
     }
 }

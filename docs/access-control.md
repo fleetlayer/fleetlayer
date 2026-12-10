@@ -994,7 +994,8 @@ The log is an append-only Merkle tree, the structure Certificate Transparency us
 `fleetlayer admin audit verify` rebuilds the tree from the entries and checks it against the stored hashes, every
 entry's signature and every published checkpoint. The server does the same for a scheduled check at
 `GET /v1/audit/verify`. Entries written before the log became a tree keep their HMAC chain, which `audit verify`
-still checks.
+still checks. It reads the database as one snapshot, taken after the anchor folder, so entries written, published or
+pruned while it runs are checked next time rather than reported as removed or changed.
 
 ### How long entries are kept
 
