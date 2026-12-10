@@ -1210,6 +1210,15 @@ impl Bridge {
                 return out;
             }
             if let Some(tab) = tab {
+                // Let go for good (`released`, `canceled_by_user`) while it was being got back: the commands that
+                // waited for it are answered, never left hanging; the detach goes on to Playwright with its reason.
+                if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.take()) {
+                    self.events.push(format!("tab {tab} was let go ({reason}) while it was being got back"));
+                    let error = format!("Fleetlayer: the tab was let go ({reason}) while it was being got back.");
+                    for (_, held) in back.held {
+                        out.relay.extend(failed(&held, &error));
+                    }
+                }
                 // Its commands won't be answered now: nothing waits for them (a person's input from the phone).
                 self.sent.retain(|_, t| *t != tab);
                 self.guard.forget(tab);
