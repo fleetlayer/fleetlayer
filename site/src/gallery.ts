@@ -23,7 +23,9 @@ export function visualci(shot: string): string {
 // Titles, captions and order for the screens we know; anything new comes after them, under its own name.
 const KNOWN: Record<string, [string, string]> = {
   overview: ["Overview", "What needs you, every machine with its sessions, and the newest events."],
+  "needs-you": ["Needs you", "Every question, approval and task your agents are waiting on, in one list, answered beside it."],
   sessions: ["Sessions", "Every running session: waiting on you, working, idle or done, with its latest summary."],
+  session: ["A session", "One agent's conversation, live: read what it's doing and write to it."],
   machines: ["Machines", "Each machine and its nodes: versions, plugins, problems and the tools it shares."],
   events: ["Events", "Webhooks, CI results and schedules, and which sessions each one reached."],
   access: ["Access", "Requests waiting for your approval, and the admin windows that are open."],
@@ -39,6 +41,9 @@ const KNOWN: Record<string, [string, string]> = {
   "architecture/secrets": ["Secrets", "Where each secret is kept, the node that sends it, and the nodes it reaches, sealed to each."],
   "architecture/network": ["Network", "What each machine runs on, the networks it's on, and the ports it opens on each."],
   "pages-page": ["A page", "What an agent wrote for you: screenshots, results and what it needs you to decide."],
+  "pages-chat": ["Chat on a page", "Talk to the page's agent beside what it wrote, quoting the part you mean."],
+  "pages-phone/iphone/page": ["A page on a phone", "What an agent wrote for you, read anywhere."],
+  "pages-phone/iphone/chat": ["Chat on a phone", "The page's agent, a tap away from what it wrote."],
   "pages-edit": ["Editing a page", "The page's Markdown beside a live preview; on a phone, Source and Preview."],
   "pages-edit-preview": ["The preview", "On a phone, what the page will look like before you save."],
   "pages-edit-changed": ["A change while you edit", "The page's agent changed it while you edit: see the change and merge it."],
@@ -63,6 +68,7 @@ const KNOWN: Record<string, [string, string]> = {
   // The iPhone app's, under ios/.
   "ios/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
   "ios/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
+  "ios/needs-you": ["Needs you", "Everything your agents are waiting on, answered from your phone."],
   "ios/search": ["Search", "Find a session by name, or by anything said in it."],
   "ios/machines": ["Machines", "Each machine in your fleet, its version and how many sessions it runs."],
   "ios/usage": ["Usage", "How much of each subscription is left, and when it runs dry."],
@@ -79,6 +85,7 @@ const KNOWN: Record<string, [string, string]> = {
   // The Android app's, under android/: the same screens, drawn by Robolectric from the same made-up fleet.
   "android/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
   "android/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
+  "android/needs-you": ["Needs you", "Everything your agents are waiting on, answered from your phone."],
   "android/search": ["Search", "Find a session by name, or by anything said in it."],
   "android/machines": ["Machines", "Each machine in your fleet, its version and how many sessions it runs."],
   "android/usage": ["Usage", "How much of each subscription is left, and when it runs dry."],

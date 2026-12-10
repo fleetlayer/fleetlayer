@@ -25,32 +25,36 @@ uploads:
 # Published at https://app.visualci.com/g/docspring/fleetlayer.json for fleetlayer.ai/screenshots/: only the approved
 # shots on main. Each suite's newest build on main publishes its own groups, so the iPhone group is here for the ios
 # suite's builds too.
+# The public gallery on fleetlayer.ai/screenshots/ is a marketing set (Nathan, 10 Dec 2026: "these are supposed to be
+# marketing screenshots only, not the complete list of all the random pages and states"): per product, the handful of
+# screens that show it working with good demo data. No empty, first-run, edge or sub-states; those stay in VisualCI.
+# Each screen is named, light and dark at every width, so a new shot joins the gallery only when added here.
 gallery:
   groups:
     - name: Web
       title: The dashboard
-      include: ["overview-*", "sessions-*", "questions-*", "managers-*", "machines-*", "events-*", "approvals-*", "access-*", "sync-*", "capacity-*", "usage-*", "guests-*", "architecture-*", "first-*"]
+      include: ["overview-light*", "overview-dark*", "needs-you-light*", "needs-you-dark*", "sessions-light*", "sessions-dark*", "session-light*", "session-dark*", "machines-light*", "machines-dark*", "events-light*", "events-dark*", "access-light*", "access-dark*", "usage-light*", "usage-dark*", "capacity-light*", "capacity-dark*", "architecture-light*", "architecture-dark*"]
     - name: Architecture
       title: Architecture diagrams
-      include: ["architecture/**"]
+      include: ["architecture/cloud-light*", "architecture/cloud-dark*", "architecture/zones-light*", "architecture/zones-dark*", "architecture/access-light*", "architecture/access-dark*", "architecture/secrets-light*", "architecture/secrets-dark*"]
     - name: iPhone
       title: The iPhone app
-      include: ["ios/**"]
+      include: ["ios/sessions-light*", "ios/sessions-dark*", "ios/conversation-light*", "ios/conversation-dark*", "ios/needs-you-light*", "ios/needs-you-dark*", "ios/approval-light*", "ios/approval-dark*", "ios/usage-light*", "ios/usage-dark*", "ios/machines-light*", "ios/machines-dark*"]
     - name: Android
       title: The Android app
-      include: ["android/**"]
+      include: ["android/sessions-light*", "android/sessions-dark*", "android/conversation-light*", "android/conversation-dark*", "android/needs-you-light*", "android/needs-you-dark*", "android/approval-light*", "android/approval-dark*", "android/usage-light*", "android/usage-dark*"]
     - name: Mac approver
       title: Fleetlayer Approve for the Mac
-      include: ["mac/**"]
+      include: ["mac/approval-light*", "mac/approval-dark*", "mac/proposal-light*", "mac/proposal-dark*"]
     - name: Pages
       title: Pages
-      include: ["pages-*", "pages-phone/**"]
+      include: ["pages-page-light*", "pages-page-dark*", "pages-chat-light*", "pages-chat-dark*", "pages-edit-light*", "pages-edit-dark*", "pages-history-light*", "pages-history-dark*", "pages-phone/iphone/page-light*", "pages-phone/iphone/page-dark*", "pages-phone/iphone/chat-light*", "pages-phone/iphone/chat-dark*"]
     - name: AI Auth Hub
       title: The AI auth hub
-      include: ["hub-*"]
+      include: ["hub-accounts-light*", "hub-accounts-dark*"]
     - name: SSO Sign-in
       title: Sign-in
-      include: ["signin-*"]
+      include: ["signin-login-light*", "signin-login-dark*", "signin-passkeys-light*", "signin-passkeys-dark*", "signin-stepup-light*", "signin-stepup-dark*"]
     - name: Status page
       title: The status page
-      include: ["status-*"]
+      include: ["status-page-light*", "status-page-dark*"]
