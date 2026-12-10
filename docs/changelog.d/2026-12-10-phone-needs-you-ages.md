@@ -1,0 +1,1 @@
+- **Needs you on the phone says how long ago each thing was asked.** Each row ends with a muted "5m ago", "2h ago", "yesterday" or the day ("3 Dec"), and an open question, step or request says it after who asked ("docs on server · 5m ago"), in the same words as the dashboard.

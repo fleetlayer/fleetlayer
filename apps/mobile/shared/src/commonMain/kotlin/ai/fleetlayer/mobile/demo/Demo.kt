@@ -8,6 +8,7 @@ import ai.fleetlayer.mobile.core.Theme
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.TransportResponse
 import kotlin.io.encoding.Base64
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Clock
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.days
@@ -915,59 +916,68 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         if (options.caughtUp) return obj("rev" to todoRev(), "count" to 0, "presence" to (options.presence ?: "unknown"), "items" to JsonArray(emptyList()))
         val items = mutableListOf<JsonElement>()
         fun from(tab: String, node: String) = obj("session" to "$tab@$node", "node" to node, "sessionId" to "$tab-1")
-        fun step(id: String, title: String, tab: String, node: String, words: String, where: String = "anywhere", page: String? = null, ended: Boolean = false): JsonObject {
+        fun step(id: String, title: String, tab: String, node: String, words: String, ago: Duration, where: String = "anywhere", page: String? = null, ended: Boolean = false): JsonObject {
             val form = obj(
                 "id" to id.substringAfterLast(':'), "version" to 1, "plugin" to "questions", "title" to title,
                 "questions" to JsonArray(listOf(obj("question" to words, "kind" to "done", "options" to JsonArray(emptyList())))),
             )
             return obj(
                 "id" to id, "kind" to if (page != null) "page" else "task", "title" to title, "from" to from(tab, node), "where" to where,
-                "askedAt" to 1_796_000_000_000, "done" to if (page != null) "looked" else null, "form" to form, "ended" to ended,
+                "askedAt" to (launched - ago).toEpochMilliseconds(), "done" to if (page != null) "looked" else null, "form" to form, "ended" to ended,
                 "page" to page?.let { obj("url" to it, "space" to "sam", "folder" to it.substringAfterLast('/')) },
             )
         }
         if (enrolled && approving) {
             items += obj(
                 "id" to "ap_1", "kind" to "approval", "title" to "Wants a secret from 1Password", "from" to from("release", "studio"), "where" to "anywhere",
+                "askedAt" to 1_796_000_000_000,
                 "approval" to obj("id" to "ap_1", "line" to APPROVAL_LINE, "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "status" to "pending", "strong" to true),
             )
         }
         if (formOpen) {
             items += obj(
                 "id" to "form:server:docs-1:f-1", "kind" to "question", "title" to "Before I publish the install guide", "from" to from("docs", "server"),
-                "where" to "anywhere", "done" to "answer", "form" to docsForm(),
+                "where" to "anywhere", "done" to "answer", "form" to docsForm(), "askedAt" to (launched - 300.seconds).toEpochMilliseconds(),
             )
         }
         items += step(
             "form:studio:design-1:p-1", "Look over the new onboarding screens", "design", "studio",
             "Six screens, light and dark. The second one is the one I'm least sure of: it asks for the first computer.",
+            ago = 51.hours,
             page = "https://pages.example.com/sam/onboarding-screens/",
         )
         items += step(
             "form:server:billing-1:t-1", "Sign the contractor agreement", "billing", "server",
             "It's in your email from the accountant, due Friday. Sign it there; I'll file the copy once it comes back.",
+            ago = 26.hours,
         )
         items += step(
             "form:server:deploy-1:t-2", "Paste the staging token into 1Password", "deploy", "server",
             "Open the empty item Agents / staging-api-token, field credential. Create a token in the provider's console named deploy staging, read and write, then paste it in and save.",
+            ago = 5.hours,
             where = "desk",
         )
         items += step(
             "form:studio:api-1:t-3", "Sign in to the registry in your Mac's browser", "api", "studio",
             "The registry wants a fresh sign-in before it takes the new images. Sign in once in your Mac's browser and I'll carry on.",
+            ago = 2.hours,
             where = "desk",
         )
         items += step(
             "form:studio:infra-1:t-5", "Allow Full Disk Access for the backup agent", "infra", "studio",
             "System Settings, Privacy & Security, Full Disk Access: turn on fleetlayer-backup.",
+            ago = 40.minutes,
             where = "machine:studio",
         )
         items += step(
             "form:server:support-1:t-4", "Renew the signing certificate", "support", "server",
             "The certificate runs out on the 20th. Renewing takes your passkey on the provider's site.",
+            ago = 20.minutes,
             // Its session has ended: Done resumes it.
             ended = true,
         )
+        // In the order they were asked, as the control plane gives them.
+        items.sortBy { ((it as JsonObject)["askedAt"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0 }
         val shown = items.map { it as JsonObject }.filter { (it["id"] as JsonPrimitive).content !in todoFinished }.map { item ->
             val id = (item["id"] as JsonPrimitive).content
             JsonObject(item + mapOf("snooze" to (todoSnoozes[id] ?: kotlinx.serialization.json.JsonNull)))

@@ -123,7 +123,7 @@ class TodosTests {
             Json.parseToJsonElement(
                 """{"rev":"r1","count":2,"presence":"away","items":[
                 {"id":"x","kind":"hologram","title":"?","from":{"session":"a@b"}},
-                {"id":"form:server:docs-1:t-1","kind":"task","title":"Sign it","from":{"session":"docs@server","node":"server","sessionId":"docs-1"},"where":"machine:studio","snooze":{"desk":true}}
+                {"id":"form:server:docs-1:t-1","kind":"task","title":"Sign it","from":{"session":"docs@server","node":"server","sessionId":"docs-1"},"where":"machine:studio","snooze":{"desk":true},"askedAt":1796000000000}
                 ]}""",
             ),
         )
@@ -133,6 +133,10 @@ class TodosTests {
         assertEquals(TodoItem.Snooze.Desk, only.snooze)
         assertEquals("docs-1@server", only.sessionId)
         assertEquals("docs on server", only.from.words)
+        assertEquals(1_796_000_000_000, only.askedAt)
+        // A time the control plane doesn't know (0) is none.
+        val unknown = TodoList.fromJson(Json.parseToJsonElement("""{"rev":"r1","count":1,"presence":"desk","items":[{"id":"p","kind":"prompt","title":"?","from":{"session":"a@b"},"askedAt":0}]}"""))
+        assertNull(unknown.items.single().askedAt)
     }
 
     @Test

@@ -4,6 +4,7 @@ import kotlin.time.Instant
 import platform.Foundation.NSCalendar
 import platform.Foundation.NSCalendarUnitDay
 import platform.Foundation.NSCalendarUnitHour
+import platform.Foundation.NSCalendarUnitYear
 import platform.Foundation.timeIntervalSince1970
 import platform.Foundation.NSDate
 import platform.Foundation.NSDateFormatter
@@ -54,6 +55,14 @@ internal actual fun dateAndTime(date: Instant): String {
     format.dateStyle = NSDateFormatterMediumStyle
     format.timeStyle = NSDateFormatterShortStyle
     format.doesRelativeDateFormatting = false
+    return format.stringFromDate(date.date())
+}
+
+internal actual fun dayAndMonth(date: Instant, now: Instant): String {
+    val calendar = NSCalendar.currentCalendar
+    val sameYear = calendar.component(NSCalendarUnitYear, fromDate = date.date()) == calendar.component(NSCalendarUnitYear, fromDate = now.date())
+    val format = NSDateFormatter()
+    format.dateFormat = if (sameYear) "d MMM" else "d MMM yyyy"
     return format.stringFromDate(date.date())
 }
 

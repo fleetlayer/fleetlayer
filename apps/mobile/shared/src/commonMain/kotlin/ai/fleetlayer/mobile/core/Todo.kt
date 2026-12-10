@@ -63,6 +63,8 @@ data class TodoItem(
     /** An approval's row, as `GET /v1/approvals` lists it. */
     val approval: ListedApproval? = null,
     val page: Page? = null,
+    /** When it was asked, in milliseconds since 1970; null when the control plane doesn't know (it sends 0). */
+    val askedAt: Long? = null,
 ) {
     enum class Kind(val raw: String) {
         APPROVAL("approval"), QUESTION("question"),
@@ -160,6 +162,7 @@ data class TodoItem(
                 done = lenient { o.optional("done") { it.asString() } },
                 form = lenient { o.optional("form") { SessionForm.fromJson(it) } },
                 approval = lenient { o.optional("approval") { ListedApproval.fromJson(it) } },
+                askedAt = lenient { o.optional("askedAt") { it.asLong() } }?.takeIf { it > 0 },
                 page = lenient {
                     o.optional("page") { p ->
                         val q = p.asObject()
