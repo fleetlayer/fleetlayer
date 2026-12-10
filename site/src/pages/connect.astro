@@ -29,12 +29,16 @@ import { appStore } from "../../site.config.mjs";
     </p>
   </section>
   <script>
-    // fleet=<host[:port]>&pair=flp_<32 base32>, as the app reads it (ConnectLink): anything else offers only the store.
+    // fleet=<host[:port]>&pair=flp_<32 base32>[&pin=<43 base64url>], as the app reads it (ConnectLink): anything else
+    // offers only the store. The pin (the control plane's certificate key, sc-11359) goes on to the app in its own
+    // link, opened on the phone: like the rest of the fragment, it never reaches a server.
     const fields = new URLSearchParams(location.hash.slice(1));
     const fleet = fields.getAll("fleet");
     const pair = fields.getAll("pair");
+    const pin = fields.getAll("pin");
     const host = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/i;
-    const ok = fleet.length === 1 && host.test(fleet[0]) && pair.length <= 1 && (pair.length === 0 || /^flp_[a-z2-7]{32}$/.test(pair[0]));
+    const ok = fleet.length === 1 && host.test(fleet[0]) && pair.length <= 1 && (pair.length === 0 || /^flp_[a-z2-7]{32}$/.test(pair[0])) &&
+      pin.length <= 1 && (pin.length === 0 || /^[A-Za-z0-9_-]{43}$/.test(pin[0]));
     const open = document.querySelector<HTMLAnchorElement>("[data-open]");
     // Today's App Store app takes an address and a device token; the update that opens this link and pairs by code
     // comes with sc-11310, whose release sets this to true.
@@ -46,6 +50,7 @@ import { appStore } from "../../site.config.mjs";
       const link = new URL("ai.fleetlayer.mobile:/connect");
       link.searchParams.set("fleet", `https://${fleet[0]}`);
       if (pair.length === 1) link.searchParams.set("pair", pair[0]);
+      if (pin.length === 1) link.searchParams.set("pin", pin[0]);
       open.href = link.toString();
       open.hidden = false;
     }

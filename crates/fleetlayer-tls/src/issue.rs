@@ -46,8 +46,20 @@ pub struct Settings {
 pub enum Status {
     /// No certificate yet (or the one found doesn't fit): handshakes fail until one arrives.
     Waiting { since: u64, last_error: Option<String>, next_try: Option<u64> },
-    /// Serving a certificate valid until `not_after`.
-    Ready { not_after: u64, last_error: Option<String> },
+    /// Serving a certificate valid until `not_after`. `pin` is the SHA-256 of its public key (the leaf's
+    /// SubjectPublicKeyInfo), base64url without padding: the key is kept across renewals, so a phone that pinned it at
+    /// pairing (`fleetlayer phone`'s link) can refuse any other server answering for the name.
+    Ready { not_after: u64, pin: String, last_error: Option<String> },
+}
+
+/// The pin of a certificate: the SHA-256 of its SubjectPublicKeyInfo, base64url without padding (43 characters).
+pub fn pin(leaf: &CertificateDer<'_>) -> anyhow::Result<String> {
+    use base64::Engine;
+    use sha2::Digest;
+    let (_, cert) =
+        x509_parser::parse_x509_certificate(leaf.as_ref()).map_err(|e| anyhow!("tls: bad certificate: {e}"))?;
+    let spki = cert.tbs_certificate.subject_pki.raw;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(spki)))
 }
 
 pub struct Tls {
@@ -146,7 +158,8 @@ impl Tls {
         let found = self.load().await?;
         if let Some(found @ Found { usable: Some(key), .. }) = &found {
             self.resolver.install(key.clone());
-            self.status.send_replace(Status::Ready { not_after: found.not_after, last_error: None });
+            let pin = pin(&found.chain[0])?;
+            self.status.send_replace(Status::Ready { not_after: found.not_after, pin, last_error: None });
         }
         let account = self.account().await?;
         let renew_at = match &found {
@@ -158,8 +171,9 @@ impl Tls {
         }
         let replaces = found.as_ref().filter(|f| f.same_names).map(|f| f.chain[0].clone());
         let (key, not_after) = self.issue(&account, replaces).await?;
+        let pin = pin(&key.cert[0])?;
         self.resolver.install(key);
-        self.status.send_replace(Status::Ready { not_after, last_error: None });
+        self.status.send_replace(Status::Ready { not_after, pin, last_error: None });
         tracing::info!(names = ?self.names, not_after, "tls: new certificate installed");
         // Look again at once: the new certificate's renewal window comes from the CA.
         Ok(Duration::ZERO)
@@ -175,6 +189,20 @@ impl Tls {
 
     fn chain_key(&self) -> String {
         format!("chain {} {}", self.directory, self.names.join(","))
+    }
+
+    /// The certificate's key: the one already kept here, so renewals keep the pin phones check (`Status::Ready`), or a
+    /// new one when there's none or it can't be read.
+    async fn certificate_key(&self) -> anyhow::Result<rcgen::KeyPair> {
+        if let Some(bytes) = read_private(&self.key_path()).await?
+            && let Ok(pem) = std::str::from_utf8(&bytes)
+        {
+            match rcgen::KeyPair::from_pem(pem) {
+                Ok(key) => return Ok(key),
+                Err(e) => tracing::warn!(error = %e, "tls: the key file can't be read; making a new key"),
+            }
+        }
+        Ok(rcgen::KeyPair::generate()?)
     }
 
     fn key_path(&self) -> PathBuf {
@@ -207,7 +235,9 @@ impl Tls {
         let same_names = sans == ours;
         let key = match read_private(&self.key_path()).await? {
             Some(bytes) => PrivateKeyDer::from_pem_slice(&bytes)
-                .inspect_err(|e| tracing::warn!(error = %e, "tls: the key file can't be read; ordering a new certificate"))
+                .inspect_err(
+                    |e| tracing::warn!(error = %e, "tls: the key file can't be read; ordering a new certificate"),
+                )
                 .ok(),
             None => None,
         };
@@ -337,7 +367,7 @@ impl Tls {
         ensure!(status == OrderStatus::Ready, "tls: the CA's order is {status:?}, not ready");
         drop(challenges);
 
-        let key = rcgen::KeyPair::generate()?;
+        let key = self.certificate_key().await?;
         let mut params = rcgen::CertificateParams::new(self.names.clone())?;
         params.distinguished_name = rcgen::DistinguishedName::new();
         let csr = params.serialize_request(&key)?;
@@ -431,6 +461,49 @@ fn now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pin_is_the_spki_hash_and_stays_with_the_key() {
+        use base64::Engine;
+        use sha2::Digest;
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = |key: &rcgen::KeyPair| {
+            rcgen::CertificateParams::new(vec!["k7m2qx4fpa.example.com".to_owned()]).unwrap().self_signed(key).unwrap()
+        };
+        let (a, b) = (cert(&key), cert(&key));
+        assert_ne!(a.der(), b.der(), "two certificates");
+        // The hash of the leaf's SubjectPublicKeyInfo, as OkHttp's and the app's pinning compute it.
+        let (_, leaf) = x509_parser::parse_x509_certificate(a.der()).unwrap();
+        let expected = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(sha2::Sha256::digest(leaf.tbs_certificate.subject_pki.raw));
+        assert_eq!(pin(a.der()).unwrap(), expected);
+        assert_eq!(pin(b.der()).unwrap(), expected, "the same key, the same pin");
+        assert_eq!(expected.len(), 43);
+        let other = rcgen::KeyPair::generate().unwrap();
+        assert_ne!(pin(cert(&other).der()).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_renewal_keeps_the_key_kept_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let tls = Tls::new(
+            Settings {
+                names: vec!["k7m2qx4fpa.example.com".to_owned()],
+                directory: "https://acme.invalid/directory".to_owned(),
+                dir: dir.path().to_owned(),
+                acme_root: None,
+                eab: None,
+            },
+            Arc::new(crate::store::DirStore::new(dir.path().join("store"))),
+        )
+        .unwrap();
+        let first = tls.certificate_key().await.unwrap();
+        write_private(&tls.key_path(), first.serialize_pem().as_bytes()).await.unwrap();
+        assert_eq!(tls.certificate_key().await.unwrap().serialize_pem(), first.serialize_pem());
+        // A damaged key file: a new key rather than no certificate.
+        write_private(&tls.key_path(), b"not a key").await.unwrap();
+        assert_ne!(tls.certificate_key().await.unwrap().serialize_pem(), first.serialize_pem());
+    }
 
     #[test]
     fn window_and_backoff() {

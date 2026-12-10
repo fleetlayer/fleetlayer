@@ -219,7 +219,7 @@ fn judge(status: &fleetlayer_tls::Status, stopped: &[&str], now: u64) -> (Vec<St
     let mut warnings = vec![];
     let why = |e: &Option<String>| e.as_deref().map(|e| format!(" (last error: {e})")).unwrap_or_default();
     match status {
-        Status::Ready { not_after, last_error } if *not_after <= now + EXPIRY_DEGRADED => degraded.push(format!(
+        Status::Ready { not_after, last_error, .. } if *not_after <= now + EXPIRY_DEGRADED => degraded.push(format!(
             "tls: the certificate ends in {} hours and hasn't been renewed{}",
             not_after.saturating_sub(now) / 3600,
             why(last_error)
@@ -386,6 +386,7 @@ mod tests {
         let now = 1_000_000_000;
         let ready = |days: u64, e: Option<&str>| Status::Ready {
             not_after: now + days * 86_400,
+            pin: "pin".to_owned(),
             last_error: e.map(str::to_owned),
         };
         assert_eq!(judge(&ready(60, None), &[], now), (vec![], vec![]));

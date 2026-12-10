@@ -10,6 +10,7 @@ rust-version.workspace = true
 [dependencies]
 anyhow.workspace = true
 async-trait = "0.1.92"
+base64 = "0.23.1"
 axum = "0.8.9"
 instant-acme = { version = "0.8.6", features = ["time", "x509-parser"] }
 rand = "0.10"

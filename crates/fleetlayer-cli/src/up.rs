@@ -1082,7 +1082,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
                 crate::phone::reach(a.control_port, true)
             };
             let code = match &reach {
-                crate::phone::Reach::Tailnet(..) | crate::phone::Reach::Relay(_) => {
+                crate::phone::Reach::Tailnet(..) | crate::phone::Reach::Relay(..) => {
                     Some(crate::phone::pair_code(control_bin, &l.control().join("control.db"))?)
                 }
                 crate::phone::Reach::Not(_) => None,
