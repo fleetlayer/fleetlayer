@@ -22,6 +22,7 @@ mod people;
 #[cfg(test)]
 mod people_tests;
 mod provider;
+mod send;
 mod templates;
 #[cfg(test)]
 mod tests;
@@ -94,6 +95,38 @@ struct Running {
     node: String,
     /// With `tell_people: true`: emails of shares and mentions.
     people: Option<Mutex<people::People>>,
+    /// How many emails the control plane asked for (`mail/send`) each person got today.
+    per_person: Mutex<send::PerPerson>,
+}
+
+impl Running {
+    /// Queue an email the control plane allowed (a page sent as an email).
+    async fn send(&self, s: &ext::MailSend) -> Result<ext::MailQueued, RpcError> {
+        let now = now_ms();
+        let mail = send::mail(s, now).map_err(RpcError::invalid_params)?;
+        // Unlike a security email, this one can wait: an address that bounced for good or complained gets none.
+        if self.suppressed.lock().await.has(&mail.to) {
+            return Err(RpcError::refused(format!(
+                "{}'s address bounced for good or marked an email as spam: only security email goes to it",
+                s.person
+            )));
+        }
+        self.per_person.lock().await.take(&s.person, now).map_err(RpcError::refused)?;
+        match self.outbox.put(&mail) {
+            Ok(queued) => {
+                if !queued {
+                    // Already waiting or sent under that key: not another one for the day's count.
+                    self.per_person.lock().await.undo(&s.person);
+                }
+                tracing::info!(key = %mail.key, kind = %mail.kind, person = %s.person, queued, "an email asked for");
+                Ok(ext::MailQueued { queued: true })
+            }
+            Err(e) => {
+                self.per_person.lock().await.undo(&s.person);
+                Err(RpcError::internal(format!("queueing the email: {e}")))
+            }
+        }
+    }
 }
 
 impl Running {
@@ -461,6 +494,7 @@ impl Handler for MailHandler {
                         refused: Mutex::new(None),
                         node: node.node.clone(),
                         people,
+                        per_person: Mutex::new(send::PerPerson::default()),
                     });
                     *slot = Some(r.clone());
                     tokio::spawn(async move {
@@ -472,7 +506,7 @@ impl Handler for MailHandler {
                         }
                     });
                 }
-                let meta = PluginMeta::new(Roles::default());
+                let meta = PluginMeta::new(Roles { mailer: true, ..Roles::default() });
                 answer(&InitializeResponse {
                     protocol_version: fleetlayer_protocol::ACP_PROTOCOL,
                     agent_capabilities: Capabilities {
@@ -496,6 +530,12 @@ impl Handler for MailHandler {
                     r.take(id, &p["event"], &source).await;
                 }
                 Ok(json!({}))
+            }
+            ext::method::MAIL_SEND => {
+                let s: ext::MailSend = params(p)?;
+                let r = self.0.running.lock().await.clone();
+                let r = r.ok_or_else(|| RpcError::refused("the mail plugin hasn't started"))?;
+                answer(&r.send(&s).await?)
             }
             _ => Err(RpcError::method_not_found(method)),
         }
@@ -526,6 +566,7 @@ async fn send_test(file: &Path, to: &str) -> anyhow::Result<()> {
         next_at: 0,
         last_error: None,
         people: None,
+        inline: vec![],
     };
     match provider.send(&config.section.from, &mail).await {
         Ok(()) => {

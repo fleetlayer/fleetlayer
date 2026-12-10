@@ -28,6 +28,9 @@ pub struct Mail {
     /// For an email about shares or mentions: the notices it carries, rendered again as more are folded in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub people: Option<crate::people::Batch>,
+    /// Images the HTML shows as `cid:<cid>` (a page sent as an email).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<fleetlayer_protocol::ext::MailInline>,
 }
 
 pub struct Outbox {

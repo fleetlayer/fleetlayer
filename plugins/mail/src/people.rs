@@ -262,6 +262,7 @@ impl People {
             next_at,
             last_error: None,
             people: Some(batch),
+            inline: vec![],
         }
     }
 

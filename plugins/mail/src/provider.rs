@@ -95,8 +95,9 @@ pub struct Smtp {
 }
 
 /// The message itself, with a Message-ID made from the event's key so a resend after a crash is the same message.
+/// Images the HTML shows (`cid:`) go beside it in a `multipart/related`.
 pub fn message(from: &str, mail: &Mail) -> Result<lettre::Message, Fail> {
-    use lettre::message::MultiPart;
+    use lettre::message::{Attachment, MultiPart, header::ContentType};
     let domain = from.rsplit('@').next().unwrap_or("fleetlayer.invalid").trim_end_matches('>');
     let id = {
         use sha2::Digest;
@@ -108,8 +109,25 @@ pub fn message(from: &str, mail: &Mail) -> Result<lettre::Message, Fail> {
         .to(mail.to.parse().map_err(|e| Fail::Never(format!("to: {e}")))?)
         .subject(&mail.subject)
         .message_id(Some(format!("<{id}@{domain}>")))
-        .multipart(MultiPart::alternative_plain_html(mail.text.clone(), mail.html.clone()))
+        .multipart(if mail.inline.is_empty() {
+            MultiPart::alternative_plain_html(mail.text.clone(), mail.html.clone())
+        } else {
+            let mut related =
+                MultiPart::related().multipart(MultiPart::alternative_plain_html(mail.text.clone(), mail.html.clone()));
+            for i in &mail.inline {
+                let kind = ContentType::parse(&i.content_type)
+                    .map_err(|e| Fail::Never(format!("{}'s type {}: {e}", i.name, i.content_type)))?;
+                related = related.singlepart(Attachment::new_inline(i.cid.clone()).body(bytes(i)?, kind));
+            }
+            related
+        })
         .map_err(|e| Fail::Never(format!("building the message: {e}")))
+}
+
+/// An inline image's bytes.
+fn bytes(i: &fleetlayer_protocol::ext::MailInline) -> Result<Vec<u8>, Fail> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.decode(&i.data).map_err(|e| Fail::Never(format!("{}: {e}", i.name)))
 }
 
 #[async_trait]
@@ -159,6 +177,17 @@ impl Provider for Postmark {
             "TrackOpens": false,
             "TrackLinks": "None",
         });
+        let mut body = body;
+        if !mail.inline.is_empty() {
+            body["Attachments"] = mail
+                .inline
+                .iter()
+                .map(|i| {
+                    json!({"Name": i.name, "Content": i.data, "ContentType": i.content_type,
+                    "ContentID": format!("cid:{}", i.cid)})
+                })
+                .collect();
+        }
         let r = self
             .http
             .post(format!("{}/email", self.base))
@@ -203,8 +232,18 @@ impl Provider for Resend {
         // Resend's tag values take letters, digits, _ and - only.
         let tag: String =
             mail.kind.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect();
-        let body = json!({"from": from, "to": [mail.to], "subject": mail.subject, "text": mail.text, "html": mail.html,
-            "tags": [{"name": "kind", "value": tag}]});
+        let mut body = json!({"from": from, "to": [mail.to], "subject": mail.subject, "text": mail.text,
+            "html": mail.html, "tags": [{"name": "kind", "value": tag}]});
+        if !mail.inline.is_empty() {
+            body["attachments"] = mail
+                .inline
+                .iter()
+                .map(|i| {
+                    json!({"filename": i.name, "content": i.data, "content_type": i.content_type,
+                    "content_id": i.cid})
+                })
+                .collect();
+        }
         let r = self
             .http
             .post(format!("{}/emails", self.base))
@@ -301,13 +340,21 @@ impl Provider for Ses {
     async fn send(&self, from: &str, mail: &Mail) -> Result<(), Fail> {
         let tag: String =
             mail.kind.chars().map(|c| if c.is_ascii_alphanumeric() || "_-".contains(c) { c } else { '_' }).collect();
+        // With images, SES takes the whole MIME message, built as for SMTP.
+        let content = if mail.inline.is_empty() {
+            json!({"Simple": {
+                "Subject": {"Data": mail.subject, "Charset": "UTF-8"},
+                "Body": {"Text": {"Data": mail.text, "Charset": "UTF-8"}, "Html": {"Data": mail.html, "Charset": "UTF-8"}},
+            }})
+        } else {
+            use base64::Engine;
+            let raw = message(from, mail)?.formatted();
+            json!({"Raw": {"Data": base64::engine::general_purpose::STANDARD.encode(raw)}})
+        };
         let mut body = json!({
             "FromEmailAddress": from,
             "Destination": {"ToAddresses": [mail.to]},
-            "Content": {"Simple": {
-                "Subject": {"Data": mail.subject, "Charset": "UTF-8"},
-                "Body": {"Text": {"Data": mail.text, "Charset": "UTF-8"}, "Html": {"Data": mail.html, "Charset": "UTF-8"}},
-            }},
+            "Content": content,
             "EmailTags": [{"Name": "kind", "Value": tag}],
         });
         if let Some(c) = &self.configuration_set {

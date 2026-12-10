@@ -193,6 +193,9 @@ pub mod method {
     /// Node → plugin: a session replies in a page's chat or reads its history, already allowed by the control plane
     /// (`link::PagesChatServe` → the plugin's answer: `{posted}` or `{session, messages}`).
     pub const PAGES_CHAT: &str = "_fleetlayer.dev/pages/chat";
+    /// Node → plugin: send an email the control plane already allowed, to a person's verified address (`MailSend` →
+    /// `MailQueued`), to a plugin with the `mailer` role. A page sent as an email is the first.
+    pub const MAIL_SEND: &str = "_fleetlayer.dev/mail/send";
 }
 
 pub mod meta_key {
@@ -316,6 +319,10 @@ pub struct Roles {
     /// machines, sending mail, posting to a team, or one that says nothing) gets none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub events_informational: bool,
+    /// It sends email the control plane allowed (`_fleetlayer.dev/mail/send`): the mail plugin, which holds the
+    /// provider's secret.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mailer: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
@@ -323,6 +330,46 @@ pub struct Roles {
 pub struct PeopleRole {
     /// The methods a person may call (`release`, `show`).
     pub methods: Vec<String>,
+}
+
+/// `_fleetlayer.dev/mail/send`: one email to one person, as the control plane allowed it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailSend {
+    /// The idempotency key, from the control plane: the same key sent twice queues one email.
+    pub key: String,
+    /// What it is (`page`), for the provider's tag and the plugin's log.
+    pub kind: String,
+    /// `person:<handle>`, for the log and rate limits.
+    pub person: String,
+    /// Their verified address, from the control plane.
+    pub to: String,
+    pub subject: String,
+    pub text: String,
+    pub html: String,
+    /// Images the HTML shows as `cid:<cid>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<MailInline>,
+}
+
+/// An image inside an email, shown by its content ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailInline {
+    pub cid: String,
+    /// `image/jpeg`, `image/png` or `image/gif`.
+    pub content_type: String,
+    /// Its file name.
+    pub name: String,
+    /// The bytes, in standard base64.
+    pub data: String,
+}
+
+/// The mailer's answer: queued (or already queued under that key).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MailQueued {
+    pub queued: bool,
 }
 
 /// `_fleetlayer.dev/person/call`: a person's call to a plugin.
