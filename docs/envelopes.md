@@ -185,8 +185,8 @@ sender's name and label to what the control plane holds a clear one to, and keep
   only where names aren't sealed, the size of the sealed envelope, the marks and that its prompt is sealed. An
   approval of it says "The first message is sealed to <node>: it can't be shown here", and is bound to the sealed
   envelope, prompt and all, so it can't be spent on another sealed start. A message to a connected fleet still crosses in the clear. People's says from the phone, the dashboard
-  or a page's chat reach the control plane over HTTPS and are read there in transit until the apps seal them to the session's
-  node themselves (sc-10486); a control plane keeps none of them for a node that seals its transcripts (`sealedTranscripts` in its
+  or a page's chat reach the control plane over HTTPS and are read there in transit unless they come sealed to the
+  session's node ([People's messages](#peoples-messages)); a control plane keeps none of them for a node that seals its transcripts (`sealedTranscripts` in its
   hello), since that node names the speakers itself.
 - **An offline node** gets the same refusal as without sealed names: the message isn't held for it.
 - **A name that matches no session there, or several,** gets that node's refusal, in words that don't repeat the
@@ -454,6 +454,36 @@ Step two (sc-10590), so the control plane can decide and log these rules exactly
   minutes, the life of an address.
 - **What the control plane learns:** which messages go to or come from the same tagged tab, over time, never the tab. It can't
   guess and check short tab names without the key.
+
+## People's messages
+
+What a person says in a session (from the phone, the dashboard or a page's chat) can come sealed to the session's
+node, so the control plane passes it on without reading it (`sealed` on `POST /v1/sessions/say`). The plane still
+decides it as for any say: who's saying it, to which session, the share a page's chat opens, how often, and how
+big the sealed message is. Its audit log records "say a sealed message (N bytes sealed to the node)" with the
+message's ID, never the words, and it writes no line of its own in front of them.
+
+- **What's sealed.** The words, the pictures and the files, with the node and session they're for (the session by
+  its ID, since a tab can be renamed), the message's ID, the person, where they wrote it and when. It's sealed to
+  both of the node's keys, as a secret put is.
+- **Who signs it.** The person's phone, with its approver key. The node checks the signature against that key as the
+  sign-in service pins it at the moment of delivery, so a device removed since it sent the message fails. A message
+  signed by the person's own device isn't marked as the plane's word on a node that doesn't trust its plane. Messages
+  from the dashboard and a page's chat, vouched for by the node that serves them, come in a later stage.
+- **What the node checks.** That it opens with its keys, is for this node, this session and this message, was
+  sealed in the last ten minutes, and hasn't been taken before (its hash is remembered like a sealed address's
+  delivery ID). Then it writes the line naming the speaker itself, `From <name> (<where>): `, unless the person
+  owns the node as the sign-in service says. If the owner can't be checked, the line is written. The control
+  plane's word on who's speaking only supplies the name it shows, and only when it names the same person.
+- **No clear messages.** With `says: {sealed: true}` in node.yaml, the node takes no say in the clear from the
+  control plane, whatever the plane says about itself:
+
+```yaml
+says:
+  sealed: true
+```
+
+Turn it on once the apps the node's people use seal their messages: until then their messages are refused.
 
 ## The API
 

@@ -105,7 +105,34 @@ pub async fn act(
 }
 
 /// Control plane → node: a close, answer or command for a caller on another node, already allowed there.
-pub async fn serve(node: &Arc<Node>, req: SessionActServe) -> Result<Value, RpcError> {
+pub async fn serve(node: &Arc<Node>, mut req: SessionActServe) -> Result<Value, RpcError> {
+    crate::sealed_say::refuse_clear(&req.action)?;
+    // A person's words sealed to this node (sc-10486): opened and checked here, then typed like any say, with the line
+    // naming the speaker that this node writes.
+    let mut signed = false;
+    if let SessionAction::Say { sealed: sealed @ Some(_), text, images, files, speaker, id } = &mut req.action {
+        let session = crate::deliver::resolve(node, &req.session).await?;
+        let o = crate::sealed_say::open(
+            node,
+            &session.session_id,
+            id.as_deref(),
+            sealed.as_deref().unwrap_or_default(),
+            speaker.as_ref(),
+        )
+        .await?;
+        signed = o.by_device;
+        (*text, *images, *files, *speaker, *sealed) = (o.text, o.images, o.files, o.speaker, None);
+    }
+    SIGNED_BY_DEVICE.scope(signed, serve_opened(node, req)).await
+}
+
+tokio::task_local! {
+    /// The say being served was signed by the person's device (`crate::sealed_say`): not marked as the plane's word.
+    static SIGNED_BY_DEVICE: bool;
+}
+
+/// [`serve`], with a sealed say opened.
+async fn serve_opened(node: &Arc<Node>, req: SessionActServe) -> Result<Value, RpcError> {
     let done = match req.action {
         // Answered at once and carried out after, as for a caller here (`restart.rs`).
         SessionAction::Restart { reason, now, idle_within } => {
@@ -296,12 +323,19 @@ pub(crate) async fn here(
             if taken { "sent_now" } else { "pressed" }
         }
         // Only from the control plane, for a signed-in person (`act` refuses it from anything on this node).
-        SessionAction::Say { text, id, images, files, speaker } => {
+        SessionAction::Say { sealed: Some(_), .. } => {
+            return Err(RpcError::refused("a sealed message is opened only as it comes from the control plane"));
+        }
+        SessionAction::Say { text, id, images, files, speaker, sealed: None } => {
             let text = l::sayable_with(&text, images.len() + files.len()).map_err(RpcError::invalid_params)?;
             if let Some(s) = &speaker {
                 crate::named_says::record(node, s, &text).await;
             }
-            let text = crate::hosted::unsigned_say(node, text);
+            let text = if SIGNED_BY_DEVICE.try_with(|s| *s).unwrap_or(false) {
+                text
+            } else {
+                crate::hosted::unsigned_say(node, text)
+            };
             let harness = session.meta.harness.as_deref().unwrap_or("unknown");
             if !plugin.roles().await.session_manager.is_some_and(|r| r.keys) {
                 return Err(RpcError::refused(format!("{manager} can't type into its sessions")));
@@ -554,7 +588,7 @@ async fn through_harness(
     let harness = session.meta.harness.as_deref().unwrap_or("unknown");
     let address = session.meta.address.clone();
     match action {
-        SessionAction::Say { text, id, images, files, speaker } => {
+        SessionAction::Say { text, id, images, files, speaker, .. } => {
             let text = l::sayable_with(text, images.len() + files.len()).map_err(RpcError::invalid_params)?;
             if let Some(s) = speaker {
                 crate::named_says::record(node, s, &text).await;
@@ -5221,6 +5255,7 @@ pub(crate) mod live_tests {
                 data: base64::engine::general_purpose::STANDARD.encode(b"# Plan"),
             }],
             speaker: None,
+            sealed: None,
         };
         let done = here(&node, "s1", say, "person:nathan").await.unwrap();
         assert_eq!(done.done, "steered");
@@ -5256,6 +5291,7 @@ pub(crate) mod live_tests {
             images: vec![],
             files: vec![],
             speaker: None,
+            sealed: None,
         };
         let serve_say = |id: &str| SessionActServe { session: "s1".into(), action: say(id), caller: "person:p".into() };
         serve(&node, serve_say("p/m-typed")).await.unwrap();
@@ -5293,7 +5329,14 @@ pub(crate) mod live_tests {
             )),
         };
         node.registry.update("pi", "s1", &u).await;
-        let say = SessionAction::Say { text: "hi".into(), id: None, images: vec![], files: vec![], speaker: None };
+        let say = SessionAction::Say {
+            text: "hi".into(),
+            id: None,
+            images: vec![],
+            files: vec![],
+            speaker: None,
+            sealed: None,
+        };
         assert_eq!(here(&node, "s1", say, "person:nathan").await.unwrap_err().code, code::BUSY);
         assert!(fake.asked.lock().unwrap().is_empty());
     }

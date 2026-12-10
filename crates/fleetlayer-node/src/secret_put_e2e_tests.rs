@@ -40,7 +40,10 @@ impl Phone {
 
 /// A stand-in sign-in service. `owners` names each node's owner (a node it doesn't list can't be checked: 503);
 /// `keys` the approver keys it pinned, each with its tenant, person and public key.
-async fn sign_in(owners: HashMap<&'static str, Option<&'static str>>, keys: Vec<(&'static str, &'static str, &'static str, String)>) -> String {
+async fn sign_in(
+    owners: HashMap<&'static str, Option<&'static str>>,
+    keys: Vec<(&'static str, &'static str, &'static str, String)>,
+) -> String {
     sign_in_with(owners, keys, Arc::new(std::sync::Mutex::new(vec![]))).await
 }
 
@@ -74,7 +77,10 @@ async fn sign_in_with(
                     // Asked about itself, a node gets its own key's pin, which the answer names.
                     Some(owner) => {
                         let kid = if req["aud"] == req["node"] { req["kid"].clone() } else { Value::Null };
-                        (StatusCode::OK, axum::Json(json!({"node": node, "kid": kid, "pinned": true, "owner": owner, "ownerAt": 1})))
+                        (
+                            StatusCode::OK,
+                            axum::Json(json!({"node": node, "kid": kid, "pinned": true, "owner": owner, "ownerAt": 1})),
+                        )
                     }
                     None => (StatusCode::SERVICE_UNAVAILABLE, axum::Json(json!({"error": "down"}))),
                 }
@@ -215,8 +221,14 @@ async fn a_phones_put_is_opened_checked_and_stored_only_when_everything_holds() 
     // A node's signature (no device) naming a person.
     let p = plain("e2e-hers", "p_a", "n5");
     let mut d = sealed(&hers, &p, device("p_a", "apk_a"), signed_by(&phone, &p));
-    let signed = SignedPut { body: serde_json::to_string(&p).unwrap(), sig: signed_by(&phone, &p), device: None, passkey: None };
-    d.sealed = crate::pq::seal_nested(&hers.identity.to_public().to_string(), &hers.pq_public_key, &serde_json::to_vec(&signed).unwrap()).unwrap();
+    let signed =
+        SignedPut { body: serde_json::to_string(&p).unwrap(), sig: signed_by(&phone, &p), device: None, passkey: None };
+    d.sealed = crate::pq::seal_nested(
+        &hers.identity.to_public().to_string(),
+        &hers.pq_public_key,
+        &serde_json::to_vec(&signed).unwrap(),
+    )
+    .unwrap();
     refused(&hers, d, "a node's signature can't put a secret as a person").await;
 
     // Her phone on someone else's machine, a machine nobody owns, and one whose owner can't be checked now.
@@ -229,7 +241,9 @@ async fn a_phones_put_is_opened_checked_and_stored_only_when_everything_holds() 
     let down = node_at(homes[3].path(), "e2e-down", &issuer, &[]);
     let p = plain("e2e-down", "p_a", "n8");
     refused(&down, sealed(&down, &p, device("p_a", "apk_a"), signed_by(&phone, &p)), "can't be checked").await;
-    assert!(metas(homes[1].path()).is_empty() && metas(homes[2].path()).is_empty() && metas(homes[3].path()).is_empty());
+    assert!(
+        metas(homes[1].path()).is_empty() && metas(homes[2].path()).is_empty() && metas(homes[3].path()).is_empty()
+    );
 
     // Someone else's machine that lists her in identity: put_secrets_from takes it.
     let listed = node_at(homes[4].path(), "e2e-listed", &issuer, &["p_a"]);
@@ -261,7 +275,12 @@ async fn a_put_signed_with_a_passkey_is_checked_against_the_sign_in_services_key
         let body = serde_json::to_string(p).unwrap();
         let pk = a.assert(person, PK, client_data(body.as_bytes(), &issuer), &rp_of(&issuer), 0x05);
         let signed = SignedPut { body, sig: String::new(), device: None, passkey: Some(pk) };
-        let sealed = crate::pq::seal_nested(&node.identity.to_public().to_string(), &node.pq_public_key, &serde_json::to_vec(&signed).unwrap()).unwrap();
+        let sealed = crate::pq::seal_nested(
+            &node.identity.to_public().to_string(),
+            &node.pq_public_key,
+            &serde_json::to_vec(&signed).unwrap(),
+        )
+        .unwrap();
         (SecretDeliver { name: p.name.clone(), action: p.action, sealed, by: p.signer.clone() }, signed)
     };
 
@@ -291,7 +310,12 @@ async fn a_put_signed_with_a_passkey_is_checked_against_the_sign_in_services_key
     let p = plain("e2e-pk-hers", "p_a", "k4");
     let (mut d, mut signed) = by_passkey(&hers, &p, "p_a");
     signed.device = Some(device("p_a", "apk_a"));
-    d.sealed = crate::pq::seal_nested(&hers.identity.to_public().to_string(), &hers.pq_public_key, &serde_json::to_vec(&signed).unwrap()).unwrap();
+    d.sealed = crate::pq::seal_nested(
+        &hers.identity.to_public().to_string(),
+        &hers.pq_public_key,
+        &serde_json::to_vec(&signed).unwrap(),
+    )
+    .unwrap();
     refused(&hers, d, "not both").await;
     // Her machine? Not his.
     let his = node_at(homes[1].path(), "e2e-pk-his", &issuer, &[]);
@@ -302,4 +326,81 @@ async fn a_put_signed_with_a_passkey_is_checked_against_the_sign_in_services_key
     let (d, _) = by_passkey(&hers, &p, "p_a");
     passkeys.lock().unwrap().clear();
     refused(&hers, d, "isn't one").await;
+}
+
+/// A person's say sealed to the node by their phone, as the app seals it (sc-10486): opened and checked by
+/// `sealed_say::open` against the stand-in sign-in service, which pins the phone's key and names each node's owner.
+mod sealed_say {
+    use super::*;
+    use fleetlayer_protocol::link::{SayPlain, SaySpeaker, SignedSay};
+
+    fn say(node: &str, session: &str, id: &str, person: &str, text: &str) -> SayPlain {
+        SayPlain {
+            kind: SayPlain::KIND.into(),
+            node: node.into(),
+            session: session.into(),
+            id: id.into(),
+            person: person.into(),
+            via: "the Fleetlayer app".into(),
+            at: now_ms(),
+            text: text.into(),
+            images: vec![],
+            files: vec![],
+        }
+    }
+
+    /// Sealed to `to`'s two keys, signed by `phone` under the say domain, as from `device`.
+    fn sealed_to(to: &Node, p: &SayPlain, phone: &Phone, device: DeviceSigner) -> String {
+        let body = serde_json::to_string(p).unwrap();
+        let sig = phone.sign(&l::device_say_message(body.as_bytes()));
+        let signed = SignedSay { body, sig, device: Some(device), node: None };
+        let bytes = serde_json::to_vec(&signed).unwrap();
+        crate::pq::seal_nested(&to.identity.to_public().to_string(), &to.pq_public_key, &bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_phones_sealed_say_is_typed_only_when_everything_holds() {
+        crate::test_watchdog::watch();
+        let (phone, other_phone) = (Phone::new(), Phone::new());
+        let owners = HashMap::from([("e2e-say-hers", Some("p_a")), ("e2e-say-team", None)]);
+        let keys = vec![("apk_a", TENANT, "p_a", phone.public()), ("apk_b", TENANT, "p_b", other_phone.public())];
+        let issuer = sign_in(owners, keys).await;
+        let homes: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let hers = node_at(homes[0].path(), "e2e-say-hers", &issuer, &[]);
+        let team = node_at(homes[1].path(), "e2e-say-team", &issuer, &[]);
+        let told = SaySpeaker { person: "person:ann".into(), name: "Ann".into(), via: "x".into(), id: "p_a".into() };
+        let open = |node: &Arc<Node>, sealed: String| {
+            let (node, told) = (node.clone(), told.clone());
+            async move { crate::sealed_say::open(&node, "sid-1", Some("person:ann/m-1"), &sealed, Some(&told)).await }
+        };
+
+        // On her own machine: typed as she wrote it, once.
+        let p = say("e2e-say-hers", "sid-1", "m-1", "p_a", "hello");
+        let s = sealed_to(&hers, &p, &phone, device("p_a", "apk_a"));
+        let o = open(&hers, s.clone()).await.unwrap();
+        assert_eq!((o.text.as_str(), o.speaker, o.by_device), ("hello", None, true));
+        let e = open(&hers, s).await.unwrap_err();
+        assert!(e.message.contains("taken already"), "{}", e.message);
+
+        // On a machine she doesn't own: this node names her, with the plane's name for her.
+        let p = say("e2e-say-team", "sid-1", "m-1", "p_a", "hello");
+        let o = open(&team, sealed_to(&team, &p, &phone, device("p_a", "apk_a"))).await.unwrap();
+        assert_eq!(o.text, "From Ann (the Fleetlayer app): hello");
+        assert_eq!(o.speaker.unwrap().id, "p_a");
+
+        // Refused: sealed to another node's keys, signed by another phone, a device of someone else claiming to be
+        // her, a key the sign-in service never pinned, for another session.
+        let p = say("e2e-say-hers", "sid-1", "m-1", "p_a", "hello");
+        let e = open(&hers, sealed_to(&team, &p, &phone, device("p_a", "apk_a"))).await.unwrap_err();
+        assert!(e.message.contains("doesn't open"), "{}", e.message);
+        let e = open(&hers, sealed_to(&hers, &p, &other_phone, device("p_a", "apk_a"))).await.unwrap_err();
+        assert!(e.message.contains("doesn't match"), "{}", e.message);
+        let e = open(&hers, sealed_to(&hers, &p, &other_phone, device("p_b", "apk_b"))).await.unwrap_err();
+        assert!(e.message.contains("another person"), "{}", e.message);
+        let e = open(&hers, sealed_to(&hers, &p, &phone, device("p_a", "apk_gone"))).await.unwrap_err();
+        assert!(!e.message.is_empty());
+        let p = say("e2e-say-hers", "sid-2", "m-1", "p_a", "hello");
+        let e = open(&hers, sealed_to(&hers, &p, &phone, device("p_a", "apk_a"))).await.unwrap_err();
+        assert!(e.message.contains("another session"), "{}", e.message);
+    }
 }

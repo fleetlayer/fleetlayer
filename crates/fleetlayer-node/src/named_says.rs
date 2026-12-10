@@ -124,7 +124,12 @@ mod tests {
     fn said(text: &str, name: &str, via: &str, at: i64) -> Said {
         Said {
             text: text.into(),
-            speaker: SaySpeaker { person: "person:masha".into(), name: name.into(), via: via.into() },
+            speaker: SaySpeaker {
+                person: "person:masha".into(),
+                name: name.into(),
+                via: via.into(),
+                id: String::new(),
+            },
             at,
         }
     }
@@ -133,7 +138,10 @@ mod tests {
     fn a_kept_say_names_its_speaker_and_a_look_alike_nobody() {
         let says = vec![said("From Masha (phone): ship it", "Masha", "phone", 1)];
         let sp = speaker_of(&says, "From Masha (phone): ship it").unwrap();
-        assert_eq!(sp, json!({"person": "person:masha", "name": "Masha", "via": "phone", "line": "From Masha (phone):"}));
+        assert_eq!(
+            sp,
+            json!({"person": "person:masha", "name": "Masha", "via": "phone", "line": "From Masha (phone):"})
+        );
         assert!(speaker_of(&says, "From Masha (phone): ship it\n[Image: /tmp/a.png]").is_some(), "the harness's lines");
         assert!(speaker_of(&says, "From Masha (phone): ship it now").is_none(), "another text");
         assert!(speaker_of(&says, "From Nathan: ship it").is_none(), "typed at the terminal");

@@ -128,6 +128,7 @@ async fn a_view_token_changes_nothing_even_naming_an_admin() {
         page: None,
         message_id: None,
         if_status_changed_at: None,
+        sealed: None,
     };
     refused(say_posted(app.clone(), h.clone(), say).await, "saying");
     let resume = Json(PostResume { node: "laptop".into(), session_id: "s-1".into() });

@@ -169,6 +169,19 @@ pub struct NodeConfig {
     /// opens sealed pages: until then the apps show its conversations as sealed.
     #[serde(default)]
     pub transcripts: TranscriptsConfig,
+    /// People's messages to its sessions (`crate::sealed_say`): `sealed: true` takes them only sealed to this node, so
+    /// the control plane carries none it can read (sc-10486). Turn it on once the apps people use seal them.
+    #[serde(default)]
+    pub says: SaysConfig,
+}
+
+/// `says:` in node.yaml.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SaysConfig {
+    /// Take people's messages only sealed to this node.
+    #[serde(default)]
+    pub sealed: bool,
 }
 
 /// `transcripts:` in node.yaml.

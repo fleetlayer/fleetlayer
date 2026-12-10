@@ -1658,6 +1658,56 @@ pub(super) mod start {
         assert!(log.iter().any(|(s, r)| s == "service:quietdeck" && r == "carried out: type /compact"), "{log:?}");
     }
 
+    /// A say sealed to the session's node (sc-10486) goes on as it came, with nothing beside it in the clear: the
+    /// plane tells the node who's speaking, whoever owns it (the node decides on the line naming them), writes no
+    /// line of its own, and audits its size, never its words.
+    #[tokio::test]
+    async fn a_sealed_say_passes_unread() {
+        let (app, home) = fleet().await;
+        let i = crate::people::NewInvite { handle: "nathan", role: "member", teams: &[], person: None };
+        let code = crate::people::invite(&app.db, "default", i, "admin").await.unwrap();
+        let who = crate::people::Redeemer::New { display_name: "Nathan B" };
+        let id = crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person;
+        let owner = crate::people::Owner::Person(id.clone());
+        crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
+        let say = |text: &'static str, msg: Option<&'static str>, sealed: &str| {
+            let (app, sealed) = (app.clone(), sealed.to_string());
+            async move {
+                say_as_person_sealed(
+                    &app,
+                    "default",
+                    "person:nathan",
+                    "review@home",
+                    text,
+                    msg,
+                    vec![],
+                    vec![],
+                    Some("the Fleetlayer app"),
+                    None,
+                    Some(sealed),
+                )
+                .await
+            }
+        };
+        say("", Some("person:nathan/m-1"), "AGE-SEALED").await.unwrap();
+        let served = home.served.lock().await.clone();
+        let last = served.last().unwrap();
+        assert_eq!((last["text"].as_str(), last["sealed"].as_str()), (Some(""), Some("AGE-SEALED")));
+        assert_eq!(last["speaker"]["id"], id.as_str(), "the owner is named to the node too: it decides on the line");
+        let log: Vec<String> =
+            sqlx::query_scalar("SELECT reason FROM audit_log ORDER BY seq").fetch_all(&app.db).await.unwrap();
+        assert!(log.iter().any(|r| r == "carried out: say a sealed message (10 bytes sealed to the node)"), "{log:?}");
+        // Nothing in the clear beside it, a message ID to bind it to, and no bigger than a say may be.
+        let e = say("hi", Some("m-2"), "x").await.unwrap_err();
+        assert!(e.message.contains("inside the seal"), "{}", e.message);
+        let e = say("", None, "x").await.unwrap_err();
+        assert!(e.message.contains("message ID"), "{}", e.message);
+        let big = "x".repeat(l::SEALED_SAY_MAX + 1);
+        assert!(say("", Some("m-3"), &big).await.unwrap_err().message.contains("at most"));
+        assert!(say("", Some("m-4"), "").await.is_err());
+        assert_eq!(home.served.lock().await.len(), served.len(), "none of those went");
+    }
+
     /// Only a person says something: a service can't, and a person's `say` is checked as their `attach`, typed with
     /// its prefix and audited as them with the exact text.
     /// A person's say in a session on a node that isn't theirs starts with a line naming them, from data and on one
@@ -1712,7 +1762,7 @@ pub(super) mod start {
         assert!(served[0].get("speaker").is_none(), "nobody named on the owner's say");
         assert_eq!(
             served[1]["speaker"],
-            serde_json::json!({"person": "person:dana", "name": "Dana Scully", "via": "dash board"}),
+            serde_json::json!({"person": "person:dana", "name": "Dana Scully", "via": "dash board", "id": ids[1]}),
             "the session's node is told who said it (sc-10441)"
         );
         let sp = speaker_of(&app, "default", "home", served[1]["text"].as_str().unwrap()).await.unwrap();
@@ -1917,7 +1967,14 @@ pub(super) mod start {
     #[tokio::test]
     async fn only_a_person_says_something_checked_as_their_attach() {
         let (app, home) = fleet().await;
-        let say = l::SessionAction::Say { text: "yes".into(), id: None, images: vec![], files: vec![], speaker: None };
+        let say = l::SessionAction::Say {
+            text: "yes".into(),
+            id: None,
+            images: vec![],
+            files: vec![],
+            speaker: None,
+            sealed: None,
+        };
         let e = act_as_service(&app, "default", "quietdeck", "review@home", say, None).await.unwrap_err();
         assert!(e.message.contains("only a signed-in person"), "{}", e.message);
 
