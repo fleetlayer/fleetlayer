@@ -87,8 +87,8 @@ async fn a_setup_workflow_waits_for_the_workflows_it_continued_into() {
     assert!(db::subscriptions(&app.db, "default").await.unwrap().is_empty());
 }
 
-/// A setup workflow whose continued workflows never report: the subscription ends at its deadline, saying what it
-/// still waited for, so its session checks for itself.
+/// A setup workflow whose continued workflows never report (on hold for an approval: CircleCI sends nothing, sc-11901):
+/// the subscription ends at its deadline saying nothing failed and it's most likely waiting for an approval.
 #[tokio::test]
 async fn a_continuation_that_never_reports_is_told_at_the_deadline() {
     let (app, inbox, ep) = fleet().await;
@@ -100,11 +100,60 @@ async fn a_continuation_that_never_reports_is_told_at_the_deadline() {
     assert_eq!(expire_commit_subscriptions(&app, past).await.unwrap(), 1);
     let got = taken(&inbox).await;
     assert_eq!(got.len(), 1, "{got:?}");
+    let t = &got[0].1;
     assert!(
-        got[0].1.contains("(the workflows setup-workflow continues into still pending as far as Fleetlayer heard)"),
-        "{}",
-        got[0].1
+        t.contains(
+            "ci for example-org/app@4c9e2b7: nothing failed (setup-workflow passed), and the workflows \
+        setup-workflow continues into hadn't finished within 10 minutes."
+        ),
+        "{t}"
     );
+    assert!(t.contains("most likely on hold for an approval") && !t.contains("gh api"), "{t}");
+}
+
+/// A CircleCI run pending with no result heard at all could be a webhook that's down: the usual "no result" ending,
+/// never "nothing failed".
+#[tokio::test]
+async fn a_pending_circleci_run_with_nothing_heard_ends_as_no_result() {
+    let (app, inbox, _ep) = fleet().await;
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{SHA}"), "pusher@laptop"), Some(600))
+        .await
+        .unwrap();
+    let run = db::CommitRun {
+        repo: "example-org/app".into(),
+        sha: SHA.into(),
+        run_id: circleci_run_id("7b1e3c52-0d9a-4f6b-9c3e-2a8f5d4b6e10").unwrap(),
+        workflow: "main".into(),
+        attempt: 1,
+        status: "in_progress".into(),
+    };
+    db::seed_run(&app.db, "default", "ci", &run).await.unwrap();
+    assert!(db::pending_only_circleci(&app.db, "default", "ci", "example-org/app", SHA).await.unwrap());
+    let past = db::now_ms() + 601 * 1000;
+    assert_eq!(expire_commit_subscriptions(&app, past).await.unwrap(), 1);
+    let got = taken(&inbox).await;
+    let t = &got[0].1;
+    assert!(t.contains("(main still pending as far as Fleetlayer heard)") && !t.contains("approval"), "{t}");
+}
+
+/// With a CircleCI workflow of the commit that failed, a pending one is no hold to report: the usual "no result" ending.
+#[tokio::test]
+async fn a_pending_continuation_beside_a_failure_ends_as_no_result() {
+    let (app, inbox, ep) = fleet().await;
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{SHA}"), "pusher@laptop"), Some(600))
+        .await
+        .unwrap();
+    deliver(&app, &ep, &fixture("circleci-setup-workflow-completed.json")).await;
+    // Another pipeline of the commit, whose workflow failed.
+    let mut failed = fixture("circleci-continued-workflow-completed.json");
+    failed["workflow"]["status"] = json!("failed");
+    failed["pipeline"]["id"] = json!("0e2d4c6b-8a9f-4e1d-b3c5-7a9e1f3d5b70");
+    deliver(&app, &ep, &failed).await;
+    let past = db::now_ms() + 601 * 1000;
+    expire_commit_subscriptions(&app, past).await.unwrap();
+    let got = taken(&inbox).await;
+    let end = got.iter().find(|g| g.1.contains("within 10 minutes")).unwrap_or_else(|| panic!("{got:?}"));
+    assert!(end.1.contains("still pending as far as Fleetlayer heard") && !end.1.contains("approval"), "{}", end.1);
 }
 
 /// A setup workflow that failed continued nothing: the commit settles on it as on any other workflow.
