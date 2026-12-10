@@ -40,7 +40,13 @@ pub struct Gated {
     /// The caller's own waiter nonce (`_meta` [`WAITER_META`]), for a caller that keeps waiting for one approval
     /// across several calls (`secrets run`); None, and the gate makes one per call, otherwise.
     pub waiter: Option<String>,
+    /// The caller stopped waiting (`_meta` [`WITHDRAW_META`] true, with its waiter): the gate withdraws its requests and
+    /// answers, and the call goes nowhere else.
+    pub withdraw: bool,
 }
+
+/// The `_meta` key of a `tools/call` saying its caller stopped waiting (with [`WAITER_META`]).
+pub const WITHDRAW_META: &str = "fleetlayer.dev/withdraw";
 
 /// The `_meta` key of a `tools/call` naming its caller's waiter nonce (sc-12208): 22 to 128 URL-safe characters.
 pub const WAITER_META: &str = "fleetlayer.dev/waiter";
@@ -63,14 +69,16 @@ pub fn gated(text: &str, rules: &BTreeMap<String, Vec<String>>, prefixes: &BTree
                 (22..=128).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             })
             .map(str::to_string);
-        return Some(Gated { targets: targets_with(&name, &args, rules, prefixes), label: name, args, id, waiter });
+        let withdraw = waiter.is_some() && v["params"]["_meta"][WITHDRAW_META] == true;
+        let targets = targets_with(&name, &args, rules, prefixes);
+        return Some(Gated { targets, label: name, args, id, waiter, withdraw });
     }
     let label = format!("rpc/{method}");
     let targets = match clean(method, VALUE_CHARS) {
         Some(_) => Ok(vec![label.clone()]),
         None => Err(format!("the method name {method:?} can't be checked")),
     };
-    Some(Gated { label, targets, args: v["params"].clone(), id, waiter: None })
+    Some(Gated { label, targets, args: v["params"].clone(), id, waiter: None, withdraw: false })
 }
 
 /// The line to pass on: the message as the gate parsed it. A duplicate key then means the same to the server as it did
@@ -332,13 +340,16 @@ pub const CALL_META: &str = "fleetlayer.dev/call";
 /// an allowed `tools/call`, the control plane's call ID put there when it gave one. A message with no such value and
 /// no ID to add passes as it is.
 pub fn with_call_id(line: &str, call_id: Option<&str>) -> String {
-    if call_id.is_none() && !line.contains(CALL_META) {
+    if call_id.is_none() && ![CALL_META, WAITER_META, WITHDRAW_META].iter().any(|k| line.contains(k)) {
         return line.to_string();
     }
     let Ok(mut v) = serde_json::from_str::<Value>(line.trim_end()) else { return line.to_string() };
+    // The caller's waiter is the node's and the control plane's business (sc-12208): the server never sees it.
     for part in ["params", "result"] {
         if let Some(meta) = v.get_mut(part).and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) {
             meta.remove(CALL_META);
+            meta.remove(WAITER_META);
+            meta.remove(WITHDRAW_META);
         }
     }
     if let Some(id) = call_id
@@ -444,6 +455,24 @@ mod tests {
         let init =
             r#"{"jsonrpc":"2.0","id":3,"method":"initialize","params":{"_meta":{"fleetlayer.dev/call":"gc_fake"}}}"#;
         assert!(!with_call_id(init, Some("gc_real")).contains("gc_"), "only a tools/call gets the ID");
+    }
+
+    /// A caller's waiter nonce (sc-12208) is the gate's to read and the server's never to see; a withdrawal names
+    /// its waiter, and a nonce that couldn't be random is ignored.
+    #[test]
+    fn a_callers_waiter_is_read_and_never_passed_on() {
+        let w = "waiter-0123456789abcdefghij";
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"reveal","arguments":{{}},"_meta":{{"fleetlayer.dev/waiter":"{w}","fleetlayer.dev/withdraw":true}}}}}}"#
+        );
+        let g = gated(&line, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+        assert_eq!((g.waiter.as_deref(), g.withdraw), (Some(w), true));
+        let passed = with_call_id(&line, Some("gc_1"));
+        assert!(!passed.contains(w) && !passed.contains("withdraw"), "{passed}");
+        assert!(!with_call_id(&line, None).contains(w), "logged without it too");
+        let short = line.replace(w, "short");
+        let g = gated(&short, &BTreeMap::new(), &BTreeMap::new()).unwrap();
+        assert_eq!((g.waiter, g.withdraw), (None, false), "no waiter, no withdrawal");
     }
 
     #[test]

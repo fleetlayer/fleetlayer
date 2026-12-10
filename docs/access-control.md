@@ -1385,7 +1385,10 @@ ask:
   audit log. Approved in time, the call goes through and the agent never noticed; otherwise the request is withdrawn
   and the agent is told to make the call again when you're there to approve it. An approval `for: once` holds only for
   those arguments and goes only to the call that waited for it: that call carries a nonce of its own, and no other call,
-  however identical, spends it. A call that stops waiting withdraws its request, and so does one that goes quiet for two
+  however identical, spends it. The nonce is the caller's own: a node makes one per run or per call,
+  and a caller that keeps waiting across calls (`secrets run`) brings its own in `_meta` `fleetlayer.dev/waiter`, so it
+  proves only that the same caller is still asking, never which node or program made it. The gate takes it out before
+  the call reaches the server. A call that stops waiting withdraws its request, and so does one that goes quiet for two
   minutes (its node died), so approving it then says it's no longer waiting and grants nothing. A call refused for
   another of its targets spends nothing. Approvals held for a while (`for: 10m`) are anyone's for that while, as
   before. A call too long to show the person whole (about 8,000 characters) isn't put

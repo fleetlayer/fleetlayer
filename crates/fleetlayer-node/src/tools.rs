@@ -2135,7 +2135,9 @@ async fn mcp_pipe<R, W, S>(
                     });
                 }
                 Inbound::Refuse(reply) => {
-                    tracing::warn!(tool = %tool, caller = %caller, line = %text, "refused a tool call");
+                    // Without a waiter nonce the caller sent: logs travel further than anything (sc-12208).
+                    let logged = crate::gate::with_call_id(&text, None);
+                    tracing::warn!(tool = %tool, caller = %caller, line = %logged.trim_end(), "refused a tool call");
                     let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
                 }
                 Inbound::Forward(name) if gated.is_some() => {
@@ -2149,6 +2151,26 @@ async fn mcp_pipe<R, W, S>(
                     let (config, caller, stream_id, tool) =
                         (config.clone(), caller.clone(), stream_id.clone(), tool.clone());
                     checks.spawn(async move {
+                        // The caller stopped waiting: withdraw its requests; nothing goes to the server (sc-12208).
+                        if g.withdraw {
+                            let call = fleetlayer_protocol::link::ToolCall {
+                                stream_id: stream_id.clone(),
+                                targets: vec![],
+                                args_hash: hash.clone(),
+                                detail: None,
+                                justification: None,
+                                audit: None,
+                                peek: None,
+                                always_ask: false,
+                                waiter: g.waiter.clone(),
+                                withdraw: false,
+                            };
+                            crate::gate::withdraw(&node, fleetlayer_protocol::link::method::TOOL_CALL, &call).await;
+                            let reply = serde_json::json!({"jsonrpc": "2.0", "id": g.id,
+                                "result": {"content": [{"type": "text", "text": "withdrawn"}]}});
+                            let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                            return;
+                        }
                         let verdict = match g.targets {
                             Err(why) => crate::gate::Verdict::Refused(format!(
                                 "{} refused this call: {why}. If this stops you doing your job, report it to your person.",
