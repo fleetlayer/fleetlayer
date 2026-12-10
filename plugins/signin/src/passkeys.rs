@@ -102,9 +102,8 @@ pub(crate) fn when(ms: i64) -> String {
     jiff::Timestamp::from_millisecond(ms).map(|t| t.strftime("%-d %b %Y").to_string()).unwrap_or_default()
 }
 
-/// A day as people say it, from `now`: "today", "yesterday", "28 Nov", or "28 Nov 2025" in another year.
-fn day(ms: i64, now: i64) -> String {
-    let tz = jiff::tz::TimeZone::system();
+/// A day as people say it in `tz`, from `now`: "today", "yesterday", "28 Nov", or "28 Nov 2025" in another year.
+fn day(ms: i64, now: i64, tz: &jiff::tz::TimeZone) -> String {
     let (Ok(t), Ok(n)) = (jiff::Timestamp::from_millisecond(ms), jiff::Timestamp::from_millisecond(now)) else {
         return String::new();
     };
@@ -143,7 +142,7 @@ impl Shown {
 /// The list of passkeys: one row each, with its name, a badge on the one that signed this browser in, when it was
 /// added and last used, and Rename and Remove (Remove off for the last one, saying why). Rename and Remove's
 /// confirmation open in the row itself.
-fn rows(keys: &[Shown], this: Option<&str>, may_change: bool, now: i64) -> String {
+fn rows(keys: &[Shown], this: Option<&str>, may_change: bool, now: i64, tz: &jiff::tz::TimeZone) -> String {
     let only = keys.len() <= 1;
     keys.iter()
         .map(|k| {
@@ -151,8 +150,8 @@ fn rows(keys: &[Shown], this: Option<&str>, may_change: bool, now: i64) -> Strin
             let name = esc(&k.name);
             let badge =
                 if this == Some(id.as_str()) { "<span class=\"tag is-accent\">This device</span>" } else { "" };
-            let used = k.last_used_at.map_or("Not used yet".to_string(), |t| format!("Last used {}", day(t, now)));
-            let meta = format!("Added {} · {used}", day(k.added_at, now));
+            let used = k.last_used_at.map_or("Not used yet".to_string(), |t| format!("Last used {}", day(t, now, tz)));
+            let meta = format!("Added {} · {used}", day(k.added_at, now, tz));
             let (tools, edit) = if may_change {
                 let remove = if only {
                     format!(
@@ -190,7 +189,15 @@ fn rows(keys: &[Shown], this: Option<&str>, may_change: bool, now: i64) -> Strin
 }
 
 /// The page's body, from the person's passkeys.
-pub(crate) fn body(keys: &[Shown], this: Option<&str>, may_change: bool, untold: bool, now: i64) -> String {
+/// `now` and `tz`: the moment and the time zone the page's days are said from.
+pub(crate) fn body(
+    keys: &[Shown],
+    this: Option<&str>,
+    may_change: bool,
+    untold: bool,
+    now: i64,
+    tz: &jiff::tz::TimeZone,
+) -> String {
     let untold = if untold {
         "<p class=\"hint\">Some of your browsers signed in before Fleetlayer noted which passkey each used, so removing \
          a passkey can't always sign them out. Sign out everywhere ends them all.</p>"
@@ -211,7 +218,7 @@ pub(crate) fn body(keys: &[Shown], this: Option<&str>, may_change: bool, untold:
          last signed in.</p>{untold}</div>\
          <a class=\"btn btn-block btn-ghost pk-back\" href=\"/\">Back to your account</a>\
          <script>{PASSKEY_JS}\n{ASSERT_JS}\n{MANAGE_JS}</script>",
-        rows(keys, this, may_change, now)
+        rows(keys, this, may_change, now, tz)
     )
 }
 
@@ -230,7 +237,11 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
         .unwrap_or_default();
     // Sessions from before each one kept its passkey: a removal can't tell which passkey started them.
     let untold = app.store.sessions.lock().await.sessions.values().any(|s| s.person == person && s.passkey.is_none());
-    page(StatusCode::OK, "Your passkeys", &body(&keys, this.as_deref(), may_change, untold, now_ms()))
+    page(
+        StatusCode::OK,
+        "Your passkeys",
+        &body(&keys, this.as_deref(), may_change, untold, now_ms(), &crate::store::zone()),
+    )
 }
 
 /// A passkey for a confirmation's options, and what a failed one says (this page's and `links`').
@@ -672,6 +683,19 @@ mod page_tests {
 
     const NOW: i64 = 1_796_299_200_000; // 3 Dec 2026, midday UTC
 
+    /// Days are said in the zone the page is given, never the machine's: midday UTC is already the next day in
+    /// Auckland, so the same moments read differently there (sc-12092).
+    #[test]
+    fn days_follow_the_zone_given_not_the_machines() {
+        let utc = jiff::tz::TimeZone::UTC;
+        let auckland = jiff::tz::TimeZone::get("Pacific/Auckland").unwrap();
+        // 3 Dec 10:00 UTC, two hours before NOW: the same day in UTC; in Auckland it's 3 Dec 23:00, and NOW is 4 Dec.
+        let morning = NOW - 2 * 3_600_000;
+        assert_eq!(day(morning, NOW, &utc), "today");
+        assert_eq!(day(morning, NOW, &auckland), "yesterday");
+        assert_eq!(day(NOW - 400 * 86_400_000, NOW, &utc), "29 Oct 2025");
+    }
+
     fn shown(id: &str, name: &str, added_days_ago: i64, used_days_ago: Option<i64>) -> Shown {
         Shown {
             id: id.into(),
@@ -687,7 +711,7 @@ mod page_tests {
     #[test]
     fn the_list_shows_names_a_badge_and_one_line_of_when() {
         let one = [shown("a1", "Chrome on Mac", 5, Some(0))];
-        let html = body(&one, Some("a1"), true, false, NOW);
+        let html = body(&one, Some("a1"), true, false, NOW, &jiff::tz::TimeZone::UTC);
         assert!(
             html.contains(
                 "<span class=\"pk-name\">Chrome on Mac</span><span class=\"tag is-accent\">This device</span>"
@@ -701,17 +725,17 @@ mod page_tests {
             assert!(!html.contains(dialog), "{dialog} on the page");
         }
         let two = [shown("a1", "Chrome on Mac", 5, Some(1)), shown("b2", "Safari on iPhone", 400, None)];
-        let html = body(&two, Some("b2"), true, false, NOW);
+        let html = body(&two, Some("b2"), true, false, NOW, &jiff::tz::TimeZone::UTC);
         assert!(html.contains("Last used yesterday") && html.contains("Not used yet"));
         assert!(html.contains("Added 29 Oct 2025"), "{html}");
         assert!(!html.contains("disabled aria-describedby"), "two passkeys: either can go");
         assert_eq!(html.matches("This device").count(), 1);
         // Names are escaped, in the title and the rename field.
         let odd = [shown("c3", "<b>me</b> \"x\"", 1, None)];
-        let html = body(&odd, None, true, false, NOW);
+        let html = body(&odd, None, true, false, NOW, &jiff::tz::TimeZone::UTC);
         assert!(!html.contains("<b>me</b>") && html.contains("&lt;b&gt;me&lt;/b&gt;"));
         // Signed in through another provider: the list only.
-        let html = body(&two, None, false, false, NOW);
+        let html = body(&two, None, false, false, NOW, &jiff::tz::TimeZone::UTC);
         assert!(!html.contains("data-rename>") && !html.contains("id=\"add\""));
     }
 
@@ -735,7 +759,8 @@ mod page_tests {
             ),
         ];
         for (name, keys, this) in states {
-            let r = page(StatusCode::OK, "Your passkeys", &body(&keys, this, true, false, NOW));
+            let r =
+                page(StatusCode::OK, "Your passkeys", &body(&keys, this, true, false, NOW, &jiff::tz::TimeZone::UTC));
             let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
             std::fs::write(dir.join(format!("{name}.html")), bytes).unwrap();
         }
