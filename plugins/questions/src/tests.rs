@@ -320,3 +320,16 @@ fn a_step_reads_as_done_their_words_or_both() {
         assert_eq!(store::answer_lines(s.get(&q.form.id).unwrap()), [line]);
     }
 }
+
+/// Someone typing an answer holds off withdrawing or replacing that question, saying who, until --force or the hold
+/// passes; other questions aren't held (sc-12196).
+#[test]
+fn a_question_being_answered_isnt_withdrawn_without_force() {
+    let p = crate::Plugin::new();
+    assert_eq!(p.typing_refusal("s1", "q_1"), None);
+    p.typed("s1", "q_1", "nathan");
+    let why = p.typing_refusal("s1", "q_1").expect("held while typing");
+    assert!(why.starts_with("nathan is typing an answer to q_1 right now") && why.contains("--force"), "{why}");
+    assert_eq!(p.typing_refusal("s1", "q_2"), None, "another question");
+    assert_eq!(p.typing_refusal("s2", "q_1"), None, "another session's");
+}

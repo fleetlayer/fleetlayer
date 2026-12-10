@@ -147,6 +147,17 @@ pub struct AnsweredBy {
     pub at: Timestamp,
 }
 
+/// A person typing an answer to a form, no content (sc-12196): from the control plane to the session's node
+/// ([`FORM_TYPING`](crate::link::method::FORM_TYPING), `session` its tab or ID) and from the node to the form's plugin
+/// ([`FORM_TYPING`](crate::ext::method::FORM_TYPING), `session` its ID). `person` is the plane's word for who's signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormTyping {
+    pub session: String,
+    pub form_id: String,
+    pub person: String,
+}
+
 /// A person's answer to a form, as the session's node passes it to the form's plugin
 /// ([`FORM_ANSWER`](crate::ext::method::FORM_ANSWER)).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -416,6 +427,8 @@ pub struct AskFlags {
     pub page: Option<String>,
     /// What doing it takes, from [`NEEDS`].
     pub needs: Vec<String>,
+    /// Replace the question in `replaces` even while someone is typing an answer to it (sc-12196).
+    pub force: bool,
 }
 
 /// The questions plugin's `ask` arguments for [`AskFlags`]: one question, its kind from the flags (no options: yes or
@@ -469,6 +482,9 @@ pub fn ask_form(a: &AskFlags) -> Result<serde_json::Value, String> {
     }
     if !a.needs.is_empty() {
         v["needs"] = json!(a.needs);
+    }
+    if a.force {
+        v["force"] = json!(true);
     }
     Ok(v)
 }

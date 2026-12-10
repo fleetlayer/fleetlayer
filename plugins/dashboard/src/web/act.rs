@@ -554,6 +554,36 @@ pub(super) fn restart_form(x: &crate::model::Session, base: &str, csrf: &str, ca
     )
 }
 
+/// `POST /_/questions/{node}/{session}/{form}/typing`: the person is typing an answer to that question (sc-12196). Sent
+/// by the card every 20 seconds or so while they type, no content: the control plane passes it to the session's node,
+/// whose questions plugin then holds off withdrawing or replacing the question unless its agent forces it. Answers 204,
+/// or why not; the card ignores a refusal.
+pub(super) async fn form_typing(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id, form_id)): UrlPath<(String, String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    let fields: Vec<(String, String)> = form_urlencoded::parse(&body).into_owned().collect();
+    let csrf = fields.iter().find(|(f, _)| f == "csrf").map(|(_, v)| v.as_str()).unwrap_or_default();
+    let v = match viewer(&app, &headers, "/needs-you").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, csrf) || can_say(&app, &v).is_err() {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let body = serde_json::json!({"to": format!("{id}@{node}"), "formId": form_id});
+    let sent = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => Ok(serde_json::json!({"sent": true})),
+        (Source::Control(c), person) => c.post_for("/v1/sessions/form-typing", &body, person).await,
+    };
+    match sent {
+        Ok(_) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::UNPROCESSABLE_ENTITY, act_refused(&e)).into_response(),
+    }
+}
+
 /// `POST /_/questions/<node>/<session>/<form>`: a question an agent asked without stopping, answered on the
 /// Questions page or the session's page (sc-10503), as the person, through the control plane's
 /// `POST /v1/sessions/form-answer`. The control plane checks they may answer the session, the session's node that the

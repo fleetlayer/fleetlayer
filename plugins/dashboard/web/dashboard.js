@@ -1409,6 +1409,18 @@ document.addEventListener("submit", (e) => {
   };
   document.addEventListener("input", touched);
   document.addEventListener("change", touched);
+  // Typing an answer tells the asking session's plugin, at most every 20 seconds and with no words, so its agent
+  // can't withdraw or replace the question under the person without --force (sc-12196).
+  const typedAt = new Map();
+  document.addEventListener("input", (e) => {
+    const f = e.target.closest?.("form.q-answer");
+    if (!f || !e.target.matches("textarea")) return;
+    const now = Date.now();
+    if (now - (typedAt.get(f.action) || 0) < 20000) return;
+    typedAt.set(f.action, now);
+    const csrf = f.querySelector('input[name="csrf"]')?.value || "";
+    fetch(f.action + "/typing", { method: "POST", body: new URLSearchParams({ csrf }) }).catch(() => {});
+  });
   // Cmd+Enter (Ctrl+Enter off a Mac) sends the answer being typed (Nathan, 7 Dec); plain Enter stays a new line.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return;

@@ -48,6 +48,10 @@ pub struct AskArgs {
     /// The ID of an open question of this session's that this one replaces.
     #[arg(long)]
     replaces: Option<String>,
+    /// Replace it even while they type an answer (their words go with it). Without it, the questions
+    /// plugin refuses for a moment and says who's typing.
+    #[arg(long, requires = "replaces")]
+    force: bool,
     /// Where they can do it: anywhere, desk (their computer, not the phone) or machine:<node>. Left out, it's read from
     /// --needs and the text (Touch ID or the Mac's browser mean desk; 1Password and passkeys work on the phone too).
     #[arg(long = "where", id = "where", value_name = "WHERE")]
@@ -69,8 +73,14 @@ enum AskCommand {
     /// This session's questions, or one by its ID: open, answered (with the answer) or withdrawn.
     #[command(visible_alias = "list")]
     Status { id: Option<String> },
-    /// Withdraw an open question of this session's.
-    Cancel { id: String },
+    /// Withdraw an open question of this session's. While someone is typing an answer to it, it's refused for a
+    /// moment, saying who: wait, or withdraw it anyway with --force.
+    Cancel {
+        id: String,
+        /// Withdraw it even while someone is typing an answer.
+        #[arg(long)]
+        force: bool,
+    },
     /// Every question waiting for a person here, this session's first. It's what a terminal shows above the prompt,
     /// for the sessions this node may see (sc-10596). --json gives `{questions: [{sessionId, node, tab, address, mine, form}]}`.
     Pending {
@@ -161,7 +171,7 @@ pub async fn run(socket: &Path, args: AskArgs, as_json: bool) -> anyhow::Result<
     };
     let (op, v) = match args.command {
         Some(AskCommand::Status { id }) => ("status", call("status", json!({"id": id})).await?),
-        Some(AskCommand::Cancel { id }) => ("cancel", call("cancel", json!({"id": id})).await?),
+        Some(AskCommand::Cancel { id, force }) => ("cancel", call("cancel", json!({"id": id, "force": force})).await?),
         Some(AskCommand::Hook | AskCommand::Pending { .. } | AskCommand::Answer { .. }) => return Ok(()),
         None => ("ask", call("ask", form(&args)?).await?),
     };
@@ -214,6 +224,7 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         place: a.place.clone(),
         page: a.page.clone(),
         needs: a.needs.clone(),
+        force: a.force,
     };
     fleetlayer_protocol::forms::ask_form(&flags).map_err(|e| anyhow::anyhow!("{e}"))
 }

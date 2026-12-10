@@ -48,6 +48,43 @@ pub async fn post_form_answer(
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PostFormTyping {
+    /// The session: `<tab or session ID>@<node>`.
+    pub(crate) to: String,
+    pub(crate) form_id: String,
+}
+
+/// `POST /v1/sessions/form-typing`: the signed-in person is typing an answer to a session's question (sc-12196). No
+/// content, and no decision recorded: the cards send it every few seconds while someone types. Passed to the session's
+/// node, whose questions plugin then holds off `fleetlayer ask cancel` and `--replaces` on that question for a moment,
+/// unless the agent says `--force`. A person who may not see the session is refused; an offline node is no error.
+pub async fn post_form_typing(
+    State(app): State<Arc<App>>,
+    headers: HeaderMap,
+    Json(t): Json<PostFormTyping>,
+) -> ApiResult {
+    let page = crate::api::Speak::Refused("a page's chat doesn't answer questions");
+    let (tenant, who, _) = crate::api::acting_person_by(&app, &headers, "is typing an answer", &t.to, page).await?;
+    let Some((session, node)) = crate::route::split_target(&t.to) else {
+        return Err((StatusCode::BAD_REQUEST, format!("{} isn't <tab>@<node>", t.to)));
+    };
+    if !crate::authz::may_see_session(&app, &tenant, &who, &t.to, session).await {
+        return Err((StatusCode::FORBIDDEN, format!("you can't see {}", t.to)));
+    }
+    let typing = fleetlayer_protocol::forms::FormTyping {
+        session: session.to_string(),
+        form_id: t.form_id,
+        person: who.strip_prefix("person:").unwrap_or(&who).to_string(),
+    };
+    let sent = match app.links.peer(&tenant, node).await {
+        Some(peer) => peer.notify(l::method::FORM_TYPING, &typing),
+        None => false,
+    };
+    Ok(Json(serde_json::json!({"sent": sent})))
+}
+
 /// A person's answer to a form (or its dismissal), as [`post_form_answer`] takes it: Needs you's Done comes here
 /// too.
 pub(crate) async fn answer_as(

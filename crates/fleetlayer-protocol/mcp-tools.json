@@ -511,6 +511,10 @@
           "description": "The ID of an open question of this session's that this one replaces",
           "type": "string"
         },
+        "force": {
+          "description": "Replace it even while they type an answer (their words go with it). Without it, the questions plugin refuses for a moment and says who's typing",
+          "type": "boolean"
+        },
         "where": {
           "description": "Where they can do it: anywhere, desk (their computer, not the phone) or machine:<node>. Left out, it's read from --needs and the text (Touch ID or the Mac's browser mean desk; 1Password and passkeys work on the phone too)",
           "type": "string"

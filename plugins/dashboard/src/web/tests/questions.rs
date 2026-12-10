@@ -58,3 +58,21 @@ async fn a_page_says_where_its_time_went() {
         }
     }
 }
+
+/// Typing an answer is passed to the control plane as the person, question and session named, no words; a stale page
+/// (wrong csrf) sends nothing (sc-12196).
+#[tokio::test]
+async fn typing_an_answer_is_passed_on_with_no_words() {
+    let (app, sam, csrf, seen) = signed_in_person("delegate").await;
+    let r = post_form(&app, "/_/questions/laptop/s1/q_1/typing", &sam, format!("csrf={csrf}")).await;
+    assert_eq!(r.status(), StatusCode::NO_CONTENT);
+    assert!(
+        seen.lock().unwrap().contains(&("typing s1@laptop q_1".into(), Some("p_sam".into()))),
+        "{:?}",
+        seen.lock().unwrap()
+    );
+    let before = seen.lock().unwrap().len();
+    let r = post_form(&app, "/_/questions/laptop/s1/q_1/typing", &sam, "csrf=stale".to_string()).await;
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    assert_eq!(seen.lock().unwrap().len(), before);
+}

@@ -171,6 +171,17 @@ that session as a follow-up in your own words ("A follow-up on your question q_7
 |---|---|
 | `GET /v1/todo/done?limit=100&before=<doneAt>&q=<words>` | `{items}`, newest first, only yours: `id`, `kind` (question, task, page, prompt, approval), `item` (the Needs you ID it was), `title`, `asked`, `answer`, `answerText`, `askedAt`, `doneAt` (milliseconds), `via` (phone, dashboard, terminal), `session {node, sessionId, name, ended}`. `q` matches the title, the answer and the session's name |
 | `POST /v1/todo/done/<id>/note` `{"text", "key"}` | the follow-up; `done: "resumed"` when it resumed an ended session. A retry with the same `key` is sent once |
+| `POST /v1/sessions/form-typing` `{"to", "formId"}` | the signed-in person is typing an answer to that question: no words, nothing recorded, passed to the session's node (sc-12196). Needs you's cards send it every 20 seconds or so while someone types |
+
+**Why an item left the list.** A question that's gone from `/v1/todo` was answered or dismissed by you (a row in
+`/v1/todo/done` whose `item` is its `id`, with `via` and `doneAt`: "answered on your phone"), withdrawn by its asker
+(no such row), or is still there replaced (the same `id`, with a higher `form.version`). An answer someone else gave
+isn't in your history: the card's own answer is refused with who answered first.
+
+**Someone typing holds off a withdrawal.** While a person types an answer, the asking session's `fleetlayer ask cancel`
+and `--replaces` on that question are refused for two minutes after the last keystroke: "nathan is typing an answer to
+q_3 right now, and withdrawing it would take their words with it: wait for their answer, or do it anyway with
+--force". The words never leave the browser until they press Send.
 
 From a terminal, `fleetlayer todo done [-q words]` lists your answers to that machine's own sessions, on a machine you
 own: every agent there can run it, so it shows nothing from elsewhere.

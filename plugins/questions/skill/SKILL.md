@@ -30,11 +30,14 @@ fleetlayer ask --done --where desk "Approve the signing key with Touch ID"      
 fleetlayer ask --page design/onboarding "Review the onboarding screens"                    # a page to look at
 fleetlayer ask --form - < question.json                          # up to four questions at once
 fleetlayer ask status                                            # your questions: open, answered, withdrawn, dismissed (or ask list)
-fleetlayer ask cancel q_3                                        # you don't need it any more
+fleetlayer ask cancel q_3                                        # you don't need it any more (refused while they type; --force)
 fleetlayer ask pending                                           # every question waiting, this session's first
 fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: answers to the old one are refused
 ```
 
+- **While the person is typing an answer**, `fleetlayer ask cancel` and `--replaces` on that question are refused for a
+  moment, saying who's typing: wait for their answer (it's on its way), and use `--force` only when the question truly
+  can't stand, since their words go with it.
 - With Fleetlayer's MCP tools (`mcp__fleetlayer__ask` in Claude Code), the `ask` tool does the same with the same
   fields (`question`, `options`, `many`, `text`, `recommend`, …, or `form` as an object); `status` and `cancel` stay in
   the CLI.
