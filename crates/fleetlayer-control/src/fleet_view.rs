@@ -76,8 +76,8 @@ where
 
 /// `GET /v1/fleet?forms=true`: only the sessions with something waiting on a person, a question (`meta.forms`, on a
 /// session that has ended too: a question outlives its session, and answering resumes it) or a live session's harness
-/// prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and no nodes. Its etag moves only when one of
-/// those does.
+/// prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and each node only as `{name, online}`. Its
+/// etag moves only when one of those does.
 pub fn forms_only(mut fleet: Value) -> Value {
     let waiting = |s: &Value| {
         let live = s["ended"].is_null() && s["meta"]["running"] != json!(false);
