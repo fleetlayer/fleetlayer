@@ -68,7 +68,7 @@ jobs:
           ls screenshots/mac
           echo "PLATFORM=macos-$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_ENV"
       - name: Send them to VisualCI
-        if: always() && env.VISUALCI_TOKEN != '' && hashFiles('screenshots/mac/*.png') != ''
+        if: ${{ !cancelled() && env.VISUALCI_TOKEN != '' && hashFiles('screenshots/mac/*.png') != '' }}
         timeout-minutes: 5
         run: |
           curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
