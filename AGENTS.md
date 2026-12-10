@@ -171,7 +171,9 @@ only the changes you meant with `review`; fix the code and push again when a cha
 carry the pull request's approvals. What you approve becomes main's baseline when the pull request merges.
 fleetlayer.ai/screenshots shows only approved shots and rebuilds when the screenshots are taken, before anyone approves
 them: after approving new or changed shots, rebuild it once with `gh workflow run site.yml` (otherwise they show after
-the daily build). Never commit screenshots. Demo data
+the daily build). Shots cover 1440 and 390, plus 1024 on every page, 768 on pages with a list beside their detail and
+400 for the side panel (Nathan, 10 Dec 2026: a break at 1000 wide passed review): add a new page to those runs, and
+look at every changed shot yourself before pushing. Never commit screenshots. Demo data
 stays made up and timed from the frozen clock, never real hostnames or names.
 
 ## Guides

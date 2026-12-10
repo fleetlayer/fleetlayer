@@ -372,6 +372,53 @@ async function composerDraft(page, theme, width) {
   await text.fill("");
 }
 
+// Between the phone and the desktop (Nathan, 10 Dec 2026: Needs you's filter bar fell apart in a window about 1,000
+// pixels wide while the 1440 and 390 shots looked right): every page at 1024, the pages with a list beside their detail
+// at 768, and a session's page as Fleetlayer for Chrome's side panel shows it (400 wide, the panel's header: src/panel.rs).
+const listAndDetail = ["needs-you", "needs-you-approval", "needs-you-reveal"];
+const panelPages = ["session", "session-asked", "session-prompt", "session-question"];
+async function midWidths(browser, theme) {
+  const runs = [
+    { width: 1024, height: 768, names: pages.map(([n]) => n) },
+    { width: 768, height: 1024, names: listAndDetail },
+    { width: 400, height: 800, names: panelPages, panel: true },
+  ];
+  for (const { width, height, names, panel } of runs) {
+    const context = await browser.newContext({
+      viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1,
+      ...(panel ? { extraHTTPHeaders: { "X-Fleetlayer-Panel": "1" } } : {}),
+    });
+    const page = await context.newPage();
+    for (const [name, path] of pages.filter(([n]) => names.includes(n))) {
+      await page.goto(base + path, { waitUntil: "networkidle" });
+      await page.evaluate(() => document.fonts.ready);
+      await page.evaluate(() => window.scrollTo(0, 0));
+      // The whole conversation, so the shot is the same every run. In the panel it scrolls in its own box, which the
+      // window's scroll doesn't move: Earlier is pressed until the start is in.
+      for (let i = 0; i < 20 && await page.$("[data-chat] .chat-older a"); i++) {
+        // In the page, not a pointer click: the live update can redraw the link between finding it and clicking it.
+        await page.evaluate(() => document.querySelector("[data-chat] .chat-older a")?.click());
+        await page.waitForTimeout(300);
+      }
+      if (await page.$("[data-chat] .chat-older")) {
+        await page.waitForFunction(() => !document.querySelector("[data-chat] .chat-older"), null, { timeout: 10000 });
+      }
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.evaluate(() => {
+        for (const foot of document.querySelectorAll(".chat-foot")) foot.style.position = "static";
+      });
+      await atTop(page);
+      await page.screenshot({
+        path: `${out}/${name}${panel ? "-panel" : ""}-${theme}-${width}.png`,
+        fullPage: true,
+        animations: "disabled",
+        caret: "hide",
+      });
+    }
+    await context.close();
+  }
+}
+
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 try {
@@ -431,6 +478,7 @@ try {
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);
+    if (!browserKeys && !firstRun) await midWidths(browser, theme);
     if (browserKeys || firstRun) continue;
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await context.newPage();

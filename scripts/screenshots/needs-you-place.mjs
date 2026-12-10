@@ -25,6 +25,10 @@
 // 11. Done, with his settings: a switch shows what's done with no request, the filter box finds a done one from
 //     Waiting, and a follow-up stays on the one it follows up.
 //
+// 11. A page left open across a deploy (the dashboard now serves another build of its styles and script): it reloads
+//     itself, but never while words typed in it aren't sent; once they're gone and nothing is focused, it does
+//     (Nathan, 10 Dec: the filter bar fell apart in a window opened before the filter box shipped).
+//
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE ?? "playwright");
@@ -383,6 +387,29 @@ check(new URL(phone.url()).searchParams.get("where") === "away", `the phone's ad
 const desk = await phone.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].some((r) => /\b(desk|touch-id|browser)\b/.test(r.dataset.needs)));
 check(!desk, "nothing that needs the desk shows on the phone");
 await phone.close();
+
+// 11. A deploy while the page is open.
+{
+  const stale = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  stale.on("pageerror", (e) => fail(`a script error on the stale page: ${e.message}`));
+  await stale.goto(`${base}/needs-you`, { waitUntil: "networkidle" });
+  check(Boolean(await stale.evaluate(() => document.body.dataset.assets)), "the page names the build it loaded");
+  await stale.route("**/needs-you?fragment=1*", async (route) => {
+    const res = await route.fetch();
+    await route.fulfill({ response: res, headers: { ...res.headers(), "x-fleetlayer-assets": "a-newer-build" } });
+  });
+  await stale.evaluate(() => { window.sameDocument = true; });
+  const box = stale.locator(".todo-item:not([hidden]) textarea").first();
+  await box.fill("half an answer");
+  await stale.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+  await stale.waitForTimeout(4500);
+  check(await stale.evaluate(() => window.sameDocument === true), "the page waited: words typed and not sent");
+  await box.fill("");
+  await stale.evaluate(() => document.activeElement && document.activeElement.blur());
+  await stale.waitForFunction(() => window.sameDocument !== true, null, { timeout: 8000 })
+    .catch(() => fail("the stale page didn't reload once it was quiet"));
+  await stale.close();
+}
 
 await browser.close();
 console.log("needs-you-place: ok");

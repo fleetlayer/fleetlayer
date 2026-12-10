@@ -599,6 +599,7 @@ async fn security_headers(mut res: Response) -> Response {
     set(h, "x-frame-options", "DENY");
     set(h, "referrer-policy", "no-referrer");
     set(h, "x-content-type-options", "nosniff");
+    h.insert(ASSETS_HEADER, HeaderValue::from_str(&ASSETS_VERSION).expect("a header value"));
     if !h.contains_key(header::CACHE_CONTROL) {
         set(h, "cache-control", "no-store");
     }
@@ -633,6 +634,23 @@ const ASSETS: &[(&str, &str, &str)] = &[
     // The count on the tab's icon, shared with Quietdeck (crates/fleetlayer-tab-badge).
     ("tab-badge.js", "text/javascript; charset=utf-8", fleetlayer_tab_badge::JS),
 ];
+
+/// Which build of the page's stylesheet and script this dashboard serves: a hash of their contents. Pages name their
+/// assets with it (so a browser never mixes builds), and every answer says it (`x-fleetlayer-assets`), so a page left
+/// open across a deploy knows it is out of date: its live updates would bring the new build's markup into the old
+/// build's styles and script (Nathan, 10 Dec 2026: Needs you's filter bar fell apart in a window opened before the
+/// filter box shipped). The page's script reloads it at the first quiet moment.
+pub(crate) static ASSETS_VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    for (name, _, body) in ASSETS {
+        h.update(name.as_bytes());
+        h.update(body.as_bytes());
+    }
+    h.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
+});
+
+pub(crate) const ASSETS_HEADER: &str = "x-fleetlayer-assets";
 
 async fn asset(UrlPath(name): UrlPath<String>) -> Response {
     match ASSETS.iter().find(|(n, _, _)| *n == name) {
@@ -815,7 +833,7 @@ pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main:
 <script src="/_/assets/dashboard.js" defer></script>
 {select}
 </head>
-<body class="app{framed}" data-waiting="0">
+<body class="app{framed}" data-assets="{assets}" data-waiting="0">
 <header class="mobilebar">{brand}<button class="btn btn-sm btn-ghost menu-btn" type="button" aria-controls="side" aria-expanded="false">{menu}<span>Menu</span></button></header>
 <aside class="side" id="side">
 <div class="side-top">{brand}</div>
@@ -828,6 +846,7 @@ pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main:
 </html>"#,
         esc(refresh),
         menu = crate::icons::icon("menu-2"),
+        assets = *ASSETS_VERSION,
         head = fleetlayer_web::HEAD,
         framed = if crate::panel::framed() { " framed" } else { "" },
         banner = if app.public.is_some() { DEMO_BANNER } else { "" },
@@ -2892,6 +2911,21 @@ mod tests {
 
     /// Nothing a browser lands on paints unstyled or white in dark mode (sc-9172): the app's shell, the sign-in page,
     /// a 404, the sign-in hop, and axum's own plain-text rejections, which become styled pages for a browser.
+    /// A page names the build of the stylesheet and script it loaded, and every answer (a page, a live update, an
+    /// asset) names the build the dashboard serves now, so a page left open across a deploy knows to reload.
+    #[tokio::test]
+    async fn pages_and_live_updates_name_the_assets_build() {
+        let v = ASSETS_VERSION.as_str();
+        assert_eq!(v.len(), 12, "{v}");
+        let (_, h, page) = get(&demo(), "/needs-you", None).await;
+        assert!(page.contains(&format!(r#"data-assets="{v}""#)), "{page}");
+        assert_eq!(h[ASSETS_HEADER], v);
+        let (_, h, _) = get(&demo(), "/needs-you?fragment=1", None).await;
+        assert_eq!(h[ASSETS_HEADER], v, "a live update says it too");
+        let (_, h, _) = get(&demo(), "/_/assets/dashboard.css", None).await;
+        assert_eq!(h[ASSETS_HEADER], v);
+    }
+
     #[tokio::test]
     async fn every_page_a_browser_lands_on_is_styled() {
         let css = Some("/_/assets/dashboard.css");
