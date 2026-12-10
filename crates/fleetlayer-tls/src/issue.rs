@@ -17,7 +17,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::resolver::{ACME_TLS_ALPN, Resolver};
-use crate::store::{Store, loose, read_private, refuse_if_not_a_file, write_private};
+use crate::store::{Store, loose, read_private, refuse_unsafe, write_private};
 
 /// Never sleep longer than this without looking again (the CA may move the renewal window, say after an incident).
 const MAX_SLEEP: Duration = Duration::from_secs(6 * 3600);
@@ -98,9 +98,10 @@ impl Tls {
             store,
             status: watch::Sender::new(Status::Waiting { since: now(), last_error: None, next_try: None }),
         });
-        // A link where a key should be: refuse to start rather than order a new certificate over it.
+        // A link where a key should be, or a key any user could have copied: refuse to start rather than serve it or
+        // order a new certificate over it.
         for (_, path) in tls.private_files() {
-            refuse_if_not_a_file(&path)?;
+            refuse_unsafe(&path)?;
         }
         Ok(tls)
     }
@@ -537,12 +538,12 @@ mod tests {
         assert_ne!(tls.certificate_key().await.unwrap().serialize_pem(), first.serialize_pem());
     }
 
-    /// fsGroup's default policy loosens every file at each mount (fleetlayer.link, 10 Dec 2026): the stored
-    /// certificate is still served with its key, so the pin stays, and `/healthz` reports it until it's private again.
-    /// A link where a key belongs stops the start instead of being written over.
+    /// fsGroup's default policy loosens every file to its group at each mount (fleetlayer.link, 10 Dec 2026): the
+    /// stored certificate is still served with its key, so the pin stays, and `/healthz` reports it until it's private
+    /// again. A key any user could read, or a link where a key belongs, stops the start instead.
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_loosened_key_is_still_served_and_reported_and_a_link_refused() {
+    async fn a_key_loosened_to_its_group_is_served_and_reported_and_others_refused() {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let settings = || Settings {
@@ -572,6 +573,9 @@ mod tests {
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("the certificate's key") && problems[0].contains("mode 640"), "{problems:?}");
         assert!(problems[0].contains("OnRootMismatch"), "names the fix: {problems:?}");
+        std::fs::set_permissions(tls.key_path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let refused = Tls::new(settings(), store.clone()).err().expect("readable by any user refuses the start");
+        assert!(refused.to_string().contains("any user"), "{refused}");
         std::fs::set_permissions(tls.key_path(), std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(tls.problems().is_empty(), "clears once private again");
 

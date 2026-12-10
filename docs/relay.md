@@ -133,10 +133,11 @@ released for being idle. The relay's page names the address abuse reports go to.
 
 - **`GET /healthz` on the relay's own name** reports the relay's own certificate and how many tunnels are open. It
   answers 503 when there's still no certificate a day after starting, when the certificate ends within a week
-  (renewal starts a month before), or when its TLS key or ACME account files can be read by others. Those are still
-  used, so a pod's `fsGroup` doesn't make it order a new certificate at every restart: set `fsGroupChangePolicy:
-  OnRootMismatch` and `chmod 600` them once. It's served on the relay's own name over TLS, so a relay that can't get its
-  certificate doesn't answer at all: the uptime check fails either way.
+  (renewal starts a month before), or when its TLS key or ACME account files can be read by their group. Those are
+  still used, so a pod's `fsGroup` doesn't make it order a new certificate at every restart: set
+  `fsGroupChangePolicy: OnRootMismatch` and `chmod 600` them once. A file any user can read stops the start instead.
+  It's served on the relay's own name over TLS, so a relay that can't get its certificate doesn't answer at all: the
+  uptime check fails either way.
 - **An end-to-end check through a control plane.** A control plane that uses the relay serves its own `/healthz` at
   its relay address. An uptime check on that address fails when the relay runs but routes nothing: a broken
   wildcard record, a load balancer that lost its backend, tunnels that stopped opening.
