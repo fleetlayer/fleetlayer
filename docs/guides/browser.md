@@ -415,8 +415,8 @@ tools:
     # allow_fleet_pages: true      # let agents use the fleet's own pages here: only if you mean it
 ```
 
-`allow_fleet_pages: true` turns the guard off for that tool. No default does, and an agent can't: it's in the sharing
-node's own settings.
+`allow_fleet_pages: true` turns the guard off for the fleet's own pages on that tool (pages off the web stay refused).
+No default does, and an agent can't: it's in the sharing node's own settings.
 
 **Previewing a site on one of the fleet's machines.** The guard matches the fleet's hosts by address, on any port. So
 a dev server or a site build an agent serves on the machine that also runs the dashboard, the control plane or the
@@ -424,6 +424,16 @@ sign-in service (`http://<that machine>:4399/`) counts as one of Fleetlayer's pa
 it. For screenshots, use a headless browser on that machine against `localhost` (Playwright's Chromium, at each width
 and in light and dark; [Agents that build software](agents-building-software.md#screenshots-of-a-web-ui-from-a-small-headless-vm)
 has the setup), or serve the preview under a name that isn't one of the fleet's hosts.
+
+### Pages that aren't on the web
+
+The guard also refuses pages that aren't web pages: Fleetlayer for Chrome's own pages (`chrome-extension://…`), Chrome's
+(`chrome://settings`, `chrome://extensions`), DevTools, `view-source:` and local files (`file://`). On the extension's
+own page a script runs with the extension's privileges (debugging any tab, reading every cookie), so an agent there
+would get past everything above. Going or opening there is refused at once, and a tab that's on one takes no clicks or
+typing, runs no script, gives no snapshot or screenshot, and can't read cookies or storage until it's back on a web
+page. Web pages, `about:blank`, `data:` URLs and a web page's `blob:` URLs are fine. `allow_fleet_pages: true` doesn't
+lift this, and the extension refuses its own pages to agents as well.
 
 ## Leftover tabs
 

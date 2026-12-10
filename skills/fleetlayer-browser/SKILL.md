@@ -120,6 +120,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
 - **So are Fleetlayer for Chrome's own pages** (`chrome-extension://…`: its side panel, manage and connect pages):
   there a script would have the extension's rights over every tab. Opening one fails with "An agent can't use
   Fleetlayer for Chrome's own pages", and a tab that gets there another way stops being yours and leaves your group.
+- **Only web pages.** Other pages that aren't on the web (another extension's `chrome-extension://` pages,
+  `chrome://`, DevTools, `view-source:`, `file://`) are refused the same way: "Fleetlayer refused this: it isn't a web
+  page…". Work in web pages; ask your person for anything in Chrome's settings or an extension.
 - **Your person can take your tab from their phone.** When you're stuck (a captcha, a sign-in you can't do), they
   can see your current tab live from their phone and tap and type in it. You're told when they take it and when they
   hand it back. Until then, every call in that browser fails, in all its tabs, with "the person is using a tab of this
