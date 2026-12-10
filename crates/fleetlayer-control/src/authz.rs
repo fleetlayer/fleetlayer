@@ -77,6 +77,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SECRET_ASK, None),
     // Checked as the terminal session's `message` on the asking one, inside (`route::answer_from_terminal`).
     (m::FORM_ANSWER, Some("message")),
+    // Only the owner's own rows from the asking node's sessions, decided in `todo_done::for_node`.
+    (m::TODO_DONE, None),
     (m::SECRET_ASK_STATUS, None),
     (m::SYNC_PUBLISH, Some("sync")),
     // `put_secret` on `secret:<name>@<target>`, decided in `secret_put::relay` as the node.
@@ -3340,6 +3342,7 @@ mod tests {
             m::SECRET_ASK,
             m::SECRET_ASK_STATUS,
             m::FORM_ANSWER,
+            m::TODO_DONE,
             m::SYNC_PUBLISH,
             m::SECRET_PUT,
             m::SYNC_DROPPED,

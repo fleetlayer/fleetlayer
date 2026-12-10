@@ -266,6 +266,9 @@ pub mod method {
     /// Node → control plane: an answer typed in a session's terminal (`forms::TerminalAnswer`, sc-10596) →
     /// `SessionActed`, as a person's answer gets.
     pub const FORM_ANSWER: &str = "link/form_answer";
+    /// Node → control plane: what the node's owner answered on Needs you to its own sessions, newest first (sc-11953).
+    /// `{q?, limit?, before?}` → `{items}`, as `GET /v1/todo/done` answers them; refused on a node no person owns.
+    pub const TODO_DONE: &str = "link/todo_done";
     /// Node → control plane: where one of its own secret asks stands. `{approval}` → `{status}`.
     pub const SECRET_ASK_STATUS: &str = "link/secret_ask_status";
     /// Control plane → node: keep this new node token (`TokenRotate`) in place of the one it links with, written whole

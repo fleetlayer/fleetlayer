@@ -27,6 +27,7 @@ const COMMANDS: &[(usize, &str, &str, bool)] = &[
     (1, "unwatch", "Remove a watch before it fires", false),
     (1, "events", "The channel events this session missed", false),
     (1, "presence", "Whether the person is at their desk, away or asleep", false),
+    (1, "todo", "What the person answered on Needs you, here", false),
     (1, "me", "What this session may use from here", false),
     (2, "fleet", "Every machine and session in the fleet", true),
     (2, "find", "Find any session, ended ones too", true),

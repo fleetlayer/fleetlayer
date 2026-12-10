@@ -1702,6 +1702,12 @@ pub async fn post_approval(
     {
         tracing::warn!("opening a window just approved: {e}");
     }
+    // A person's decision goes in their history (sc-11953); a token's has no person to keep it for.
+    if let Some(p) = &person {
+        let row = crate::todo_done::approval_done(&app, DEFAULT_TENANT, &id, &view, body.approve).await;
+        let via = if device_signed { "phone".to_string() } else { crate::todo_done::via(&app, &headers).await };
+        crate::todo_done::record(&app, DEFAULT_TENANT, crate::todo_done::Done { person: p.clone(), via, ..row }).await;
+    }
     Ok(Json(json!({"id": id, "approved": body.approve, "from": d.subject, "verb": d.verb, "to": d.target})))
 }
 

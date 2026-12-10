@@ -130,6 +130,9 @@ pub fn seal_names(on: bool) {
     SEALED_NAMES.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+mod resume;
+pub use resume::{resume_as_person, resume_as_person_with};
+
 pub fn names_sealed() -> bool {
     SEALED_NAMES.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -384,38 +387,6 @@ pub async fn start_for_subscription(
     start_checked(app, tenant, &caller, t, "subscription", Some(bound)).await
 }
 
-/// A signed-in person resumes a session by its ID (`POST /v1/sessions/resume`, a delegate token naming them, as a
-/// page's chat sends): checked as their `start` on `<session ID>@<node>`, like any resume, audited as
-/// them. Nothing is typed in, and nobody is told when it's done: the person's page watches its status.
-pub async fn resume_as_person(
-    app: &App,
-    tenant: &str,
-    person: &str,
-    node: &str,
-    session_id: &str,
-) -> Result<l::SessionStarted, RpcError> {
-    let ok_id = |s: &str| {
-        !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    };
-    if !ok_id(session_id) {
-        return Err(RpcError::invalid_params("a session ID is letters, digits, - and _ (at most 128)"));
-    }
-    if node.is_empty() || node.len() > 128 || node.contains('@') || node.chars().any(char::is_control) {
-        return Err(RpcError::invalid_params("say which node"));
-    }
-    let t = l::SessionStart {
-        node: node.to_string(),
-        spec: l::StartSpec { resume: Some(session_id.to_string()), notify: Some(l::Notify::Off), ..Default::default() },
-        caller: String::new(),
-        caller_session_id: None,
-        justification: None,
-        tier: None,
-        address: None,
-        prompt_sealed: false,
-    };
-    start_checked(app, tenant, person, t, "resume", None).await
-}
-
 /// A signed-in person starts a new session from a device or the dashboard (`POST /v1/sessions/start`): checked as their
 /// `start` on `<tab>@<node>` with the start's spec bound to any approval, like `fleetlayer session start`, and audited
 /// as them. Its first prompt is the person's own words, with the line naming them (and `via`, where they typed it) in
@@ -458,21 +429,44 @@ pub async fn start_as_person(
     spec.speaker = None;
     // The first prompt is what the person says, checked as a say is (no control characters, no line that's a command
     // or a shell line, within its length), with the line naming them in front on a node they don't own.
-    if let Some(p) = spec.prompt.take().filter(|p| !p.trim().is_empty()) {
-        let p = l::sayable(&p).map_err(RpcError::invalid_params)?;
-        let p = match speaker_line(app, tenant, person, node, Some(via)).await? {
-            Some(s) => {
-                let named = l::sayable(&format!("{}{p}", s.line))
-                    .map_err(|e| RpcError::invalid_params(format!("{e} (with the line naming you in front)")))?;
-                record_named(app, tenant, node, person, &s, &named).await?;
-                spec.speaker = Some(s.told(person));
-                named
-            }
-            None => p,
-        };
-        spec.prompt = Some(p);
-    }
-    let t = l::SessionStart {
+    let prompt = spec.prompt.take();
+    persons_first_prompt(app, tenant, person, node, prompt.as_deref(), Some(via), &mut spec).await?;
+    let t = person_start(node, spec);
+    // The tier it's given once running is part of what an approval of it says yes to.
+    let bound = tier.map(|_| start_spec_tiered(&t, tier));
+    start_checked(app, tenant, person, t, "start", bound).await
+}
+
+/// A person's first prompt into `spec`, checked as a say is (no control characters, no line that's a command or a
+/// shell line, within its length), with the line naming them (and `via`) in front on a node they don't own.
+async fn persons_first_prompt(
+    app: &App,
+    tenant: &str,
+    person: &str,
+    node: &str,
+    prompt: Option<&str>,
+    via: Option<&str>,
+    spec: &mut l::StartSpec,
+) -> Result<(), RpcError> {
+    let Some(p) = prompt.filter(|p| !p.trim().is_empty()) else { return Ok(()) };
+    let p = l::sayable(p).map_err(RpcError::invalid_params)?;
+    let p = match speaker_line(app, tenant, person, node, via).await? {
+        Some(s) => {
+            let named = l::sayable(&format!("{}{p}", s.line))
+                .map_err(|e| RpcError::invalid_params(format!("{e} (with the line naming you in front)")))?;
+            record_named(app, tenant, node, person, &s, &named).await?;
+            spec.speaker = Some(s.told(person));
+            named
+        }
+        None => p,
+    };
+    spec.prompt = Some(p);
+    Ok(())
+}
+
+/// A start a person asks for, as the control plane sends it.
+fn person_start(node: &str, spec: l::StartSpec) -> l::SessionStart {
+    l::SessionStart {
         node: node.to_string(),
         spec,
         caller: String::new(),
@@ -481,10 +475,7 @@ pub async fn start_as_person(
         tier: None,
         address: None,
         prompt_sealed: false,
-    };
-    // The tier it's given once running is part of what an approval of it says yes to.
-    let bound = tier.map(|_| start_spec_tiered(&t, tier));
-    start_checked(app, tenant, person, t, "start", bound).await
+    }
 }
 
 /// Only a harness the node offers, on every start (an agent's, a subscription's, a handoff, a person's): a session
@@ -1988,7 +1979,10 @@ mod tests;
 mod refused_summary_tests {
     #[test]
     fn a_refusal_reads_in_words() {
-        assert_eq!(super::refused_summary("notes@laptop", "gpu@build", "use_tool"), "Refused: notes on laptop can't use gpu on build");
+        assert_eq!(
+            super::refused_summary("notes@laptop", "gpu@build", "use_tool"),
+            "Refused: notes on laptop can't use gpu on build"
+        );
         assert_eq!(
             super::refused_summary("api@laptop", "web@spare", "message (rate limit)"),
             "Refused: api on laptop can't message web on spare (rate limit)"

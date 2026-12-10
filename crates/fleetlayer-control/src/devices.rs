@@ -1048,11 +1048,17 @@ pub struct PostAnswer {
 /// service's speak token never answers a prompt: a page's chat only talks. A prompt that's gone answers 409.
 pub async fn post_answer(State(app): State<Arc<App>>, headers: HeaderMap, Json(a): Json<PostAnswer>) -> ApiResult {
     let page = crate::api::Speak::Refused("a page's chat doesn't answer prompts: answer it in the session");
-    let (tenant, who, _) =
+    let (tenant, who, person) =
         crate::api::acting_person_by(&app, &headers, "answers a session's prompt", &a.to, page).await?;
+    // The prompt as the person saw it, for their history (sc-11953).
+    let history = crate::todo_done::prompt_done(&app, &tenant, &a.to, &a.prompt, &a.answers).await;
     let done = crate::route::answer_as_person(&app, &tenant, &who, &a.to, a.prompt, a.answers)
         .await
         .map_err(crate::api::rpc_status)?;
+    if let Some(d) = history {
+        let via = crate::todo_done::via(&app, &headers).await;
+        crate::todo_done::record(&app, &tenant, crate::todo_done::Done { person, via, ..d }).await;
+    }
     Ok(Json(serde_json::to_value(done).unwrap_or_default()))
 }
 
