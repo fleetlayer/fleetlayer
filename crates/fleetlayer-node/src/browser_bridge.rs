@@ -39,8 +39,11 @@
 use std::collections::HashMap;
 use std::io::Write as _;
 
+#[path = "browser_bridge_idle.rs"]
+mod idle;
 #[path = "browser_bridge_view.rs"]
 mod view;
+pub use idle::CLOSE_IDLE_ENV;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 #[cfg(test)]
@@ -171,6 +174,8 @@ pub enum Note {
     Detached { tab: i64, reason: String },
     /// The tab closed.
     Removed { tab: i64 },
+    /// The bridge closed the tab: the agent hadn't used it for `minutes` (`browser_bridge_idle.rs`).
+    Closed { tab: i64, minutes: u64 },
 }
 
 impl Note {
@@ -178,6 +183,7 @@ impl Note {
         match self {
             Note::Detached { tab, reason } => format!("{at} detached {tab} {reason}"),
             Note::Removed { tab } => format!("{at} removed {tab}"),
+            Note::Closed { tab, minutes } => format!("{at} closed {tab} {minutes}"),
         }
     }
 
@@ -188,6 +194,7 @@ impl Note {
         let note = match (w.next()?, w.next()?.parse().ok()?) {
             ("detached", tab) => Note::Detached { tab, reason: w.next()?.to_string() },
             ("removed", tab) => Note::Removed { tab },
+            ("closed", tab) => Note::Closed { tab, minutes: w.next()?.parse().ok()? },
             _ => return None,
         };
         Some((at, note))
@@ -402,6 +409,10 @@ enum Own {
     },
     /// Letting go of a tab whose probe failed, before trying again.
     Release,
+    /// Closing a tab the agent stopped using (`browser_bridge_idle.rs`).
+    Close {
+        tab: i64,
+    },
     /// Where a tab the guard couldn't place is now, asked again for a command that came for it: the command is held
     /// until the answer, then goes through the guard again.
     Relook {
@@ -487,6 +498,8 @@ pub struct Bridge {
     current: Option<i64>,
     /// A person's view of a tab from their phone (`browser_bridge_view.rs`).
     view: view::Views,
+    /// How long a tab can go unused before the bridge closes it; None never ([`CLOSE_IDLE_ENV`]).
+    pub close_idle: Option<Duration>,
 }
 
 /// One attached tab.
@@ -506,6 +519,12 @@ struct Tab {
     /// The sessions of the tab's frames in other processes (another site's iframe), as Chrome announces them: a
     /// person's hold reaches into each (sc-10206).
     frames: std::collections::BTreeSet<String>,
+    /// When the agent last sent it a command (or it was attached): idle tabs close (`browser_bridge_idle.rs`).
+    used: Option<Instant>,
+    /// `browser_focus` showed it to the person and the agent hasn't touched it since.
+    shown: bool,
+    /// The bridge is closing it itself: the detach that follows isn't Chrome taking it away.
+    closing: bool,
 }
 
 struct Setup {
@@ -600,6 +619,7 @@ impl Bridge {
             scripts: HashMap::new(),
             current: None,
             view: Default::default(),
+            close_idle: Some(idle::CLOSE_IDLE_DEFAULT),
         }
     }
 
@@ -862,6 +882,13 @@ impl Bridge {
             self.fill_start(tab, n, text, sent, op, &mut out);
             return out;
         }
+        if text.contains("\"chrome.tabs.remove\"")
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && v["method"] == "chrome.tabs.remove"
+            && let Some(o) = self.let_go_of_handed(&v)
+        {
+            return o;
+        }
         let marked = self.marked(&text);
         // Only the debugger's commands matter; the rest pass without being read.
         if marked.is_none() && !text.contains("chrome.debugger.") {
@@ -886,6 +913,7 @@ impl Bridge {
                 out.extension.push(own);
             }
             (Some("chrome.debugger.sendCommand"), id, Some(tab), None) => {
+                self.used(tab, Instant::now());
                 let method = v["params"][1].as_str().unwrap_or_default();
                 if agent_input(method, &v["params"][2]) {
                     let words = self.agent(tab);
@@ -1203,8 +1231,10 @@ impl Bridge {
             let reason = params.get(1).and_then(Value::as_str).unwrap_or_default();
             // Taken away while still open (another extension's frame: the person's password manager, most likely):
             // the bridge gets it back, and Playwright never hears it went.
+            let closing = tab.and_then(|tab| self.tabs.get(&tab)).is_some_and(|t| t.closing);
             if let Some(tab) = tab
                 && reason == "target_closed"
+                && !closing
                 && self.attached.contains(&tab)
                 && let Some(t) = self.tabs.get_mut(&tab)
             {
@@ -1241,7 +1271,10 @@ impl Bridge {
                 self.guard.forget(tab);
                 self.tabs.remove(&tab);
             }
-            self.detached(&params);
+            // The bridge's own close of an idle tab: noted already, and not Chrome taking it away.
+            if !closing {
+                self.detached(&params);
+            }
         } else if let Some(params) = event(&text, ON_REMOVED)
             && let Some(tab) = params.first().and_then(Value::as_i64)
         {
@@ -1413,6 +1446,7 @@ impl Bridge {
                     }
                 }
                 Own::Release => {}
+                Own::Close { tab } => self.closed(tab, failed),
                 Own::Replay { tab, script } => {
                     let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
                     if let Some(old) = script
@@ -1437,6 +1471,9 @@ impl Bridge {
                 Own::Focus { tab, held, n, window, pm, .. } => {
                     let settled = self.settle(held, n, window, !failed);
                     out.extension.push(settled);
+                    if !failed {
+                        self.shown(tab, Instant::now());
+                    }
                     // The person fills a sign-in form there: their password manager may fill this tab, and only it.
                     if !failed && pm {
                         let off = self.person(tab);
@@ -1447,7 +1484,7 @@ impl Bridge {
         } else if let Some(tab) = self.attaching.remove(&id) {
             if !failed {
                 self.attached.insert(tab);
-                self.tabs.insert(tab, Tab::default());
+                self.tabs.insert(tab, Tab { used: Some(Instant::now()), ..Tab::default() });
                 // Before the relay hears the tab is attached, so it's on for the tab's first command.
                 let prepared = self.prepare(tab);
                 out.extension.extend(prepared);
@@ -1551,6 +1588,8 @@ impl Bridge {
                 out.extension.push(again);
             }
         }
+        let idle = self.close_idle_tabs(now);
+        out.extension.extend(idle.extension);
         out
     }
 
@@ -1695,6 +1734,8 @@ pub struct Settings {
     pub session: Option<String>,
     /// [`EXTENSION_ENV`], when it's an extension's ID.
     pub extension: Option<String>,
+    /// [`CLOSE_IDLE_ENV`].
+    pub close_idle: Option<Duration>,
 }
 
 impl Settings {
@@ -1715,6 +1756,7 @@ impl Settings {
             view: var(VIEW_ENV).map(Into::into),
             session: var(SESSION_ENV),
             extension: var(EXTENSION_ENV).map(|v| v.trim().to_string()).filter(|v| extension_id(v)),
+            close_idle: idle::close_idle(var(CLOSE_IDLE_ENV).as_deref()),
         }
     }
 }
@@ -1858,6 +1900,7 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
         view: view_path,
         session,
         extension,
+        close_idle,
     } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
@@ -1913,6 +1956,11 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
         "password managers work in agents' tabs"
     });
     state.can_raise = raise(chrome.as_deref(), macos).is_some();
+    state.close_idle = close_idle;
+    log(&match close_idle {
+        Some(d) => format!("closing tabs the agent hasn't used for {} minutes", d.as_secs() / 60),
+        None => "never closing tabs the agent stopped using".into(),
+    });
     state.guard = crate::browser_guard::Guard::from_env_value(refused.as_deref().unwrap_or_default());
     if state.guard.active() {
         log(&format!("refusing the fleet's own pages: {}", state.guard.origins().join(" ")));

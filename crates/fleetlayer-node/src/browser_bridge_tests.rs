@@ -6,11 +6,11 @@ fn attach(id: u64, tab: i64) -> String {
     json!({"id": id, "method": "chrome.debugger.attach", "params": [{"tabId": tab}, "1.3"]}).to_string()
 }
 
-fn command(id: u64, tab: i64, method: &str, params: Value) -> String {
+pub(super) fn command(id: u64, tab: i64, method: &str, params: Value) -> String {
     json!({"id": id, "method": "chrome.debugger.sendCommand", "params": [{"tabId": tab}, method, params]}).to_string()
 }
 
-fn sent(out: &Out) -> Vec<Value> {
+pub(super) fn sent(out: &Out) -> Vec<Value> {
     out.extension.iter().map(|m| serde_json::from_str(m).unwrap()).collect()
 }
 
@@ -155,12 +155,12 @@ fn the_script_marks_the_fields_password_managers_skip() {
     assert!(QUIET_AUTOFILL.contains("MutationObserver") && QUIET_AUTOFILL.contains("subtree: true"));
 }
 
-fn detach(tab: i64, reason: &str) -> String {
+pub(super) fn detach(tab: i64, reason: &str) -> String {
     json!({"method": "chrome.debugger.onDetach", "params": [{"tabId": tab}, reason]}).to_string()
 }
 
 /// A bridge that has attached tab 7.
-fn attached_to_7() -> Bridge {
+pub(super) fn attached_to_7() -> Bridge {
     let mut b = Bridge::new(None);
     b.on_relay(attach(1, 7));
     b.on_extension(r#"{"id":1,"result":{}}"#.to_string());
@@ -210,7 +210,7 @@ fn notes_are_only_about_tabs_this_connection_attached_and_nothing_is_closed() {
     assert_eq!(sent(&out)[0]["method"], "chrome.debugger.attach");
 }
 
-fn answer(id: &Value, result: Value) -> String {
+pub(super) fn answer(id: &Value, result: Value) -> String {
     json!({"id": id, "result": result}).to_string()
 }
 
@@ -1204,6 +1204,7 @@ async fn messages_pass_both_ways() {
         view: Some(dir.path().join("view.sock")),
         session: Some("my tab@laptop".into()),
         extension: Some("kbfnbcaeplbcioakkpcpgfkobkghlhen".into()),
+        close_idle: None,
     };
     let bridge = tokio::spawn(run(vec!["--open-in-background".into(), page], settings));
     // The extension: reads the page's address and connects to the bridge it names.

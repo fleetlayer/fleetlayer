@@ -584,6 +584,22 @@ impl Notes {
         self.unexplained.extend(text[..whole].lines().filter_map(crate::browser_bridge::Note::parse));
     }
 
+    /// Tabs the bridge closed for being idle since the agent last heard: how many, and after how many minutes. Taken
+    /// out of the notes, so each is told once (and never read as a reason a page went).
+    fn take_closed(&mut self) -> Option<(usize, u64)> {
+        use crate::browser_bridge::Note;
+        self.take_new();
+        let mut closed = (0, 0);
+        self.unexplained.retain(|(_, n)| match n {
+            Note::Closed { minutes, .. } => {
+                closed = (closed.0 + 1, *minutes);
+                false
+            }
+            _ => true,
+        });
+        (closed.0 > 0).then_some(closed)
+    }
+
     /// Why the page went, from the notes not used yet (each explains one lost page), or None when they don't say:
     /// the tab was closed, or Playwright's words came from something else (a page's script throwing them).
     async fn why(&mut self) -> Option<Gone> {
@@ -767,6 +783,20 @@ impl Focus {
                         })
                     })
             })
+    }
+
+    /// A tool's answer, with a line saying the bridge closed `count` tabs the agent hadn't used for `minutes`.
+    fn tell_closed(line: &str, (count, minutes): (usize, u64)) -> Option<String> {
+        let mut v = serde_json::from_str::<Value>(line).ok()?;
+        let content = v.pointer_mut("/result/content").and_then(Value::as_array_mut)?;
+        let tabs = if count == 1 { "a tab".to_string() } else { format!("{count} tabs") };
+        let text = format!(
+            "Fleetlayer closed {tabs} of yours that you hadn't used for {minutes} minutes, so the person's browser \
+             doesn't fill up with tabs nobody uses. Open the page again with browser_navigate if you still need it. A \
+             tab you showed the person with {FOCUS_TOOL}, or one they're using, is never closed this way."
+        );
+        content.push(serde_json::json!({"type": "text", "text": text}));
+        Some(v.to_string())
     }
 
     /// That error, with what the bridge saw added to its text.
@@ -2005,6 +2035,19 @@ async fn mcp_pipe<R, W, S>(
                 let _ = tx.try_send(v);
                 continue;
             }
+            // Tabs the bridge closed for being idle: said in the agent's next tool answer.
+            let line = match &mut notes {
+                Some(notes)
+                    if line.contains("\"content\"")
+                        && serde_json::from_str::<Value>(&line).is_ok_and(|v| v["result"]["content"].is_array()) =>
+                {
+                    match notes.take_closed() {
+                        Some(closed) => Focus::tell_closed(&line, closed).unwrap_or(line),
+                        None => line,
+                    }
+                }
+                _ => line,
+            };
             let line = match &mut notes {
                 Some(notes) if Focus::lost_page(&line) => match notes.why().await {
                     Some(why) => {
@@ -4309,6 +4352,27 @@ mod liveness_tests {
         // Other answers pass as they came.
         f.send(NAVIGATE).await;
         assert_eq!(f.reply().await["result"], serde_json::json!({"content": []}));
+        f.leave().await;
+    }
+
+    /// Tabs the bridge closed for being idle (sc-12080): the agent's next answer says so, once.
+    #[tokio::test]
+    async fn tabs_closed_for_being_idle_are_told_in_the_next_answer() {
+        crate::test_watchdog::watch();
+        use crate::browser_bridge::Note;
+        let mut f = Fake::start_with(Some("k9"), "focused", &[]).await;
+        f.note(Note::Closed { tab: 3, minutes: 30 });
+        f.note(Note::Closed { tab: 4, minutes: 30 });
+        f.send(NAVIGATE).await;
+        let content = f.reply().await["result"]["content"].clone();
+        let said = content[0]["text"].as_str().unwrap_or_default();
+        assert!(said.contains("closed 2 tabs") && said.contains("30 minutes"), "{content}");
+        f.send(NAVIGATE).await;
+        assert_eq!(f.reply().await["result"], serde_json::json!({"content": []}), "told once");
+        // Never read as a reason a page went.
+        f.note(Note::Closed { tab: 5, minutes: 30 });
+        let said = f.lost_call(12).await;
+        assert!(!said.contains("taken away"), "{said}");
         f.leave().await;
     }
 

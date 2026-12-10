@@ -133,6 +133,12 @@ pub struct Views {
 }
 
 impl Views {
+    /// Whether the person holds the tab from their phone, or the agent is recording its screen: in use either way, so
+    /// it never closes for being idle (`browser_bridge_idle.rs`).
+    pub(super) fn in_use(&self, tab: i64) -> bool {
+        self.held.as_ref().is_some_and(|h| h.tab == tab) || self.recording.contains(&tab)
+    }
+
     fn remember_posted(&mut self, id: &str) {
         if self.posted.insert(id.to_string()) {
             self.posted_order.push_back(id.to_string());
