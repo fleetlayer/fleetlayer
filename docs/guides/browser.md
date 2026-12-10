@@ -296,7 +296,10 @@ gone ("Target page, context or browser has been closed", "No open pages availabl
 
 - **Chrome took the tab away** (`target_closed`, and the tab is still open): the bridge first tries to get it back,
   once a second for ten minutes while you're at the tab (one minute when you aren't), and Playwright hears nothing
-  while it does. Only when it can't (another extension's
+  while it does. From version 0.7 the Playwright Extension drops such a tab and hands it back to the session a moment
+  later, once Chrome lets it attach (so not while the frame is there); the bridge waits for that within the same windows,
+  and the agent carries on in the same page. A tab you drag out of the session's group looks the same to the bridge
+  now, so the agent hears it went only when the window runs out. Only when it can't (another extension's
   frame stayed in the tab, or you moved the tab out of the session's group, which ends the session's hold on it) does
   Playwright report the page gone, and the node adds to the answer that the tab was taken away rather than closed,
   and that the agent should open the page again. Each one counts in the reading's

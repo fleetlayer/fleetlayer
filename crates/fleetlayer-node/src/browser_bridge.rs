@@ -190,6 +190,8 @@ impl Note {
 const ON_DETACH: &str = "chrome.debugger.onDetach";
 const ON_REMOVED: &str = "chrome.tabs.onRemoved";
 const ON_EVENT: &str = "chrome.debugger.onEvent";
+/// The extension giving the client a tab: from 0.7, also a tab it gives back after Chrome took it away.
+const ON_CREATED: &str = "chrome.tabs.onCreated";
 
 /// An event from the extension, as far as the bridge reads it.
 #[derive(Deserialize)]
@@ -1161,6 +1163,21 @@ impl Bridge {
         {
             return out;
         }
+        // The extension giving back a tab the bridge is getting back: Playwright still has its page, so it doesn't hear
+        // of a new one, and the bridge attaches again now rather than at its next try.
+        if let Some(params) = event(&text, ON_CREATED)
+            && let Some(tab) = params.first().and_then(|t| t["id"].as_i64())
+            && let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut())
+            && !back.attached
+        {
+            self.events.push(format!("the extension gave tab {tab} back"));
+            if back.next.is_some() {
+                back.next = None;
+                let again = self.attach_again(tab);
+                out.extension.push(again);
+            }
+            return out;
+        }
         if let Some(params) = event(&text, ON_DETACH) {
             let tab = params.first().and_then(|p| p["tabId"].as_i64());
             if let Some(tab) = tab {
@@ -1323,9 +1340,15 @@ impl Bridge {
                 }
                 Own::Reattach { tab } if failed => {
                     let error = serde_json::from_str::<Value>(&text).unwrap_or_default()["error"].to_string();
-                    // Not this connection's any more (the person dragged it out of the group, another client has
-                    // it) or gone: nothing to wait for. Anything else (another extension's frame still in it): again.
-                    if error.contains("not owned") || error.contains("No tab") {
+                    // Closed: nothing to wait for. Anything else is tried again under the usual windows, "not owned
+                    // by this client" included: the Playwright Extension from 0.7 (and Fleetlayer for Chrome, built
+                    // on it) drops a tab Chrome detached and gives it back only once Chrome lets it attach, so while
+                    // another extension's frame stays in it (the person filling a sign-in from their password
+                    // manager) every try answers that. Before 0.7 the tab stayed the client's and "not owned" meant
+                    // the person had moved it out of the session's group; the extension doesn't tell the two apart
+                    // now, so a tab dragged away waits out the window too (sc-11973: giving up at once lost every
+                    // tab a frame took, even for a moment).
+                    if error.contains("No tab") {
                         self.give_up(tab, "it isn't this session's tab any more", &mut out);
                     } else if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
                         back.next = Some(Instant::now() + REATTACH_EVERY);
@@ -1783,8 +1806,18 @@ async fn accept(listener: tokio::net::TcpListener, path: String, relay: String, 
 }
 
 async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()> {
-    let Settings { chrome, key, log: to, ready, notes, refused, hide_password_managers, fill, view: view_path, session } =
-        settings;
+    let Settings {
+        chrome,
+        key,
+        log: to,
+        ready,
+        notes,
+        refused,
+        hide_password_managers,
+        fill,
+        view: view_path,
+        session,
+    } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
     // The address comes last; with none (only switches), just bring the browser up.
@@ -2440,14 +2473,54 @@ mod tests {
         assert!(b.events.iter().any(|e| e.contains("doesn't answer yet")), "{:?}", b.events);
     }
 
+    /// The Playwright Extension from 0.7 drops a tab Chrome detached and gives it to the client again (a
+    /// `chrome.tabs.onCreated`) once Chrome lets it attach; until then an attach is refused as not the client's
+    /// (sc-11973: every tab a frame took for a moment was lost). The bridge keeps trying, Playwright doesn't hear of a
+    /// second page, and the command that waited goes on in the same tab.
+    #[test]
+    fn a_tab_the_extension_gives_back_after_a_detach_is_the_same_page() {
+        let mut b = attached_to_7();
+        let start = Instant::now();
+        let out = b.on_extension(detach(7, "target_closed"));
+        let try1 = sent(&out)[0]["id"].clone();
+        let waiting = command(20, 7, "Runtime.callFunctionOn", json!({"functionDeclaration": "() => 1"}));
+        assert_eq!(b.on_relay(waiting.clone()), Out::default(), "the command waits");
+        let out = b.on_extension(json!({"id": try1, "error": "Tab 7 is not owned by this client"}).to_string());
+        assert!(out.relay.is_empty() && b.notes.is_empty(), "not given up: {out:?}");
+        assert_eq!(b.expire(start + Duration::from_millis(500)).relay, Vec::<String>::new());
+
+        // The extension gives it back: Playwright doesn't hear of it, and the bridge attaches at once.
+        let given = json!({"method": ON_CREATED, "params": [{"id": 7, "url": "https://example.com/"}]}).to_string();
+        let out = b.on_extension(given);
+        assert!(out.relay.is_empty(), "no second page for Playwright: {out:?}");
+        let try2 = sent(&out)[0].clone();
+        assert_eq!(try2["method"], "chrome.debugger.attach");
+        let out = b.on_extension(answer(&try2["id"], json!({})));
+        let probe = sent(&out)[0]["id"].clone();
+        let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        assert_eq!(*out.extension.last().unwrap(), waiting);
+        // Long after, nothing gives it up.
+        assert!(b.expire(start + REATTACH_FRAME_FOR * 2).relay.is_empty());
+        assert!(b.notes.is_empty());
+
+        // A tab nobody is getting back still reaches Playwright.
+        let other = json!({"method": ON_CREATED, "params": [{"id": 8, "url": "https://example.com/"}]}).to_string();
+        assert_eq!(b.on_extension(other.clone()).relay, vec![other]);
+    }
+
     #[test]
     fn a_tab_that_cant_be_got_back_goes_as_before_and_waiting_commands_fail_with_what_to_do() {
-        // No longer the session's (the person dragged it out of the group): Playwright hears it went, as before.
+        // Still not the session's, with nobody at it (another extension's frame stayed, or the person dragged it out
+        // of the group, which the extension doesn't tell apart): after a minute, Playwright hears it went, as before.
         let mut b = attached_to_7();
+        let start = Instant::now();
         let out = b.on_extension(detach(7, "target_closed"));
         let try1 = sent(&out)[0]["id"].clone();
         b.on_relay(command(5, 7, "Input.dispatchMouseEvent", json!({})));
         let out = b.on_extension(json!({"id": try1, "error": "Tab 7 is not owned by this client"}).to_string());
+        assert!(out.relay.is_empty(), "not yet: the extension may give it back");
+        assert!(b.expire(start + Duration::from_secs(5)).relay.is_empty(), "not after five seconds either");
+        let out = b.expire(start + REATTACH_FRAME_FOR + Duration::from_millis(10));
         let relay: Vec<Value> = out.relay.iter().map(|m| serde_json::from_str(m).unwrap()).collect();
         assert_eq!(relay[0]["id"], 5);
         assert!(relay[0]["error"].as_str().unwrap().starts_with("Fleetlayer: Chrome took this tab away"));
@@ -2461,7 +2534,10 @@ mod tests {
             {"name": PERSON_BINDING, "payload": "", "executionContextId": 30}]});
         b.on_extension(person.to_string());
         let start = Instant::now();
-        b.on_extension(detach(7, "target_closed"));
+        let out = b.on_extension(detach(7, "target_closed"));
+        // The extension (0.7 on) answers "not owned" for as long as the frame is there: still kept.
+        let refused = json!({"id": sent(&out)[0]["id"], "error": "Tab 7 is not owned by this client"});
+        assert!(b.on_extension(refused.to_string()).relay.is_empty());
         b.on_relay(command(6, 7, "Runtime.callFunctionOn", json!({})));
         let out = b.expire(start + HOLD + Duration::from_millis(10));
         let busy: Value = serde_json::from_str(&out.relay[0]).unwrap();
@@ -2983,11 +3059,15 @@ mod tests {
         let named = format!("{page}&fleetlayerSession=other%40elsewhere");
         let (rerouted, _, _) = reroute(&named, 5000, Some("my tab@laptop")).unwrap();
         let url = reqwest::Url::parse(&rerouted).unwrap();
-        let sessions: Vec<_> = url.query_pairs().filter(|(k, _)| k == "fleetlayerSession").map(|(_, v)| v.into_owned()).collect();
+        let sessions: Vec<_> =
+            url.query_pairs().filter(|(k, _)| k == "fleetlayerSession").map(|(_, v)| v.into_owned()).collect();
         assert_eq!(sessions, ["my tab@laptop"]);
         // Not a connect page, or a relay somewhere else: left alone.
         assert_eq!(reroute("https://example.com/", 5000, None), None);
-        assert_eq!(reroute("chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2Fexample.com%2Fx", 5000, None), None);
+        assert_eq!(
+            reroute("chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2Fexample.com%2Fx", 5000, None),
+            None
+        );
         assert_eq!(reroute("--no-first-run", 5000, None), None);
     }
 
@@ -3121,7 +3201,7 @@ mod tests {
         ext.send(Message::Text(detach.into())).await.unwrap();
         let again = text(ext.next().await);
         assert_eq!(again["method"], "chrome.debugger.attach");
-        let refused = json!({"id": again["id"], "error": "Tab 7 is not owned by this client"});
+        let refused = json!({"id": again["id"], "error": "No tab with id: 7."});
         ext.send(Message::Text(refused.to_string().into())).await.unwrap();
         assert_eq!(text(relay_ws.next().await)["method"], "chrome.debugger.onDetach");
         let notes = std::fs::read_to_string(dir.path().join("notes")).unwrap();
