@@ -38,6 +38,11 @@ try {
       const page = await context.newPage();
       await page.goto(base + "/", { waitUntil: "networkidle" });
       await page.evaluate(() => document.fonts.ready);
+      // The page shows the product's screenshots live from VisualCI's gallery, so any approval on main would change these
+      // shots. They check the page's own layout and backgrounds: each gallery image keeps its size and is hidden.
+      await page.evaluate(() => {
+        for (const img of document.images) if (img.currentSrc.includes("app.visualci.com/g/")) img.style.visibility = "hidden";
+      });
       for (const [name, selector] of parts) {
         const el = page.locator(selector).first();
         await el.scrollIntoViewIfNeeded();
