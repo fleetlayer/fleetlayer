@@ -34,8 +34,8 @@ pub(crate) mod lease_end;
 pub(crate) mod node_restart;
 pub(crate) mod turns;
 use act::{
-    form_answer, session_answer, session_command, session_interrupt, session_model, session_restart, session_say,
-    session_send_now,
+    form_answer, form_typing, session_answer, session_command, session_interrupt, session_model, session_restart,
+    session_say, session_send_now,
 };
 
 pub struct App {
@@ -556,6 +556,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/leases/{node}/{id}/end", post(lease_end::lease_end))
         .route("/_/sessions/{node}/{session}/answer", post(session_answer))
         .route("/_/questions/{node}/{session}/{form}", post(form_answer))
+        .route("/_/questions/{node}/{session}/{form}/typing", post(form_typing))
         .route("/_/sessions/{node}/{session}/share", post(session_share))
         .route("/_/sessions/{node}/{session}/shares/{id}/end", post(session_share_end))
         .route("/sessions/new", get(page_new_session))
@@ -3911,6 +3912,16 @@ mod tests {
                         }
                         let note = (b["answers"][0]["chosen"][0] == 0).then_some("Its session had ended: answering resumed it (api-tab), with your answer as its first message.");
                         axum::Json(serde_json::json!({"done": "taken", "form": {"taken": true, "note": note}}))
+                    }
+                }),
+            )
+            .route(
+                "/v1/sessions/form-typing",
+                post({
+                    let st = seen.clone();
+                    move |h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
+                        st.lock().unwrap().push((format!("typing {} {}", b["to"].as_str().unwrap_or_default(), b["formId"].as_str().unwrap_or_default()), person(&h)));
+                        axum::Json(serde_json::json!({"sent": true}))
                     }
                 }),
             )

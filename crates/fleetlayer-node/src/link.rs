@@ -1032,6 +1032,16 @@ impl Handler for FromControl {
             }
             return;
         }
+        if method == l::method::FORM_TYPING {
+            match serde_json::from_value::<fleetlayer_protocol::forms::FormTyping>(p) {
+                Ok(t) => {
+                    let node = self.node.clone();
+                    tokio::spawn(async move { crate::forms::typing(&node, t).await });
+                }
+                Err(e) => tracing::warn!("a form_typing the node can't read: {e}"),
+            }
+            return;
+        }
         if method == l::method::USAGE_PAUSED {
             match serde_json::from_value::<l::UsagePaused>(p) {
                 Ok(u) => {

@@ -266,6 +266,10 @@ pub mod method {
     /// Node → control plane: an answer typed in a session's terminal (`forms::TerminalAnswer`, sc-10596) →
     /// `SessionActed`, as a person's answer gets.
     pub const FORM_ANSWER: &str = "link/form_answer";
+    /// Control plane → node, a notification: a signed-in person is typing an answer to one of a session's forms
+    /// (`forms::FormTyping`, with `session` its tab or ID), no content (sc-12196). The node passes it to the form's
+    /// plugin, which holds off withdrawing or replacing that question for a moment unless told to anyway.
+    pub const FORM_TYPING: &str = "link/form_typing";
     /// Node → control plane: what the node's owner answered on Needs you to its own sessions, newest first (sc-11953).
     /// `{q?, limit?, before?}` → `{items}`, as `GET /v1/todo/done` answers them; refused on a node no person owns.
     pub const TODO_DONE: &str = "link/todo_done";

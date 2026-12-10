@@ -150,6 +150,8 @@ let posts = 0;
 let verdict = { ok: true, words: "Answered." };
 await page.route("**/_/questions/**", async (route) => {
   if (route.request().method() !== "POST") return route.continue();
+  // The card's typing signal (sc-12196) carries no answer: never held, never counted.
+  if (route.request().url().endsWith("/typing")) return route.fulfill({ status: 204 });
   const go = new Promise((r) => { release = r; });
   posts += 1;
   await go;

@@ -145,6 +145,9 @@ pub mod method {
     pub const SESSION_FORMS: &str = "_fleetlayer.dev/session/forms";
     /// Node → plugin: a person's answer to one of its forms. `forms::FormAnswer` → `forms::FormAnswered`.
     pub const FORM_ANSWER: &str = "_fleetlayer.dev/form/answer";
+    /// Node → plugin, a notification: a person is typing an answer to one of its forms (`forms::FormTyping`, with
+    /// `session` the session's ID), no content (sc-12196).
+    pub const FORM_TYPING: &str = "_fleetlayer.dev/form/typing";
     /// Node → plugin: a signed-in person's call, passed on by the control plane (`link/plugin_call_serve`): one of the
     /// methods the plugin's `people` role lists. `PersonCall` → the plugin's answer. `person` is the plane's word, never
     /// the caller's: the plugin decides what that person may do (asking the access policy with `access.check`).

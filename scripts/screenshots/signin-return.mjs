@@ -33,6 +33,8 @@ const trips = [];
 await page.route("**/_/questions/**", (route) => {
   const req = route.request();
   if (req.method() !== "POST") return route.continue();
+  // The card's typing signal (sc-12196) carries no answer.
+  if (req.url().endsWith("/typing")) return route.fulfill({ status: 204 });
   posts.push(new URLSearchParams(req.postData() ?? ""));
   if (lapsed) {
     return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ ok: false, signedOut: true, words: "You're signed out." }) });

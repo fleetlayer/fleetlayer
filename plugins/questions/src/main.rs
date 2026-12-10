@@ -93,7 +93,14 @@ pub struct Plugin {
     unshown: Mutex<std::collections::BTreeSet<String>>,
     /// Questions whose answer is being sent now, so two sends (the answer's own, the minute's) never resume twice.
     sending: Mutex<std::collections::BTreeSet<String>>,
+    /// Who last typed into each question's answer and when, by (session ID, question ID), from the cards (sc-12196):
+    /// withdrawing or replacing one within [`TYPING_HOLD`] is refused unless forced. Kept in memory only.
+    typing: std::sync::Mutex<std::collections::HashMap<(String, String), (String, std::time::Instant)>>,
 }
+
+/// How long after someone last typed into a question's answer withdrawing or replacing it waits for `--force`. The
+/// cards say they're typing every 20 seconds or so while someone types.
+pub const TYPING_HOLD: Duration = Duration::from_secs(120);
 
 /// What became of an answer's send.
 #[derive(Debug, PartialEq)]
@@ -133,6 +140,7 @@ impl Plugin {
             stuck: Mutex::new(None),
             unshown: Mutex::new(Default::default()),
             sending: Mutex::new(Default::default()),
+            typing: Default::default(),
         }
     }
 
@@ -382,12 +390,43 @@ impl Plugin {
         });
     }
 
+    /// Someone is typing an answer to `form_id` on `session_id`.
+    pub fn typed(&self, session_id: &str, form_id: &str, person: &str) {
+        let mut t = self.typing.lock().unwrap_or_else(|e| e.into_inner());
+        t.retain(|_, (_, at)| at.elapsed() < TYPING_HOLD);
+        t.insert((session_id.into(), form_id.into()), (person.into(), std::time::Instant::now()));
+    }
+
+    /// Why `form_id` can't be withdrawn (or, with `replace`, replaced) right now: someone typed into its answer within
+    /// [`TYPING_HOLD`]. `cli` says `--force` for the command line; any other caller (the MCP tools) reads `force: true`.
+    pub fn typing_refusal(&self, session_id: &str, form_id: &str, replace: bool, cli: bool) -> Option<String> {
+        let t = self.typing.lock().unwrap_or_else(|e| e.into_inner());
+        let (person, at) = t.get(&(session_id.to_string(), form_id.to_string()))?;
+        let verb = if replace { "replace" } else { "withdraw" };
+        let force = if cli { "--force" } else { "force: true" };
+        (at.elapsed() < TYPING_HOLD).then(|| {
+            format!(
+                "{person} is typing an answer to {form_id} right now. Wait for it (it's on its way), or {verb} it anyway \
+                 with {force}: they keep what they typed and can send it to you as a message."
+            )
+        })
+    }
+
     /// One request on the socket, from the tool's server for `caller`.
     pub async fn op(self: &Arc<Self>, op: &str, caller: &str, args: Value) -> Result<Value, String> {
         let session_id = self.session_of(caller).await?;
         let now = Timestamp::now();
         match op {
             "ask" => {
+                let mut args = args;
+                let mut flag =
+                    |k: &str| args.as_object_mut().and_then(|o| o.remove(k)).and_then(|f| f.as_bool()) == Some(true);
+                let (force, cli) = (flag("force"), flag("cli"));
+                if let Some(old) = args["replaces"].as_str().filter(|_| !force)
+                    && let Some(why) = self.typing_refusal(&session_id, old, true, cli)
+                {
+                    return Err(why);
+                }
                 let args = fleetlayer_protocol::forms::ask_input(args)?;
                 let a: Ask = serde_json::from_value(args).map_err(|e| format!("the question: {e}"))?;
                 let q = {
@@ -401,6 +440,11 @@ impl Plugin {
             }
             "cancel" => {
                 let id = args["id"].as_str().ok_or("which question? (id)")?;
+                if args["force"] != true
+                    && let Some(why) = self.typing_refusal(&session_id, id, false, args["cli"] == true)
+                {
+                    return Err(why);
+                }
                 self.store.lock().await.as_mut().ok_or("not started")?.cancel(&session_id, id, now)?;
                 self.show(&session_id).await;
                 Ok(json!({"id": id, "state": "withdrawn"}))
@@ -515,6 +559,14 @@ impl Handler for Shared {
             _ => Err(RpcError::method_not_found(method)),
         }
     }
+
+    async fn notification(&self, _peer: &Peer, method: &str, p: Value) {
+        if method == ext::method::FORM_TYPING
+            && let Ok(t) = serde_json::from_value::<fleetlayer_protocol::forms::FormTyping>(p)
+        {
+            self.0.typed(&t.session, &t.form_id, &t.person);
+        }
+    }
 }
 
 /// The socket the tool's server uses: only this Unix user may connect.
@@ -554,7 +606,6 @@ async fn listen(plugin: Arc<Plugin>, listener: tokio::net::UnixListener) {
 }
 
 fn tools() -> Value {
-    let id = json!({"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]});
     json!({"tools": [
         {
             "name": "ask",
@@ -576,6 +627,7 @@ fn tools() -> Value {
                 "priority": {"type": "string", "enum": ["low", "normal", "high"]},
                 "to": {"type": "string", "description": "The handle of the one person who may answer."},
                 "replaces": {"type": "string", "description": "The id of an open question of yours this one replaces."},
+                "force": {"type": "boolean", "description": "Replace it even while someone is typing an answer to it."},
                 "where": {"type": "string", "description": "Where they can do it: anywhere, desk (their computer, not the phone) or machine:<node>. Left out, it's read from needs and the words (Touch ID or the Mac's browser mean desk; 1Password and passkeys work on the phone too)."},
                 "page": {"type": "string", "description": "A page for them to look at, <space>/<folder>: ask a done step (\"Review the onboarding screens\"), ticked once they've looked."},
                 "needs": {"type": "array", "items": {"type": "string", "enum": ["touch-id", "1password", "passkey", "browser"]}, "description": "What doing it takes. Left out, it's read from the words."}
@@ -586,7 +638,9 @@ fn tools() -> Value {
             "description": "This session's questions (or one, by id): open, answered (with the answer) or withdrawn.",
             "inputSchema": {"type": "object", "properties": {"id": {"type": "string"}}}
         },
-        {"name": "cancel", "description": "Withdraw an open question of this session's.", "inputSchema": id}
+        {"name": "cancel", "description": "Withdraw an open question of this session's (refused for a moment while \
+            someone is typing an answer to it, unless force).", "inputSchema": {"type": "object", "properties": {
+            "id": {"type": "string"}, "force": {"type": "boolean"}}, "required": ["id"]}}
     ]})
 }
 
