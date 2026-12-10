@@ -106,6 +106,7 @@ mod todo;
 mod todo_done;
 mod unheard;
 mod usage;
+mod vacuum;
 mod watches;
 mod windows;
 
@@ -279,6 +280,9 @@ enum Command {
         command: DeviceCommand,
     },
     /// The relay that gives this control plane an https name when it has none (docs/relay.md).
+    /// Rewrite the database once so it gives the space pruning frees back to the disk (a database made before this
+    /// release, too big for the server to do it at start). Stop the server first; needs free space for a second copy.
+    Vacuum,
     Relay {
         #[command(subcommand)]
         command: relay::RelayCommand,
@@ -1192,6 +1196,10 @@ async fn main() -> anyhow::Result<()> {
                 let _ = std::fs::remove_file(f);
             }
             authz::record_sealing(&db, settings.sealed_names).await?;
+            // Before it listens, so nothing waits behind the rewrite (sc-12254).
+            if let Err(e) = vacuum::at_start(&db).await {
+                tracing::warn!("couldn't turn on incremental auto_vacuum: {e:#}");
+            }
             let audit_key = read_key(audit_key_file.as_deref())?;
             anyhow::ensure!(
                 audit_key.is_some() || settings.audit_witnesses.is_empty(),
@@ -2095,6 +2103,7 @@ async fn main() -> anyhow::Result<()> {
             }
         },
         Command::Relay { .. } => unreachable!("relay commands run before the database opens"),
+        Command::Vacuum => vacuum::command(&db).await,
         Command::Device { command } => {
             let person_of = |fleet: &directory::Fleet, handle: &str| -> anyhow::Result<String> {
                 let handle = handle.trim_start_matches("person:");

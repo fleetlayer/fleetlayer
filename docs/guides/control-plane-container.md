@@ -285,5 +285,14 @@ refused connections: with a network policy, a new pod's first connections can be
   for 5 minutes or its write-ahead log has grown past about 200 MiB, or the server uses over 80% of its memory limit.
   Plain `/healthz` stays 200 then, since a restart wouldn't fix any of those. Its `memory` says what the server uses now and at its peak, and the limit it runs under (the container's cgroup
   limit, `null` without one), in bytes. Its `database` gives the database file's size and its WAL's (`bytes`,
-  `walBytes`): alert on growth with a condition such as Gatus's `[BODY].database.bytes < 2000000000`, set a little
+  `walBytes`), the space inside the file that pruning freed and that isn't given back yet (`freeBytes`), and
+  `autoVacuum`: alert on growth with a condition such as Gatus's `[BODY].database.bytes < 2000000000`, set a little
   above what your fleet settles at once events have aged out. [Monitoring](monitoring.md) covers the nodes.
+- **The database file shrinks after pruning.** The server gives the pages that pruning frees back to the disk a few
+  MiB at a time, in the background, so `bytes` follows what's actually stored. A database made before this
+  (`autoVacuum: "none"`, with a warning in `/healthz`) needs one rewrite first. The server does it at start for a
+  file up to 256 MiB, and logs how long it took. For a bigger file, stop the server (scale it to 0) and run
+  `fleetlayer-control vacuum` once from the same image, with the same volume and environment, so it finds the
+  database (the image's entrypoint is `serve`: override it, as with `docker run --entrypoint fleetlayer-control …
+  vacuum`). It needs free space for a second copy of the file, on `/data` and in the temporary directory
+  (`SQLITE_TMPDIR`, else `/var/tmp` or `/tmp`), and prints how long it took.

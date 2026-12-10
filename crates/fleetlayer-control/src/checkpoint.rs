@@ -42,10 +42,26 @@ struct State {
     /// The database's page size, which the WAL's pages share.
     page: i64,
     error: Option<String>,
+    /// Its `auto_vacuum` mode and free pages, after the last vacuum step (sc-12254), and since when steps have been
+    /// failing, with the last one's error.
+    mode: i64,
+    free: i64,
+    vacuum_failing: Option<(Instant, String)>,
 }
 
-static STATE: Mutex<State> =
-    Mutex::new(State { started: None, done: None, wal: 0, behind: 0, bytes: 0, page: 0, error: None });
+static STATE: Mutex<State> = Mutex::new(State {
+    started: None,
+    done: None,
+    wal: 0,
+    behind: 0,
+    bytes: 0,
+    page: 0,
+    error: None,
+    // Unknown until the first vacuum step reads it: nothing to warn about yet.
+    mode: -1,
+    free: 0,
+    vacuum_failing: None,
+});
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -71,6 +87,10 @@ pub async fn run(db: Db) {
                     Err(e) => state().error = Some(format!("no connection for checkpoints: {e}")),
                 }
             }
+            // Free pages given back first, so the checkpoint right after copies the step in and the file shrinks.
+            if let Some(c) = conn.as_mut() {
+                vacuum_step(c).await;
+            }
             if let Some(c) = conn.as_mut()
                 && let Err(e) = once(c).await
             {
@@ -88,10 +108,27 @@ pub async fn run(db: Db) {
 
 /// A connection of its own, with the pool's settings, whose statements sqlx never logs as slow: a slow checkpoint is
 /// logged once, by [`once`], with what it copied, not again as a slow `PRAGMA`.
-async fn connect(db: &Db) -> sqlx::Result<sqlx::SqliteConnection> {
+pub(crate) async fn connect(db: &Db) -> sqlx::Result<sqlx::SqliteConnection> {
     use sqlx::ConnectOptions;
     let opts = (*db.connect_options()).clone().disable_statement_logging();
     opts.connect().await
+}
+
+/// One [`crate::vacuum::step`], its result kept for `/healthz`.
+async fn vacuum_step(conn: &mut sqlx::SqliteConnection) {
+    let r = crate::vacuum::step(conn).await;
+    let mut s = state();
+    match r {
+        Ok((mode, free)) => {
+            (s.mode, s.free) = (mode, free);
+            s.vacuum_failing = None;
+        }
+        Err(e) => {
+            tracing::warn!("giving the database's free pages back: {e}");
+            let since = s.vacuum_failing.as_ref().map_or_else(Instant::now, |(at, _)| *at);
+            s.vacuum_failing = Some((since, e.to_string()));
+        }
+    }
 }
 
 /// Close the checkpoints' connection for good: at shutdown, before the pool closes.
@@ -132,14 +169,26 @@ pub async fn once(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<(i64, i64
     Ok((s.wal, s.behind))
 }
 
-/// `/healthz`'s `database`: `{bytes, walBytes}` as the last checkpoint left them (null before the first), so an uptime
-/// check can alert on growth (sc-12069).
+/// `/healthz`'s `database`: `{bytes, walBytes, freeBytes, autoVacuum}` as the last checkpoint left them (null before
+/// the first), so an uptime check can alert on growth (sc-12069). `freeBytes` is space inside the file that pruning
+/// freed and that's not given back yet (sc-12254).
 pub fn database() -> serde_json::Value {
     let s = state();
     if s.done.is_none() {
         return serde_json::Value::Null;
     }
-    serde_json::json!({"bytes": s.bytes, "walBytes": s.wal * s.page})
+    serde_json::json!({"bytes": s.bytes, "walBytes": s.wal * s.page, "freeBytes": s.free * s.page,
+        "autoVacuum": crate::vacuum::mode_name(s.mode)})
+}
+
+/// `/healthz`'s warning for a database that doesn't give free pages back (made before sc-12254, too big to convert
+/// at start).
+pub fn warnings() -> Vec<String> {
+    let s = state();
+    if s.done.is_none() {
+        return vec![];
+    }
+    crate::vacuum::warning(s.mode, s.free * s.page).into_iter().collect()
 }
 
 /// `/healthz`'s view: degraded when checkpoints stopped finishing or the WAL keeps growing.
@@ -156,6 +205,14 @@ fn judge(s: &State) -> Vec<String> {
             "no database checkpoint has finished for {} seconds{}: the WAL grows and reads slow down",
             since.elapsed().as_secs(),
             s.error.as_deref().map(|e| format!(" ({e})")).unwrap_or_default()
+        ));
+    }
+    if let Some((since, e)) = &s.vacuum_failing
+        && since.elapsed() >= STALE
+    {
+        out.push(format!(
+            "giving the database's free pages back has failed for {} seconds ({e}): the file doesn't shrink",
+            since.elapsed().as_secs()
         ));
     }
     if s.wal >= WAL_WARN {
@@ -205,10 +262,18 @@ mod tests {
             bytes: 0,
             page: 0,
             error: Some("disk I/O error".into()),
+            vacuum_failing: Some((old, "database is locked".into())),
+            ..State::default()
         };
         let p = judge(&s);
         assert!(p[0].contains("no database checkpoint") && p[0].contains("disk I/O error"), "{p:?}");
-        assert!(p[1].contains("7 of them"), "{p:?}");
+        assert!(p[1].contains("free pages back") && p[1].contains("database is locked"), "{p:?}");
+        assert!(p[2].contains("7 of them"), "{p:?}");
+        let failing_now = State { vacuum_failing: Some((Instant::now(), "busy".into())), ..State::default() };
+        assert!(
+            judge(&State { started: Some(Instant::now()), ..failing_now }).is_empty(),
+            "a failure is retried first"
+        );
         assert!(judge(&State { started: Some(old), done: Some(Instant::now()), ..State::default() }).is_empty());
         assert!(judge(&State::default()).is_empty(), "not running (a command, a test): nothing to say");
     }
