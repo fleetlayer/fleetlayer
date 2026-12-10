@@ -51,6 +51,10 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.layout.Spacer
 import kotlinx.coroutines.launch
 
 /** The space around the words inside the message box, and the box's least height. */
@@ -60,6 +64,9 @@ private val CONTROL = 38.dp
 
 /** The message box's corners: round ends while it's one line. */
 private val FIELD_CORNER = 19.dp
+
+/** The most lines the box grows to before it scrolls: about 15rem, as the reference chat's (sc-12056). */
+internal const val LINES = 10
 
 /** The send button inside the box, with as much room around it as keeps it round in the box's round end. */
 private val SEND = 32.dp
@@ -75,7 +82,11 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
     val chats = model.chats ?: return
     val key = session.address
     // Typed but not sent: the session's own, kept by the model so it's still here after leaving.
-    var draft by remember(key) { mutableStateOf(chats.drafts[key] ?: "") }
+    val startDraft = LocalStartDraft.current
+    var draft by remember(key) { mutableStateOf(chats.drafts[key] ?: startDraft ?: "") }
+    // The draft has more than one line (it wrapped, or has a line break): the words take the box's whole width and the
+    // buttons go on a row under them, until the box is emptied, so it doesn't flip back and forth as the words wrap.
+    var wrapped by remember(key) { mutableStateOf(false) }
     var stopping by remember(key) { mutableStateOf(false) }
     var stopProblem by remember(key) { mutableStateOf<String?>(null) }
     // The pictures and files going with the message: kept with the draft, so leaving doesn't lose them (sc-10161).
@@ -92,6 +103,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
 
     fun keep(text: String) {
         if (text != draft) pasteNote = null
+        if (text.isEmpty()) wrapped = false
         draft = text
         chats.draft(key, text)
     }
@@ -201,6 +213,8 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
         keep(if (draft.isEmpty()) edit else edit + "\n" + draft)
     }
 
+    // Taller than one line by more than half a line: the words wrapped.
+    val wrapsAt = with(LocalDensity.current) { (CONTROL + 10.dp).roundToPx() }
     val trouble = if (draft.isEmpty()) null else Sayable.problem(draft)
     // More than this session takes: a draft moved here from one that takes more.
     val tooMany = when {
@@ -270,62 +284,47 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                 if (reading > 0) Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) { Spinner() }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (limits.pictures > 0 || limits.files > 0) {
-                val full = attached.size >= limits.pictures && files.size >= limits.files
-                Box {
-                    Box(
-                        Modifier
-                            .size(CONTROL)
-                            .graphicsLayer { alpha = if (full) 0.4f else 1f }
-                            .background(colours.field, CircleShape)
-                            .clickable(remember { MutableInteractionSource() }, indication = null, enabled = !full) { choosing = true },
-                        contentAlignment = Alignment.Center,
-                    ) { Symbol(Symbols.plus, colours.label, 17.dp) }
-                    if (choosing) {
-                        Menu(
-                            buildList {
-                                add(MenuItem("Photo Library", Symbols.photoOnRectangle) { picker.library() })
-                                picker.camera?.let { add(MenuItem("Take Photo", Symbols.camera) { it() }) }
-                                add(MenuItem("Choose File", Symbols.folder) { picker.files() })
-                            },
-                            dismiss = { choosing = false },
-                            place = MenuPlace.ABOVE,
-                        )
-                    }
-                }
-            }
-            if (session.takesMessages) {
-                // One pill: the words, and the send button at its trailing end, on the last line as the words grow.
-                Row(Modifier.weight(1f).background(colours.field, RoundedCornerShape(FIELD_CORNER)), verticalAlignment = Alignment.Bottom) {
-                    MessageField(draft, ::type, Modifier.weight(1f), diverts = { old, new -> takesText && Sayable.spill(old, new) != null }, bare = true)
-                    Box(
-                        Modifier
-                            .padding((CONTROL - SEND) / 2)
-                            .size(SEND)
-                            .background(if (sendable) colours.accentFill else colours.sendOff, CircleShape)
-                            .clickable(remember { MutableInteractionSource() }, indication = null, enabled = sendable) {
-                                val text = draft
-                                keep("")
-                                chats.say(text, session, attached, files)
-                                hold(DraftFiles())
-                                sent()
-                            }
-                            .semantics { contentDescription = "Send" },
-                        contentAlignment = Alignment.Center,
-                    ) { Symbol(Symbols.arrowUp, if (sendable) Color.White else colours.field, 17.dp) }
-                }
-            } else {
-                // Its node can't type into this kind of session yet: said here, not found out by a refused message.
-                Box(Modifier.weight(1f).heightIn(min = CONTROL), contentAlignment = Alignment.CenterStart) {
-                    Txt("Messages go to this session from its terminal.", Type.footnote, colours.secondary)
-                }
-            }
-            if (session.status == Status.WORKING && session.canBeStopped) {
+        val stoppable = session.status == Status.WORKING && session.canBeStopped
+        val stacked = draft.isNotEmpty() && (wrapped || '\n' in draft)
+        val canAttach = limits.pictures > 0 || limits.files > 0
+
+        // + for pictures and files: beside the box on one line, on the box's own row of buttons under the words.
+        @Composable
+        fun Plus(size: Dp) {
+            val full = attached.size >= limits.pictures && files.size >= limits.files
+            Box {
                 Box(
                     Modifier
-                        .size(CONTROL)
-                        .background(colours.gray, CircleShape)
+                        .size(size)
+                        .graphicsLayer { alpha = if (full) 0.4f else 1f }
+                        .background(if (stacked) Color.Transparent else colours.field, CircleShape)
+                        .clickable(remember { MutableInteractionSource() }, indication = null, enabled = !full) { choosing = true }
+                        .semantics { contentDescription = "Add pictures or files" },
+                    contentAlignment = Alignment.Center,
+                ) { Symbol(Symbols.plus, colours.label, 17.dp) }
+                if (choosing) {
+                    Menu(
+                        buildList {
+                            add(MenuItem("Photo Library", Symbols.photoOnRectangle) { picker.library() })
+                            picker.camera?.let { add(MenuItem("Take Photo", Symbols.camera) { it() }) }
+                            add(MenuItem("Choose File", Symbols.folder) { picker.files() })
+                        },
+                        dismiss = { choosing = false },
+                        place = MenuPlace.ABOVE,
+                    )
+                }
+            }
+        }
+
+        // Stop while the agent works; with words typed, Send beside it. Both inside the box.
+        @Composable
+        fun Buttons() {
+            if (stoppable) {
+                Box(
+                    Modifier
+                        .padding((CONTROL - SEND) / 2)
+                        .size(SEND)
+                        .background(colours.label, CircleShape)
                         .clickable(remember { MutableInteractionSource() }, indication = null, enabled = !stopping) {
                             stopping = true
                             stopProblem = null
@@ -333,16 +332,67 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                                 stopProblem = chats.stop(session)
                                 stopping = false
                             }
-                        },
+                        }
+                        .semantics { contentDescription = "Stop" },
                     contentAlignment = Alignment.Center,
-                ) { Symbol(Symbols.stopFill, Color.Black, 15.dp) }
+                ) { Symbol(Symbols.stopFill, colours.background, 13.dp) }
+            }
+            if (!stoppable || draft.isNotEmpty() || !kept.isEmpty) {
+                Box(
+                    Modifier
+                        .padding((CONTROL - SEND) / 2)
+                        .size(SEND)
+                        .background(if (sendable) colours.accentFill else colours.sendOff, CircleShape)
+                        .clickable(remember { MutableInteractionSource() }, indication = null, enabled = sendable) {
+                            val text = draft
+                            keep("")
+                            chats.say(text, session, attached, files)
+                            hold(DraftFiles())
+                            sent()
+                        }
+                        .semantics { contentDescription = "Send" },
+                    contentAlignment = Alignment.Center,
+                ) { Symbol(Symbols.arrowUp, if (sendable) Color.White else colours.field, 17.dp) }
+            }
+        }
+
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (canAttach && !stacked) Plus(CONTROL)
+            if (session.takesMessages) {
+                // One box: the words, and on one line the buttons at its trailing end. The words stay in the same place
+                // in the tree whichever way it's laid out, so the box keeps its focus and the keyboard as it changes.
+                Column(Modifier.weight(1f).background(colours.field, RoundedCornerShape(FIELD_CORNER))) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        MessageField(
+                            draft,
+                            ::type,
+                            Modifier.weight(1f).onSizeChanged { if (draft.isNotEmpty() && it.height > wrapsAt) wrapped = true },
+                            diverts = { old, new -> takesText && Sayable.spill(old, new) != null },
+                            bare = true,
+                        )
+                        if (!stacked) Buttons()
+                    }
+                    if (stacked) {
+                        Row(Modifier.fillMaxWidth().padding(start = (CONTROL - SEND) / 2), verticalAlignment = Alignment.CenterVertically) {
+                            if (canAttach) Plus(SEND)
+                            Spacer(Modifier.weight(1f))
+                            Buttons()
+                        }
+                    }
+                }
+            } else {
+                // Its node can't type into this kind of session yet: said here, not found out by a refused message.
+                Box(Modifier.weight(1f).heightIn(min = CONTROL), contentAlignment = Alignment.CenterStart) {
+                    Txt("Messages go to this session from its terminal.", Type.footnote, colours.secondary)
+                }
+                if (stoppable) Buttons()
             }
         }
     }
 }
 
 /**
- * The message box itself: as many lines as are typed, up to six, then it scrolls. On iOS a UIKit text view
+ * The message box itself: as many lines as are typed, up to [LINES], then it scrolls. On iOS a UIKit text view
  * (`MessageField.ios.kt`), so paste, the edit menu, dictation and selection are iOS's own (sc-10158); elsewhere
  * [ComposeMessageField]. `diverts`: whether a change from the first text to the second goes somewhere else than the
  * box (a long paste, as a file): `change` hears it, and the box keeps what it had. Compose's field shows only what
@@ -371,7 +421,7 @@ internal fun ComposeMessageField(text: String, change: (String) -> Unit, modifie
         cursorBrush = SolidColor(colours.accent),
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, autoCorrectEnabled = true, platformImeOptions = nativeTextInput),
         minLines = 1,
-        maxLines = 6,
+        maxLines = LINES,
         decorationBox = { inner ->
             Box(
                 Modifier

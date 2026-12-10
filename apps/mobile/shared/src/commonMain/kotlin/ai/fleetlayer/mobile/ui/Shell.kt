@@ -130,6 +130,8 @@ data class Start(
     val page: String? = null,
     /** Words already in a step's box, with the caret and no keyboard (`-demoTyped`). */
     val typed: String? = null,
+    /** Words already in the opened conversation's message box (`-demoDraft`). */
+    val draft: String? = null,
 ) {
     /** The tab a page is on. */
     val pageTab: Int?
@@ -159,6 +161,9 @@ val LocalStartPage = staticCompositionLocalOf<String?> { null }
 /** Words the app was opened with in a step's box (`-demoTyped`). */
 val LocalStartTyped = staticCompositionLocalOf<String?> { null }
 
+/** Words the demo puts in the message box at launch (`-demoDraft`), for the pictures. */
+val LocalStartDraft = staticCompositionLocalOf<String?> { null }
+
 /**
  * The app's frame: its theme; the first screen until a fleet is connected, then the tabs with a stack of screens in
  * each; and the phone's lock over all of it.
@@ -177,6 +182,7 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
         LocalTextSelectionColors provides (if (dark) Palette.dark else Palette.light).selection,
         LocalStartPage provides start.page,
         LocalStartTyped provides start.typed,
+        LocalStartDraft provides start.draft,
     ) {
         LaunchedEffect(Unit) { IconSet.load() }
         val enabled = model.current != null

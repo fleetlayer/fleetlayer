@@ -33,13 +33,34 @@ final class ShotsTests: XCTestCase {
                 let runs = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Ran 1 shell command"))
                 runs.element(boundBy: runs.count - 1).tap()
             }),
+        // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
+        // latest message sits above the box, never over it.
+        Screen(
+            name: "composer-long",
+            arguments: ["-demoWorking", "-demoDraft", "long", "-place.sessions", "planning-1@server"],
+            shows: "Why do some rows show twice?",
+            // Up the conversation, past the 300 points that bring Latest.
+            // Drags again until Latest shows: a slow runner can take the first drag before the list has laid out (build
+            // 3267 had none).
+            then: { app in
+                let window = app.windows.firstMatch
+                let latest = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Latest")).firstMatch
+                for _ in 0..<3 where !latest.exists {
+                    window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+                        .press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85)))
+                    _ = latest.waitForExistence(timeout: 3)
+                }
+                ShotsTests.settle(app, latest)
+            }),
         // A file sent with a message: named under it, never opened.
         Screen(
             name: "conversation-file", arguments: ["-demoExtras", "-place.sessions", "release-1@studio"], shows: "error-rates.csv",
             picture: "Build time by step"),
         Screen(name: "search", arguments: ["-demoSearch", "build"], shows: "Not searched"),
-        Screen(name: "machines", arguments: ["-place.tab", "2"], shows: "Machines"),
-        Screen(name: "usage", arguments: ["-place.tab", "4"], shows: "Usage"),
+        // A machine's name, not the title, which shows while the fleet loads.
+        Screen(name: "machines", arguments: ["-place.tab", "2"], shows: "studio"),
+        // Waits for the readings, not the title: the title shows while they load (build 3267).
+        Screen(name: "usage", arguments: ["-place.tab", "4"], shows: "left this week"),
         Screen(name: "settings", arguments: ["-place.tab", "3"], shows: "Settings"),
         // A lone step with words in its box, which is always open: the caret in it, Send and Done beside it. The words come
         // with the launch (`-demoTyped`), so the box has the caret without the software keyboard, as Android's picture.

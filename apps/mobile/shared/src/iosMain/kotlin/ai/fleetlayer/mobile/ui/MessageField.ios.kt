@@ -48,9 +48,6 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-/** The most lines the box grows to before it scrolls. */
-private const val LINES = 6
-
 /** The space around the words inside the rounded box: the text view's own, so a tap anywhere in the box lands in it. */
 private const val INSET_V = 8.0
 private const val INSET_H = 14.0
@@ -60,7 +57,7 @@ private const val CORNER = 19.0
  * The message box as a UIKit text view (sc-10158). Compose draws its own text and re-implements iOS's text input over
  * it, and on iOS 27 pasting into that put nothing in the box; a `UITextView` gets paste, the edit menu, dictation,
  * autocorrect and selection from iOS itself. Compose still decides its height (as many lines as are typed, up to
- * six) and its focus: the app's "a tap outside hides the keyboard" clears Compose's focus, which ends the editing here.
+ * [LINES]) and its focus: the app's "a tap outside hides the keyboard" clears Compose's focus, which ends the editing here.
  */
 @OptIn(ExperimentalForeignApi::class, ExperimentalComposeUiApi::class)
 @Composable

@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.android
 
 import ai.fleetlayer.mobile.App
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -11,6 +12,8 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.io.File
@@ -63,6 +66,12 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // At work: the last run of tool steps opened into its panel, and the working line with its clock.
             "conversation-working" to Screen(listOf("-demoWorking", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
                 onAllNodesWithText("Ran 1 shell command").onLast().performClick()
+                waitForIdle()
+            },
+            // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
+            // latest message sits above the box, never over it.
+            "composer-long" to Screen(listOf("-demoWorking", "-demoDraft", "long", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
+                onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeDown() }
                 waitForIdle()
             },
             // A file sent with a message: named under it, never opened.

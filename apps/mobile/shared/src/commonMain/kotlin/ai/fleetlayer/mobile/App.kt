@@ -31,6 +31,7 @@ fun App(arguments: List<String> = emptyList(), phone: Phone? = null) {
             session = options.session,
             page = options.page.takeIf { options.on },
             typed = options.typed.takeIf { options.on },
+            draft = options.draft.takeIf { options.on },
         ),
     )
 }
