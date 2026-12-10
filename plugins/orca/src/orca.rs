@@ -81,7 +81,9 @@ impl Orca {
     async fn runtime(&self) -> Result<(PathBuf, String), Failure> {
         let file = self.user_data.join("orca-runtime.json");
         let bytes = tokio::fs::read(&file).await.map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => Failure::NotRunning(format!("Orca isn't running ({} is missing)", file.display())),
+            std::io::ErrorKind::NotFound => {
+                Failure::NotRunning(format!("Orca isn't running ({} is missing)", file.display()))
+            }
             _ => Failure::Other(format!("can't read {}: {e}", file.display())),
         })?;
         let rt: RuntimeFile = serde_json::from_slice(&bytes)
@@ -159,7 +161,10 @@ pub fn answer(method: &str, v: Value) -> Result<Value, Failure> {
         "unauthorized" => Failure::Other(format!(
             "Orca refused this plugin's token for {method} (is another Orca using this profile?): {message}"
         )),
-        _ => Failure::Other(format!("Orca refused {method}: {message}{}", if code.is_empty() { String::new() } else { format!(" ({code})") })),
+        _ => Failure::Other(format!(
+            "Orca refused {method}: {message}{}",
+            if code.is_empty() { String::new() } else { format!(" ({code})") }
+        )),
     })
 }
 
@@ -301,7 +306,8 @@ fn short(handle: &str) -> String {
 /// The agents in Orca's answers: each agent row with a live terminal, joined with that terminal.
 pub fn agents(worktrees: &[Worktree], terminals: &[Terminal]) -> Vec<Agent> {
     let by_handle: HashMap<&str, &Terminal> = terminals.iter().map(|t| (t.handle.as_str(), t)).collect();
-    let by_pane: HashMap<String, &Terminal> = terminals.iter().map(|t| (format!("{}:{}", t.tab_id, t.leaf_id), t)).collect();
+    let by_pane: HashMap<String, &Terminal> =
+        terminals.iter().map(|t| (format!("{}:{}", t.tab_id, t.leaf_id), t)).collect();
     let mut out = vec![];
     for w in worktrees {
         let rows: Vec<(&AgentRow, &Terminal)> = w
@@ -445,18 +451,30 @@ impl Orca {
     pub async fn wait_ready(&self, handle: &str, within: Duration) -> Result<(), String> {
         let ms = within.as_millis() as u64;
         let r = self
-            .call_within("terminal.wait", json!({"terminal": handle, "for": "tui-idle", "timeoutMs": ms}), within + Duration::from_secs(10))
+            .call_within(
+                "terminal.wait",
+                json!({"terminal": handle, "for": "tui-idle", "timeoutMs": ms}),
+                within + Duration::from_secs(10),
+            )
             .await
             .map_err(|e| e.message().to_string())?;
-        if r.get("satisfied").and_then(Value::as_bool) == Some(true) {
-            return Ok(());
-        }
-        Err(match r.get("blockedReason").and_then(Value::as_str) {
-            Some(why) => format!("the agent is waiting on a person ({why}), so its first prompt wasn't typed"),
-            None if r.get("exitCode").is_some_and(|c| !c.is_null()) => "the agent exited before it took input".into(),
-            None => format!("the agent didn't take input within {} s", within.as_secs()),
-        })
+        waited(&r, within)
     }
+}
+
+/// Whether a `terminal.wait` answer (`{"wait": {...}}`) says the agent takes input; the reason when it doesn't.
+pub fn waited(r: &Value, within: Duration) -> Result<(), String> {
+    let Some(r) = r.get("wait") else {
+        return Err("Orca's answer to terminal.wait had no `wait`".into());
+    };
+    if r.get("satisfied").and_then(Value::as_bool) == Some(true) {
+        return Ok(());
+    }
+    Err(match r.get("blockedReason").and_then(Value::as_str) {
+        Some(why) => format!("the agent is waiting on a person ({why}), so its first prompt wasn't typed"),
+        None if r.get("exitCode").is_some_and(|c| !c.is_null()) => "the agent exited before it took input".into(),
+        None => format!("the agent didn't take input within {} s", within.as_secs()),
+    })
 }
 
 /// The worktree whose folder holds `cwd`: the deepest one, so a nested worktree wins over the repository around it.
@@ -495,8 +513,11 @@ fn shell_word(w: &str) -> String {
     format!("'{}'", w.replace('\'', "'\\''"))
 }
 
-/// Whether a `terminal.send` answer says the text went in.
+/// Whether a `terminal.send` answer (`{"send": {...}}`) says the text went in.
 pub fn sent(r: &Value) -> Result<(), Failure> {
+    let Some(r) = r.get("send") else {
+        return Err(Failure::Other("Orca's answer to terminal.send had no `send`".into()));
+    };
     if r.get("accepted").and_then(Value::as_bool) == Some(false) {
         let why = match r.get("refusedReason").and_then(Value::as_str) {
             Some("permission" | "approval-unseen") => "it's waiting on a person (a permission prompt)".to_string(),
@@ -547,7 +568,10 @@ pub fn place_of(pid: u32) -> Option<Place> {
     if cfg!(target_os = "linux") {
         return std::fs::read(format!("/proc/{pid}/environ")).ok().map(|e| place_in(&e));
     }
-    let out = std::process::Command::new("/bin/ps").args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()]).output().ok()?;
+    let out = std::process::Command::new("/bin/ps")
+        .args(["-E", "-ww", "-o", "command=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -562,8 +586,12 @@ pub fn claude_session(a: &Agent, placed: &[(Registration, Place)], known: &[Stri
         p.pane_key.as_deref() == Some(a.pane_key.as_str()) || p.handle.as_deref() == Some(a.handle.as_str())
     })?;
     Some(
-        fleetlayer_plugin::claude::shown_session(&r.session_id, r.parked_job_id.as_deref(), known.iter().map(String::as_str))
-            .to_string(),
+        fleetlayer_plugin::claude::shown_session(
+            &r.session_id,
+            r.parked_job_id.as_deref(),
+            known.iter().map(String::as_str),
+        )
+        .to_string(),
     )
 }
 
@@ -629,7 +657,11 @@ mod tests {
         let all = [w("repo", "/src/app"), w("nested", "/src/app/.worktrees/fix"), w("other", "/src/application")];
         assert_eq!(enclosing(&all, "/src/app/crates/x").map(|w| w.worktree_id.as_str()), Some("repo"));
         assert_eq!(enclosing(&all, "/src/app/.worktrees/fix/src").map(|w| w.worktree_id.as_str()), Some("nested"));
-        assert_eq!(enclosing(&all, "/src/application").map(|w| w.worktree_id.as_str()), Some("other"), "whole folders only");
+        assert_eq!(
+            enclosing(&all, "/src/application").map(|w| w.worktree_id.as_str()),
+            Some("other"),
+            "whole folders only"
+        );
         assert!(enclosing(&all, "/tmp").is_none());
         assert!(not_in_a_worktree("/tmp", &all).contains("add it in Orca first, or start in one of /src/app"));
         assert!(not_in_a_worktree("/tmp", &[]).contains("this Orca has none"));
@@ -637,8 +669,17 @@ mod tests {
 
     #[test]
     fn the_agents_command_line_is_quoted_for_the_shell() {
-        let args = vec!["--name".to_string(), "fix login".to_string(), "--resume".to_string(), "a1-b2".to_string(), "it's".to_string()];
-        assert_eq!(shell_command("/usr/local/bin/claude", &args), "/usr/local/bin/claude --name 'fix login' --resume a1-b2 'it'\\''s'");
+        let args = vec![
+            "--name".to_string(),
+            "fix login".to_string(),
+            "--resume".to_string(),
+            "a1-b2".to_string(),
+            "it's".to_string(),
+        ];
+        assert_eq!(
+            shell_command("/usr/local/bin/claude", &args),
+            "/usr/local/bin/claude --name 'fix login' --resume a1-b2 'it'\\''s'"
+        );
         assert_eq!(shell_command("codex", &["".to_string(), "$HOME".to_string()]), "codex '' '$HOME'");
     }
 
@@ -713,18 +754,24 @@ mod tests {
         assert_eq!(answer("m", json!({"id": "1", "ok": true, "result": {"a": 1}})), Ok(json!({"a": 1})));
         let gone = answer("terminal.send", json!({"ok": false, "error": {"code": "terminal_gone", "message": "gone"}}));
         assert!(matches!(gone, Err(Failure::NotHere(_))), "{gone:?}");
-        let other = answer("terminal.send", json!({"ok": false, "error": {"code": "invalid_argument", "message": "bad"}}));
+        let other =
+            answer("terminal.send", json!({"ok": false, "error": {"code": "invalid_argument", "message": "bad"}}));
         assert_eq!(other, Err(Failure::Other("Orca refused terminal.send: bad (invalid_argument)".into())));
     }
 
     #[test]
     fn a_send_orca_held_back_is_a_failure() {
-        assert_eq!(sent(&json!({"handle": "h", "accepted": true, "bytesWritten": 5})), Ok(()));
-        let held = sent(&json!({"accepted": true, "prompt": {"submit": {"pastedAt": 1, "withheldFor": "agent-approval-prompt"}}}));
+        assert_eq!(sent(&json!({"send": {"handle": "h", "accepted": true, "bytesWritten": 5}})), Ok(()));
+        let held = sent(
+            &json!({"send": {"accepted": true, "prompt": {"submit": {"pastedAt": 1, "withheldFor": "agent-approval-prompt"}}}}),
+        );
         assert!(matches!(held, Err(Failure::Pasted(ref m)) if m.contains("agent-approval-prompt")), "{held:?}");
-        let refused = sent(&json!({"accepted": false, "refusedReason": "permission"}));
+        let refused = sent(&json!({"send": {"accepted": false, "refusedReason": "permission"}}));
         assert!(refused.unwrap_err().message().contains("waiting on a person"));
-        let entered = sent(&json!({"accepted": true, "prompt": {"submit": {"pastedAt": 1, "enteredAt": 2}}}));
+        // Orca wraps the answer: a bare one, as the first version of this plugin expected, isn't taken as sent.
+        assert!(matches!(sent(&json!({"accepted": true})), Err(Failure::Other(_))));
+        assert!(waited(&json!({"satisfied": true}), Duration::from_secs(1)).is_err());
+        let entered = sent(&json!({"send": {"accepted": true, "prompt": {"submit": {"pastedAt": 1, "enteredAt": 2}}}}));
         assert_eq!(entered, Ok(()));
     }
 
@@ -779,19 +826,26 @@ mod tests {
     fn user_data_follows_orcas_own_rules() {
         let home = Path::new("/home/a");
         if std::env::var_os("ORCA_USER_DATA_PATH").is_none() && std::env::var_os("XDG_CONFIG_HOME").is_none() {
-            let expected = if cfg!(target_os = "macos") { "/home/a/Library/Application Support/orca" } else { "/home/a/.config/orca" };
+            let expected = if cfg!(target_os = "macos") {
+                "/home/a/Library/Application Support/orca"
+            } else {
+                "/home/a/.config/orca"
+            };
             assert_eq!(user_data(home), PathBuf::from(expected));
         }
     }
 
     /// A stand-in for Orca's runtime: the file the CLI reads, and a socket answering a fixed result per method.
-    async fn fake_orca(answers: Vec<(&'static str, Value)>) -> (tempfile::TempDir, Orca, tokio::sync::mpsc::UnboundedReceiver<Value>) {
+    async fn fake_orca(
+        answers: Vec<(&'static str, Value)>,
+    ) -> (tempfile::TempDir, Orca, tokio::sync::mpsc::UnboundedReceiver<Value>) {
         let dir = tempfile::tempdir().unwrap();
         let sock = dir.path().join("o-1-abcd.sock");
         std::fs::write(
             dir.path().join("orca-runtime.json"),
             json!({"runtimeId": "r", "pid": 1, "authToken": "secret-token",
-                   "transports": [{"kind": "unix", "endpoint": sock}]}).to_string(),
+                   "transports": [{"kind": "unix", "endpoint": sock}]})
+            .to_string(),
         )
         .unwrap();
         let listener = tokio::net::UnixListener::bind(&sock).unwrap();
@@ -809,7 +863,9 @@ mod tests {
                     } else {
                         match answers.get(req["method"].as_str().unwrap_or("")) {
                             Some(result) => json!({"id": req["id"], "ok": true, "result": result}),
-                            None => json!({"id": req["id"], "ok": false, "error": {"code": "method_not_found", "message": "unknown"}}),
+                            None => {
+                                json!({"id": req["id"], "ok": false, "error": {"code": "method_not_found", "message": "unknown"}})
+                            }
                         }
                     };
                     w.write_all(b"{\"_keepalive\":true}\n").await.unwrap();
@@ -826,9 +882,14 @@ mod tests {
         let ps = json!({"worktrees": [{"worktreeId": "wt1", "displayName": "fix-login", "path": "/src/app", "agents": [
             {"paneKey": "t:l", "address": "term_a", "state": "done", "agentType": "codex"}]}]});
         let list = json!({"terminals": [{"handle": "term_a", "tabId": "t", "leafId": "l", "connected": true}]});
-        let send = json!({"handle": "term_a", "accepted": true, "bytesWritten": 6});
-        let (_dir, orca, mut seen) =
-            fake_orca(vec![("worktree.ps", ps), ("terminal.list", list), ("terminal.send", send), ("terminal.close", json!({}))]).await;
+        let send = json!({"send": {"handle": "term_a", "accepted": true, "bytesWritten": 6}});
+        let (_dir, orca, mut seen) = fake_orca(vec![
+            ("worktree.ps", ps),
+            ("terminal.list", list),
+            ("terminal.send", send),
+            ("terminal.close", json!({})),
+        ])
+        .await;
         let snap = orca.snapshot(Path::new("/nonexistent")).await.unwrap();
         assert_eq!(snap.agents.len(), 1);
         assert_eq!(snap.agents[0].tab, "fix-login");
@@ -842,7 +903,10 @@ mod tests {
         }
         let methods: Vec<&str> = requests.iter().map(|r| r["method"].as_str().unwrap()).collect();
         assert_eq!(methods, ["worktree.ps", "terminal.list", "terminal.send", "terminal.send", "terminal.close"]);
-        assert_eq!(requests[2]["params"], json!({"terminal": "term_a", "text": "hello\nthere", "enter": true, "agentPrompt": true}));
+        assert_eq!(
+            requests[2]["params"],
+            json!({"terminal": "term_a", "text": "hello\nthere", "enter": true, "agentPrompt": true})
+        );
         assert_eq!(requests[3]["params"], json!({"terminal": "term_a", "text": "\u{1b}"}), "Esc, without Return");
         assert!(requests.iter().all(|r| r["authToken"] == "secret-token"));
         let unknown = orca.call("nope", json!({})).await;
@@ -853,15 +917,14 @@ mod tests {
     async fn a_session_opens_in_its_worktree_named_and_in_the_background() {
         let ps = json!({"worktrees": [{"worktreeId": "wt-9", "path": "/src/app", "displayName": "app", "agents": []}]});
         let created = json!({"terminal": {"handle": "term_new", "worktreeId": "wt-9", "title": "reviewer"}});
-        let waited = json!({"handle": "term_new", "condition": "tui-idle", "satisfied": true, "status": "running", "exitCode": null});
-        let (_dir, orca, mut seen) = fake_orca(vec![
-            ("worktree.ps", ps),
-            ("terminal.create", created),
-            ("terminal.wait", waited),
-        ])
-        .await;
+        let waited = json!({"wait": {"handle": "term_new", "condition": "tui-idle", "satisfied": true, "status": "running", "exitCode": null}});
+        let (_dir, orca, mut seen) =
+            fake_orca(vec![("worktree.ps", ps), ("terminal.create", created), ("terminal.wait", waited)]).await;
         let env = std::collections::BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), "/h/.claude-b".to_string())]);
-        let handle = orca.open("reviewer", "/src/app/crates", "claude", &["--name".into(), "reviewer".into()], &env).await.unwrap();
+        let handle = orca
+            .open("reviewer", "/src/app/crates", "claude", &["--name".into(), "reviewer".into()], &env)
+            .await
+            .unwrap();
         assert_eq!(handle, "term_new");
         orca.wait_ready("term_new", Duration::from_secs(5)).await.unwrap();
         let mut requests = vec![];
@@ -884,13 +947,16 @@ mod tests {
 
     #[tokio::test]
     async fn an_agent_that_doesnt_take_input_says_why() {
-        let blocked = json!({"satisfied": false, "blockedReason": "agent-approval-prompt", "exitCode": null});
+        let blocked = json!({"wait": {"satisfied": false, "blockedReason": "agent-approval-prompt", "exitCode": null}});
         let (_dir, orca, _) = fake_orca(vec![("terminal.wait", blocked)]).await;
         let e = orca.wait_ready("term_a", Duration::from_secs(1)).await.unwrap_err();
         assert!(e.contains("waiting on a person (agent-approval-prompt)"), "{e}");
-        let exited = json!({"satisfied": false, "exitCode": 1});
+        let exited = json!({"wait": {"satisfied": false, "exitCode": 1}});
         let (_dir, orca, _) = fake_orca(vec![("terminal.wait", exited)]).await;
-        assert_eq!(orca.wait_ready("term_a", Duration::from_secs(1)).await.unwrap_err(), "the agent exited before it took input");
+        assert_eq!(
+            orca.wait_ready("term_a", Duration::from_secs(1)).await.unwrap_err(),
+            "the agent exited before it took input"
+        );
     }
 
     #[tokio::test]
@@ -900,7 +966,8 @@ mod tests {
         assert!(matches!(orca.call("status.get", json!({})).await, Err(Failure::NotRunning(_))), "no runtime file");
         std::fs::write(
             dir.path().join("orca-runtime.json"),
-            json!({"authToken": "t", "transports": [{"kind": "unix", "endpoint": dir.path().join("gone.sock")}]}).to_string(),
+            json!({"authToken": "t", "transports": [{"kind": "unix", "endpoint": dir.path().join("gone.sock")}]})
+                .to_string(),
         )
         .unwrap();
         assert!(matches!(orca.call("status.get", json!({})).await, Err(Failure::NotRunning(_))), "a stale file");
