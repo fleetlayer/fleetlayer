@@ -87,10 +87,17 @@ final class ShotsTests: XCTestCase {
         Screen(name: "needs-you-caught-up", arguments: ["-demoCaughtUp", "-place.tab", "5"], shows: "Answered lately"),
         Screen(
             name: "needs-you-done", arguments: ["-demoCaughtUp", "-place.tab", "5"], shows: "Answered lately",
-            then: { app in app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Done")).firstMatch.tap() }),
+            then: { app in
+                app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Done")).firstMatch.tap()
+                ShotsTests.arrived(app, "Look over the empty states")
+            }),
         Screen(
             name: "needs-you-answered", arguments: ["-demoCaughtUp", "-place.tab", "5"], shows: "Answered lately",
-            then: { app in ShotsTests.find(app, "Which setup should the quick start lead with?").tap() }),
+            then: { app in
+                ShotsTests.find(app, "Which setup should the quick start lead with?").tap()
+                // The card's own words, settled, so the picture isn't taken half-way through the push (build 3257).
+                ShotsTests.arrived(app, "Your answer")
+            }),
         // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
         Screen(name: "browsers", arguments: ["-demoPage", "browsers"], shows: "Chrome on MacBook"),
         Screen(name: "pair", arguments: ["-demoPage", "pair"], shows: "Paste it from Copy code on the dashboard."),
@@ -110,6 +117,13 @@ final class ShotsTests: XCTestCase {
 
     private static func find(_ app: XCUIApplication, _ text: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
+    }
+
+    /** After a tap: waits for words only the next screen has, then for them to stop moving. */
+    private static func arrived(_ app: XCUIApplication, _ text: String) {
+        let element = find(app, text)
+        _ = element.waitForExistence(timeout: 10)
+        settle(app, element)
     }
 
     /**
