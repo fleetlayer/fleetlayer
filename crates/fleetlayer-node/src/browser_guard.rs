@@ -953,6 +953,22 @@ mod tests {
         assert_eq!(g.on_event(&nav("MAIN", "Document")).commands[0].method, "Fetch.failRequest");
     }
 
+    /// The extension's ID is the first 16 bytes of the SHA-256 of its manifest's `key`, each hex digit written as
+    /// `a`-`p`: a new key (or a store build under another ID) fails here until [`EXTENSION_ID`] follows it.
+    #[test]
+    fn the_extension_id_is_the_manifests() {
+        use base64::Engine;
+        use sha2::Digest;
+        let manifest: Value = serde_json::from_str(include_str!("../../../apps/chrome/manifest.json")).unwrap();
+        let key = base64::engine::general_purpose::STANDARD.decode(manifest["key"].as_str().unwrap()).unwrap();
+        let id: String = sha2::Sha256::digest(&key)[..16]
+            .iter()
+            .flat_map(|b| [b >> 4, b & 15])
+            .map(|n| char::from(b'a' + n))
+            .collect();
+        assert_eq!(id, EXTENSION_ID);
+    }
+
     #[test]
     fn only_web_pages_are_on_the_web() {
         let ext = "chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm";
