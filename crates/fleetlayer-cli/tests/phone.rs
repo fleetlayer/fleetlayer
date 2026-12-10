@@ -10,8 +10,8 @@ use std::process::Command;
 
 #[test]
 fn phone_through_the_relay_answers_without_panicking() {
-    let home = std::env::temp_dir().join(format!("fl-phone-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&home);
+    let dir = tempfile::Builder::new().prefix("flphone").tempdir().unwrap();
+    let home = dir.path();
     let config = home.join(".config/fleetlayer");
     let state = home.join(".local/state/fleetlayer/control");
     std::fs::create_dir_all(&config).unwrap();
@@ -39,7 +39,7 @@ fn phone_through_the_relay_answers_without_panicking() {
     // --token stops at the relay's refusal before any database work, so the empty database is enough.
     let out = Command::new(env!("CARGO_BIN_EXE_fleetlayer"))
         .args(["phone", "--token", "--control-port", &port.to_string()])
-        .env("HOME", &home)
+        .env("HOME", home)
         .env_remove("XDG_CONFIG_HOME")
         .output()
         .unwrap();
@@ -47,5 +47,4 @@ fn phone_through_the_relay_answers_without_panicking() {
     assert!(!stderr.contains("panicked"), "{stderr}");
     assert!(stderr.contains("can't pair with this computer yet"), "{stderr}");
     assert_ne!(out.status.code(), Some(0), "{stderr}");
-    let _ = std::fs::remove_dir_all(&home);
 }
