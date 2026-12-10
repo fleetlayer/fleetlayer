@@ -59,7 +59,20 @@ fn well_formed(root: &str, key: &str) -> Result<(), String> {
 
 /// The key log key of a control plane with no `key_log_key_file`: derived from a public value, so no binding vouches
 /// for it (fleetlayer-control's tests check it against the derivation).
-pub const UNKEYED_KEY: &str = "fleetlayer-keys-v2/902eae81edb0b367+ca921aae+AcIKoQO5z/VhM16XZFU2HmBxDvL0F8FwKleXbocgTicW";
+pub const UNKEYED_KEY: &str =
+    "fleetlayer-keys-v2/902eae81edb0b367+ca921aae+AcIKoQO5z/VhM16XZFU2HmBxDvL0F8FwKleXbocgTicW";
+
+/// The newest of `bindings` that vouches for `key`: a binding of it to the root `s`, signed by one of `s`'s admins now,
+/// and dated no later than `skew` seconds past `now`. Its `at`; none when no binding does. Nodes and the owner's key
+/// log monitor both decide a log key this way.
+pub fn vouched(key: &str, bindings: &[serde_json::Value], s: &State, now: i64, skew: i64) -> Option<i64> {
+    bindings
+        .iter()
+        .filter_map(|b| serde_json::from_value::<Binding>(b.clone()).ok())
+        .filter(|b| b.key == key && b.at <= now.saturating_add(skew) && b.check(s).is_ok())
+        .map(|b| b.at)
+        .max()
+}
 
 impl Binding {
     /// Sign a binding of `key` to `root` with an admin's key.

@@ -17,6 +17,7 @@ fleetlayer-protocol.workspace = true
 fleetlayer-plugin.workspace = true
 fleetlayer-secrets.workspace = true
 fleetlayer-plane = { path = "../fleetlayer-plane" }
+fleetlayer-tlog = { path = "../fleetlayer-tlog" }
 serde.workspace = true
 serde_json.workspace = true
 similar = { version = "3.2.1", default-features = false, features = ["text"] }

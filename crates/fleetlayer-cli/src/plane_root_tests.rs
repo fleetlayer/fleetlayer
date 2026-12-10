@@ -189,7 +189,8 @@ async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
                 });
                 let read_proof = head.lines().find_map(|l| {
                     let (name, value) = l.split_once(':')?;
-                    name.eq_ignore_ascii_case(fleetlayer_plane::policy_read::HTTP_HEADER).then(|| value.trim().to_string())
+                    name.eq_ignore_ascii_case(fleetlayer_plane::policy_read::HTTP_HEADER)
+                        .then(|| value.trim().to_string())
                 });
                 let (status, answer) = {
                     let mut f = fake.lock().unwrap();
@@ -386,7 +387,9 @@ fn policy_route(f: &mut Fake, method: &str, path: &str, body: &[u8], at: i64) ->
     match (method, path) {
         ("GET", "/v1/policy/head") => match f.policies.last() {
             None => (200, json!({"tenant": "default", "version": 0}).to_string()),
-            Some(p) => (200, json!({"tenant": "default", "version": p.version, "hash": p.hash(), "at": p.at}).to_string()),
+            Some(p) => {
+                (200, json!({"tenant": "default", "version": p.version, "hash": p.hash(), "at": p.at}).to_string())
+            }
         },
         ("GET", "/v1/policy/versions") => {
             let proof = f.read_proof.as_deref().map(fleetlayer_plane::policy_read::ReadProof::from_header);
@@ -749,7 +752,7 @@ async fn init_then_recover_against_a_plane() {
     assert_eq!(vouched.len(), 1);
     assert_eq!(vouched[0].signer, admin);
     assert_eq!(vouched[0].key, FAKE_KEY_LOG);
-    run_in(&cfg, RootCommand::KeyLog { url: url.clone() }, false, inputs("")).await.unwrap();
+    run_in(&cfg, RootCommand::KeyLog { url: Some(url.clone()), action: None }, false, inputs("")).await.unwrap();
     assert_eq!(fake.lock().unwrap().key_log.len(), 2);
     // `seal-key` publishes it again with the passphrase.
     run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("")).await.unwrap();

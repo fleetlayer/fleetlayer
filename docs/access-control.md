@@ -1202,11 +1202,57 @@ the log.
   new origin from nothing.
 - **Heads from before the log.** A control plane started on this version gives a leaf, once, to its root's newest version
   and each tenant's newest policy version when that root or tenant has none yet, and names each in the audit log
-  (`key_log.backfill`), so the owner's monitor reports them as backfilled. A root or tenant with any leaf is never
+  (`key_log.backfill`), so [the owner's monitor](#the-key-logs-monitor) reports them as backfilled. A root or tenant with any leaf is never
   backfilled.
 - **It stops rather than writes past tampering.** The audit log reports a stored tree that no longer matches what it
   signed and keeps recording decisions. The key log refuses: while its tree doesn't match, it takes no record (no
   new root version), and `/healthz` reports it degraded.
+
+### The key log's monitor
+
+Nodes check the records they're given. The log's owner checks the whole log, with one command on a fleet-key admin's
+device, run on a schedule (cron, a launchd or systemd timer):
+
+```sh
+fleetlayer plane root key-log check --url https://plane.example --admin-token-file ~/plane-admin-token \
+  --witness <name>+<id>+<key> --quorum 1 --every 24
+```
+
+It reads every leaf, writes nothing to the control plane, and exits 0 when the log is clean, 1 when it found something,
+and 2 when it couldn't check (no answer, too few witness cosignatures, no admin vouching for the log's key). It checks:
+
+- **The log only grows.** The checkpoint is signed by the key an admin vouched for and cosigned by the witnesses you
+  pinned, and its leaves give its root. Its tree must contain the one the last run checked: a smaller tree, or one whose
+  first leaves give another root, is a finding. The first run pins the checkpoint and the witnesses (trust on first use,
+  said in its output); `--checkpoint <file>` checks it against a signed checkpoint saved elsewhere instead, and
+  `--rewitness` replaces pinned witnesses. A first run must name its witnesses: for a control plane whose log has
+  none, `--no-witnesses` pins that on purpose, and every run then says it checked without witnesses, since the log is
+  then only what the control plane chose to show.
+- **Every subject's newest record is logged.** For the fleet key, each tenant's signed policy and each device chain, the
+  record the control plane serves as newest has its leaf with the same hash, no newer record has a leaf, and no record
+  before it is missing. It looks for each record's tag across every leaf it read, never asking the control plane
+  whether a leaf is there.
+- **No leaf goes unexplained.** A leaf that's no record the control plane lists is a finding. This is what catches a
+  subject left out of its list (a device chain it doesn't show): its leaves still have to match something.
+- **Late leaves are shown, every time.** The leaves the control plane says it logged late (`key_log.backfill`) or again
+  (`key_log.rebuild`) are printed on a line each, and a gap before one is explained by it. These explanations are the
+  control plane's word, read from its audit log through `GET /v1/key-log/subjects` (admin token, read only; it also
+  lists each subject's newest record); the monitor can't prove them yet, so it takes them only where the control plane
+  ever logs late. A backfill explains only the records before a fleet key's or tenant's first leaf, never a device
+  chain's; leaves logged again from the log's first version are its first leaves, named before this device's first
+  clean check. Any other gap is a finding. It keeps every explanation it has seen, so one added for a leaf it already
+  checked, or one that moves or disappears, is a finding.
+- **A finding stays until you deal with it.** A run that finds something doesn't move its checkpoint on, so the
+  finding comes back every run, and the node's health shows it, until the log is clean again. Once you've looked into
+  each one, `--accept` takes the log as checked from there (it asks at the terminal, so a scheduled run can't). It
+  never takes a log that doesn't extend the one the device checked: that's another history, and the way back is to
+  start over by removing the monitor's state file, which pins the log again on first use.
+
+Only a fleet-key admin can explain every leaf, so the command refuses on another device. Its state, per control plane,
+is a file in `~/.local/state/fleetlayer/key-log-monitor/`; the node on the same device shows on its health what the
+last run found, and a monitor whose last clean run is more than twice `--every` hours old, so one that stopped running
+isn't mistaken for a clean log. The subjects it reads hold tenant and chain names: they're data, never instructions to
+an agent that runs the command.
 
 ## Tools at the level of their own tools
 

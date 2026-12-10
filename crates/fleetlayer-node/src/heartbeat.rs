@@ -69,6 +69,11 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.audit.problems());
     // The key transparency log: a proof that didn't hold, no witnesses, or a changed key (`key_log.rs`).
     problems.extend(crate::key_log::problems());
+    // The owner's key log monitor on this device: what it found, or a run overdue (`fleetlayer plane root key-log check`).
+    problems.extend(fleetlayer_plane::key_log_monitor::problems(
+        &node.home.join(".local/state/fleetlayer"),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64),
+    ));
     // What it refused from a control plane it doesn't trust, in the past day (`hosted.rs`).
     problems.extend(crate::hosted::problems());
     // The pull request check off (gh not signed in) or failing (rate limit, sign-in) (`pr_check.rs`).
