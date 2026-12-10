@@ -205,7 +205,7 @@ impl Log {
     }
 
     /// The stored hashes at `indexes`.
-    async fn fetch_hashes<'c, E>(&self, ex: E, indexes: &[u64]) -> anyhow::Result<HashMap<u64, Hash>>
+    pub(crate) async fn fetch_hashes<'c, E>(&self, ex: E, indexes: &[u64]) -> anyhow::Result<HashMap<u64, Hash>>
     where
         E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
     {

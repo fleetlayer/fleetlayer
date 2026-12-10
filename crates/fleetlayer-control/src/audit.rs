@@ -33,6 +33,8 @@ use sqlx::Row;
 use tokio::sync::Mutex;
 
 use crate::db::{Db, now_ms};
+
+pub mod retention;
 pub use crate::tlog::{CHECKPOINT_FILE, HISTORY_DIR, Witness, witness_client};
 use crate::tlog::{Log, PAGE, leaves_for};
 
@@ -125,6 +127,10 @@ pub struct Audit {
     repeats: Mutex<HashMap<String, Repeat>>,
     /// Since when `/healthz` has found the database busy (no connection free), while it is.
     pub db_busy_since: std::sync::Mutex<Option<std::time::Instant>>,
+    /// How long rows are kept (`audit_retention_days`), and where pruned ones go first.
+    retention: Option<retention::Retention>,
+    /// Why the last prune failed, until one succeeds: `/healthz` says so meanwhile.
+    prune_failed: std::sync::Mutex<Option<String>>,
 }
 
 const ROW_COLUMNS: &str =
@@ -182,6 +188,35 @@ impl Audit {
             write: Mutex::new(()),
             repeats: Mutex::default(),
             db_busy_since: Default::default(),
+            retention: None,
+            prune_failed: Default::default(),
+        }
+    }
+
+    pub fn with_retention(mut self, r: Option<retention::Retention>) -> Audit {
+        self.retention = r;
+        self
+    }
+
+    pub fn retention(&self) -> Option<&retention::Retention> {
+        self.retention.as_ref()
+    }
+
+    /// Prune rows past the retention, when one is set, and remember whether it worked for [`Self::degraded`].
+    pub async fn prune(&self, db: &Db) -> Option<retention::Pruned> {
+        let r = self.retention.as_ref()?;
+        let done = retention::prune(self, db, r, now_ms()).await;
+        let mut failed = self.prune_failed.lock().unwrap_or_else(|e| e.into_inner());
+        match done {
+            Ok(p) => {
+                *failed = None;
+                Some(p)
+            }
+            Err(e) => {
+                tracing::error!("audit: pruning rows past the retention: {e}");
+                *failed = Some(format!("the audit log's old rows couldn't be pruned: {e}"));
+                None
+            }
         }
     }
 
@@ -205,8 +240,9 @@ impl Audit {
     }
 
     /// Why the audit log is failing, if a write failed within the last [`crate::tlog::DEGRADED_FOR`].
+    /// Or why the last prune failed, until one succeeds.
     pub fn degraded(&self) -> Option<String> {
-        self.log.degraded()
+        self.log.degraded().or_else(|| self.prune_failed.lock().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
     fn failed(&self, why: String) {
@@ -443,6 +479,13 @@ impl Audit {
             .bind(index as i64 + 1)
             .fetch_optional(db)
             .await?;
+        // Below the horizon a row was pruned by policy: say so, rather than that it isn't there.
+        if row.is_none()
+            && let Some(h) = retention::horizon(db).await?
+            && index + 1 < h.seq
+        {
+            anyhow::bail!("{}", retention::pruned_message(index + 1, &h));
+        }
         row.map(|r| row_entry(&r).map(|e| e.encode()).map_err(|why| anyhow::anyhow!("audit row {}: {why}", index + 1)))
             .transpose()
     }
@@ -578,12 +621,31 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
     let wanted: BTreeSet<u64> =
         published.iter().map(|p| p.cp.size).chain(cosigs.iter().map(|(size, _)| *size)).collect();
     let mut roots: HashMap<u64, Hash> = HashMap::new();
+    // Below a horizon rows were pruned (`retention`): start from the tree just before row S, rebuilt from the stored
+    // hashes, and take older published or cosigned sizes' roots from those hashes too.
+    let horizon = retention::horizon(db).await?;
+    let start = horizon.as_ref().map_or(0, |h| h.seq - 1);
+    // A horizon past the tree's hashes can't be started from: that's the finding.
+    if start > 0 && leaves_for(audit.log.hash_count(db).await?).unwrap_or(0) <= start {
+        let why = format!("the horizon at row {} is past the tree's hashes", start + 1);
+        return Ok((vec![format!("Audit log: {why}"), why, "Result: FAILED".into()], false));
+    }
+    if start > 0 {
+        let mut conn = db.acquire().await?;
+        for &size in wanted.iter().filter(|&&size| size <= start) {
+            roots.insert(size, audit.log.stored_root(&mut conn, size).await?);
+        }
+    }
+    let mut horizon_row_at: Option<i64> = None;
 
     // Rows from before the tree have no hashes until the control plane has sealed the log once: their chain covers
     // them until then.
     let built = leaves_for(audit.log.hash_count(db).await?).unwrap_or(0);
-    let mut frontier = Frontier::new();
-    let (mut legacy_rows, mut legacy_prev, mut in_legacy) = (0u64, LEGACY_GENESIS.to_string(), true);
+    let mut frontier = match start {
+        0 => Frontier::new(),
+        n => retention::frontier_at(audit, db, n).await?,
+    };
+    let (mut legacy_rows, mut legacy_prev, mut in_legacy) = (0u64, LEGACY_GENESIS.to_string(), start == 0);
     let mut signed = 0u64;
     // Every sign key nodes have had, for their statements: (tenant, node, kid) → key.
     let node_keys: HashMap<(String, String, String), String> =
@@ -663,6 +725,12 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
                 }
             }
             let root = frontier.root();
+            if let Some(h) = horizon.as_ref().filter(|h| h.seq == seq as u64) {
+                horizon_row_at = Some(entry.at);
+                if root != h.root {
+                    problems.add(format!("row {seq}: the horizon's root isn't the tree's at this row"));
+                }
+            }
             match r.get::<Option<Vec<u8>>, _>("sig") {
                 Some(sig) => {
                     signed += 1;
@@ -682,9 +750,14 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
         }
     }
     let rows = frontier.size();
-    let all: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log").fetch_one(db).await?;
-    if all as u64 > rows {
-        problems.add(format!("{} rows are outside the log's positions 1..{rows}", all as u64 - rows));
+    let all: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE seq > ?").bind(start as i64).fetch_one(db).await?;
+    if all as u64 > rows - start {
+        problems.add(format!(
+            "{} rows are outside the log's positions {}..{rows}",
+            all as u64 - (rows - start),
+            start + 1
+        ));
     }
     let extra = audit.log.hash_count(db).await?.saturating_sub(tree::stored_count(rows));
     if extra > 0 {
@@ -699,6 +772,10 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
             "no key file: a public key, so someone able to edit the database could sign again"
         }
     )];
+    if let Some(h) = &horizon {
+        let outside = (anchors.is_some(), &published[..], &cosigs[..]);
+        retention_report(audit, db, h, horizon_row_at, outside, (&mut report, &mut problems)).await?;
+    }
     if legacy_rows > 0 {
         report.push(format!(
             "Rows from before the tree: {legacy_rows}, their chain {}",
@@ -805,6 +882,66 @@ pub async fn verify(audit: &Audit, db: &Db, anchors: Option<&Path>) -> anyhow::R
     Ok((report, ok))
 }
 
+/// What `audit verify` says about a horizon (`retention`): that the rows below it were pruned and when, whether row S
+/// is older than the retention, whether the prune recorded itself, whether someone outside saw the rows first, and
+/// whether they're archived (checking the archive when there is one).
+async fn retention_report(
+    audit: &Audit,
+    db: &Db,
+    h: &retention::Horizon,
+    row_at: Option<i64>,
+    (anchored, published, cosigs): (bool, &[Published], &[(u64, NoteSignature)]),
+    (report, problems): (&mut Vec<String>, &mut Problems),
+) -> anyhow::Result<()> {
+    let s = h.seq;
+    report.push(format!(
+        "Rows 1..{} pruned on {} (row {s} and the tree's hashes kept; the tree up to row {s} checked by its signature)",
+        s - 1,
+        retention::date(h.pruned_at)
+    ));
+    if row_at.is_some_and(|at| at != h.at) {
+        problems.add(format!("the horizon's time isn't row {s}'s own"));
+    }
+    match (audit.retention(), row_at) {
+        (_, None) => problems.add(format!("the horizon names row {s}, which isn't in the log")),
+        (None, _) => problems.add(format!("rows before {s} were pruned, but no audit_retention_days is set")),
+        (Some(r), Some(at)) if at > h.pruned_at - i64::from(r.days) * 86_400_000 => problems.add(format!(
+            "row {s}, the horizon, is from {}: newer than the retention of {} days allowed when it was set",
+            retention::date(at),
+            r.days
+        )),
+        _ => {}
+    }
+    let recorded: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM audit_log WHERE verb = 'audit' AND decision = ? AND target = ? AND seq > ?",
+    )
+    .bind(retention::DECISION)
+    .bind(retention::target(s))
+    .bind(s as i64)
+    .fetch_one(db)
+    .await?;
+    if recorded == 0 {
+        problems.add(format!("the horizon at row {s} has no row of its own recording the prune"));
+    }
+    let seen_outside = published.iter().any(|p| p.cp.size >= s) || cosigs.iter().any(|(size, _)| *size >= s);
+    if !anchored && audit.log.witnesses().is_empty() {
+        report.push("The pruned rows were never committed outside this database (no anchor folder, no witness)".into());
+    } else if !seen_outside {
+        problems.add(format!("no published checkpoint or cosignature covers the horizon at row {s}"));
+    }
+    match audit.retention().and_then(|r| r.archive.as_deref()) {
+        Some(dir) => {
+            let (checked, found) = retention::check_archive(audit, db, dir).await?;
+            report.push(format!("Archive {}: {checked} pruned rows checked against the tree", dir.display()));
+            for p in found {
+                problems.add(p);
+            }
+        }
+        None => report.push(format!("No archive: rows 1..{} are gone", s - 1)),
+    }
+    Ok(())
+}
+
 /// Append the entries commands queued in `audit_outbox` (membership changes made with `fleetlayer-control`), oldest
 /// first. Returns how many.
 pub async fn drain_outbox(audit: &Audit, db: &Db) -> anyhow::Result<usize> {
@@ -838,6 +975,9 @@ pub async fn run(app: std::sync::Arc<crate::App>, anchors: Option<PathBuf>) {
     }
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     let mut last_publish = std::time::Instant::now() - PUBLISH_EVERY;
+    // Pruning: first a few minutes after start (anchors published, witnesses asked), then daily, or hourly after a
+    // failure until one succeeds.
+    let mut next_prune = std::time::Instant::now() + Duration::from_secs(300);
     let witness_client = witness_client();
     loop {
         tick.tick().await;
@@ -846,6 +986,10 @@ pub async fn run(app: std::sync::Arc<crate::App>, anchors: Option<PathBuf>) {
         }
         if let Err(e) = app.audit.flush(&app.db).await {
             tracing::error!("audit: writing counted denials: {e}");
+        }
+        if app.audit.retention().is_some() && std::time::Instant::now() >= next_prune {
+            let ok = app.audit.prune(&app.db).await.is_some();
+            next_prune = std::time::Instant::now() + Duration::from_secs(if ok { 86_400 } else { 3_600 });
         }
         if last_publish.elapsed() < PUBLISH_EVERY {
             continue;

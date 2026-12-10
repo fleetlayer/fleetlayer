@@ -43,8 +43,8 @@ with the default paths on the machine that runs each piece:
 
 - **The control plane:** `~/.config/fleetlayer/control.yaml` and `~/.local/state/fleetlayer/control/` (the database
   `control.db`, the `admin-token` and the `audit-key`, and `tls/` when it serves HTTPS itself: its certificate's key
-  and its key for [the relay](../relay.md), without which it claims a new relay name), and the `audit_anchor_dir` if
-  control.yaml names one. The
+  and its key for [the relay](../relay.md), without which it claims a new relay name), and the `audit_anchor_dir` and
+  `audit_archive_dir` if control.yaml names them. The
   database is SQLite in WAL mode: stop the control plane for a moment, or copy it with
   `sqlite3 control.db ".backup <file>"`, so the copy is consistent.
 - **Each node:** `~/.config/fleetlayer/node.yaml`, `node-token` and its keys (`node-key`, `node-pq-key` and

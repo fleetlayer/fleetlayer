@@ -2156,6 +2156,7 @@ dependencies = [
  "base64 0.23.1",
  "cedar-policy",
  "clap",
+ "flate2",
  "fleetlayer-plane",
  "fleetlayer-plugin",
  "fleetlayer-protocol",

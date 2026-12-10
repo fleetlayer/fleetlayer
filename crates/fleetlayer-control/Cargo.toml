@@ -33,6 +33,7 @@ similar = { version = "3.2.1", default-features = false, features = ["text"] }
 hmac = "0.13"
 base64 = "0.23.1"
 hex = "0.4"
+flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
 ring = "0.17"
 rand = "0.10"

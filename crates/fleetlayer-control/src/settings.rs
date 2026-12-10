@@ -8,6 +8,8 @@
 //! admin_token_file: ~/.local/state/fleetlayer/control/admin-token
 //! audit_key_file: ~/.local/state/fleetlayer/control/audit-key
 //! audit_anchor_dir: ~/audit-anchors      # optional
+//! audit_retention_days: 365               # optional: prune audit rows older than this (30 at least; sc-12069)
+//! audit_archive_dir: ~/audit-archive     # optional: where pruned rows are written first (mode 0600)
 //! audit_witnesses:                        # optional: witnesses that cosign the audit log's checkpoints
 //!   - url: https://witness.example/       # its submission prefix (…/add-checkpoint)
 //!     key: witness.example/w1+1234abcd+BO…  # its cosignature key
@@ -77,6 +79,8 @@ struct File {
     admin_token_file: Option<String>,
     audit_key_file: Option<String>,
     audit_anchor_dir: Option<String>,
+    audit_retention_days: Option<u32>,
+    audit_archive_dir: Option<String>,
     #[serde(default)]
     audit_witnesses: Vec<WitnessFile>,
     key_log_key_file: Option<String>,
@@ -220,6 +224,10 @@ pub struct Settings {
     pub admin_token_file: Option<PathBuf>,
     pub audit_key_file: Option<PathBuf>,
     pub audit_anchor_dir: Option<PathBuf>,
+    /// Audit rows older than this many days are pruned (`audit_retention`); None keeps every row.
+    pub audit_retention_days: Option<u32>,
+    /// Where pruned audit rows are written before they go, if anywhere.
+    pub audit_archive_dir: Option<PathBuf>,
     /// The witnesses that cosign the audit log's checkpoints (`audit::Witness`).
     pub audit_witnesses: Vec<crate::audit::Witness>,
     /// The key transparency log's key file, anchor folder and witnesses (`crate::key_log`), like the audit log's.
@@ -381,6 +389,15 @@ impl Settings {
             admin_token_file: f.admin_token_file.as_deref().map(expand),
             audit_key_file: f.audit_key_file.as_deref().map(expand),
             audit_anchor_dir: f.audit_anchor_dir.as_deref().map(expand),
+            audit_retention_days: {
+                let floor = crate::audit::retention::MIN_DAYS;
+                anyhow::ensure!(
+                    f.audit_retention_days.is_none_or(|d| d >= floor),
+                    "audit_retention_days: at least {floor}, so a typo can't empty the audit log"
+                );
+                f.audit_retention_days
+            },
+            audit_archive_dir: f.audit_archive_dir.as_deref().map(expand),
             sealed_summaries: f.sealed_summaries,
             sealed_names: f.sealed_names,
             signed_policy: f.signed_policy,
@@ -655,6 +672,15 @@ mod tests {
         let listed =
             Settings::parse(&format!("key_log_witnesses: [{{url: https://w1.example/, key: \"{key}\"}}]\n")).unwrap();
         assert_eq!(listed.key_log_witnesses().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn audit_retention_has_a_floor() {
+        let s = Settings::parse("audit_retention_days: 365\naudit_archive_dir: /archive\n").unwrap();
+        assert_eq!((s.audit_retention_days, s.audit_archive_dir), (Some(365), Some(PathBuf::from("/archive"))));
+        assert_eq!(Settings::parse("").unwrap().audit_retention_days, None, "kept for ever unless set");
+        let e = Settings::parse("audit_retention_days: 7\n").unwrap_err().to_string();
+        assert!(e.contains("at least 30"), "{e}");
     }
 
     #[test]
