@@ -75,6 +75,9 @@ message from the entry names them ("From the scheduler entry "nudge" (every 1h),
 plugin sends with its own rights, which may be wider than those of the agent that added it, so the recipient knows
 whose reminder it is. `add` takes `--every`, `--cron` (with `--tz`) or `--at`, `--skip-if-busy` and `--no-catch-up`, and `--text -` reads
 the text from stdin. It writes `scheduler.d/<name>.yaml`, refusing a name already in use and an `at` already past.
+It also refuses when no scheduler plugin is running for this user on this node (none has ever run, or it hasn't saved
+its state for two minutes), since nothing would send the entry, and says how to turn the plugin on; `--force` writes
+it anyway, to fire once a scheduler starts.
 `remove` deletes an entry's drop-in file, and refuses entries in the settings file. A one-off (`at`) in a drop-in
 removes its own file once it has fired (or tried, and has nothing left to retry), so finished reminders don't pile
 up; `list` keeps showing its result until then.
@@ -137,7 +140,8 @@ fleetlayer-scheduler fire "worker check"   # send it now, to test; prints how it
 ```
 
 They read the plugin's state directory, so run them on the plugin's machine, as its user (`--state-dir` if it isn't
-the default). A test fire doesn't change the schedule, and doesn't count as a failure.
+the default). A test fire doesn't change the schedule, and doesn't count as a failure. Where no scheduler plugin has
+run, or it has stopped, `list` says so and lists the entries nothing has picked up.
 
 ## Watching it
 
@@ -151,7 +155,10 @@ The plugin reports whether it does its job with `_fleetlayer.dev/plugin/status` 
 
 A problem turns the node's health and heartbeat red, so the node's own monitoring catches it, and it's the reading
 `plugin.status` with key `scheduler` (`fleetlayer readings plugin.status`), which a monitor anywhere in the fleet can
-check. If the plugin stops reporting altogether, the node marks it failing after five minutes. The report's `detail`
+check. If the plugin stops reporting altogether, the node marks it failing after five minutes. A node with entries
+in `~/.config/fleetlayer/scheduler.yaml` or `scheduler.d/` but no scheduler plugin in `node.yaml` reports that as a
+problem too ("… no scheduler plugin runs on this node, so they never fire"), so entries left where nothing reads them
+don't go quietly unsent. The report's `detail`
 has each entry's next fire, last fire, result, error and failure count.
 
 ## Trust
