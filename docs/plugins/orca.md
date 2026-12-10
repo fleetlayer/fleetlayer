@@ -69,9 +69,21 @@ setting has no effect.
 
 ## Health
 
-The plugin reports how it's doing every minute or so (`fleetlayer status`): Orca running or not, how many agents it
-sees, and any hosts Orca knows of but doesn't list here. A running Orca whose sessions it can't read (a changed answer
-after an Orca update, a refused token) shows the plugin as failing, with the reason.
+The plugin reports how it's doing every minute or so. A running Orca whose sessions it can't read (a changed answer
+after an Orca update, a refused token) shows the plugin as failing, with the reason, in `fleetlayer status` and on the
+dashboard's Overview and Readings pages, and turns the node's health check red.
+
+The rest of the report is in its `plugin.status` reading, which `fleetlayer readings plugin.status` prints for every
+machine you can see:
+
+```json
+{"plugin": "orca", "problem": null,
+ "detail": {"orca": "running", "agents": 3, "omittedHosts": [], "orcaPermissionRequestHook": true}}
+```
+
+`agents` is how many agents it lists, `omittedHosts` names the hosts Orca knows of but this node doesn't list (agents
+on another machine Orca reaches over SSH), and `orcaPermissionRequestHook` is the hook described above. When Orca isn't
+running, `orca` says so and the plugin stays healthy: there's nothing to list.
 
 ## Security
 
