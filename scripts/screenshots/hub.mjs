@@ -35,6 +35,23 @@ async function shot(p, name, theme, width, full = true) {
       ...[...document.images].map((i) => (i.complete ? null : new Promise((ok) => { i.onload = i.onerror = ok; }))),
     ]);
     await Promise.race([loaded, new Promise((ok) => setTimeout(ok, 10000))]);
+    // Focusing the sign-in link scrolls the dialog by however far it had grown then: every scroll back at the top, and
+    // the dialog's box the same for ten frames running (sc-12199: its text moved a pixel between runs)
+    for (const el of document.querySelectorAll("dialog[open], dialog[open] *")) {
+      if (el.scrollTop) el.scrollTop = 0;
+    }
+    const box = () => {
+      const r = document.querySelector("dialog[open]")?.getBoundingClientRect();
+      return r ? `${r.x},${r.y},${r.width},${r.height}` : "";
+    };
+    const frame = () => new Promise((ok) => requestAnimationFrame(() => ok()));
+    const until = Date.now() + 5000;
+    for (let last = box(), same = 0; same < 10 && Date.now() < until; ) {
+      await frame();
+      const now = box();
+      same = now === last ? same + 1 : 0;
+      last = now;
+    }
   });
   console.log(`hub-${name}-${theme}-${width}`);
   await p.screenshot({ path: `${out}/hub-${name}-${theme}-${width}.png`, fullPage: full, animations: "disabled", caret: "hide" });
