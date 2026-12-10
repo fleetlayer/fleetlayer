@@ -500,6 +500,8 @@ pub struct Bridge {
     view: view::Views,
     /// How long a tab can go unused before the bridge closes it; None never ([`CLOSE_IDLE_ENV`]).
     pub close_idle: Option<Duration>,
+    /// Tabs handed to the person that Playwright closed and the bridge left open: refused (`browser_bridge_idle.rs`).
+    let_go: std::collections::BTreeSet<i64>,
 }
 
 /// One attached tab.
@@ -519,11 +521,9 @@ struct Tab {
     /// The sessions of the tab's frames in other processes (another site's iframe), as Chrome announces them: a
     /// person's hold reaches into each (sc-10206).
     frames: std::collections::BTreeSet<String>,
-    /// When the agent last sent it a command (or it was attached): idle tabs close (`browser_bridge_idle.rs`).
+    // `browser_bridge_idle.rs`: the agent's last command (or the attach), shown to the person since, closed by the bridge.
     used: Option<Instant>,
-    /// `browser_focus` showed it to the person and the agent hasn't touched it since.
     shown: bool,
-    /// The bridge is closing it itself: the detach that follows isn't Chrome taking it away.
     closing: bool,
 }
 
@@ -620,6 +620,7 @@ impl Bridge {
             current: None,
             view: Default::default(),
             close_idle: Some(idle::CLOSE_IDLE_DEFAULT),
+            let_go: Default::default(),
         }
     }
 
@@ -833,6 +834,9 @@ impl Bridge {
                 out.relay.push(json!({"id": id, "error": "the browser bridge couldn't read this command"}).to_string());
             }
             return out;
+        }
+        if let Some(refused) = self.refuse_let_go(&text) {
+            return refused;
         }
         // A tab being got back: its commands wait until it's attached again, and are read only then (by the guard too).
         if self.tabs.values().any(|t| t.back.is_some())
@@ -1182,6 +1186,7 @@ impl Bridge {
         {
             text = filtered;
         }
+        self.let_go_ends(&text);
         if self.guard.reads_extension(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
         {
@@ -1271,7 +1276,6 @@ impl Bridge {
                 self.guard.forget(tab);
                 self.tabs.remove(&tab);
             }
-            // The bridge's own close of an idle tab: noted already, and not Chrome taking it away.
             if !closing {
                 self.detached(&params);
             }
@@ -1957,10 +1961,7 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     });
     state.can_raise = raise(chrome.as_deref(), macos).is_some();
     state.close_idle = close_idle;
-    log(&match close_idle {
-        Some(d) => format!("closing tabs the agent hasn't used for {} minutes", d.as_secs() / 60),
-        None => "never closing tabs the agent stopped using".into(),
-    });
+    log(&idle::describe(close_idle));
     state.guard = crate::browser_guard::Guard::from_env_value(refused.as_deref().unwrap_or_default());
     if state.guard.active() {
         log(&format!("refusing the fleet's own pages: {}", state.guard.origins().join(" ")));

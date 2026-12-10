@@ -11,12 +11,20 @@
 //!   of it instead: Playwright hears it's gone, and it stays in the person's browser for them to finish.
 //!
 //! A tab the bridge closes is noted ([`Note::Closed`]), and the node tells the agent in its next tool answer.
+//!
+//! A tab let go of that way is still attached to the session in the extension, so the bridge refuses every later
+//! command that names it ([`Bridge::let_go`]): the agent was told it let go, and the person may be signing in there.
+//! It's the session's again only when the extension gives it back (the person hands it over again).
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::{Bridge, Note, ON_DETACH, Out, Own};
+use super::{Bridge, Note, ON_CREATED, ON_DETACH, ON_REMOVED, Out, Own, event};
+
+/// What a command for a tab the bridge let go of gets.
+const LET_GO: &str = "Fleetlayer: this tab is the person's now: you showed it to them and then closed it, so it was \
+    left open for them instead. Ask them if you need it again.";
 
 /// How many minutes a tab can go unused before the bridge closes it, in the browser tool's `env:`. `0` (or `off`)
 /// never closes one. Default [`CLOSE_IDLE_DEFAULT`].
@@ -33,6 +41,14 @@ pub fn close_idle(value: Option<&str>) -> Option<Duration> {
         return None;
     }
     Some(v.parse::<u64>().ok().filter(|m| *m > 0).map_or(CLOSE_IDLE_DEFAULT, |m| Duration::from_secs(m * 60)))
+}
+
+/// The bridge's log line for the setting.
+pub(super) fn describe(close_idle: Option<Duration>) -> String {
+    match close_idle {
+        Some(d) => format!("closing tabs the agent hasn't used for {} minutes", d.as_secs() / 60),
+        None => "never closing tabs the agent stopped using".into(),
+    }
 }
 
 impl Bridge {
@@ -106,10 +122,47 @@ impl Bridge {
         self.tabs.remove(&tab);
         self.sent.retain(|_, t| *t != tab);
         self.guard.forget(tab);
+        self.let_go.insert(tab);
         let mut out = Out::default();
         out.relay.push(json!({"id": id, "result": {}}).to_string());
         out.relay.push(json!({"method": ON_DETACH, "params": [{"tabId": tab}, "released"]}).to_string());
         Some(out)
+    }
+
+    /// A relay command naming a tab the bridge let go of (any `chrome.*` command, a debugger attach included, which
+    /// is how a tab Chrome detached is got back): refused, answered by its ID.
+    pub(super) fn refuse_let_go(&mut self, text: &str) -> Option<Out> {
+        if self.let_go.is_empty() {
+            return None;
+        }
+        let v = serde_json::from_str::<Value>(text).ok()?;
+        let first = &v["params"][0];
+        let tab = first["tabId"].as_i64().or_else(|| first.as_i64())?;
+        if !self.let_go.contains(&tab) {
+            return None;
+        }
+        self.events.push(format!("refused a command for tab {tab}: it was left open for the person"));
+        let mut out = Out::default();
+        if let Some(id) = v.get("id").filter(|id| !id.is_null()) {
+            out.relay.push(json!({"id": id, "error": LET_GO}).to_string());
+        }
+        Some(out)
+    }
+
+    /// The extension gives a let-go tab to the session again (the person handed it over), or the tab closed: the
+    /// bridge stops refusing it.
+    pub(super) fn let_go_ends(&mut self, text: &str) {
+        if self.let_go.is_empty() {
+            return;
+        }
+        let tab = event(text, ON_CREATED)
+            .and_then(|p| p.first().and_then(|t| t["id"].as_i64()))
+            .or_else(|| event(text, ON_REMOVED).and_then(|p| p.first().and_then(Value::as_i64)));
+        if let Some(tab) = tab
+            && self.let_go.remove(&tab)
+        {
+            self.events.push(format!("tab {tab} is no longer refused: the extension gave it back, or it closed"));
+        }
     }
 }
 
@@ -134,7 +187,10 @@ mod tests {
     }
 
     /// A tab the agent stopped using closes after the idle time, through the extension, and the agent's next answer
-    /// hears of it (the note); the detach that follows is the bridge's own close, never "taken away".
+    /// hears of it (the note); the detach that follows is the bridge's own close, never "taken away". The person's own
+    /// tabs are safe from this close in the extension, not here: `chrome.tabs.remove` reaches it as
+    /// `Target.closeTarget` (protocolV2.ts), whose `_closeTarget` lets go of a tab the person gave the agent and leaves
+    /// it open, out of the group (clientSession.ts).
     #[test]
     fn a_tab_left_unused_is_closed_and_noted() {
         let mut b = attached_to_7();
@@ -192,6 +248,18 @@ mod tests {
         assert!(out.extension.is_empty(), "not closed: {out:?}");
         assert_eq!(out.relay[0], json!({"id": 30, "result": {}}).to_string());
         assert!(out.relay[1].contains(ON_DETACH) && out.relay[1].contains("released"), "{out:?}");
+        // From then on the tab is the person's: a command the agent crafts for it, and an attach (how a detached tab is
+        // got back, Fleetlayer.reattachTab in the extension), are refused.
+        let crafted = b.on_relay(command(33, 7, "Runtime.evaluate", json!({"expression": "document.cookie"})));
+        assert!(crafted.extension.is_empty() && crafted.relay[0].contains("the person's now"), "{crafted:?}");
+        let attach = json!({"id": 34, "method": "chrome.debugger.attach", "params": [{"tabId": 7}, "1.3"]}).to_string();
+        let refused = b.on_relay(attach.clone());
+        assert!(refused.extension.is_empty() && refused.relay[0].contains("\"id\":34"), "{refused:?}");
+        let update = json!({"id": 35, "method": "chrome.tabs.update", "params": [7, {"active": true}]}).to_string();
+        assert!(b.on_relay(update).extension.is_empty());
+        // Given back by the extension (the person handed it over again): the session's once more.
+        b.on_extension(json!({"method": ON_CREATED, "params": [{"id": 7, "url": "https://example.com/"}]}).to_string());
+        assert_eq!(b.on_relay(attach.clone()).extension, vec![attach]);
         // A tab the agent is still using closes as asked.
         let mut b = attached_to_7();
         b.on_relay(command(31, 7, "Runtime.evaluate", json!({"expression": "1"})));
