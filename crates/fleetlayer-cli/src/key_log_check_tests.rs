@@ -177,3 +177,110 @@ fn the_state_file_is_the_health_the_node_reads() {
     assert_eq!(p.len(), 1, "{p:?}");
     assert!(p[0].contains("found a problem with control plane fp_x: a gap"), "{p:?}");
 }
+
+fn ask(witnesses: &[&str], no_witnesses: bool, rewitness: bool) -> Ask {
+    Ask {
+        url: "https://plane.test".into(),
+        admin_token_file: "t".into(),
+        witnesses: witnesses.iter().map(|w| w.to_string()).collect(),
+        quorum: None,
+        rewitness,
+        no_witnesses,
+        accept: false,
+        checkpoint: None,
+        every: 3600,
+    }
+}
+
+#[test]
+fn no_witnesses_are_pinned_only_when_the_person_says_so() {
+    let base = "https://plane.test";
+    // A first run that names none is refused with the command to run, address included.
+    let mut st = State::default();
+    let why = pin_witnesses(&mut st, &ask(&[], false, false), base).unwrap_err();
+    assert!(why.contains("--url https://plane.test --admin-token-file <file> --witness"), "{why}");
+    assert!(why.contains("--no-witnesses"), "{why}");
+    assert!(pin_witnesses(&mut st, &ask(&["w"], true, false), base).unwrap_err().contains("opposite"));
+    let mut q = ask(&["a", "b"], false, false);
+    q.quorum = Some(3);
+    assert!(pin_witnesses(&mut st, &q, base).unwrap_err().contains("can't be met"));
+    q.quorum = Some(0);
+    assert!(pin_witnesses(&mut st, &q, base).unwrap_err().contains("can't be met"));
+    // Said explicitly: pinned, and every run says it checked without witnesses.
+    let notes = pin_witnesses(&mut st, &ask(&[], true, false), base).unwrap();
+    assert!(st.health.no_witnesses && st.quorum == 0, "{st:?}");
+    assert!(notes.iter().any(|n| n.starts_with("checked without witnesses")), "{notes:?}");
+    st.log_key = Some("k".into());
+    let notes = pin_witnesses(&mut st, &ask(&[], false, false), base).unwrap();
+    assert!(notes.iter().any(|n| n.starts_with("checked without witnesses")), "{notes:?}");
+    // Witnesses pinned: later runs need the same ones, or --rewitness.
+    let mut st = State::default();
+    pin_witnesses(&mut st, &ask(&["a", "b"], false, false), base).unwrap();
+    assert_eq!((st.quorum, st.health.no_witnesses), (2, false));
+    st.log_key = Some("k".into());
+    assert!(pin_witnesses(&mut st, &ask(&[], false, false), base).unwrap().is_empty(), "the pinned ones, unnamed");
+    assert!(pin_witnesses(&mut st, &ask(&["a", "b"], false, false), base).is_ok());
+    assert!(
+        pin_witnesses(&mut st, &ask(&["a", "c"], false, false), base).unwrap_err().contains("aren't the witnesses")
+    );
+    assert!(pin_witnesses(&mut st, &ask(&[], true, false), base).unwrap_err().contains("aren't the witnesses"));
+    pin_witnesses(&mut st, &ask(&["c"], false, true), base).unwrap();
+    assert_eq!(st.witnesses, vec!["c".to_string()]);
+}
+
+fn note(what: &str, kind: &str, subject: &str, seq: u64) -> Annotation {
+    Annotation { what: what.into(), kind: kind.into(), subject: subject.into(), seq }
+}
+
+#[test]
+fn an_explanation_covers_only_what_the_control_plane_ever_logs_late() {
+    // sc-11997: a policy appended at 6 after a gap, with an explanation for it, is still a gap.
+    let (root, mut s, mut leaves) = log();
+    leaves.push(leaf(Kind::Policy, "default", 6, '6'));
+    s.policies[0] = head("default", 6, '6');
+    for what in ["backfill", "rebuild"] {
+        s.annotations = vec![note(what, "policy", "default", 6)];
+        let r = run(&root, &s, &leaves);
+        assert!(
+            r.findings.iter().any(|f| f.contains("records 4 to 5, a gap before record 6")),
+            "{what}: {:?}",
+            r.findings
+        );
+    }
+    // A backfill explains only a fleet key's or a tenant's leading gap, never a chain's.
+    let (root, mut s, mut leaves) = log();
+    leaves.push(leaf(Kind::ChainLink, "fc_2", 3, '3'));
+    s.chains.push(head("fc_2", 3, '3'));
+    s.annotations = vec![note("backfill", "chain-link", "fc_2", 3)];
+    let r = run(&root, &s, &leaves);
+    assert!(r.findings.iter().any(|f| f.contains("no device chain is ever backfilled")), "{:?}", r.findings);
+    assert!(r.findings.iter().any(|f| f.contains("chain-link fc_2 records 1 to 2, a gap")), "{:?}", r.findings);
+    // An explanation of a kind the monitor doesn't know is a finding.
+    let (root, mut s, leaves) = log();
+    s.annotations = vec![note("imported", "policy", "default", 1)];
+    assert!(run(&root, &s, &leaves).findings.iter().any(|f| f.contains("doesn't know")));
+}
+
+#[test]
+fn rebuilt_leaves_are_the_logs_first_and_come_only_once() {
+    let (root, mut s, leaves) = log();
+    // Leaves 0 and 1 logged again from version 1: the log's first two.
+    s.annotations = vec![note("rebuild", "root", ROOT, 1), note("rebuild", "policy", "default", 1)];
+    let (r, seen) = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0);
+    assert!(r.findings.is_empty(), "{:?}", r.findings);
+    // One past the first ones isn't.
+    s.annotations.push(note("rebuild", "policy", "default", 3));
+    let r = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0).0;
+    assert!(
+        r.findings.iter().any(|f| f.contains("leaf 5") && f.contains("isn't among the log's first 3")),
+        "{:?}",
+        r.findings
+    );
+    // After a clean checkpoint, a rebuild that wasn't there before is a finding, even of a leaf not checked yet.
+    s.annotations.pop();
+    let mut kept = seen.clone();
+    kept.remove("rebuild:policy:default:1");
+    let r = analyse(ROOT, &root, &s, &leaves, &kept, 1).0;
+    assert!(r.findings.iter().any(|f| f.contains("a new leaf logged again")), "{:?}", r.findings);
+    assert!(analyse(ROOT, &root, &s, &leaves, &seen, 6).0.findings.is_empty());
+}

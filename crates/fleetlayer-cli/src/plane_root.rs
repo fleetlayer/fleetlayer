@@ -42,6 +42,12 @@ pub enum KeyLogCommand {
         /// Replace the pinned witnesses.
         #[arg(long)]
         rewitness: bool,
+        /// Pin no witnesses, for a log that has none. Each run then says so.
+        #[arg(long, conflicts_with = "witnesses")]
+        no_witnesses: bool,
+        /// Take a log with findings as checked. After you've looked into each; asks at the terminal.
+        #[arg(long)]
+        accept: bool,
         /// A saved checkpoint to start from. The first run checks the log against it.
         #[arg(long, value_name = "FILE")]
         checkpoint: Option<PathBuf>,
@@ -991,7 +997,17 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
         }
         RootCommand::KeyLog {
             action:
-                Some(KeyLogCommand::Check { url, admin_token_file, witnesses, quorum, rewitness, checkpoint, every }),
+                Some(KeyLogCommand::Check {
+                    url,
+                    admin_token_file,
+                    witnesses,
+                    quorum,
+                    rewitness,
+                    no_witnesses,
+                    accept,
+                    checkpoint,
+                    every,
+                }),
             ..
         } => {
             let ask = crate::key_log_check::Ask {
@@ -1000,6 +1016,8 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 witnesses,
                 quorum,
                 rewitness,
+                no_witnesses,
+                accept,
                 checkpoint,
                 every: i64::from(every) * 3600,
             };

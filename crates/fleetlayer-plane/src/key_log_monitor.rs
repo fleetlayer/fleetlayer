@@ -30,6 +30,9 @@ pub struct Health {
     /// What the last run found: none when it was clean or couldn't check.
     #[serde(default)]
     pub findings: Vec<String>,
+    /// Its witnesses were pinned as none, on purpose (`--no-witnesses`).
+    #[serde(default)]
+    pub no_witnesses: bool,
     /// Why the last run couldn't check, when it couldn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unchecked: Option<String>,
@@ -53,7 +56,14 @@ impl Health {
             ));
         }
         if now - self.clean_at <= 2 * every {
-            return None;
+            // Said on purpose, and said here so it isn't forgotten: a log nobody cosigns can show this device a view
+            // of its own.
+            return self.no_witnesses.then(|| {
+                format!(
+                    "the key log monitor checks control plane {plane}'s log without witnesses (pinned with \
+                     --no-witnesses), so it can't catch a log shown differently to someone else"
+                )
+            });
         }
         let since =
             if self.clean_at == 0 { "ever".to_string() } else { format!("in {} h", (now - self.clean_at) / 3600) };
@@ -124,6 +134,10 @@ mod tests {
         let mut unchecked = h();
         unchecked.unchecked = Some("the plane didn't answer\n".into());
         assert!(unchecked.problem(now).unwrap().contains("couldn't check: the plane didn't answer "));
+        let mut alone = h();
+        alone.clean_at = now;
+        alone.no_witnesses = true;
+        assert!(alone.problem(now).unwrap().contains("fp_x's log without witnesses"));
         let mut found = h();
         found.clean_at = now;
         found.findings = vec!["a gap\u{1b}[31m".into(), "another".into()];

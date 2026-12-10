@@ -185,6 +185,14 @@ pub fn analyse(
             continue;
         };
         let what = format!("{}, {} {} record {}", a.what, a.kind, a.subject, a.seq);
+        if a.what != "backfill" && a.what != "rebuild" {
+            r.findings.push(format!("the control plane explains a leaf in a way the monitor doesn't know ({what})"));
+            continue;
+        }
+        if a.what == "backfill" && kind == Kind::ChainLink {
+            r.findings
+                .push(format!("the control plane says it backfilled {what}, but no device chain is ever backfilled"));
+        }
         match index.get(t.as_str()) {
             Some((i, _)) => {
                 r.notes.push(format!("explained by the control plane: {what} (leaf {i})"));
@@ -202,6 +210,24 @@ pub fn analyse(
                 explained.insert(t, a);
             }
             None => r.notes.push(format!("the control plane explains {what}, which the key log doesn't hold yet")),
+        }
+    }
+    // Version 1's leaves are logged again once, before anything else, so rebuilt leaves are the log's first ones; and
+    // once a checkpoint was checked clean the rebuild is long done (sc-11997).
+    let rebuilt: Vec<(&String, &u64)> = seen.iter().filter(|(k, _)| k.starts_with("rebuild:")).collect();
+    for (k, i) in &rebuilt {
+        if **i >= rebuilt.len() as u64 {
+            r.findings.push(format!(
+                "the control plane says leaf {i} ({k}) was logged again from the log's first version, but it isn't \
+                 among the log's first {} leaves, where every such leaf is",
+                rebuilt.len()
+            ));
+        }
+        if checked > 0 && !kept.contains_key(*k) {
+            r.findings.push(format!(
+                "the control plane names a new leaf logged again from the log's first version ({k}, leaf {i}), after \
+                 this device checked the log: that happens once, before anything else is logged"
+            ));
         }
     }
     for (k, i) in kept {
@@ -243,14 +269,17 @@ pub fn analyse(
                         } else {
                             format!("records {from} to {}", seq - 1)
                         };
-                        match explained.get(&t) {
-                            Some(a) => r.notes.push(format!(
-                                "{name}: {range} not logged, explained by its {} of record {seq}",
-                                a.what
-                            )),
-                            None => r
-                                .findings
-                                .push(format!("the key log has no leaf for {name} {range}, a gap before record {seq}")),
+                        // Only a backfill explains a gap: the head of a fleet key or tenant that had no leaf, so
+                        // the records before its first leaf (sc-11997). Any other gap is a finding.
+                        let backfilled = from == 1
+                            && matches!(kind, Kind::Root | Kind::Policy)
+                            && explained.get(&t).is_some_and(|a| a.what == "backfill");
+                        if backfilled {
+                            r.notes
+                                .push(format!("{name}: {range} not logged, explained by its backfill of record {seq}"));
+                        } else {
+                            r.findings
+                                .push(format!("the key log has no leaf for {name} {range}, a gap before record {seq}"));
                         }
                     }
                 }
@@ -285,6 +314,55 @@ pub fn analyse(
     (r, seen)
 }
 
+/// Pin the witnesses on the first run (or with `--rewitness`): the ones named, or none only when `--no-witnesses` says
+/// so. Later runs take the pinned ones, and refuse others. What to say about it, or why it can't go on.
+pub fn pin_witnesses(st: &mut State, ask: &Ask, base: &str) -> Result<Vec<String>, String> {
+    let quorum = ask.quorum.unwrap_or(ask.witnesses.len());
+    let mut notes = vec![];
+    if st.log_key.is_none() || ask.rewitness {
+        if ask.no_witnesses && !ask.witnesses.is_empty() {
+            return Err("--no-witnesses and --witness say opposite things: give one".into());
+        }
+        if ask.witnesses.is_empty() && !ask.no_witnesses {
+            return Err(format!(
+                "this device hasn't pinned the key log's witnesses for {base} yet. Name them: `fleetlayer plane root \
+                 key-log check --url {base} --admin-token-file <file> --witness <name>+<id>+<key>` (repeat --witness \
+                 for each, --quorum for how many must cosign), or, for a control plane whose log has no witnesses, \
+                 the same with --no-witnesses in place of --witness"
+            ));
+        }
+        if !ask.witnesses.is_empty() && (quorum == 0 || quorum > ask.witnesses.len()) {
+            return Err(format!(
+                "a quorum of {quorum} of {} witnesses can't be met: 1 to {}",
+                ask.witnesses.len(),
+                ask.witnesses.len()
+            ));
+        }
+        st.witnesses = ask.witnesses.clone();
+        st.quorum = if ask.no_witnesses { 0 } else { quorum };
+        st.health.no_witnesses = ask.no_witnesses;
+        notes.push(if ask.no_witnesses {
+            "pinned no witnesses, as --no-witnesses asks: later runs check without any, until --rewitness".to_string()
+        } else {
+            format!(
+                "pinned {} witness{} (quorum {quorum}) on first use: later runs need the same ones, or --rewitness",
+                ask.witnesses.len(),
+                if ask.witnesses.len() == 1 { "" } else { "es" }
+            )
+        });
+    } else if (!ask.witnesses.is_empty() && (ask.witnesses != st.witnesses || quorum != st.quorum))
+        || (ask.no_witnesses && !st.health.no_witnesses)
+    {
+        return Err("these aren't the witnesses this device pinned for the control plane: pass the same --witness \
+                    keys, or --rewitness to pin new ones"
+            .into());
+    }
+    if st.health.no_witnesses {
+        notes.push("checked without witnesses (pinned with --no-witnesses): the log is the one the control plane chose to show this device".into());
+    }
+    Ok(notes)
+}
+
 /// What the person asked for.
 pub struct Ask {
     pub url: String,
@@ -292,6 +370,8 @@ pub struct Ask {
     pub witnesses: Vec<String>,
     pub quorum: Option<usize>,
     pub rewitness: bool,
+    pub no_witnesses: bool,
+    pub accept: bool,
     pub checkpoint: Option<PathBuf>,
     pub every: i64,
 }
@@ -401,24 +481,9 @@ async fn run_once(
     now: i64,
 ) -> anyhow::Result<Outcome> {
     let mut notes = vec![];
-    // The witnesses: pinned on the first run, changed only with --rewitness.
-    let quorum = ask.quorum.unwrap_or(ask.witnesses.len());
-    if st.log_key.is_none() || ask.rewitness {
-        if !ask.witnesses.is_empty() || ask.rewitness {
-            notes.push(format!(
-                "pinned {} witness{} (quorum {quorum}) on first use: later runs need the same ones, or --rewitness",
-                ask.witnesses.len(),
-                if ask.witnesses.len() == 1 { "" } else { "es" }
-            ));
-        }
-        st.witnesses = ask.witnesses.clone();
-        st.quorum = quorum;
-    } else if !ask.witnesses.is_empty() && (ask.witnesses != st.witnesses || quorum != st.quorum) {
-        return Ok(Outcome::Unchecked(
-            "these aren't the witnesses this device pinned for the control plane: pass the same --witness keys, or \
-             --rewitness to pin new ones"
-                .into(),
-        ));
+    match pin_witnesses(st, ask, base) {
+        Ok(mut n) => notes.append(&mut n),
+        Err(why) => return Ok(Outcome::Unchecked(why)),
     }
     let cosigners: Vec<Cosigner> = st
         .witnesses
@@ -506,27 +571,43 @@ async fn run_once(
         leaves.extend(page.leaves.into_iter().map(|w| Opaque { tag: w.tag, hash: w.hash }));
     }
     let mut report = continuity(&leaves, &cp, kept_tree);
-    if report.findings.is_empty() {
-        let subjects: Subjects = fetch(client, &format!("{base}/v1/key-log/subjects"), Some(token)).await?;
-        let root = Head { subject: s.root.clone(), seq: s.version, hash: s.hash.clone() };
-        let (r, seen) = analyse(&s.root, &root, &subjects, &leaves, &st.annotations, kept_tree.map_or(0, |(n, _)| n));
+    let continuous = report.findings.is_empty();
+    let subjects: Subjects = fetch(client, &format!("{base}/v1/key-log/subjects"), Some(token)).await?;
+    let root = Head { subject: s.root.clone(), seq: s.version, hash: s.hash.clone() };
+    let (r, seen) = analyse(&s.root, &root, &subjects, &leaves, &st.annotations, kept_tree.map_or(0, |(n, _)| n));
+    if continuous {
         report.findings.extend(r.findings);
         report.notes.extend(r.notes);
-        if report.findings.is_empty() {
-            st.annotations = seen;
-        }
     }
     notes.append(&mut report.notes);
     report.notes = notes;
     st.log_key = Some(reply.log_key.clone());
     st.binding_at = st.binding_at.max(at);
-    if report.findings.is_empty() {
-        st.size = cp.size;
-        st.root = hex::encode(cp.root);
-        Ok(Outcome::Clean(report))
-    } else {
-        Ok(Outcome::Found(report))
+    // A finding stays until the log is clean or the person, having looked into it, accepts this log as checked.
+    if !report.findings.is_empty() && !(ask.accept && accepted(&report.findings)?) {
+        return Ok(Outcome::Found(report));
     }
+    for f in std::mem::take(&mut report.findings) {
+        report.notes.push(format!("accepted after review: {f}"));
+    }
+    st.annotations = seen;
+    st.size = cp.size;
+    st.root = hex::encode(cp.root);
+    Ok(Outcome::Clean(report))
+}
+
+/// Ask at the terminal whether to take a log with `findings` as checked. Only a person answers: never a pipe.
+fn accepted(findings: &[String]) -> anyhow::Result<bool> {
+    eprintln!("This run found:");
+    for f in findings {
+        eprintln!("  {f}");
+    }
+    let a = crate::plane_root::ask(
+        "Take this key log as checked, these included, so later runs check from here? Type yes after you've looked \
+         into each: ",
+        false,
+    )?;
+    Ok(a.trim() == "yes")
 }
 
 /// Print `o`, as text or JSON, and give its exit code.

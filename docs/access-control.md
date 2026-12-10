@@ -1225,7 +1225,9 @@ and 2 when it couldn't check (no answer, too few witness cosignatures, no admin 
   pinned, and its leaves give its root. Its tree must contain the one the last run checked: a smaller tree, or one whose
   first leaves give another root, is a finding. The first run pins the checkpoint and the witnesses (trust on first use,
   said in its output); `--checkpoint <file>` checks it against a signed checkpoint saved elsewhere instead, and
-  `--rewitness` replaces pinned witnesses.
+  `--rewitness` replaces pinned witnesses. A first run must name its witnesses: for a control plane whose log has
+  none, `--no-witnesses` pins that on purpose, and every run then says it checked without witnesses, since the log is
+  then only what the control plane chose to show.
 - **Every subject's newest record is logged.** For the fleet key, each tenant's signed policy and each device chain, the
   record the control plane serves as newest has its leaf with the same hash, no newer record has a leaf, and no record
   before it is missing. It looks for each record's tag across every leaf it read, never asking the control plane
@@ -1235,8 +1237,14 @@ and 2 when it couldn't check (no answer, too few witness cosignatures, no admin 
 - **Late leaves are shown, every time.** The leaves the control plane says it logged late (`key_log.backfill`) or again
   (`key_log.rebuild`) are printed on a line each, and a gap before one is explained by it. These explanations are the
   control plane's word, read from its audit log through `GET /v1/key-log/subjects` (admin token, read only; it also
-  lists each subject's newest record); the monitor can't prove them yet. It keeps every one it has seen, so an
-  explanation added for a leaf it already checked, or one that moves or disappears, is a finding.
+  lists each subject's newest record); the monitor can't prove them yet, so it takes them only where the control plane
+  ever logs late. A backfill explains only the records before a fleet key's or tenant's first leaf, never a device
+  chain's; leaves logged again from the log's first version are its first leaves, named before this device's first
+  clean check. Any other gap is a finding. It keeps every explanation it has seen, so one added for a leaf it already
+  checked, or one that moves or disappears, is a finding.
+- **A finding stays until you deal with it.** A run that finds something doesn't move its checkpoint on, so the
+  finding comes back every run, and the node's health shows it, until the log is clean again. Once you've looked into
+  each one, `--accept` takes the log as checked from there (it asks at the terminal, so a scheduled run can't).
 
 Only a fleet-key admin can explain every leaf, so the command refuses on another device. Its state, per control plane,
 is a file in `~/.local/state/fleetlayer/key-log-monitor/`; the node on the same device shows on its health what the
