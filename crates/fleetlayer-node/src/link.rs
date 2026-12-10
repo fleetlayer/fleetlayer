@@ -901,6 +901,7 @@ impl Handler for FromControl {
                 self.node.ask_observer(ext::method::SUMMARY_CATCHUP, &p, Duration::from_secs(480)).await
             }
             l::method::RESOLVE => crate::sealed_names::resolve(&self.node, params(p)?).await,
+            l::method::SESSION_TAB => crate::last_tabs::answer(&self.node, &p).await,
             l::method::DELIVER => {
                 let mut r: DeliverRequest = params(p)?;
                 let sealed = r.address.is_some();

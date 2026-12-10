@@ -165,6 +165,15 @@ pub(super) mod start {
             if method == l::method::DELIVER {
                 return Ok(json!({"via": "harness_channel"}));
             }
+            // An ended session the plane lists no more: the tab it last had, as the node kept it (sc-12076).
+            if method == l::method::SESSION_TAB {
+                let tab = match p["sessionId"].as_str() {
+                    Some("id-ended") => json!("emreach"),
+                    Some("id-sneaky") => json!("plugin:runner"),
+                    _ => Value::Null,
+                };
+                return Ok(json!({"tab": tab}));
+            }
             if method == l::method::BROWSER_VIEW_SERVE {
                 return Ok(json!({}));
             }

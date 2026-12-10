@@ -18,6 +18,23 @@ fn path(node: &Node) -> PathBuf {
     crate::sync::state_dir(node).join("last-tabs.json")
 }
 
+/// `link/session_tab`: the tab session `sessionId` last had here (sc-12076), from the registry while it remembers the
+/// session, else as kept, as a resume of it would take it (`start.rs`). Names sealed: no tab is told the plane.
+pub async fn answer(node: &Node, p: &Value) -> Result<Value, fleetlayer_protocol::rpc::RpcError> {
+    let id = p["sessionId"].as_str().unwrap_or_default();
+    if !crate::transcripts::is_session_id(id) {
+        return Err(fleetlayer_protocol::rpc::RpcError::invalid_params("sessionId is a session's ID"));
+    }
+    if crate::sealed_names::on(node) {
+        return Ok(json!({}));
+    }
+    let tab = match node.registry.get(id).await {
+        Some(s) => s.tab().map(str::to_string),
+        None => of(node, id),
+    };
+    Ok(json!({ "tab": tab }))
+}
+
 /// The tab session `id` last had on this node, if it's kept.
 pub fn of(node: &Node, id: &str) -> Option<String> {
     tab_in(&crate::sync::read_map(&path(node)), id)
@@ -96,5 +113,24 @@ mod tests {
         assert_eq!(map.len(), KEEP);
         assert!(tab_in(&map, "s1").is_none(), "the oldest went first");
         assert!(tab_in(&map, &format!("x{}", KEEP + 2)).is_some());
+    }
+
+    /// `link/session_tab` answers an ended session's kept tab, by an ID's shape only, and nothing while names are
+    /// sealed (sc-12076).
+    #[tokio::test]
+    async fn the_plane_is_told_an_ended_sessions_last_tab() {
+        crate::test_watchdog::watch();
+        let home = tempfile::tempdir().unwrap();
+        let node = Node::for_test(home.path());
+        let id = "f87c62a6-a681-4f5a-ae46-4dc3993e03ac";
+        let mut map = HashMap::new();
+        note(&mut map, &[(id, Some("emreach"))], 1);
+        crate::sync::write_map(&path(&node), &map).unwrap();
+        assert_eq!(answer(&node, &json!({"sessionId": id})).await.unwrap(), json!({"tab": "emreach"}));
+        let other = "00000000-0000-0000-0000-000000000000";
+        assert_eq!(answer(&node, &json!({"sessionId": other})).await.unwrap(), json!({"tab": null}));
+        assert!(answer(&node, &json!({"sessionId": "emreach"})).await.is_err(), "a name isn't asked about");
+        crate::sealed_names::start(&node);
+        assert_eq!(answer(&node, &json!({"sessionId": id})).await.unwrap(), json!({}));
     }
 }

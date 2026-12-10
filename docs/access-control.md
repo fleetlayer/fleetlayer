@@ -78,7 +78,10 @@ own. A resume is decided as a start of the session it resumes, under that sessio
 given, and its first prompt, if it has one, as a message from you into that session (a subscription's resume, by the
 session's own node, as `start` alone). A resume doesn't make you its parent, so under the session's own tab it needs
 neither `close` nor `read` of it: you can resume a session you can't read. Under another tab it needs both, since the
-session would then go by a name your allow rules cover. Approvals and reasons are asked once, under the tab name.
+session would then go by a name your allow rules cover. A session that ended long ago, which its node no longer lists,
+still has its own tab: the control plane asks its node for the tab it last had, and decides the resume under that name.
+Only a session neither knows a tab for counts as renamed by any tab. Approvals and reasons are asked once, under the
+tab name.
 
 `*` matches any run of characters. A node is one machine, or one Unix user on a shared machine: the node is the trust
 boundary, because every process of that user can claim to be any of its sessions. Give an agent you trust less its

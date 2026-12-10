@@ -119,6 +119,10 @@ pub mod method {
     /// Control plane → node: the session a sealed address names there (sc-9581: with `sealed_names`, the plane never
     /// reads the name). `ResolveRequest` → `{sessionId}`, or the node's refusal in words.
     pub const RESOLVE: &str = "link/resolve";
+    /// Control plane → node: the tab one of its sessions last had, by session ID, from its registry or the tabs it
+    /// keeps of ended sessions (sc-12076), so a resume the plane has no tab for is still decided under the session's
+    /// own name. `{sessionId}` → `{tab?}`. Only to a node that agreed `session-tab`.
+    pub const SESSION_TAB: &str = "link/session_tab";
     /// Control plane → node: deliver an event to one of its plugins (a subscription's target `plugin:<name>@<node>`).
     /// `EventDeliverRequest` → `{}`.
     pub const EVENT_DELIVER: &str = "link/event_deliver";
