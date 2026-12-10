@@ -169,6 +169,7 @@ pub(super) mod start {
             if method == l::method::SESSION_TAB {
                 let tab = match p["sessionId"].as_str() {
                     Some("id-ended") => json!("emreach"),
+                    Some("id-asked") => json!("asker"),
                     Some("id-sneaky") => json!("plugin:runner"),
                     Some("id-star") => json!("*"),
                     Some("id-spaced") => json!(" * "),

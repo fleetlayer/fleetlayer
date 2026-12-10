@@ -294,9 +294,10 @@ impl Plugin {
     }
 
     /// Resume session `session_id`, which has ended, with the answer to `id` as its first prompt: through the node and
-    /// the control plane, as `plugin:questions@<node>` (decided as a start of that session, which needs its `close`
-    /// and `read` too), framed as the plugin's message, as a delivered answer is. A resume that may have started counts
-    /// as sent (at most once); one refused is kept, with why. Not linked to the control plane now: tried again later.
+    /// the control plane, as `plugin:questions@<node>`, under the session's own tab (decided as a start of that
+    /// session, and its first prompt as a message into it: no `close` or `read` of it), framed as the plugin's message,
+    /// as a delivered answer is. A resume that may have started counts as sent (at most once); one refused is kept,
+    /// with why. Not linked to the control plane now: tried again later.
     async fn resume_with(&self, id: &str, session_id: &str, text: String) -> Sent {
         let Ok(peer) = self.peer() else { return Sent::Later };
         let tab = self.store.lock().await.as_ref().and_then(|s| s.tab_of(session_id));

@@ -232,13 +232,14 @@ channel: who asks and how many questions, never their words), and `session.start
 with the answer to its question. Without `session.start`, such an answer is kept and the person is told it couldn't
 be resumed.
 
-The resume goes through the control plane as `plugin:questions@<node>`, decided like any resume: a start of that
-session, plus its `close` and `read` ([access control](../access-control.md)). A policy that doesn't allow by default
-needs a rule for it, limited to the node's own sessions:
+The resume goes through the control plane as `plugin:questions@<node>`, under the session's own tab, decided like any
+resume: a start of that session, and the answer, its first prompt, as a message into it. It needs neither `close` nor
+`read` of the session ([access control](../access-control.md)). A policy that doesn't allow by default needs a rule
+for it, limited to the node's own sessions (`message` also lets it deliver answers to sessions still running):
 
 ```yaml
 allow:
-  - { who: "plugin:questions@laptop", can: [start, close, read], to: "*@laptop" }
+  - { who: "plugin:questions@laptop", can: [start, message], to: "*@laptop" }
 ```
 
 It has no settings. Its state is one directory, `~/.local/state/fleetlayer/questions` (`questions.json`, and the
