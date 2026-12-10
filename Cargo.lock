@@ -2131,6 +2131,7 @@ dependencies = [
  "hex",
  "jiff 1.0.3",
  "nix 0.32.0",
+ "portable-pty",
  "qrcode",
  "reqwest",
  "rqrr",

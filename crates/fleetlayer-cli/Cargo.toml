@@ -44,6 +44,8 @@ tokio = { workspace = true, features = ["test-util"] }
 tempfile = "3.27.0"
 # qr.rs's test decodes the code it draws, so a change that breaks scanning fails.
 rqrr = { version = "0.10", default-features = false }
+# device_chains.rs drives the commands that read the person's terminal (/dev/tty) through a pseudo-terminal.
+portable-pty = "0.9.0"
 
 [lints]
 workspace = true
