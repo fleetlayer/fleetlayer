@@ -51,6 +51,11 @@ Its `/healthz` shows the tunnel under `relay` (`connected`, since when, the last
 without the tunnel and reports itself degraded after ten, since phones can't reach it then. The key moves with the TLS
 keys' directory ([Moving](guides/moving.md)): a control plane that lost it claims a new name.
 
+The key file must stay readable only by the control plane's user (mode 600): a control plane whose key others can read
+refuses to start, since the key is the name. On Kubernetes, a pod's `fsGroup` makes files on the volume readable by
+the group each time it's mounted: set `fsGroupChangePolicy: OnRootMismatch` (or no `fsGroup`) and `chmod 600` the key
+once.
+
 ## Running it
 
 `fleetlayer-relay --config relay.yaml` reads one settings file:
