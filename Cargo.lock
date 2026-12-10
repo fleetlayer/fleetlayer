@@ -2128,6 +2128,7 @@ dependencies = [
  "fleetlayer-protocol",
  "fleetlayer-secrets",
  "fleetlayer-tlog",
+ "getrandom 0.4.3",
  "hex",
  "jiff 1.0.3",
  "nix 0.32.0",

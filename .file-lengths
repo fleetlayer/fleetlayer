@@ -4,8 +4,8 @@
 # edit here: parallel PRs that each raised a cap by a handful of lines kept knocking each other out of the merge queue
 # (8 Dec 2026). When you must raise one, raise it the same way.
 4200 crates/fleetlayer-cli/src/main.rs
-4450 crates/fleetlayer-control/src/api.rs
-3400 crates/fleetlayer-control/src/authz.rs
+4600 crates/fleetlayer-control/src/api.rs
+3500 crates/fleetlayer-control/src/authz.rs
 2900 crates/fleetlayer-control/src/db.rs
 2800 crates/fleetlayer-control/src/devices.rs
 2600 crates/fleetlayer-control/src/guests.rs
@@ -20,7 +20,7 @@
 3300 crates/fleetlayer-node/src/browser_bridge.rs
 2200 crates/fleetlayer-node/src/commands.rs
 2500 crates/fleetlayer-node/src/sessions.rs
-4420 crates/fleetlayer-node/src/tools.rs
+4500 crates/fleetlayer-node/src/tools.rs
 2800 crates/fleetlayer-protocol/src/link.rs
 2800 crates/fleetlayer-sync/tests/integration/sharing_tests.rs
 2500 crates/fleetlayer-sync/tests/integration/sync_props.rs

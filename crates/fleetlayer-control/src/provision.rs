@@ -498,6 +498,8 @@ mod tests {
             audit: None,
             peek: None,
             always_ask: false,
+            waiter: Some("test-waiter-0123456789ab".into()),
+            withdraw: false,
         };
         let d = crate::link::tool_call(app, "default", server, c).await.unwrap();
         assert_eq!(d.decision, "allowed", "{}", d.reason);

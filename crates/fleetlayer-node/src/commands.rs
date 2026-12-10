@@ -1071,6 +1071,9 @@ where
         audit: Some(audit.clone()),
         peek: None,
         always_ask: false,
+        // This run's own: only it spends an approval `for: once` it waits for (sc-12208).
+        waiter: Some(crate::gate::new_waiter()),
+        withdraw: false,
     };
     match decide(&node, &call, cmd.approval_wait(), &mut out, &mut cancel).await {
         // The caller gone by the time it was allowed (its stream ended in a control plane restart): not started.
@@ -1209,7 +1212,10 @@ async fn decide<W: AsyncWrite + Unpin>(
                 }
                 tokio::select! {
                     _ = tokio::time::sleep(POLL) => {}
-                    _ = cancelled(cancel) => return Err("cancelled while it waited for approval".into()),
+                    _ = cancelled(cancel) => {
+                        crate::gate::withdraw(node, l::method::COMMAND_CALL, call).await;
+                        return Err("cancelled while it waited for approval".into());
+                    }
                 }
                 let peek = ToolCall { peek: d.approval.clone(), ..call.clone() };
                 let looked = ask(peek, cancel.clone()).await.map_err(unreachable)?;
@@ -1219,11 +1225,13 @@ async fn decide<W: AsyncWrite + Unpin>(
                 };
             }
             "pending" => {
+                // This wait is over: its request is withdrawn, and the next run asks afresh (sc-12208).
+                crate::gate::withdraw(node, l::method::COMMAND_CALL, call).await;
                 let id = d.approval.unwrap_or_default();
                 return Err(format!(
-                    "this run needs your person's approval (request {id}), and they haven't answered yet. Tell them \
-                     what you're trying to do and that request {id} is waiting, then run it again with the same \
-                     arguments once they've approved it"
+                    "this run needs your person's approval, and they didn't answer request {id} while it waited, so \
+                     it was withdrawn. Tell them what you're trying to do, then run it again when they're there to \
+                     approve it"
                 ));
             }
             _ => return Err(d.reason),
@@ -1766,6 +1774,8 @@ timeout: 30m
             audit: Some("t".into()),
             peek: None,
             always_ask: false,
+            waiter: None,
+            withdraw: false,
         };
         let (mut w, _r) = tokio::io::duplex(64 * 1024);
         let mut out = Out { w: &mut w };

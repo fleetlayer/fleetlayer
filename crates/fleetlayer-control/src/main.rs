@@ -1910,6 +1910,9 @@ async fn main() -> anyhow::Result<()> {
                         anyhow::bail!("{why}");
                     }
                     let hold = hold.map(|h| policy::parse_duration_ms(&h)).transpose()?;
+                    if let Some(why) = approvals::withdrawn(&db, &pt, &id).await? {
+                        anyhow::bail!("{why}");
+                    }
                     let d = approvals::decide(&db, &pt, &id, true, hold, &cli.actor)
                         .await?
                         .ok_or_else(|| anyhow::anyhow!("no pending request {id}"))?;

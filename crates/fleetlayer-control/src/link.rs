@@ -613,9 +613,10 @@ pub(crate) async fn tool_call(
         return Err(RpcError::refused(format!("{node} serves no open tool stream with that ID")));
     };
     let (tool, caller): (String, String) = (row.get(0), row.get(1));
-    if let Some(id) = &c.peek {
-        return peek_approval(app, tenant, &caller, id).await;
-    }
+    let waiter = match waited(app, tenant, &caller, &c).await? {
+        Ok(w) => w,
+        Err(answer) => return Ok(answer),
+    };
     if c.targets.is_empty() || c.targets.len() > TARGETS_MAX {
         return Err(RpcError::invalid_params(format!("a call names 1 to {TARGETS_MAX} targets")));
     }
@@ -642,6 +643,7 @@ pub(crate) async fn tool_call(
         always_ask: c.always_ask,
         once: false,
         owner: None,
+        waiter,
     };
     let mut reasons = vec![];
     let mut approval = None;
@@ -728,9 +730,10 @@ pub(crate) async fn command_call(
     let Some(command) = stream.strip_prefix("command:").filter(|n| valid_command_name(n)) else {
         return Err(RpcError::refused(format!("{node} serves no open command stream with that ID")));
     };
-    if let Some(id) = &c.peek {
-        return peek_approval(app, tenant, &caller, id).await;
-    }
+    let waiter = match waited(app, tenant, &caller, &c).await? {
+        Ok(w) => w,
+        Err(answer) => return Ok(answer),
+    };
     if !c.targets.is_empty() {
         return Err(RpcError::invalid_params("a command run names no targets: the stream names the command"));
     }
@@ -753,6 +756,7 @@ pub(crate) async fn command_call(
         always_ask: false,
         once: false,
         owner: None,
+        waiter,
     };
     let out = crate::authz::check_call(app, tenant, &caller, "run", &target, call, c.justification.as_deref()).await?;
     if let Some(e) = out.refusal {
@@ -792,6 +796,39 @@ pub(crate) async fn command_call(
     })
 }
 
+/// A call's waiter (sc-12208), checked, or the answer to a call that only withdraws or peeks: a withdrawal ends every
+/// request of the waiter's nonce; a peek looks at one request and tells it its waiter is still there.
+async fn waited<'c>(
+    app: &App,
+    tenant: &str,
+    caller: &str,
+    c: &'c l::ToolCall,
+) -> Result<Result<crate::approvals::Waiter<'c>, l::ToolCallDecision>, RpcError> {
+    use crate::approvals::Waiter;
+    let waiter = match c.waiter.as_deref() {
+        Some(n) if !crate::approvals::valid_waiter(n) => {
+            return Err(RpcError::invalid_params("waiter is 22 to 128 URL-safe characters"));
+        }
+        Some(n) => Waiter::Call(n),
+        None => Waiter::Missing,
+    };
+    if c.withdraw {
+        let Waiter::Call(n) = waiter else {
+            return Err(RpcError::invalid_params("a withdrawal names its waiter"));
+        };
+        let n = crate::approvals::withdraw(&app.db, tenant, caller, n).await.map_err(RpcError::internal)?;
+        let reason = format!("withdrew {n} request(s): approving them grants nothing now");
+        return Ok(Err(l::ToolCallDecision { decision: "withdrawn".into(), approval: None, reason, call_id: None }));
+    }
+    if let Some(id) = &c.peek {
+        if let Waiter::Call(n) = waiter {
+            crate::approvals::still_waiting(&app.db, tenant, caller, id, n).await.map_err(RpcError::internal)?;
+        }
+        return peek_approval(app, tenant, caller, id).await.map(Err);
+    }
+    Ok(Ok(waiter))
+}
+
 /// A peek at the stream caller's approval request: `pending`, `ready` once approved, or `denied`.
 async fn peek_approval(app: &App, tenant: &str, caller: &str, id: &str) -> Result<l::ToolCallDecision, RpcError> {
     use sqlx::Row;
@@ -809,6 +846,7 @@ async fn peek_approval(app: &App, tenant: &str, caller: &str, id: &str) -> Resul
         "pending" => ("pending", crate::approvals::waiting(app, tenant, id).await),
         "approved" if live => ("ready", format!("request {id} is approved")),
         "denied" => ("denied", format!("the person refused request {id}")),
+        "withdrawn" => ("denied", format!("request {id} was withdrawn: its caller stopped waiting")),
         _ => ("denied", format!("request {id} has lapsed: make the call again to ask again")),
     };
     Ok(l::ToolCallDecision { decision: decision.into(), approval: Some(id.to_string()), reason, call_id: None })

@@ -13,6 +13,110 @@ pub enum Status {
     /// Waiting; the request's ID.
     Pending(String),
     Denied(String),
+    /// Refused without asking anyone, with why (a node too old to wait for an approval `for: once`).
+    Refused(String),
+}
+
+/// Who waits for a request a call files (sc-12208).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Waiter<'a> {
+    /// No call waits: an access check, whose next attempt is what an approval `for: once` lets through.
+    #[default]
+    None,
+    /// A call waiting with this nonce (`ToolCall::waiter`): only a call carrying it spends an approval `for: once`
+    /// filed with it, and only while it still waits.
+    Call(&'a str),
+    /// A call that waits but carries no nonce: a node from before sc-12208, which can't redeem an approval `for: once`.
+    Missing,
+}
+
+/// A waiter that hasn't asked or looked for this long has stopped waiting (it looks every few seconds).
+pub const WAITER_QUIET_MS: i64 = 120_000;
+/// No call waits longer than this (`approval_wait` is at most an hour), so no waiter's request outlives it.
+pub const WAITER_MAX_MS: i64 = 3_600_000;
+
+/// What's kept of a waiter's nonce: its hash, so the database never holds a nonce a call could redeem with.
+fn waiter_hash(nonce: &str) -> String {
+    use sha2::Digest;
+    hex::encode(sha2::Sha256::digest(format!("fleetlayer approval waiter\n{nonce}")))
+}
+
+/// A nonce a waiter may send: 22 to 128 URL-safe characters (128 random bits at least, as base64).
+pub fn valid_waiter(nonce: &str) -> bool {
+    (22..=128).contains(&nonce.len()) && nonce.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// Withdraw every request `for: once` whose waiter has gone quiet ([`WAITER_QUIET_MS`]) or has waited longer than
+/// any waiter may ([`WAITER_MAX_MS`]), approved or not: nothing decides or spends a withdrawn request again.
+pub async fn withdraw_quiet(db: &Db, tenant: &str) -> anyhow::Result<()> {
+    let now = now_ms();
+    sqlx::query(
+        "UPDATE approvals SET status = 'withdrawn', expires_at = ?1, ended_by = 'its caller stopped waiting'
+         WHERE tenant = ?2 AND waiter IS NOT NULL AND hold_ms = ?3
+           AND (status = 'pending' OR (status = 'approved' AND expires_at > ?1))
+           AND (waited_at < ?1 - ?4 OR created_at < ?1 - ?5)",
+    )
+    .bind(now)
+    .bind(tenant)
+    .bind(crate::policy::ONCE)
+    .bind(WAITER_QUIET_MS)
+    .bind(WAITER_MAX_MS)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The waiter with `nonce` stopped waiting: withdraw `who`'s requests `for: once` filed with it, approved or not.
+/// How many it withdrew.
+pub async fn withdraw(db: &Db, tenant: &str, who: &str, nonce: &str) -> anyhow::Result<u64> {
+    let now = now_ms();
+    let done = sqlx::query(
+        "UPDATE approvals SET status = 'withdrawn', expires_at = ?1, ended_by = 'its caller stopped waiting'
+         WHERE tenant = ?2 AND subject = ?3 AND waiter = ?4 AND hold_ms = ?5
+           AND (status = 'pending' OR (status = 'approved' AND expires_at > ?1))",
+    )
+    .bind(now)
+    .bind(tenant)
+    .bind(who)
+    .bind(waiter_hash(nonce))
+    .bind(crate::policy::ONCE)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected())
+}
+
+/// Why request `id` can't be decided any more, when its waiter stopped waiting (withdrawn, now or before): an
+/// approval would grant nothing. None for any other request (deciding it says whether it's pending).
+pub async fn withdrawn(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
+    withdraw_quiet(db, tenant).await?;
+    let row = sqlx::query("SELECT status FROM approvals WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(row.filter(|r| r.get::<String, _>(0) == "withdrawn").map(|_| {
+        format!(
+            "request {id} is no longer waiting: the call that asked stopped waiting, so approving it would grant \
+             nothing (the agent asks again if it still needs to)"
+        )
+    }))
+}
+
+/// The waiter with `nonce` is still waiting for request `id` (it asked or looked just now): keeps it from going quiet.
+/// False when `id` isn't `who`'s request filed with that nonce.
+pub async fn still_waiting(db: &Db, tenant: &str, who: &str, id: &str, nonce: &str) -> anyhow::Result<bool> {
+    let done = sqlx::query(
+        "UPDATE approvals SET waited_at = ? WHERE tenant = ? AND id = ? AND subject = ? AND waiter = ?
+         AND status IN ('pending', 'approved')",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(id)
+    .bind(who)
+    .bind(waiter_hash(nonce))
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected() == 1)
 }
 
 /// Whether `who` doing `verb` to `target` is approved now; files a request (and announces it) when there's none. An
@@ -45,6 +149,8 @@ pub struct Filing<'a> {
     /// Who decides it (sc-10116): `person:<handle>` or `team:<name>`, or None for the tenant's admins
     /// ([`crate::policy::Compiled::approvers_in`]).
     pub goes_to: Option<&'a str>,
+    /// Who waits for it ([`Waiter`]).
+    pub waiter: Waiter<'a>,
 }
 
 /// [`check`], but an approval `for: once` that holds is left unspent and its ID returned, for the caller to spend
@@ -63,8 +169,10 @@ pub async fn check_spending(
 ) -> anyhow::Result<(Status, Option<String>)> {
     let db = &app.db;
     let now = now_ms();
+    withdraw_quiet(db, tenant).await?;
     let rows = sqlx::query(
-        "SELECT id, status, expires_at, hold_ms, strong FROM approvals WHERE tenant = ? AND subject = ? AND verb = ? AND target = ?
+        "SELECT id, status, expires_at, hold_ms, strong, waiter FROM approvals
+         WHERE tenant = ? AND subject = ? AND verb = ? AND target = ?
          ORDER BY created_at DESC LIMIT 1",
     )
     .bind(tenant)
@@ -76,23 +184,29 @@ pub async fn check_spending(
     // A strong request isn't answered by an ordinary approval of the same thing (one from before the tool was
     // sensitive).
     let rows = rows.filter(|r| !filing.strong || r.get::<i64, _>(4) != 0);
+    // A request `for: once` is this call's to wait for and spend only if it was filed with this call's waiter, or,
+    // for a call no one waits on, with none (sc-12208).
+    let hash = match filing.waiter {
+        Waiter::Call(n) => Some(waiter_hash(n)),
+        _ => None,
+    };
+    let mine = |w: &Option<String>| match filing.waiter {
+        Waiter::None => w.is_none(),
+        Waiter::Call(_) => w.is_some() && w == &hash,
+        Waiter::Missing => false,
+    };
     if let Some(r) = rows {
         let (id, status, expires, hold): (String, String, Option<i64>, i64) = (r.get(0), r.get(1), r.get(2), r.get(3));
         let was_strong = r.get::<i64, _>(4) != 0;
+        let waiter: Option<String> = r.get(5);
         match status.as_str() {
-            "approved" if expires.is_some_and(|e| e > now) => {
-                // `for: once`: this use spends it, if nothing else has in the meantime (requests run concurrently,
-                // so the spending is one conditional write, not a read and a write).
-                if hold == crate::policy::ONCE {
-                    if !spend {
-                        return Ok((Status::Approved, Some(id)));
-                    }
-                    if spend_all(db, tenant, std::slice::from_ref(&id)).await? {
-                        return Ok((Status::Approved, None));
-                    }
-                    // Spent by another request just now: this one asks again.
-                    return file(app, tenant, who, verb, target, hold_ms, detail, filing).await.map(|s| (s, None));
+            "approved" if expires.is_some_and(|e| e > now) && hold == crate::policy::ONCE => {
+                if mine(&waiter) {
+                    return spend_once(app, tenant, (who, verb, target), hold_ms, detail, spend, filing, id).await;
                 }
+                // Another waiter's: this call waits for a request of its own (below).
+            }
+            "approved" if expires.is_some_and(|e| e > now) => {
                 // A strong approval holds for exactly what the person approved: use never extends it (sc-9039).
                 if let Some(to) = renewal(verb, expires, hold, now).filter(|_| !was_strong) {
                     // Only while it's still approved: a revoke between the read and here stands (sc-10504).
@@ -107,11 +221,86 @@ pub async fn check_spending(
                 }
                 return Ok((Status::Approved, None));
             }
-            "pending" => return Ok((Status::Pending(id), None)),
-            // A refusal stands for an hour; then the agent may ask again.
+            // A request held for a while is anyone's to wait for: its approval is.
+            "pending" if hold != crate::policy::ONCE || filing.waiter == Waiter::None => {
+                return Ok((Status::Pending(id), None));
+            }
+            "pending" if mine(&waiter) => {
+                if let Waiter::Call(n) = filing.waiter {
+                    still_waiting(db, tenant, who, &id, n).await?;
+                }
+                return Ok((Status::Pending(id), None));
+            }
+            // A refusal stands for an hour, whoever waits; then the agent may ask again.
             "denied" if expires.is_some_and(|e| e > now) => return Ok((Status::Denied(id), None)),
             _ => {}
         }
+    }
+    match filing.waiter {
+        Waiter::Call(n) => {
+            // This waiter's own request, if it has one still open.
+            let own = sqlx::query(
+                "SELECT id, status, expires_at, hold_ms FROM approvals
+                 WHERE tenant = ? AND subject = ? AND verb = ? AND target = ? AND waiter = ?
+                   AND status IN ('pending', 'approved') AND (? = 0 OR strong != 0)
+                 ORDER BY created_at DESC LIMIT 1",
+            )
+            .bind(tenant)
+            .bind(who)
+            .bind(verb)
+            .bind(target)
+            .bind(&hash)
+            .bind(filing.strong)
+            .fetch_optional(db)
+            .await?;
+            if let Some(r) = own {
+                let (id, status, expires, hold): (String, String, Option<i64>, i64) =
+                    (r.get(0), r.get(1), r.get(2), r.get(3));
+                still_waiting(db, tenant, who, &id, n).await?;
+                match status.as_str() {
+                    "approved" if expires.is_some_and(|e| e > now) && hold == crate::policy::ONCE => {
+                        return spend_once(app, tenant, (who, verb, target), hold_ms, detail, spend, filing, id).await;
+                    }
+                    "approved" if expires.is_some_and(|e| e > now) => return Ok((Status::Approved, None)),
+                    "pending" => return Ok((Status::Pending(id), None)),
+                    _ => {}
+                }
+            }
+        }
+        Waiter::Missing if hold_ms == crate::policy::ONCE => {
+            return Ok((
+                Status::Refused(
+                    "the node serving this is too old to wait for an approval `for: once`: upgrade it (nodes and \
+                     their control plane are upgraded together)"
+                        .into(),
+                ),
+                None,
+            ));
+        }
+        _ => {}
+    }
+    file(app, tenant, who, verb, target, hold_ms, detail, filing).await.map(|s| (s, None))
+}
+
+/// Use approval `id` `for: once`, this call's own: spend it now (`spend`), or return its ID for the caller to spend
+/// with [`spend_all`]. When another request spent it first, this one asks again.
+#[allow(clippy::too_many_arguments, reason = "check_spending's own arguments, passed on")]
+async fn spend_once(
+    app: &App,
+    tenant: &str,
+    (who, verb, target): (&str, &str, &str),
+    hold_ms: i64,
+    detail: Option<&str>,
+    spend: bool,
+    filing: Filing<'_>,
+    id: String,
+) -> anyhow::Result<(Status, Option<String>)> {
+    if !spend {
+        return Ok((Status::Approved, Some(id)));
+    }
+    // One conditional write, not a read and a write: requests run concurrently.
+    if spend_all(&app.db, tenant, std::slice::from_ref(&id)).await? {
+        return Ok((Status::Approved, None));
     }
     file(app, tenant, who, verb, target, hold_ms, detail, filing).await.map(|s| (s, None))
 }
@@ -250,14 +439,19 @@ async fn file_with_id(
     detail: Option<&str>,
     filing: Filing<'_>,
 ) -> anyhow::Result<Status> {
-    let Filing { strong, detail_by, owner, agent_detail, goes_to } = filing;
+    let Filing { strong, detail_by, owner, agent_detail, goes_to, waiter } = filing;
+    // A request filed for a waiting call keeps a hash of its nonce, and when it last waited ([`Waiter`]).
+    let waiter = match waiter {
+        Waiter::Call(n) => Some(waiter_hash(n)),
+        _ => None,
+    };
     let id = id.to_string();
     let db = &app.db;
     let now = now_ms();
     sqlx::query(
         "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at, detail, strong, detail_by,
-         owner, agent_detail, goes_to)
-         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?)",
+         owner, agent_detail, goes_to, waiter, waited_at)
+         VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tenant)
     .bind(&id)
@@ -272,6 +466,8 @@ async fn file_with_id(
     .bind(owner)
     .bind(agent_detail)
     .bind(goes_to)
+    .bind(&waiter)
+    .bind(waiter.as_ref().map(|_| now))
     .execute(db)
     .await?;
     // The request in plain words, from access control's own names only (never the agent's detail): what a person
@@ -476,6 +672,8 @@ async fn decide_with(
     by: &str,
     key: Option<(&str, &str)>,
 ) -> anyhow::Result<Option<Decided>> {
+    // A request whose waiter has gone quiet is withdrawn before anything decides it (sc-12208).
+    withdraw_quiet(db, tenant).await?;
     let now = now_ms();
     let r = sqlx::query(
         "SELECT hold_ms, subject, verb, target, owner, goes_to FROM approvals

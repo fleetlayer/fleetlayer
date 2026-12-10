@@ -76,7 +76,7 @@ What each setting does:
 | `env` | Names of the node's environment variables the program also gets. It starts with only `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `TZ` and the locale, plus `FLEETLAYER_CALLER` (`<tab>@<node>` of the caller). Values never come from the caller. |
 | `cwd` | The folder it runs in. Default: the run's own private folder. |
 | `max_output` | The most output sent back, in bytes (default 4 MiB). Past it, the agent gets a note and the program runs on. |
-| `approval_wait` | How long a run waits for your approval before the agent is told to try again later (default `10m`, at most `1h`). |
+| `approval_wait` | How long a run waits for your approval before its request is withdrawn and the agent is told to try again later (default `10m`, at most `1h`). |
 | `max_concurrent` | How many runs of it at once (default 1, at most 16). Another is refused while they last, waiting for approval included. |
 
 Parameter types:
@@ -144,7 +144,9 @@ fleetlayer run rack-gateway-run@laptop --rack staging --app web-app --script fix
 you. `fleetlayer run` prints the program's output as it arrives (its stdout to stdout, its stderr to stderr) and
 leaves with the program's exit code. Its own codes: 125 when the run was refused or couldn't start, 124 when it was
 stopped at its timeout, 130 when it was cancelled. While it waits for your approval it says so, with the request ID;
-if you don't answer within `approval_wait`, it's refused, and the agent runs it again once you have.
+if you don't answer within `approval_wait`, it's refused and its request withdrawn: approving it afterwards grants
+nothing, and the agent runs it again when you're there. An approval for one run goes only to the run that waited for it,
+never to a later run with the same arguments.
 
 ## 4. What it guards against
 
