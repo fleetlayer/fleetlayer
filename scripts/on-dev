@@ -19,7 +19,8 @@
 #   and build it (fmt, format and lock cover it already).
 #   scripts/on-dev fuzz <target> [seconds]   one of the attestation parsers' fuzz targets (crates/fleetlayer-plane/fuzz:
 #       key_description, apple_object, android_chain) with cargo-fuzz for that long (default 300), in a pinned nightly
-#       Rust container; the corpus stays in the host's checkout, and a crash leaves its input in fuzz/artifacts there
+#       Rust container, seeded from fuzz/seeds (make_seeds.py, from the test vectors); the corpus it grows stays in the
+#       host's checkout, and a crash leaves its input in fuzz/artifacts there
 #   scripts/on-dev swift-test [args]   the mobile app's core Swift package (apps/mobile/core): swift test, in the
 #       swift:6.2 container (the host needs Docker, not a Swift toolchain)
 #   scripts/on-dev android-core [LINKING=static] [ANDROID_API=23]   the core's Kotlin facade (apps/mobile/android-core)
@@ -333,7 +334,9 @@ case $cmd in
     run docker run --rm --memory 6g --cpus 8 $docker_opts -e RUSTUP_TOOLCHAIN=nightly -v fleetlayer-fuzz-8f236dab:/usr/local/cargo \
       -v "$remote:/w" -w /w/crates/fleetlayer-plane/fuzz "$image" bash -c 'set -e
         cargo fuzz --version 2> /dev/null | grep -q "0.13.2" || cargo install -q --locked cargo-fuzz@0.13.2
-        cargo fuzz run "$0" -- -max_total_time="$1" -rss_limit_mb=4096' "$target" "$secs" ;;
+        # The corpus it grows stays on the host (gitignored); seeds/<target> (make_seeds.py) starts it from real shapes.
+        mkdir -p "corpus/$0"
+        cargo fuzz run "$0" "corpus/$0" "seeds/$0" -- -max_total_time="$1" -rss_limit_mb=4096' "$target" "$secs" ;;
   swift-test) sync; run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile/core:/w" -w /w swift:6.2 swift test "$@" ;;
   # The image is built on the host from the Dockerfile (cached after the first time), at the versions in
   # versions.env; .build and out/ stay in the checkout's copy there. Only android-core needs the Android SDK and NDK.
