@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Fleetlayer chat: the reference</title>
+<link rel="stylesheet" href="chat.css">
+<link rel="stylesheet" href="reference.css">
+</head>
+<body>
+<!-- Icons, drawn once. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12"/><path d="M11 11.5v-7a1.5 1.5 0 0 1 3 0v7"/><path d="M14 11.5V6a1.5 1.5 0 0 1 3 0v8.5a6 6 0 0 1-6 6h-.6a6 6 0 0 1-4.9-2.6L3.6 14.6a1.5 1.5 0 0 1 2.4-1.8L8 15"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></symbol>
+  <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.8"/></symbol>
+  <symbol id="i-fail" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-details" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></symbol>
+</svg>
+
+<header class="ref-top">
+  <h1>Fleetlayer chat: the reference</h1>
+  <p>One design for every place you talk to an agent: the dashboard's session page, a page's chat, the Chrome side panel and the phone apps. Each part is shown in every state, light and dark. The look is the phone redesign's. The rules and the tokens are in DESIGN.md, under "Chat". Every name and message here is made up.</p>
+  <nav class="ref-nav">
+    <a href="#whole">The whole chat</a><a href="#head">Header and status</a><a href="#messages">Messages</a><a href="#steps">Tool steps</a><a href="#end">The working line</a><a href="#approval">Approvals</a><a href="#question">Questions</a><a href="#on-its-way">Messages on their way</a><a href="#composer">The composer</a><a href="#states">Loading, empty, errors</a><a href="#tokens">Tokens</a>
+  </nav>
+</header>
+
+<!-- ═══ The whole chat, at three widths ═══ -->
+<section class="ref-sec" id="whole">
+  <h2>The whole chat</h2>
+  <p>The same conversation on a wide page, in the side panel and on a phone. Only the header and the side margins change with the width.</p>
+
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-desktop is-full" data-label="Dashboard, 1024 wide">
+      <div class="desk">
+        <aside class="desk__side"><b>Fleetlayer</b><span>Overview</span><span>Needs you</span><span class="on">Sessions</span><span>Events</span><span>Fleet</span></aside>
+        <div class="chat">
+          <header class="chat-head">
+            <div class="chat-head__who">
+              <div class="chat-head__name"><span class="sq is-working"></span>billing-bugfix <span class="on">on server</span></div>
+              <div class="chat-head__status"><span class="is-working">Working</span> · Claude · Opus 5.5 · started 40 min ago</div>
+            </div>
+            <button class="btn"><svg><use href="#i-details"/></svg>Details</button>
+          </header>
+          <div class="chat-log" data-slot="conversation"></div>
+          <div class="composer" data-slot="composer-working"></div>
+        </div>
+      </div>
+    </template>
+  </div>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-panel is-full" data-label="Chrome side panel, 400 wide">
+      <div class="chat">
+        <header class="chat-head">
+          <div class="chat-head__who">
+            <div class="chat-head__name"><span class="sq is-working"></span>billing-bugfix <span class="on">on server</span></div>
+            <div class="chat-head__status"><span class="is-working">Working</span> · Claude · Opus 5.5</div>
+          </div>
+          <button class="btn"><svg><use href="#i-details"/></svg>Details</button>
+        </header>
+        <div class="chat-log" data-slot="conversation"></div>
+        <div class="composer" data-slot="composer-working"></div>
+      </div>
+    </template>
+    <template data-pair data-frame="frame is-phone is-full" data-label="Phone, 390 wide">
+      <div class="chat">
+        <header class="chat-head is-centred">
+          <button class="icon-btn" aria-label="Back"><svg><use href="#i-back"/></svg></button>
+          <div class="chat-head__who">
+            <div class="chat-head__name"><span class="sq is-working"></span>billing-bugfix</div>
+            <div class="chat-head__status">server · <span class="is-working">Working</span></div>
+          </div>
+          <button class="icon-btn" aria-label="More"><svg><use href="#i-more"/></svg></button>
+        </header>
+        <div class="chat-log" data-slot="conversation"></div>
+        <div class="composer" data-slot="composer-working"></div>
+      </div>
+    </template>
+  </div>
+</section>
+
+<!-- Shared slots, filled into the frames above. -->
+<template id="slot-conversation">
+  <div class="chat-day">Today</div>
+  <div class="msg-you">Why is the build so slow since Monday?</div>
+  <details class="steps"><summary><span class="sq sq-sm is-step"></span><span><b>Ran 3 commands</b> · 2m</span><svg class="chev"><use href="#i-chev"/></svg></summary></details>
+  <div class="msg-agent"><p>The report is in <code>target/cargo-timings</code>. The slowest crate is the parser: it rebuilds whenever the grammar file changes, and a build script touches that file on every run.</p></div>
+  <div class="msg-you">Try again with the cache off</div>
+  <details class="steps" open><summary><span class="sq sq-sm is-step"></span><span><b>Ran 1 command</b> · 4m</span><svg class="chev"><use href="#i-chev"/></svg></summary>
+    <ul class="step-list"><li class="step"><svg class="step__icon"><use href="#i-ok"/></svg><span class="step__cmd">cargo build --timings</span><span class="step__time">3m 58s</span><pre class="step__out">Finished dev profile in 3m 58s</pre></li></ul>
+  </details>
+  <div class="msg-other"><div class="msg-other__from">From <b>docs</b> on studio</div>The install guide's build step changed on Monday too, if that helps.</div>
+  <div class="msg-agent"><p>Without the cache it takes 3m 58s, and the parser is 41s of that. Next I'll split the grammar out of the parser crate.</p></div>
+  <div class="working"><span class="working__sq"><i></i><i></i><i></i></span><span><b>Working</b> · 12s</span></div>
+</template>
+<template id="slot-composer-working">
+  <div class="composer__row">
+    <button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button>
+    <div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="stop" aria-label="Stop"><i></i></button></div>
+  </div>
+</template>
+
+<!-- ═══ Header and status ═══ -->
+<section class="ref-sec" id="head">
+  <h2>Header and status</h2>
+  <p>Each agent is one of the logo's squares, and its colour is its state. The same square is used in the session list, on a machine's card, in a notification and here. The status word comes first on the line under the name, then the harness, the model and when it started (on a phone: the machine and the status).</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="The six states">
+      <div class="chat">
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-working"></span>billing-bugfix <span class="on">on server</span></div><div class="chat-head__status"><span class="is-working">Working</span> · Claude · Opus 5.5</div></div></header>
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq sq-lg is-needs-you"><svg><use href="#i-hand"/></svg></span>deploy <span class="on">on edge</span></div><div class="chat-head__status"><span class="is-needs-you">Needs you</span> · Wants to run a command</div></div></header>
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq sq-lg is-finished"><svg><use href="#i-tick"/></svg></span>release-notes <span class="on">on workers</span></div><div class="chat-head__status">Finished 4 min ago · Claude · Sonnet 5.5</div></div></header>
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-idle"></span>docs <span class="on">on studio</span></div><div class="chat-head__status">Idle · Codex · since 09:12</div></div></header>
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-starting"></span>api-refactor <span class="on">on server</span></div><div class="chat-head__status">Starting… · Claude</div></div></header>
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-offline"></span>infra-plan <span class="on">on build</span></div><div class="chat-head__status">Offline · build was last seen 2 h ago</div></div></header>
+      </div>
+    </template>
+    <template data-pair data-frame="frame is-part" data-label="On a phone">
+      <div class="chat">
+        <header class="chat-head is-centred"><button class="icon-btn" aria-label="Back"><svg><use href="#i-back"/></svg></button><div class="chat-head__who"><div class="chat-head__name"><span class="sq sq-lg is-needs-you"><svg><use href="#i-hand"/></svg></span>deploy</div><div class="chat-head__status">edge · <span class="is-needs-you">Needs you</span></div></div><button class="icon-btn" aria-label="More"><svg><use href="#i-more"/></svg></button></header>
+        <header class="chat-head is-centred"><button class="icon-btn" aria-label="Back"><svg><use href="#i-back"/></svg></button><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-idle"></span>docs</div><div class="chat-head__status">studio · Idle</div></div><button class="icon-btn" aria-label="More"><svg><use href="#i-more"/></svg></button></header>
+      </div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ Messages ═══ -->
+<section class="ref-sec" id="messages">
+  <h2>Messages</h2>
+  <p>Three voices. The agent's words are plain text at full width. Yours are cobalt bubbles on the right. Anything else that reaches the agent (another session, a team's agent, mail, a webhook) is a quiet card on the left that says where it came from. Outside data is marked the way the agent is told about it.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="Yours and the agent's">
+      <div class="chat"><div class="chat-log">
+        <div class="msg-you">Can you add a chart of the invoice totals, before and after?</div>
+        <div class="msg-you-pics"><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%23dfe6f2'/%3E%3Crect x='10' y='14' width='44' height='6' rx='2' fill='%2393a6c4'/%3E%3Crect x='10' y='26' width='30' height='4' rx='2' fill='%23b4c2d8'/%3E%3Crect x='10' y='34' width='38' height='4' rx='2' fill='%23b4c2d8'/%3E%3C/svg%3E"></div>
+        <div class="msg-you">Like this one, from last month's report</div>
+        <div class="msg-agent">
+          <p>Here it is. Two things changed:</p>
+          <ul><li><code>round_total</code> now runs once, on the sum</li><li>a zero-amount line adds nothing</li></ul>
+          <figure style="margin:0"><img alt="Invoice totals before and after" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 320 140'%3E%3Crect width='320' height='140' fill='%23ffffff'/%3E%3Cg fill='%23a7adb8'%3E%3Crect x='30' y='60' width='18' height='60'/%3E%3Crect x='90' y='40' width='18' height='80'/%3E%3Crect x='150' y='80' width='18' height='40'/%3E%3Crect x='210' y='30' width='18' height='90'/%3E%3C/g%3E%3Cg fill='%232f6fe0'%3E%3Crect x='50' y='62' width='18' height='58'/%3E%3Crect x='110' y='44' width='18' height='76'/%3E%3Crect x='170' y='81' width='18' height='39'/%3E%3Crect x='230' y='34' width='18' height='86'/%3E%3C/g%3E%3C/svg%3E"><figcaption>Invoice totals before (grey) and after (blue)</figcaption></figure>
+          <pre><code>-  total = lines.map(round).sum()
++  total = round(lines.sum())</code></pre>
+        </div>
+      </div></div>
+    </template>
+    <template data-pair data-frame="frame is-part" data-label="From others">
+      <div class="chat"><div class="chat-log">
+        <div class="msg-other"><div class="msg-other__from">From <b>docs</b> on studio</div>The install guide's build step changed on Monday too, if that helps.</div>
+        <div class="msg-other"><div class="msg-other__from">From <b>ci</b> on build <span class="mark is-team">Platform team</span></div>CI failed on main at 4f2a91c: 2 tests in billing::invoice.</div>
+        <div class="msg-other is-outside"><div class="msg-other__from">From <b>GitHub</b> <span class="mark is-outside">Outside data</span></div>Review comment on #212: "Please keep the old rounding behind a flag until the March invoices are out."</div>
+        <div class="msg-by">Sam</div>
+        <div class="msg-you">Keep the flag, but default it on.</div>
+        <div class="msg-quote">"Invoices are rounded once, on the total."</div>
+        <div class="msg-you">Is this still true after the change?</div>
+        <div class="chat-notice">Earlier messages were summarised to make room · 14:02</div>
+      </div></div>
+    </template>
+  </div>
+  <p class="ref-note">A person's name above a bubble ("Sam") appears only where more than one person writes to the session. A quote from a page (pages chat) sits above the bubble it's about. A team's mark and the outside-data mark use the same words the agent sees.</p>
+</section>
+
+<!-- ═══ Tool steps ═══ -->
+<section class="ref-sec" id="steps">
+  <h2>Tool steps</h2>
+  <p>A run of tool calls is one grey line: what it did and how long it took. It opens into the commands, in mono, with each one's result. A failure says so in words and in red; the rest stays grey.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="Closed and open">
+      <div class="chat"><div class="chat-log">
+        <details class="steps"><summary><span class="sq sq-sm is-step"></span><span><b>Ran 3 commands</b> · 2m</span><svg class="chev"><use href="#i-chev"/></svg></summary></details>
+        <details class="steps"><summary><span class="sq sq-sm is-step"></span><span><b>Read 4 files and edited 2</b> · 18s</span><svg class="chev"><use href="#i-chev"/></svg></summary></details>
+        <details class="steps"><summary><span class="sq sq-sm is-step"></span><span><b>Thought</b> · 8s</span><svg class="chev"><use href="#i-chev"/></svg></summary></details>
+        <details class="steps"><summary><span class="sq sq-sm is-step"></span><span><b>Ran 2 commands</b> · <span class="failed">1 failed</span> · 41s</span><svg class="chev"><use href="#i-chev"/></svg></summary></details>
+        <details class="steps" open><summary><span class="sq sq-sm is-step"></span><span><b>Ran 3 commands</b> · <span class="failed">1 failed</span></span><svg class="chev"><use href="#i-chev"/></svg></summary>
+          <ul class="step-list">
+            <li class="step"><svg class="step__icon"><use href="#i-ok"/></svg><span class="step__cmd">git switch -c parser-split</span><span class="step__time">0.2s</span></li>
+            <li class="step is-failed"><svg class="step__icon"><use href="#i-fail"/></svg><span class="step__cmd">cargo test -p parser</span><span class="step__time">38s</span><pre class="step__out">test grammar::reload ... FAILED
+1 failed, 212 passed</pre></li>
+            <li class="step is-running"><span class="step__icon spinner"></span><span class="step__cmd">cargo test -p parser grammar::reload</span><span class="step__time">6s</span></li>
+          </ul>
+        </details>
+      </div></div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ The end of the conversation ═══ -->
+<section class="ref-sec" id="end">
+  <h2>The working line</h2>
+  <p>The last line says what's happening now. While the agent works: three squares with light running through them, and for how long. When its turn ends: when it finished. These and the spinner keep moving with Reduce Motion on, because they say something is live.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="Working, then done">
+      <div class="chat"><div class="chat-log">
+        <div class="working"><span class="working__sq"><i></i><i></i><i></i></span><span><b>Working</b> · 12s</span></div>
+        <div class="working"><span class="working__sq"><i></i><i></i><i></i></span><span><b>Working</b> · 1m 5s · running <code style="font:500 12px var(--font-mono)">cargo test</code></span></div>
+        <div class="done-line"><span class="sq sq-sm is-finished"></span>Done 14:05</div>
+        <div class="done-line"><span class="sq sq-sm is-idle"></span>Stopped by you 14:07</div>
+      </div></div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ Approvals ═══ -->
+<section class="ref-sec" id="approval">
+  <h2>Approvals</h2>
+  <p>When the agent wants to do something it needs your yes for, the card comes at the end of the conversation, with an amber rule: amber means it waits on you. The command, the agent's own reason quoted, then Approve as the one button and Deny as a link. Answered, it folds into one line of what you decided.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="Waiting, answered, in the terminal">
+      <div class="chat"><div class="chat-log">
+        <div class="ask">
+          <div class="ask__from"><span class="sq sq-lg is-needs-you"><svg><use href="#i-hand"/></svg></span><b>deploy</b> on edge · 2 min ago</div>
+          <h3 class="ask__title">Wants to run a command</h3>
+          <pre>git push origin parser-split</pre>
+          <p class="ask__why">So CI runs the parser tests on the new branch.</p>
+          <div class="ask__actions"><button class="btn btn-primary btn-lg">Approve</button><button class="link is-quiet">Deny</button></div>
+        </div>
+        <div class="ask is-answered">
+          <h3 class="ask__title">Wants to run a command</h3>
+          <pre>git push origin parser-split</pre>
+          <div class="ask__when">Approved from your phone · 14:06</div>
+        </div>
+        <div class="ask">
+          <div class="ask__from"><span class="sq sq-lg is-needs-you"><svg><use href="#i-hand"/></svg></span><b>deploy</b> on edge</div>
+          <h3 class="ask__title">It's waiting on a prompt in its terminal</h3>
+          <p class="ask__lede">This one can only be answered there.</p>
+          <pre>fleetlayer attach deploy@edge</pre>
+        </div>
+      </div></div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ Questions ═══ -->
+<section class="ref-sec" id="question">
+  <h2>Questions</h2>
+  <p>The question is the headline. Each choice is a card with a radio, and the one the agent recommends says so. There's always room for your own words. One button sends, and "Not now" leaves it waiting.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="Waiting, then answered">
+      <div class="chat"><div class="chat-log">
+        <form class="ask">
+          <div class="ask__from"><span class="sq sq-lg is-needs-you"><svg><use href="#i-hand"/></svg></span><b>docs</b> on server · 2 min ago</div>
+          <h3 class="ask__title">Which data should the staging copy use?</h3>
+          <fieldset class="choices">
+            <label class="choice"><input type="radio" name="q" checked><b>Production, anonymised<span class="badge">Recommended</span></b><small>Real shapes, no customer details</small></label>
+            <label class="choice"><input type="radio" name="q"><b>Fresh seed data</b><small>Small and fast to load</small></label>
+            <label class="choice"><input type="radio" name="q"><b>Last week's copy</b></label>
+          </fieldset>
+          <textarea class="field" rows="1" placeholder="Or say it in your own words"></textarea>
+          <div class="ask__actions"><button class="btn btn-primary btn-lg" type="button">Send answer</button><button class="link is-quiet" type="button">Not now</button></div>
+        </form>
+        <div class="ask is-answered">
+          <h3 class="ask__title">Which data should the staging copy use?</h3>
+          <p class="ask__answer">Production, anonymised</p>
+          <p class="ask__answer-words">And drop the audit table, it's huge.</p>
+          <div class="ask__when">Answered from your phone · 42 min ago</div>
+        </div>
+      </div></div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ Messages on their way ═══ -->
+<section class="ref-sec" id="on-its-way">
+  <h2>Messages on their way</h2>
+  <p>A message you send while the agent works waits in its queue, drawn as a dashed bubble until the agent reads it. You can take it back to edit it, or not send it at all. A message that hasn't arrived says why, and what happens next.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="Sending, queued, held, failed">
+      <div class="chat"><div class="chat-log">
+        <div class="msg-you is-sending">And check the EU rounding too</div>
+        <div class="msg-state"><span class="spinner"></span>Sending…</div>
+        <div class="msg-you is-queued">Also bump the version in the changelog</div>
+        <div class="msg-state"><span>Queued: it reads this when its turn ends</span><span class="msg-state__acts"><button class="link">Edit</button><button class="link is-quiet">Don't send</button></span></div>
+        <div class="msg-you is-queued">Run the EU tests first</div>
+        <div class="msg-state"><span>Not delivered yet: server is offline. It goes once it's back.</span><span class="msg-state__acts"><button class="link is-quiet">Don't send</button></span></div>
+        <div class="msg-you is-failed">Ship it once the tests pass</div>
+        <div class="msg-state is-bad"><span>Not sent: this session has ended.</span><span class="msg-state__acts"><button class="link">Retry</button><button class="link is-quiet">Delete</button></span></div>
+      </div></div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ The composer ═══ -->
+<section class="ref-sec" id="composer">
+  <h2>The composer</h2>
+  <p>A pill with the send button inside it, and + beside it for pictures and files. While the agent works and the field is empty, the send button is Stop. When there's nothing you can send from here, the composer is replaced by one line saying why and the one thing to do.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="Its states">
+      <div class="chat">
+        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="2">Run the EU tests first, then the parser ones</textarea><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="stop" aria-label="Stop"><i></i></button></div></div><p class="composer__note">It's working: what you send now waits in its queue.</p></div>
+        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1">Ship it</textarea><button class="send is-busy" aria-label="Sending"><span class="spinner"></span></button></div></div></div>
+        <div class="composer"><div class="composer__chips"><span class="chip"><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Crect width='8' height='8' fill='%23b4c2d8'/%3E%3C/svg%3E">screenshot.png<button aria-label="Remove"><svg><use href="#i-x"/></svg></button></span><span class="chip">invoices.csv · 84 KB<button aria-label="Remove"><svg><use href="#i-x"/></svg></button></span></div><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1">These two</textarea><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1">2026-12-10T09:14:03Z INFO billing…</textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div><p class="composer__note is-bad"><span class="count">10,412 / 10,000</span>Over the limit: shorten it, or <button class="link">send it as a file</button>.</p></div>
+      </div>
+    </template>
+    <template data-pair data-frame="frame is-part" data-label="When you can't send from here">
+      <div class="chat">
+        <div class="composer"><div class="composer-off"><p><b>This session has ended.</b> Resume picks up where it left off.</p><button class="btn btn-primary">Resume</button></div></div>
+        <div class="composer"><div class="composer-off"><p><b>View-only.</b> Sign in with your passkey to write here.</p><button class="btn">Sign in</button></div></div>
+        <div class="composer"><div class="composer-off"><p>Messages go to this session from its terminal.</p></div></div>
+        <div class="composer"><div class="composer-off"><p><b>Resuming…</b></p><span class="spinner" style="color:var(--color-accent)"></span></div></div>
+      </div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ Loading, empty, errors ═══ -->
+<section class="ref-sec" id="states">
+  <h2>Loading, empty, errors</h2>
+  <p>Loading is the chat's own outline, in the places the real parts will land, so nothing jumps. A chat with nothing in it says so in one line. A connection that drops shows a bar under the header and keeps trying; the conversation stays readable underneath.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-panel is-full" data-label="Loading">
+      <div class="chat">
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-working"></span>billing-bugfix <span class="on">on server</span></div><div class="chat-head__status" style="display:flex;align-items:center;gap:.5rem;height:1.2rem"><span class="spinner" style="font-size:10px;color:var(--color-accent)"></span><span class="bone is-line" style="width:10rem"></span></div></div><button class="btn"><svg><use href="#i-details"/></svg>Details</button></header>
+        <div class="chat-log">
+          <span class="bone is-you" style="width:62%;height:2.4rem"></span>
+          <span class="bone is-line" style="width:9rem"></span>
+          <span class="bone" style="width:100%;height:4.6rem"></span>
+          <span class="bone is-you" style="width:48%;height:2.4rem"></span>
+          <span class="bone" style="width:86%;height:3.4rem"></span>
+        </div>
+        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+      </div>
+    </template>
+    <template data-pair data-frame="frame is-panel is-full" data-label="Empty">
+      <div class="chat">
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-idle"></span>docs <span class="on">on studio</span></div><div class="chat-head__status">Idle · Codex · started just now</div></div><button class="btn"><svg><use href="#i-details"/></svg>Details</button></header>
+        <div class="chat-log"><div class="chat-empty"><p class="chat-empty__line">Nothing said yet.</p></div></div>
+        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message docs"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+      </div>
+    </template>
+    <template data-pair data-frame="frame is-panel is-full" data-label="Didn't load">
+      <div class="chat">
+        <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-offline"></span>billing-bugfix <span class="on">on server</span></div><div class="chat-head__status">Couldn't load</div></div></header>
+        <div class="chat-log"><div class="chat-error"><p class="chat-error__title">The chat didn't load</p><p class="chat-error__line">fleet.example.com didn't answer.</p><button class="btn btn-primary btn-lg">Retry</button><p style="margin-top:.75rem"><button class="link is-quiet">Change dashboard</button></p></div></div>
+      </div>
+    </template>
+  </div>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-part" data-label="The connection">
+      <div class="chat">
+        <div class="chat-bar"><span class="spinner" style="color:var(--color-ink-3)"></span>Reconnecting…</div>
+        <div style="height:.75rem"></div>
+        <div class="chat-bar is-warn"><span class="sq sq-sm is-needs-you"></span>Can't reach your fleet. Trying again every few seconds.<button class="link">Retry now</button></div>
+        <div style="height:.75rem"></div>
+        <div class="chat-bar"><span class="sq sq-sm is-offline"></span>server is offline. Messages go once it's back.</div>
+      </div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ Tokens ═══ -->
+<section class="ref-sec" id="tokens">
+  <h2>Tokens</h2>
+  <p>Named once, in chat.css (web/chat.css from stage 2), with the same names in the phone apps. A value the chat needs that isn't here goes into the token block first.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame" data-label="Colour" data-width="44rem">
+      <div class="chat"><div class="swatches">
+        <span class="swatch"><i style="background:var(--color-paper)"></i>paper</span>
+        <span class="swatch"><i style="background:var(--color-surface)"></i>surface</span>
+        <span class="swatch"><i style="background:var(--color-surface-2)"></i>surface-2</span>
+        <span class="swatch"><i style="background:var(--color-rule)"></i>rule</span>
+        <span class="swatch"><i style="background:var(--color-rule-2)"></i>rule-2</span>
+        <span class="swatch"><i style="background:var(--color-ink)"></i>ink</span>
+        <span class="swatch"><i style="background:var(--color-ink-2)"></i>ink-2</span>
+        <span class="swatch"><i style="background:var(--color-ink-3)"></i>ink-3</span>
+        <span class="swatch"><i style="background:var(--color-faint)"></i>faint</span>
+        <span class="swatch"><i style="background:var(--color-accent)"></i>accent</span>
+        <span class="swatch"><i style="background:var(--color-accent-fill)"></i>accent-fill</span>
+        <span class="swatch"><i style="background:var(--color-accent-soft)"></i>accent-soft</span>
+        <span class="swatch"><i style="background:var(--color-accent-line)"></i>accent-line</span>
+        <span class="swatch"><i style="background:var(--color-warn)"></i>warn</span>
+        <span class="swatch"><i style="background:var(--color-warn-ink)"></i>warn-ink</span>
+        <span class="swatch"><i style="background:var(--color-warn-soft)"></i>warn-soft</span>
+        <span class="swatch"><i style="background:var(--color-ok)"></i>ok</span>
+        <span class="swatch"><i style="background:var(--color-ok-soft)"></i>ok-soft</span>
+        <span class="swatch"><i style="background:var(--color-bad)"></i>bad</span>
+        <span class="swatch"><i style="background:var(--color-bad-soft)"></i>bad-soft</span>
+        <span class="swatch"><i style="background:var(--color-idle)"></i>idle</span>
+      </div></div>
+    </template>
+  </div>
+</section>
+
+<script>
+  // Each specimen is drawn twice, light and dark, from one template, so the two can't drift.
+  const slots = (root) => {
+    for (const el of root.querySelectorAll("[data-slot]")) {
+      const t = document.getElementById("slot-" + el.dataset.slot);
+      if (t) el.append(t.content.cloneNode(true));
+    }
+  };
+  for (const t of document.querySelectorAll("template[data-pair]")) {
+    for (const theme of ["light", "dark"]) {
+      const cell = document.createElement("div");
+      cell.className = "ref-cell";
+      const label = document.createElement("span");
+      label.textContent = `${t.dataset.label} · ${theme === "light" ? "Light" : "Dark"}`;
+      const frame = document.createElement("div");
+      frame.className = `${t.dataset.frame} theme-${theme}`;
+      if (t.dataset.width) frame.style.width = t.dataset.width;
+      frame.append(t.content.cloneNode(true));
+      slots(frame);
+      cell.append(label, frame);
+      t.before(cell);
+    }
+    t.remove();
+  }
+</script>
+</body>
+</html>

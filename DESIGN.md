@@ -108,6 +108,96 @@ One of each. A new variant needs a reason in its commit, and an entry here.
 | Card | A group of related things | Rule border, `--radius-md`, no shadow on product screens |
 | Code line (new) | A command to run | Mono, with a copy button. The only place mono sits on a first-run screen |
 
+## Chat
+
+One design for every place a person talks to an agent: the dashboard's session page, a page's chat, the Chrome side
+panel and the phone apps (sc-12025). `design/chat/index.html` is the reference: every part below in every state, light
+and dark, on a wide page, in the 400px panel and at phone width. `design/chat/chat.css` holds its tokens and parts.
+It becomes `web/chat.css` (stage 2), which the web surfaces share. The phone apps take the same token names and
+states (stage 3). A change to the chat starts in the reference. The look is the phone redesign's (sc-11571).
+
+**Which part for what.**
+
+| You need | Use | Not |
+|---|---|---|
+| The agent's words | Plain text at full width, Markdown, no bubble | A grey bubble |
+| The person's words | A cobalt bubble on the right (`--color-accent-fill`, white text), tail at the bottom right | Accent-soft with ink text |
+| Anything else that reaches the agent: another session, a team's agent, mail, a webhook | A quiet card on the left, "From **docs** on studio", with the agent's own marks ("Outside data", the team's name) | A bubble on the right; a bare address in mono |
+| Who wrote a bubble | The person's name above it, only where more than one person writes to the session | "You" over every bubble |
+| A run of tool calls | One grey line, "Ran 3 commands · 2m", chevron on the right, which opens into the commands in mono with each result | A card per call; the calls open by default |
+| A failed call | "1 failed" in red on the line; the call's icon and output red inside | A red card |
+| What it's doing now | The working line, last in the conversation: three squares, "Working · 12s" | A pulsing dot only in the header |
+| Its turn ended | The done line: a green square, "Done 14:05" | Nothing |
+| Something it needs your yes for | The approval card, at the end, amber rule: what it wants in a Space Grotesk headline, the command, its reason quoted, Approve (primary), Deny (link) | A red card; six labelled facts |
+| A question | The question card: the question as the headline, a card per choice with a radio, "Recommended" on one, "Or say it in your own words", Send answer, Not now | Uppercase topic labels; choices as buttons |
+| Answered | The card folds: what was asked, the answer in bold, the person's words quoted, "Answered from your phone · 14:06" | The full card kept, disabled |
+| A message sent while it works | A dashed bubble, "Queued: it reads this when its turn ends", Edit, Don't send | A separate queue box |
+| A message that hasn't arrived | The bubble, then why and what happens next ("Not delivered yet: server is offline. It goes once it's back."), Don't send | A silent bubble |
+| Sending | The bubble at 70%, a spinner and "Sending…"; the send button turns into the spinner | A disabled button with nothing moving |
+| Writing | The composer: + beside a pill, the round send inside it, "Message billing-bugfix" | A text "Send" button outside the field |
+| Stopping it | While it works and the field is empty, the send button is Stop (a filled square) | A pause icon |
+| Nothing can be sent from here | One line in place of the composer saying why, and the one thing to do (Resume, Sign in) | A greyed composer; the reason in the placeholder |
+| A notice from Fleetlayer (compacted, model changed) | One centred grey line with its time | A pill |
+| The connection dropping | A bar under the header: "Reconnecting…" with a spinner; after 30 s, amber, "Can't reach your fleet. Trying again every few seconds." with Retry now | Silence; a dot in a sidebar the panel doesn't show |
+| The agent's machine offline | A bar under the header: "server is offline. Messages go once it's back." | |
+| Loading | The chat's own outline, at the bottom where the messages land, with the real header and composer | A spinner on a blank panel |
+| Nothing said yet | One quiet centred line, "Nothing said yet.", and the composer ready | An empty card |
+| It didn't load | "The chat didn't load", "server didn't answer.", Retry (primary), "Change dashboard" where the address could be wrong | A red box |
+
+**Status: the logo's squares.** One agent is one square; its colour is its state. The same square, with the same word,
+in the session list, on a machine's card, in a notification and in the chat's header. A glyph goes inside only where
+colour alone can't say it.
+
+| State | Square | Word |
+|---|---|---|
+| Working | cobalt | Working |
+| Needs you | amber, a hand | Needs you |
+| Finished, not yet looked at | green, a tick | Finished |
+| Idle | grey | Idle |
+| Starting | a cobalt outline | Starting… |
+| Offline (its machine) | a faint outline | Offline |
+
+The header: the square, the name in sans with "on server" in grey, then the status word first on the line under it
+(then harness, model, when). On a phone the name is centred, with the machine and the word under it. The square
+doesn't pulse: the working line is the one thing that moves.
+
+**Type.** The conversation is Inter at `--chat-text` (16px; the phones use their body size). Headlines in a card (a
+question, an approval, an error) are Space Grotesk at `--chat-headline`. Meta lines (status, tool steps, times,
+marks) are `--chat-meta`. Mono only for commands, paths and output (`--chat-code`). No uppercase labels.
+
+**Shape.** Bubbles `--chat-radius-bubble` with a `--chat-radius-tail` corner. Cards (questions, approvals, opened
+steps) `--chat-radius-card`, on a hairline, never a shadow. The composer is a pill, `--chat-radius-field`. The
+conversation is at most `--chat-measure` wide, with `--chat-side` margins (1rem in the panel and on a phone).
+
+**Motion.** The spinner (a quarter arc, one turn every `--chat-spin`) and the working line (`--chat-working`) keep
+moving with Reduce Motion on: they say something is live. Everything that slides crossfades instead.
+
+**Tokens.** The chat uses `web/fleetlayer.css`'s names, with `--color-faint`, `--color-idle`, `--color-accent-line`,
+`--color-on-warn` and the `--chat-*` sizes added. Values are in `design/chat/chat.css`. The phone apps use the same
+names:
+
+| Token | Is | Phone name today |
+|---|---|---|
+| `--color-paper` | the page | `background` |
+| `--color-surface` | cards, the composer | `card`, `field` |
+| `--color-surface-2` | code, opened steps, other sessions' cards | `code`, `fillTertiary`, `chatBar` |
+| `--color-ink` / `-ink-2` / `-ink-3` / `--color-faint` | text, strongest to faintest | `label` / — / `secondary` / `tertiary` |
+| `--color-rule` / `-rule-2` | hairlines; a control's edge | `separator` / — |
+| `--color-accent` | links, selection, the working square | `accent` |
+| `--color-accent-fill` + `--color-on-accent` | your bubble, the primary button, send | `accentFill` |
+| `--color-accent-soft` / `--color-accent-line` | a picked choice; a quote's rule, a queued bubble | `accentWash` / — |
+| `--color-warn` / `-warn-ink` / `-warn-soft` / `--color-on-warn` | what waits on you | `orange` / `warnInk` / `warnWash` / — |
+| `--color-ok` / `-ok-soft` | finished | `green` / `okWash` |
+| `--color-bad` / `-bad-soft` | failures only | `red` / — |
+| `--color-idle` | an idle square | `idle`, `gray` |
+
+**Words.** One string per state, the same on every surface, in the copy deck (`copy.toml`) when stage 2 builds it:
+the status words above; "Ran 3 commands · 2m", "Thought · 8s", "1 failed"; "Working · 12s"; "Done 14:05"; "Wants to
+run a command"; "It's waiting on a prompt in its terminal"; "Send answer", "Not now"; "Approve", "Deny"; "Queued: it
+reads this when its turn ends", "Edit", "Don't send"; "Sending…"; "Not delivered yet: … It goes once it's back.";
+"Not sent: …", "Retry", "Delete"; "Message {name}"; "This session has ended." + "Resume"; "Nothing said yet.";
+"The chat didn't load"; "Reconnecting…".
+
 ## Limits
 
 - Navigation: about 7 items at one level, no group headings. Anything else is a tab inside one of them, or appears once it's in use.

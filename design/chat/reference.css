@@ -1,0 +1,41 @@
+/* The reference page's own layout: the frames the specimens sit in. Not part of the chat; chat.css is. */
+@font-face { font-family: "Inter Variable"; font-weight: 100 900; src: url("../../web/fonts/inter.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk Variable"; font-weight: 300 700; src: url("../../web/fonts/space-grotesk.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono Variable"; font-weight: 100 800; src: url("../../web/fonts/jetbrains-mono.woff2") format("woff2"); }
+
+html { background: oklch(95% 0.006 252); }
+body { margin: 0; padding: 0 0 6rem; color: oklch(24% 0.02 258); font: 400 15px/1.55 "Inter Variable", sans-serif; -webkit-font-smoothing: antialiased; }
+.ref-top { max-width: 72rem; margin: 0 auto; padding: 3rem 2rem 1rem; }
+.ref-top h1 { margin: 0; font: 600 2.25rem/1.1 "Space Grotesk Variable", sans-serif; letter-spacing: -0.03em; }
+.ref-top p { max-width: 44rem; margin: 0.75rem 0 0; color: oklch(40% 0.018 257); }
+.ref-nav { display: flex; flex-wrap: wrap; gap: 0.25rem 1rem; margin-top: 1.25rem; font-size: 13px; }
+.ref-nav a { color: oklch(52% 0.2 258); text-decoration: none; }
+.ref-sec { max-width: 92rem; margin: 0 auto; padding: 2.5rem 2rem 0; }
+.ref-sec > h2 { margin: 0; font: 600 1.375rem/1.2 "Space Grotesk Variable", sans-serif; letter-spacing: -0.02em; }
+.ref-sec > p { max-width: 48rem; margin: 0.4rem 0 0; color: oklch(40% 0.018 257); font-size: 14px; }
+.ref-row { display: flex; flex-wrap: wrap; gap: 1.5rem; margin-top: 1.25rem; align-items: flex-start; }
+.ref-cell { display: flex; flex-direction: column; gap: 0.4rem; }
+.ref-cell > span { font: 600 12px/1 "Inter Variable", sans-serif; color: oklch(52% 0.016 257); }
+.frame { border-radius: 14px; overflow: hidden; box-shadow: 0 0 0 1px oklch(85% 0.01 255); }
+.frame.theme-dark { box-shadow: 0 0 0 1px oklch(30% 0.016 262); }
+.frame.is-desktop { width: 64rem; height: 46rem; }
+.frame.is-panel { width: 25rem; height: 46rem; }
+.frame.is-phone { width: 24.375rem; height: 52.75rem; }
+.frame.is-full { display: flex; flex-direction: column; }
+.frame.is-full .chat { flex: 1; }
+.frame.is-full .chat-log { overflow: hidden; justify-content: flex-end; }
+.frame.is-part { width: 25rem; }
+.frame.is-part .chat-log { padding-block: 1rem; }
+.frame.is-phone .chat-head.is-centred { padding-top: 0.75rem; }
+.frame.is-phone .composer { padding-bottom: 1.75rem; }
+.frame.is-desktop .chat { --chat-side: 2rem; }
+.desk { display: grid; grid-template-columns: 13rem 1fr; height: 100%; }
+.desk__side { border-right: 1px solid var(--color-rule); background: var(--color-paper); padding: 1rem; font-size: 13px; color: var(--color-ink-3); display: flex; flex-direction: column; gap: 0.6rem; }
+.desk__side b { color: var(--color-ink); font: 600 15px/1 "Space Grotesk Variable", sans-serif; margin-bottom: 0.5rem; }
+.desk__side span.on { color: var(--color-ink); font-weight: 600; }
+.desk .chat { height: 100%; }
+.swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.5rem; padding: 1rem; }
+.swatch { display: flex; align-items: center; gap: 0.6rem; font: 500 12px/1.3 "JetBrains Mono Variable", monospace; color: var(--color-ink-2); }
+.swatch i { width: 1.75rem; height: 1.75rem; border-radius: 6px; box-shadow: inset 0 0 0 1px var(--color-rule); flex: none; }
+.ref-note { max-width: 48rem; margin-top: 0.75rem; font-size: 13px; color: oklch(45% 0.018 257); }
+.ref-note code { font: 500 12px "JetBrains Mono Variable", monospace; }
