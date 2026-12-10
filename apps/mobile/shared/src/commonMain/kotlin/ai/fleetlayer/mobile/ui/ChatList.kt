@@ -64,8 +64,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -387,15 +389,17 @@ private fun Bubble(text: String, from: String? = null, quiet: Boolean = false) {
         val ink = if (quiet) colours.label else Color.White
         val link = if (quiet) colours.accent else Color.White
         val annotated = remember(text, link, quiet) { Markdown.links(text).annotated(link, underlined = !quiet) }
-        SelectableText(text) {
-            BasicText(
-                annotated,
-                Modifier
-                    .background(if (quiet) colours.fillTertiary else colours.accentFill, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 9.dp)
-                    .noOrphan(annotated, prose),
-                style = prose.copy(color = ink),
-            )
+        CompositionLocalProvider(LocalTextSelectionColors provides if (quiet) colours.selection else OnAccentSelection) {
+            SelectableText(text) {
+                BasicText(
+                    annotated,
+                    Modifier
+                        .background(if (quiet) colours.fillTertiary else colours.accentFill, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 14.dp, vertical = 9.dp)
+                        .noOrphan(annotated, prose),
+                    style = prose.copy(color = ink),
+                )
+            }
         }
     }
 }

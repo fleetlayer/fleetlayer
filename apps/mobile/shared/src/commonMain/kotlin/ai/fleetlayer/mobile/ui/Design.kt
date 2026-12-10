@@ -9,6 +9,7 @@ import ai.fleetlayer.mobile.resources.space_grotesk_500
 import ai.fleetlayer.mobile.resources.space_grotesk_600
 import ai.fleetlayer.mobile.core.HexColour
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
@@ -136,6 +137,20 @@ data class Palette(
 }
 
 val LocalPalette = staticCompositionLocalOf { Palette.light }
+
+/**
+ * A text selection's colours: the accent's handles over a wash of it, strong enough to see in dark (sc-12262: Compose's
+ * own pale blue all but vanished on the dark screen, so a long press felt like it selected nothing). Provided wherever
+ * the palette is.
+ */
+val Palette.selection: TextSelectionColors
+    get() = if (dark) DARK_SELECTION else LIGHT_SELECTION
+
+private val LIGHT_SELECTION = TextSelectionColors(handleColor = Palette.light.accent, backgroundColor = Palette.light.accent.copy(alpha = 0.3f))
+private val DARK_SELECTION = TextSelectionColors(handleColor = Palette.dark.accent, backgroundColor = Palette.dark.accent.copy(alpha = 0.55f))
+
+/** A selection in the person's own blue bubble: white over the blue, which an accent wash wouldn't show on. */
+val OnAccentSelection = TextSelectionColors(handleColor = Color.White, backgroundColor = Color.White.copy(alpha = 0.38f))
 
 /** The colours of the screen being drawn. */
 val colours: Palette

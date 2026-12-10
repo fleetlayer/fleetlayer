@@ -167,7 +167,8 @@ final class ChatTests: XCTestCase {
         let message = element(app, containing: "I've drafted it in")
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         let whole = message.label
-        message.press(forDuration: 1.2)
+        // On the first word, which a long press selects whole (a press past a line's end selects only its last character).
+        message.coordinate(withNormalizedOffset: CGVector(dx: 0.04, dy: 0.08)).press(forDuration: 1.2)
         sleep(1)
         shot("6-selected")
         let own = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Select Text")).firstMatch
@@ -183,6 +184,7 @@ final class ChatTests: XCTestCase {
         let pasted = typed(app).replacingOccurrences(of: " | ", with: "").trimmingCharacters(in: .whitespaces)
         XCTAssertFalse(pasted.isEmpty, "the selected words, pasted")
         XCTAssertTrue(pasted.count < whole.count, "a part of the message, not all of it: \"\(pasted)\"")
+        XCTAssertTrue(pasted.hasPrefix("I") && pasted.count >= 3, "the word under the finger, not \"\(pasted)\"")
     }
 
     // 7 to 10: the made-up fleet does something to the open session 8 seconds after launch (`-demoBlip`), for 8 seconds
@@ -576,5 +578,4 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(element(app, containing: "waiting on a prompt").waitForExistence(timeout: 10), "a refusal says why")
         shot("22-refused")
     }
-
 }

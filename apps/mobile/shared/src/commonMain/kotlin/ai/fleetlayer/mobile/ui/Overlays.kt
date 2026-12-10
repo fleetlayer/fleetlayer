@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -258,7 +259,7 @@ fun Sheet(
                     .clip(shape)
                     .clickable(remember { MutableInteractionSource() }, indication = null) {},
             ) {
-                CompositionLocalProvider(LocalInSheet provides true, LocalBottomClearance provides if (full) bottom else 0.dp, LocalPalette provides palette) {
+                CompositionLocalProvider(LocalInSheet provides true, LocalBottomClearance provides if (full) bottom else 0.dp, LocalPalette provides palette, LocalTextSelectionColors provides palette.selection) {
                     Box(Modifier.weight(1f).fillMaxWidth().hidesKeyboard()) {
                         // The medium sheet's bar sits a little lower, under its grabber.
                         Column(Modifier.fillMaxSize().padding(top = if (full) 0.dp else 2.dp)) {
