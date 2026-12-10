@@ -6,4 +6,5 @@
 - **Vouching twice in a second is no longer refused.** The control plane refused an admin's binding (of the key
   log's key, or of a device's sealing key) whose time wasn't later than the one it kept, so sending the same binding
   again within a second (`plane root init` then `plane root key-log`) failed with "a newer binding … is kept
-  already". The same binding again is now taken and changes nothing; an older or a different one is still refused.
+  already". The same binding again, byte for byte, is now answered as accepted and changes nothing, not even the audit
+  log (anyone can replay a public binding); an older or a different one is still refused.
