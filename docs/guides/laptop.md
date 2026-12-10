@@ -48,7 +48,9 @@ out. `fleetlayer down` stops them all and keeps every file; `fleetlayer up` agai
 
 On a machine that's already set up, `up` runs only what its files name. That includes one whose node.yaml you or your
 configuration management wrote. It never adds a gateway or a control plane to it, and never edits node.yaml unless
-you ask: `fleetlayer up --gateway` adds the gateway (its line in node.yaml, gateway.yaml and its service).
+you ask: `fleetlayer up --gateway` adds the gateway (its line in node.yaml, gateway.yaml and its service). When you
+install a session manager or a harness after setting up (Orca, tmux, herdr, Codex…), `up` says it isn't in node.yaml
+yet, and `fleetlayer up --add <name>` adds the same item a fresh setup would write, at the end of `plugins:`.
 
 Useful flags: `--alerts-to planning` (a session that hears when something goes down; on a later `up` it doesn't
 change an existing gateway.yaml, so set `alerts.session` there), `--no-hub`, `--no-pages`, `--no-dashboard`,

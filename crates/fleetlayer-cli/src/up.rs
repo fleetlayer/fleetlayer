@@ -12,6 +12,7 @@
 //!
 //! Every port binds to 127.0.0.1. `down` stops the three services and leaves every file.
 
+use fleetlayer_protocol::yaml_text;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -68,6 +69,10 @@ pub struct UpArgs {
     /// up, `up` runs only what node.yaml names, and this adds the `gateway:` line, gateway.yaml and its service.
     #[arg(long)]
     pub gateway: bool,
+    /// Add a session plugin this machine can run (orca, herdr, tmux, claude-code…) to a node.yaml written before it
+    /// was here: `up` names the ones it finds missing. Repeat it for several.
+    #[arg(long = "add", value_name = "PLUGIN")]
+    pub add: Vec<String>,
     /// The gateway's port. Default 7680, or 7690 for a second instance (`$FLEETLAYER_INSTANCE`).
     #[arg(long = "port", value_name = "PORT")]
     pub port_arg: Option<u16>,
@@ -521,56 +526,110 @@ pub fn node_yaml_text(
             yaml_str(&d.login.display().to_string()),
         ));
     }
-    if let Some(herdr) = &sessions.herdr {
-        y.push_str(&format!(
-            "  # Your herdr tabs, so the fleet sees and reaches every session in them.\n  - name: herdr\n    command: fleetlayer-herdr\n    config:\n      program: {}\n",
-            yaml_str(&herdr.display().to_string())
-        ));
-    }
-    if let Some(rex) = &sessions.rex {
-        y.push_str(&format!(
-            "  # Your Rex sessions, so the fleet sees and reaches the agents in them.\n  - name: rex\n    command: fleetlayer-rex\n    config:\n      program: {}\n",
-            yaml_str(&rex.display().to_string())
-        ));
-    }
-    if let Some(tmux) = &sessions.tmux {
-        y.push_str(&format!(
-            "  # Your tmux panes, so the fleet sees and reaches the agents running in them.\n  - name: tmux\n    command: fleetlayer-tmux\n    config:\n      program: {}\n",
-            yaml_str(&tmux.display().to_string())
-        ));
-    }
-    if sessions.orca {
-        y.push_str("  # Your Orca agents, so the fleet sees and reaches the agents in Orca's terminals.\n  - name: orca\n    command: fleetlayer-orca\n");
-    }
-    if sessions.claude_code {
-        y.push_str("  # Claude Code's own view of each session (status, transcript), and starting sessions.\n  - name: claude-code\n    command: fleetlayer-claude-code\n");
-    }
-    for (name, program) in &sessions.harnesses {
-        let about = HARNESSES.iter().find(|h| h.0 == *name).map_or("", |h| h.2);
-        y.push_str(&format!(
-            "  # {about} (docs/harnesses.md).\n  - name: {name}\n    command: fleetlayer-harness\n    args: [{name}]\n"
-        ));
-        // pi's and Codex's plugins publish their accounts' usage (`pi.tokens`, `codex.usage`, `codex.tokens`).
-        if matches!(*name, "pi" | "codex") {
-            y.push_str("    grants: [reading.publish]\n");
-        }
-        if matches!(*name, "opencode" | "codex") {
-            y.push_str(&format!("    config:\n      program: {}\n", yaml_str(&program.display().to_string())));
-        }
+    for (_, block) in session_blocks(sessions) {
+        y.push_str(&block);
     }
     let hint = if sessions.claude_code {
         "# Flags for every session `fleetlayer session start` opens here (left out: Claude Code's default mode).\n# harnesses:\n#   claude: { args: [--permission-mode, auto] }\n"
     } else {
         ""
     };
-    if let Some(claude) = &sessions.summaries {
-        y.push_str(&format!(
-            "  # A short summary of each session as it goes (runs Claude Code, so it spends tokens).\n  - name: summaries\n    command: fleetlayer-summaries\n    grants: [sessions.watch, summary.publish, message.send]\n    config:\n      claude: {}\n",
-            yaml_str(&claude.display().to_string())
-        ));
-    }
     y.push_str(hint);
     y
+}
+
+/// The node.yaml item of each session plugin this machine can run, by its name, in the order a fresh node.yaml lists
+/// them: what `up` writes on a fresh setup and what `up --add <name>` adds to one written before.
+fn session_blocks(sessions: &SessionPlugins) -> Vec<(&'static str, String)> {
+    let mut out = vec![];
+    if let Some(herdr) = &sessions.herdr {
+        out.push(("herdr", format!(
+            "  # Your herdr tabs, so the fleet sees and reaches every session in them.\n  - name: herdr\n    command: fleetlayer-herdr\n    config:\n      program: {}\n",
+            yaml_str(&herdr.display().to_string())
+        )));
+    }
+    if let Some(rex) = &sessions.rex {
+        out.push(("rex", format!(
+            "  # Your Rex sessions, so the fleet sees and reaches the agents in them.\n  - name: rex\n    command: fleetlayer-rex\n    config:\n      program: {}\n",
+            yaml_str(&rex.display().to_string())
+        )));
+    }
+    if let Some(tmux) = &sessions.tmux {
+        out.push(("tmux", format!(
+            "  # Your tmux panes, so the fleet sees and reaches the agents running in them.\n  - name: tmux\n    command: fleetlayer-tmux\n    config:\n      program: {}\n",
+            yaml_str(&tmux.display().to_string())
+        )));
+    }
+    if sessions.orca {
+        out.push(("orca", "  # Your Orca agents, so the fleet sees and reaches the agents in Orca's terminals.\n  - name: orca\n    command: fleetlayer-orca\n".into()));
+    }
+    if sessions.claude_code {
+        out.push(("claude-code", "  # Claude Code's own view of each session (status, transcript), and starting sessions.\n  - name: claude-code\n    command: fleetlayer-claude-code\n".into()));
+    }
+    for (name, program) in &sessions.harnesses {
+        let about = HARNESSES.iter().find(|h| h.0 == *name).map_or("", |h| h.2);
+        let mut b = format!(
+            "  # {about} (docs/harnesses.md).\n  - name: {name}\n    command: fleetlayer-harness\n    args: [{name}]\n"
+        );
+        // pi's and Codex's plugins publish their accounts' usage (`pi.tokens`, `codex.usage`, `codex.tokens`).
+        if matches!(*name, "pi" | "codex") {
+            b.push_str("    grants: [reading.publish]\n");
+        }
+        if matches!(*name, "opencode" | "codex") {
+            b.push_str(&format!("    config:\n      program: {}\n", yaml_str(&program.display().to_string())));
+        }
+        out.push((name, b));
+    }
+    if let Some(claude) = &sessions.summaries {
+        out.push(("summaries", format!(
+            "  # A short summary of each session as it goes (runs Claude Code, so it spends tokens).\n  - name: summaries\n    command: fleetlayer-summaries\n    grants: [sessions.watch, summary.publish, message.send]\n    config:\n      claude: {}\n",
+            yaml_str(&claude.display().to_string())
+        )));
+    }
+    out
+}
+
+/// `up --add`: each named session plugin's item added to `text`, an existing node.yaml, with a line for each to print.
+/// A name this machine can't run says why; one already there is left alone. An unknown name is an error.
+fn add_session_plugins(
+    text: &str,
+    add: &[String],
+    blocks: &[(&'static str, String)],
+    skipped: &[String],
+) -> anyhow::Result<(String, Vec<String>)> {
+    let known: Vec<&str> = ["herdr", "rex", "tmux", "orca", "claude-code", "summaries"]
+        .into_iter()
+        .chain(HARNESSES.iter().map(|h| h.0))
+        .collect();
+    let mut text = text.to_string();
+    let mut lines = vec![];
+    for name in add {
+        if !known.contains(&name.as_str()) {
+            anyhow::bail!("--add takes a session plugin: {}", known.join(", "));
+        }
+        if yaml_text::plugin_text(&text, name).is_some() {
+            lines.push(format!("{name} is already in node.yaml."));
+            continue;
+        }
+        let Some((_, block)) = blocks.iter().find(|(n, _)| n == name) else {
+            let why = skipped.iter().find(|s| s.starts_with(&format!("{name}:"))).map_or_else(
+                || format!("{name} doesn't run here, so `up` didn't add it."),
+                |s| format!("Didn't add {s}."),
+            );
+            lines.push(why);
+            continue;
+        };
+        match yaml_text::add_plugin(&text, name, block) {
+            Some(out) => {
+                text = out;
+                lines.push(format!("Added {name} to node.yaml."));
+            }
+            None => lines.push(format!(
+                "Didn't add {name}: node.yaml's plugins: isn't a list `up` can add to. Add it by hand (docs/guides/laptop.md)."
+            )),
+        }
+    }
+    Ok((text, lines))
 }
 
 /// The account's own home: where the shell's `~` pointed when it found its tools, even for a second instance whose
@@ -921,26 +980,29 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
                 node_yaml.display()
             ));
         }
-        let (sessions, _) = detect_sessions(a.summaries);
-        for (plugin, flag) in [
-            ("ai-auth", a.no_hub),
-            ("pages", a.no_pages),
-            ("dashboard", !dashboard),
-            ("herdr", sessions.herdr.is_none()),
-            ("rex", sessions.rex.is_none()),
-            ("tmux", sessions.tmux.is_none()),
-            ("orca", !sessions.orca),
-            ("claude-code", !sessions.claude_code),
-            ("summaries", sessions.summaries.is_none()),
-            ("pi", !sessions.harnesses.iter().any(|h| h.0 == "pi")),
-            ("opencode", !sessions.harnesses.iter().any(|h| h.0 == "opencode")),
-            ("codex", !sessions.harnesses.iter().any(|h| h.0 == "codex")),
-            ("gemini", !sessions.harnesses.iter().any(|h| h.0 == "gemini")),
-            ("cursor", !sessions.harnesses.iter().any(|h| h.0 == "cursor")),
-        ] {
+        let (sessions, skipped) = detect_sessions(a.summaries);
+        let blocks = session_blocks(&sessions);
+        // Read again: --gateway may have added its line since.
+        let current = std::fs::read_to_string(&node_yaml)?;
+        let (text, lines) = add_session_plugins(&current, &a.add, &blocks, &skipped)?;
+        if text != current {
+            fleetlayer_protocol::local::write_atomic(&node_yaml, &text, 0o600)?;
+        }
+        for l in lines {
+            println!("{l}");
+        }
+        for (plugin, flag) in [("ai-auth", a.no_hub), ("pages", a.no_pages), ("dashboard", !dashboard)] {
             if !flag && !text.contains(&format!("name: {plugin}")) {
                 notes.push(format!(
                     "{} existed, so `up` left its plugins alone: {plugin} isn't in it. See docs/guides/laptop.md for the section to add.",
+                    node_yaml.display()
+                ));
+            }
+        }
+        for (plugin, _) in &blocks {
+            if yaml_text::plugin_text(&text, plugin).is_none() {
+                notes.push(format!(
+                    "{plugin} runs here but isn't in {}, written before it was: `fleetlayer up --add {plugin}` adds it.",
                     node_yaml.display()
                 ));
             }
@@ -1224,6 +1286,59 @@ mod tests {
         assert!(!orca_has_run(home.path()), "an empty folder (another program's) isn't Orca");
         std::fs::write(profile.join("Local State"), "{}").unwrap();
         assert!(orca_has_run(home.path()));
+    }
+
+    /// `up --add` on a node.yaml written before Orca (sc-12206 item 6): the item a fresh setup would write, at the end
+    /// of plugins:, before anything after it; a plugin already there, one this machine can't run and a name that isn't
+    /// a session plugin each say so.
+    #[test]
+    fn up_add_puts_a_missing_session_plugin_into_an_existing_node_yaml() {
+        let before = "name: laptop\nplugins:\n  # Mine.\n  - name: herdr\n    command: fleetlayer-herdr\ngateway: \"http://127.0.0.1:7680\"\n";
+        let sessions = SessionPlugins {
+            herdr: Some("/h/.local/bin/herdr".into()),
+            rex: None,
+            tmux: None,
+            orca: true,
+            claude_code: false,
+            harnesses: vec![],
+            summaries: None,
+        };
+        let blocks = session_blocks(&sessions);
+        let skipped = vec!["tmux: fleetlayer-tmux isn't installed next to fleetlayer".to_string()];
+        let add = |names: &[&str]| {
+            add_session_plugins(before, &names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), &blocks, &skipped)
+        };
+        let (out, lines) = add(&["orca"]).unwrap();
+        assert_eq!(lines, ["Added orca to node.yaml."]);
+        let v: serde_json::Value = yaml_serde_from(&out);
+        assert_eq!(v["plugins"][1]["name"], "orca");
+        assert_eq!(v["plugins"][1]["command"], "fleetlayer-orca");
+        assert_eq!(v["gateway"], "http://127.0.0.1:7680", "what came after plugins: stays");
+        assert!(out.starts_with("name: laptop\nplugins:\n  # Mine.\n  - name: herdr\n"), "{out}");
+        assert_eq!(
+            yaml_text::plugin_text(&out, "orca"),
+            yaml_text::plugin_text(&node_yaml_with(&sessions), "orca"),
+            "the same item a fresh setup writes"
+        );
+
+        let (out, lines) = add(&["herdr", "tmux", "rex"]).unwrap();
+        assert_eq!(out, before, "nothing added");
+        assert_eq!(
+            lines,
+            [
+                "herdr is already in node.yaml.",
+                "Didn't add tmux: fleetlayer-tmux isn't installed next to fleetlayer.",
+                "rex doesn't run here, so `up` didn't add it.",
+            ]
+        );
+        assert!(
+            add(&["pages"]).unwrap_err().to_string().contains("--add takes a session plugin: herdr, rex, tmux, orca")
+        );
+    }
+
+    /// A fresh node.yaml with these session plugins and nothing else of note.
+    fn node_yaml_with(sessions: &SessionPlugins) -> String {
+        node_yaml_text("ws://x/v1/link", Path::new("/t"), "http://g", None, None, None, sessions)
     }
 
     #[test]

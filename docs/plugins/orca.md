@@ -10,7 +10,7 @@ It talks to the running Orca over the same local socket Orca's own command line 
 
 Run Orca as usual: the desktop app, or `orca serve` on a machine with no screen. `fleetlayer up` adds the plugin when
 Orca has run on the computer for your user. On a computer set up before that, `fleetlayer up` says the plugin is
-missing from `node.yaml`; [add it by hand](#adding-it-by-hand).
+missing from `node.yaml`, and `fleetlayer up --add orca` adds it (or [add it by hand](#adding-it-by-hand)).
 
 The plugin finds Orca through the `orca-runtime.json` file in Orca's profile folder, which Orca writes when it starts
 and readable only by your Unix user, so the node must run as the same user as Orca. With Orca closed, the plugin lists no sessions and isn't
