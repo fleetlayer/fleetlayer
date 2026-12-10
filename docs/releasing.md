@@ -47,6 +47,14 @@ missing file in the release, a checksum that doesn't match, a full disk) shows a
 status until one succeeds or no newer release is out. Upgrading by hand, going back to the previous release, and where
 the files live are in [Set up a node that keeps running](guides/node-services.md#5-updates).
 
+The check doesn't use GitHub's API, whose unauthenticated limit (60 requests an hour per address) a few machines behind
+one NAT can use up. It reads the latest release from where `github.com/fleetlayer/fleetlayer/releases/latest`
+redirects, main builds from the releases feed, each release's files from their download links, and main's history from
+a small clone it keeps (`~/.local/state/fleetlayer/main-history.git`, about 2 MB, no files) when git is installed. Each
+node checks at its own random moment in the interval. A check that fails (the network, GitHub) is tried again within
+minutes, backing off, and once checks have failed for a whole interval it's a problem in the node's heartbeat, so a node
+falling behind is heard about.
+
 ### Install only signed releases
 
 With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on the machine, a node can also refuse any
