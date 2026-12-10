@@ -3223,10 +3223,8 @@ mod tests {
         // as Sam.
         let page = get_page(&app, "/sessions/laptop/s1", &sam).await;
         assert!(page.contains(r#"data-load="tail""#) && !page.contains("Shipped the api."), "{page}");
-        assert!(
-            !seen.lock().unwrap().iter().any(|(what, _)| what.starts_with("timeline")),
-            "the page waits on no conversation"
-        );
+        let read = seen.lock().unwrap().iter().any(|(what, _)| what.starts_with("timeline"));
+        assert!(!read, "the page waits on no conversation");
         let (status, _, body) = get(&app, "/_/sessions/laptop/s1/chat?tail=1", Some(&sam)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert!(body.contains("Shipped the api.") && body.contains(r#""offset":300"#), "{body}");
@@ -3533,16 +3531,9 @@ mod tests {
         // Its heading names it as the copy deck does: the name, then its computer in grey (sc-11543).
         assert!(body.contains(r#"<h1><span class="named" title="api-refactor@workers"><span class="nm">api-refactor</span> <span class="on">on <span class="mach">workers</span></span></span></h1>"#), "{body}");
         // Sent before its conversation (sc-12016): an outline where the messages go, which the script fills.
-        assert!(
-            body.contains(r#"data-load="tail""#)
-                && body.contains("chat-loading")
-                && !body.contains("cargo test -p billing"),
-            "{body}"
-        );
-        assert!(
-            body.contains(r#"href="/sessions/workers/d1f0?full=1""#),
-            "the page without script links to the full one: {body}"
-        );
+        assert!(body.contains(r#"data-load="tail""#) && body.contains("chat-loading"), "{body}");
+        assert!(!body.contains("cargo test -p billing"), "{body}");
+        assert!(body.contains(r#"href="/sessions/workers/d1f0?full=1""#), "without script, the full page: {body}");
         let (status, _, body) = get(&app, "/sessions/workers/d1f0?full=1", None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(body.contains("cargo test -p billing") && !body.contains(r#"data-load="tail""#), "{body}");
