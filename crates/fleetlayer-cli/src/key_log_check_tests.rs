@@ -284,3 +284,42 @@ fn rebuilt_leaves_are_the_logs_first_and_come_only_once() {
     assert!(r.findings.iter().any(|f| f.contains("a new leaf logged again")), "{:?}", r.findings);
     assert!(analyse(ROOT, &root, &s, &leaves, &seen, 6).0.findings.is_empty());
 }
+
+#[test]
+fn two_rebuilt_leaves_never_share_one_position() {
+    // Two explanations naming the same leaf would leave a leaf of the first ones uncovered.
+    let (root, mut s, leaves) = log();
+    s.annotations = vec![note("rebuild", "root", ROOT, 1), note("rebuild", "root", ROOT, 1)];
+    let (r, seen) = analyse(ROOT, &root, &s, &leaves, &BTreeMap::new(), 0);
+    assert!(r.findings.is_empty(), "the same explanation twice is one: {:?}", r.findings);
+    assert_eq!(seen.len(), 1);
+    // Kept explanations that both claim leaf 0, as a plane could forge them, are caught when they come back.
+    let forged: BTreeMap<String, u64> =
+        [("rebuild:root:fr_test:1".to_string(), 0), ("rebuild:policy:default:1".to_string(), 0)].into();
+    s.annotations = vec![note("rebuild", "root", ROOT, 1), note("rebuild", "policy", "default", 1)];
+    let r = analyse(ROOT, &root, &s, &leaves, &forged, 0).0;
+    assert!(r.findings.iter().any(|f| f.contains("moved from leaf 0 to 1")), "{:?}", r.findings);
+}
+
+#[test]
+fn accepting_never_takes_another_history() {
+    // A checkpoint that doesn't extend the kept one stays a finding: the person isn't even asked.
+    let (_, _, leaves) = log();
+    let first = cp(&leaves[..4]);
+    let mut other = leaves.clone();
+    other[1] = leaf(Kind::Policy, "default", 1, '0');
+    let r = continuity(&other, &cp(&other), Some((first.size, first.root)));
+    assert!(!r.findings.is_empty());
+    let asked = std::cell::Cell::new(false);
+    let yes = || {
+        asked.set(true);
+        Ok(true)
+    };
+    assert!(!takes(true, r.findings.is_empty(), yes).unwrap());
+    assert!(!asked.get(), "never asked to take another history");
+    assert!(takes(true, true, || Ok(true)).unwrap(), "odd but explained leaves, accepted after review");
+    assert!(!takes(true, true, || Ok(false)).unwrap());
+    assert!(!takes(false, true, || unreachable!()).unwrap(), "a scheduled run never asks");
+    let why = refuse_accept(Path::new("/state/key-log-monitor/fp_x.json"));
+    assert!(why.contains("another history") && why.contains("remove /state/key-log-monitor/fp_x.json"), "{why}");
+}

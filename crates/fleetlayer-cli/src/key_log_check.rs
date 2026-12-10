@@ -215,7 +215,12 @@ pub fn analyse(
     // Version 1's leaves are logged again once, before anything else, so rebuilt leaves are the log's first ones; and
     // once a checkpoint was checked clean the rebuild is long done (sc-11997).
     let rebuilt: Vec<(&String, &u64)> = seen.iter().filter(|(k, _)| k.starts_with("rebuild:")).collect();
+    // Each at a leaf of its own and every one below their count: exactly the leaves 0 to n-1.
+    let mut at: HashSet<u64> = HashSet::new();
     for (k, i) in &rebuilt {
+        if !at.insert(**i) {
+            r.findings.push(format!("the control plane names leaf {i} as logged again twice (one is {k})"));
+        }
         if **i >= rebuilt.len() as u64 {
             r.findings.push(format!(
                 "the control plane says leaf {i} ({k}) was logged again from the log's first version, but it isn't \
@@ -450,7 +455,7 @@ pub async fn check(config_dir: &Path, state_dir: &Path, ask: &Ask, now: i64) -> 
     st.health.plane = id.clone();
     st.health.url = base.clone();
     st.health.every = ask.every;
-    let outcome = run_once(&client, &base, token.trim(), &s, ask, &mut st, now).await;
+    let outcome = run_once(&client, &base, token.trim(), &s, ask, (&mut st, &path), now).await;
     match &outcome {
         Ok(Outcome::Clean(_)) => {
             st.health.checked_at = now;
@@ -477,7 +482,7 @@ async fn run_once(
     token: &str,
     s: &fleetlayer_plane::root::State,
     ask: &Ask,
-    st: &mut State,
+    (st, path): (&mut State, &Path),
     now: i64,
 ) -> anyhow::Result<Outcome> {
     let mut notes = vec![];
@@ -583,9 +588,15 @@ async fn run_once(
     report.notes = notes;
     st.log_key = Some(reply.log_key.clone());
     st.binding_at = st.binding_at.max(at);
-    // A finding stays until the log is clean or the person, having looked into it, accepts this log as checked.
-    if !report.findings.is_empty() && !(ask.accept && accepted(&report.findings)?) {
-        return Ok(Outcome::Found(report));
+    // A finding stays until the log is clean or the person, having looked into it, accepts this log as checked:
+    // never a log that doesn't extend the one this device checked, which would move it onto another history.
+    if !report.findings.is_empty() {
+        if ask.accept && !continuous {
+            report.notes.push(refuse_accept(path));
+        }
+        if !takes(ask.accept, continuous, || accepted(&report.findings))? {
+            return Ok(Outcome::Found(report));
+        }
     }
     for f in std::mem::take(&mut report.findings) {
         report.notes.push(format!("accepted after review: {f}"));
@@ -594,6 +605,22 @@ async fn run_once(
     st.size = cp.size;
     st.root = hex::encode(cp.root);
     Ok(Outcome::Clean(report))
+}
+
+/// Whether a run with findings is taken as checked: only with `--accept`, only for a log that extends the one this
+/// device checked (never asking the person otherwise), and only when they say yes.
+pub fn takes(accept: bool, continuous: bool, yes: impl FnOnce() -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+    Ok(accept && continuous && yes()?)
+}
+
+/// Why `--accept` doesn't take a log that doesn't extend the kept one, and what to do instead.
+pub fn refuse_accept(state: &Path) -> String {
+    format!(
+        "--accept takes only a log that extends the one this device checked; this one doesn't, so taking it would move \
+         this device onto another history. If you're sure it's right (the control plane was replaced and you checked \
+         its new log another way), start over: remove {} and run the check again, which pins the log on first use",
+        state.display()
+    )
 }
 
 /// Ask at the terminal whether to take a log with `findings` as checked. Only a person answers: never a pipe.

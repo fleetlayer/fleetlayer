@@ -1244,7 +1244,9 @@ and 2 when it couldn't check (no answer, too few witness cosignatures, no admin 
   checked, or one that moves or disappears, is a finding.
 - **A finding stays until you deal with it.** A run that finds something doesn't move its checkpoint on, so the
   finding comes back every run, and the node's health shows it, until the log is clean again. Once you've looked into
-  each one, `--accept` takes the log as checked from there (it asks at the terminal, so a scheduled run can't).
+  each one, `--accept` takes the log as checked from there (it asks at the terminal, so a scheduled run can't). It
+  never takes a log that doesn't extend the one the device checked: that's another history, and the way back is to
+  start over by removing the monitor's state file, which pins the log again on first use.
 
 Only a fleet-key admin can explain every leaf, so the command refuses on another device. Its state, per control plane,
 is a file in `~/.local/state/fleetlayer/key-log-monitor/`; the node on the same device shows on its health what the
