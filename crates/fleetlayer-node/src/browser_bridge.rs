@@ -2013,6 +2013,17 @@ mod tests {
         out.extension.iter().map(|m| serde_json::from_str(m).unwrap()).collect()
     }
 
+    /// The guard's look at a tab just attached (sc-12017), answered with a web page: what it held goes on.
+    fn answer_look(b: &mut Bridge, out: &Out) -> Out {
+        let look = sent(out).into_iter().rfind(|m| m["params"][1] == "Target.getTargetInfo").expect("a look");
+        b.on_extension(json!({"id": look["id"], "result": {"targetInfo": {"url": "https://example.com/"}}}).to_string())
+    }
+
+    /// What the bridge sent besides the guard's look.
+    fn without_look(out: &Out) -> Vec<Value> {
+        sent(out).into_iter().filter(|m| m["params"][1] != "Target.getTargetInfo").collect()
+    }
+
     /// The guard in the bridge: an attached tab gets interception, and the relay hears it's attached only once the
     /// guard knows where its page is; a command to go to one of the fleet's own pages is answered by the bridge.
     #[test]
@@ -2099,8 +2110,9 @@ mod tests {
         assert_eq!(b.on_extension(event.clone()), Out { extension: vec![], relay: vec![event], view: vec![] });
         let ok = r#"{"id":1,"result":{}}"#.to_string();
         let out = b.on_extension(ok.clone());
-        assert_eq!(out.relay, vec![ok]);
-        let own = sent(&out);
+        assert!(out.relay.is_empty(), "not until the guard knows where the page is");
+        assert_eq!(answer_look(&mut b, &out).relay, vec![ok]);
+        let own = without_look(&out);
         assert_eq!(own.len(), 3);
         assert_eq!(own[0]["method"], "chrome.debugger.sendCommand");
         assert_eq!(own[0]["params"], json!([{"tabId": 7}, "Emulation.setFocusEmulationEnabled", {"enabled": true}]));
@@ -2272,11 +2284,12 @@ mod tests {
                 "Target.setAutoAttach",
                 "Emulation.setEmulatedMedia",
                 "Page.createIsolatedWorld",
-                "Runtime.callFunctionOn",
+                "Target.getTargetInfo",
             ]
         );
         assert_eq!(sent(&out)[5]["params"][2]["media"], "print");
-        assert_eq!(*out.extension.last().unwrap(), waiting, "the waiting command, as it came");
+        // The guard's look at the page (sc-12017), then what waited, as it came.
+        assert_eq!(answer_look(&mut b, &out).extension, vec![waiting], "the waiting command, as it came");
         assert!(b.notes.is_empty());
         assert!(b.events.iter().any(|e| e.starts_with("got tab 7 back")), "{:?}", b.events);
         // The init script has a new identifier now: removing it by the old one reaches the new one.
@@ -2395,6 +2408,7 @@ mod tests {
         let out = b.on_extension(answer(&again["id"], json!({})));
         let probe = sent(&out)[0]["id"].clone();
         let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        let out = answer_look(&mut b, &out);
         assert_eq!(*out.extension.last().unwrap(), waiting, "the waiting command goes on once it's back");
         // Any other error is the command's own: nothing happens to the tab.
         b.on_relay(command(22, 7, "Page.navigate", json!({"url": "x"})));
@@ -2469,6 +2483,7 @@ mod tests {
         let out = b.on_extension(answer(&try2, json!({})));
         let probe = sent(&out)[0]["id"].clone();
         let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        let out = answer_look(&mut b, &out);
         assert_eq!(*out.extension.last().unwrap(), waiting);
         assert!(b.events.iter().any(|e| e.contains("doesn't answer yet")), "{:?}", b.events);
     }
@@ -2498,6 +2513,7 @@ mod tests {
         let out = b.on_extension(answer(&try2["id"], json!({})));
         let probe = sent(&out)[0]["id"].clone();
         let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
+        let out = answer_look(&mut b, &out);
         assert_eq!(*out.extension.last().unwrap(), waiting);
         // Long after, nothing gives it up.
         assert!(b.expire(start + REATTACH_FRAME_FOR * 2).relay.is_empty());
@@ -2693,7 +2709,7 @@ mod tests {
         b.on_relay(attach(1, 7));
         let ok = r#"{"id":1,"result":{}}"#.to_string();
         let out = b.on_extension(ok.clone());
-        assert_eq!(out.relay, vec![ok]);
+        assert_eq!(answer_look(&mut b, &out).relay, vec![ok]);
         let quiet = sent(&out)[1]["id"].as_u64().unwrap();
         let refused = json!({"id": quiet, "error": "Page.addScriptToEvaluateOnNewDocument is not allowed"});
         assert_eq!(b.on_extension(refused.to_string()), Out::default(), "the relay never sees it");
@@ -3184,6 +3200,11 @@ mod tests {
         let quiet = text(ext.next().await);
         assert_eq!(quiet["params"][1], "Page.addScriptToEvaluateOnNewDocument");
         assert_eq!(text(ext.next().await)["params"][1], "Runtime.addBinding");
+        // The guard's look at where the page is (sc-12017): the relay hears the tab is attached once it's answered.
+        let look = text(ext.next().await);
+        assert_eq!(look["params"][1], "Target.getTargetInfo");
+        let page = json!({"id": look["id"], "result": {"targetInfo": {"url": "https://example.com/"}}});
+        ext.send(Message::Text(page.to_string().into())).await.unwrap();
         assert_eq!(text(relay_ws.next().await), json!({"id": 1, "result": {}}));
         ext.send(Message::Text(json!({"id": emulate["id"], "result": {}}).to_string().into())).await.unwrap();
         ext.send(Message::Text(json!({"id": quiet["id"], "result": {}}).to_string().into())).await.unwrap();
