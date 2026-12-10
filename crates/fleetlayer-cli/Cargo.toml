@@ -35,7 +35,7 @@ sha2 = "0.11"
 hex = "0.4"
 age = { version = "=0.13.0", default-features = false, features = ["legacy"] }
 # `fleetlayer plane root`: fetching and sending a plane's root document (already in the tree, through the node).
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json"] }
 zeroize = "1"
 # `fleetlayer up` and `fleetlayer phone`: the phone's QR code, drawn in the terminal.
 qrcode = { version = "0.15.0", default-features = false }

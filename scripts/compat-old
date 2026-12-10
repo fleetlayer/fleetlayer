@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# The last release's Linux binaries, for the tests that run them beside this build's (crates/fleetlayer-cli/tests/
+# compat.rs and upgrade.rs): its tarball from the GitHub release, checked against the release's SHA256SUMS and against
+# its build attestation (built by this repository's release workflow, not only matching a checksum from the same
+# release), then unpacked. Prints the folder of binaries, for FLEETLAYER_COMPAT_OLD.
+#
+#   scripts/compat-old [<tag>] [<folder>]
+#
+# <tag> defaults to the newest release that's neither a draft nor a pre-release; <folder> to a new temporary one.
+# Needs gh, signed in (GH_TOKEN in CI). COMPAT_TARGET picks another target (x86_64-unknown-linux-gnu by default).
+set -euo pipefail
+repo=${GITHUB_REPOSITORY:-fleetlayer/fleetlayer}
+tag=${1:-$(gh release list --repo "$repo" --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')}
+[ -n "$tag" ] || { echo "scripts/compat-old: no published release in $repo" >&2; exit 1; }
+name="fleetlayer-$tag-${COMPAT_TARGET:-x86_64-unknown-linux-gnu}"
+dir=${2:-$(mktemp -d)}
+mkdir -p "$dir"
+gh release download "$tag" --repo "$repo" --dir "$dir" --clobber --pattern "$name.tar.gz" --pattern SHA256SUMS >&2
+(cd "$dir" && grep " $name.tar.gz\$" SHA256SUMS | sha256sum -c >&2)
+gh attestation verify "$dir/$name.tar.gz" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" >&2
+tar -C "$dir" -xzf "$dir/$name.tar.gz"
+echo "$dir/$name"

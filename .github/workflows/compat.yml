@@ -2,20 +2,23 @@ name: Compat
 
 # This build's control plane and node against the last release's, both ways round (docs/compatibility.md): each pair
 # should link, or be refused cleanly with a message naming the side to upgrade. Information only during alpha: the run
-# says how each pair went on its summary page, and nothing waits on it; only a test that didn't run fails the run. It uses the release's own Linux tarball,
-# checked against its SHA256SUMS and its build attestation.
+# says how each pair went on its summary page, and nothing waits on it; only a test that didn't run fails the run.
+# Then a whole fleet on the last release is upgraded to this build (tests/upgrade.rs), which must pass. It uses the
+# release's own Linux tarball, checked against its SHA256SUMS and its build attestation (scripts/compat-old).
 on:
   push:
     branches: [main]
-    paths: ["crates/**", "Cargo.lock", "Cargo.toml", ".github/workflows/compat.yml"]
+    paths: ["crates/**", "Cargo.lock", "Cargo.toml", ".github/workflows/compat.yml", "scripts/compat-old"]
   workflow_dispatch:
 
 permissions:
   contents: read
   attestations: read
 
+# One run per branch: a newer push to main replaces main's run, and a run started by hand on a branch isn't cancelled
+# by main's.
 concurrency:
-  group: compat
+  group: compat-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -35,29 +38,31 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-pre-releases --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName')
-          name="fleetlayer-$tag-x86_64-unknown-linux-gnu"
-          dir="$RUNNER_TEMP/old"
-          mkdir -p "$dir"
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$dir" --pattern "$name.tar.gz" --pattern SHA256SUMS
-          (cd "$dir" && grep " $name.tar.gz\$" SHA256SUMS | sha256sum -c)
-          # Built by this repository's release workflow, not only matching a checksum from the same release.
-          gh attestation verify "$dir/$name.tar.gz" --repo "$GITHUB_REPOSITORY"
-          tar -C "$dir" -xzf "$dir/$name.tar.gz"
-          echo "FLEETLAYER_COMPAT_OLD=$dir/$name" >> "$GITHUB_ENV"
+          dir=$(scripts/compat-old "$tag" "$RUNNER_TEMP/old")
+          echo "FLEETLAYER_COMPAT_OLD=$dir" >> "$GITHUB_ENV"
           echo "COMPAT_TAG=$tag" >> "$GITHUB_ENV"
-      - run: cargo build --locked -p fleetlayer-cli -p fleetlayer-control -p fleetlayer-node --bins
+      - run: cargo build --locked -p fleetlayer-cli -p fleetlayer-control -p fleetlayer-node -p fleetlayer-plane-signer --bins
       - name: This build and the last release
         continue-on-error: true
         run: |
           set -o pipefail
           cargo test --locked -p fleetlayer-cli --test compat -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/compat.log"
+      # Unlike the pairs above, an upgrade must work: a failure here fails the run (main's CI failures reach the
+      # coordinator), though nothing waits on Compat (sc-12304).
+      - name: A fleet on the last release, upgraded to this build
+        id: upgrade
+        run: cargo test --locked -p fleetlayer-cli --test upgrade -- --ignored --nocapture
       - name: Summary
         if: always()
+        env:
+          UPGRADE: ${{ steps.upgrade.outcome }}
         run: |
           {
             echo "## This build against $COMPAT_TAG"
             echo
             grep -E ': (linked|refused cleanly|neither linked nor told why)' "$RUNNER_TEMP/compat.log" | sed 's/^/- /' || echo "- the test didn't run: see its log"
+            echo
+            echo "Upgrade from $COMPAT_TAG: $UPGRADE"
           } >> "$GITHUB_STEP_SUMMARY"
           # How each pair went is information only, but a test that never ran (it didn't compile, say) fails the run:
           # main's pairs went unchecked for days that way, reported only as "didn't run" on a green run.
