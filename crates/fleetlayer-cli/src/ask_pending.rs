@@ -55,9 +55,11 @@ pub async fn run(socket: &Path, follow: bool, as_json: bool) -> anyhow::Result<(
         };
         backoff = Duration::from_secs(2);
         let list = pending(&fleet, me.as_deref());
-        if shown.as_ref() != Some(&list) {
-            print(&list, as_json);
-            shown = Some(list);
+        let nodes = nodes(&fleet, &list);
+        let now = vec![json!(list), nodes.clone()];
+        if shown.as_ref() != Some(&now) {
+            print(&list, &nodes, as_json);
+            shown = Some(now);
         }
         if !follow {
             return Ok(());
@@ -154,13 +156,26 @@ fn trouble(as_json: bool, why: &str) {
     }
 }
 
-fn print(list: &[Value], as_json: bool) {
+fn print(list: &[Value], nodes: &Value, as_json: bool) {
     if as_json {
-        crate::to_stdout(format_args!("{}\n", json!({"questions": list})));
+        crate::to_stdout(format_args!("{}\n", json!({"questions": list, "nodes": nodes})));
         return;
     }
     if list.is_empty() {
         crate::to_stdout(format_args!("No questions are waiting.\n"));
+    }
+    let offline: Vec<&str> = nodes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["online"] == false)
+        .filter_map(|n| n["node"].as_str())
+        .collect();
+    if !offline.is_empty() {
+        crate::to_stdout(format_args!(
+            "Offline now (their questions show once they're back): {}.\n",
+            offline.join(", ")
+        ));
     }
     for q in list {
         let form = &q["form"];
@@ -176,6 +191,23 @@ fn print(list: &[Value], as_json: bool) {
             crate::to_stdout(format_args!("  {}\n", question["question"].as_str().unwrap_or("")));
         }
     }
+}
+
+/// Each node in the view, whether it's linked to the control plane now and how many of `list`'s questions are its
+/// own: `[{node, online, questions}]`, so an empty list from a linked node is told apart from one that's offline
+/// (sc-11938). Empty from a control plane too old to list nodes in this view.
+pub fn nodes(fleet: &Value, list: &[Value]) -> Value {
+    let out: Vec<Value> = fleet["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n["name"].as_str().map(|name| (name, n["online"] == true)))
+        .map(|(name, online)| {
+            let questions = list.iter().filter(|q| q["node"] == name).count();
+            json!({"node": name, "online": online, "questions": questions})
+        })
+        .collect();
+    json!(out)
 }
 
 /// The questions in a `forms` fleet view, one entry per form: `me`'s session first, then high priority, then the
@@ -213,6 +245,21 @@ pub fn pending(fleet: &Value, me: Option<&str>) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_node_says_whether_its_linked_and_how_many_questions_it_has() {
+        let fleet = json!({"nodes": [{"name": "laptop", "online": true}, {"name": "box", "online": false},
+            {"name": "quiet", "online": true}], "sessions": [
+            {"sessionId": "a", "node": "laptop", "meta": {"tab": "api", "forms": [{"id": "q_1"}, {"id": "q_2"}]}},
+        ]});
+        let list = pending(&fleet, None);
+        assert_eq!(
+            nodes(&fleet, &list),
+            json!([{"node": "laptop", "online": true, "questions": 2}, {"node": "box", "online": false, "questions": 0},
+                {"node": "quiet", "online": true, "questions": 0}])
+        );
+        assert_eq!(nodes(&json!({"sessions": []}), &[]), json!([]));
+    }
 
     #[test]
     fn an_answer_says_whether_it_was_taken_and_why_not() {

@@ -1180,7 +1180,7 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
 - **Waiting for questions.** `link/fleet` (local `node/fleet`) takes `{forms: true}` for the questions' view: only the
   sessions with forms, each as `{sessionId, node, ended?, meta: {tab, title, forms, cwd}}` (and its sealed
   `directory`; `ended` when the session has ended), with
-  no nodes or summaries; and `{unless: <etag>, wait: <seconds, at most 20>}` waits until the view differs from the one
+  each node only as `{name, online}` and no summaries; and `{unless: <etag>, wait: <seconds, at most 20>}` waits until the view differs from the one
   `etag` named, woken by the control plane's change signal, answering with the new `etag` (the same one when nothing changed
   in time). `fleetlayer ask pending --follow` asks again with each answer's etag.
 - **The plugin decides.** It answers `{taken, reason?, answeredBy?, note?}`: the first answer to the version that's
