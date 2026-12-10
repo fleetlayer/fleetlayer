@@ -58,7 +58,7 @@ updates:
     directory: /deploy
     schedule: { interval: weekly }
     cooldown: { default-days: 7 }
-    # The rust image's version follows rust-toolchain.toml, which a person bumps with the CI workflows' toolchain;
+    # The rust image's version follows rust-toolchain.toml (which the CI workflows read), and a person bumps both;
     # here only its digest is refreshed.
     ignore:
       - dependency-name: rust
