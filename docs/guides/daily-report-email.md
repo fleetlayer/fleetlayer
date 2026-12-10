@@ -17,8 +17,9 @@ emails**).
 - **Mail:** the mail plugin runs on one machine of the fleet, with a provider set up ([security emails](security-email.md)
   walks through Gmail and Postmark). The fleet needs your email address: `fleetlayer admin person list` shows it ([giving people addresses](security-email.md#1-give-people-addresses)).
 - **Pages:** the pages service has its own address (`base_url` in its config), which the email's links start with.
-- **A fleet several people share:** the mail plugin reads each page it sends, so it runs on a machine the fleet itself
-  owns, or a rule lets it read pages: `allow: [{who: "plugin:mail@<node>", can: read, to: "page:*"}]`.
+- **Name the mail plugin:** an admin names it in the access policy, since it receives each page and your address:
+  `mailers: ["plugin:mail@<node>"]`. In a fleet several people share, it runs on a machine the fleet itself owns, or a
+  rule lets it read pages: `allow: [{who: "plugin:mail@<node>", can: read, to: "page:*"}]`.
 
 Try it by hand from any session: `fleetlayer pages email <space>/<folder> --why "trying page emails"`. It prints who
 it went to, and any image that went as a link instead.

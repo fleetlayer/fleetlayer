@@ -199,6 +199,10 @@ get: the address, a one-line subject, images of JPEG, PNG or GIF only (at most 6
 10 MB a message once encoded), no address that bounced for good, and no more than 50 such emails a day to one person,
 however many agents ask. Each waits in the outbox like any other, once per key.
 
+The control plane asks only a plugin an admin names in the access policy, since it receives the email's content and
+the person's address: `mailers: ["plugin:mail@<node>"]`, one plugin on one node each, never a pattern, tried in
+order. A plugin's own claim to the `mailer` role isn't enough ([access control](../access-control.md#mail-plugins)).
+
 Images go inside the email, shown by content ID: a `multipart/related` message over SMTP and SES, inline attachments
 with Postmark and Resend.
 

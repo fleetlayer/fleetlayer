@@ -368,10 +368,11 @@ fleetlayer pages email <space>/<folder> [--to <handle>] [--subject "…"] --why 
   that, becomes a link to the page, and the command lists them. Screenshots saved as JPEG at quality 82 keep an email
   small. Links to the page's files and to other pages become full addresses.
 - **Markdown pages only.** A page made of HTML (`index.html`) is refused: send its link instead.
-- **What it needs:** the [mail plugin](mail.md#emails-the-fleet-asks-for) on a machine of the fleet, and this service's
-  own address (`base_url`), which the email's links start with. In a fleet several people share, the mail plugin
-  reads the page, so it runs on a machine the fleet itself owns, or a rule lets it read pages (`allow: [{who:
-  "plugin:mail@<node>", can: read, to: "page:*"}]`).
+- **What it needs:** the [mail plugin](mail.md#emails-the-fleet-asks-for), named by an admin in the access policy
+  (`mailers: ["plugin:mail@<node>"]`), and this service's own address (`base_url`), which the email's links start
+  with. In a fleet several people share, the mail plugin reads the page, so it runs on a machine the fleet itself
+  owns, or a rule lets it read pages (`allow: [{who: "plugin:mail@<node>", can: read, to: "page:*"}]`).
+- **`email` reaches no further than `read`:** the agent must be able to read the page too.
 
 `fleetlayer-pages email-preview <space folder> <page folder>` prints the email a page becomes, images inside, for a
 browser to show; `--demo` shows a made-up one.

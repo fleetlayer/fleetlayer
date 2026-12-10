@@ -220,9 +220,11 @@ pub async fn email(app: &Arc<App>, tenant: &str, node: &str, t: l::PagesEmail) -
         .map(|p| p.id.clone())
         .ok_or_else(|| RpcError::not_here(format!("nobody here is called {handle}")))?;
     crate::authz::check_why(app, tenant, &caller, "email", &target, t.justification.as_deref()).await?;
-    if to != own
-        && !matches!(crate::authz::dry(app, tenant, &to, "read", &target).await, crate::authz::Dry::Allowed { .. })
-    {
+    // `email` never reaches further than `read`: the caller and the person both read the page.
+    if !matches!(crate::authz::dry(app, tenant, &caller, "read", &target).await, crate::authz::Dry::Allowed { .. }) {
+        return Err(RpcError::refused(format!("{caller} may not read {}/{}", t.space, t.folder)));
+    }
+    if !matches!(crate::authz::dry(app, tenant, &to, "read", &target).await, crate::authz::Dry::Allowed { .. }) {
         return Err(RpcError::refused(format!(
             "{handle} can't see {}/{}: share it with them first (fleetlayer pages share)",
             t.space, t.folder
@@ -239,6 +241,8 @@ pub async fn email(app: &Arc<App>, tenant: &str, node: &str, t: l::PagesEmail) -
         .find(|p| p.id == person)
         .and_then(|p| p.email.clone())
         .ok_or_else(|| RpcError::refused(format!("{handle} has no email address here yet")))?;
+    let lock = caller_lock(&caller).await;
+    let _counting = lock.lock().await;
     let since = crate::db::now_ms() - DAY_MS;
     let sent: i64 = sqlx::query_scalar(
         "SELECT (SELECT COUNT(*) FROM audit_log WHERE verb = 'page.email' AND subject = ? AND at > ?)
@@ -319,31 +323,57 @@ pub async fn email(app: &Arc<App>, tenant: &str, node: &str, t: l::PagesEmail) -
     Ok(l::PagesEmailed { to, queued: queued.queued, linked: made.linked })
 }
 
-/// The node and name of a running mail plugin (the `mailer` role) whose own node reports it, and which the policy
-/// lets read `target`: it gets the page's content and the person's address.
+/// The node and name of the first mail plugin the policy names in `mailers` that runs with the `mailer` role (as its
+/// own node reports) and that the policy lets read `target`: it gets the page's content and the person's address.
 async fn mailer(app: &App, tenant: &str, target: &str) -> Result<(String, String), RpcError> {
+    let policy = app.authz.policy(&app.db, tenant).await.map_err(RpcError::internal)?;
+    let named = policy.mailers();
+    if named.is_empty() {
+        return Err(RpcError::not_here(
+            "no mail plugin is named to send this fleet's email: an admin names it in the policy's mailers \
+             (fleetlayer.ai/docs/plugins/mail)",
+        ));
+    }
     let statuses =
         crate::readings::latest(&app.db, tenant, &["node.status".to_string()]).await.map_err(RpcError::internal)?;
-    let mut found = false;
-    for r in &statuses {
-        let Some(node) = r["key"].as_str().filter(|k| r["node"].as_str() == Some(*k)) else { continue };
-        for p in r["data"]["plugins"].as_array().into_iter().flatten() {
-            let mails = p["enabled"].as_bool() != Some(false)
+    let mut running = false;
+    for (node, name) in named {
+        // A node's own report only: a node can't claim another's plugin.
+        let Some(r) = statuses.iter().find(|r| r["key"].as_str() == Some(node) && r["node"].as_str() == Some(node))
+        else {
+            continue;
+        };
+        let mails = r["data"]["plugins"].as_array().into_iter().flatten().any(|p| {
+            p["name"].as_str() == Some(name)
+                && p["enabled"].as_bool() != Some(false)
                 && p["state"].as_str() == Some("running")
-                && p["roles"].as_array().is_some_and(|r| r.iter().any(|r| r == "mailer"));
-            let Some(name) = p["name"].as_str().filter(|_| mails) else { continue };
-            found = true;
-            let who = format!("plugin:{name}@{node}");
-            if matches!(crate::authz::dry(app, tenant, &who, "read", target).await, crate::authz::Dry::Allowed { .. }) {
-                return Ok((node.to_string(), name.to_string()));
-            }
+                && p["roles"].as_array().is_some_and(|r| r.iter().any(|r| r == "mailer"))
+        });
+        if !mails {
+            continue;
+        }
+        running = true;
+        let who = format!("plugin:{name}@{node}");
+        if matches!(crate::authz::dry(app, tenant, &who, "read", target).await, crate::authz::Dry::Allowed { .. }) {
+            return Ok((node.to_string(), name.to_string()));
         }
     }
-    Err(RpcError::not_here(if found {
+    Err(RpcError::not_here(if running {
         format!("no mail plugin may read {target}: allow it with a rule (who: plugin:<name>@<node>, can: read)")
     } else {
-        "no machine in this fleet sends email: set up the mail plugin (fleetlayer.ai/docs/plugins/mail)".to_string()
+        "the mail plugin the policy names isn't running: start it, or check its node (fleetlayer.ai/docs/plugins/mail)"
+            .to_string()
     }))
+}
+
+/// One lock per caller, held from counting its emails to logging the new one, so parallel calls can't pass the cap.
+async fn caller_lock(caller: &str) -> Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        tokio::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    let mut locks = LOCKS.lock().await;
+    locks.retain(|_, l| Arc::strong_count(l) > 1);
+    locks.entry(caller.to_string()).or_default().clone()
 }
 
 #[cfg(test)]
@@ -459,7 +489,14 @@ mod tests {
     #[tokio::test]
     async fn a_page_goes_by_email_only_to_someone_who_said_yes() {
         let app = app().await;
-        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"qa@laptop\", can: email, to: [\"page:personal/*\"] }\n").await.unwrap();
+        // The policy the test changes, with `extra` after the mailers it names (`mailers` itself when it's None).
+        let policy = |mailers: Option<&str>, extra: &str| {
+            let mailers = mailers.unwrap_or("[\"plugin:mail@mail\"]");
+            format!(
+                "version: 2\ndefault: allow\nask: []\nowners:\n  \"page:personal/*\": person:sam\nmailers: {mailers}\nallow:\n  - {{ who: \"qa@laptop\", can: email, to: [\"page:personal/*\"] }}\n  - {{ who: \"qa@laptop\", can: read, to: [\"page:personal/*\"] }}\n{extra}"
+            )
+        };
+        crate::authz::store(&app.db, "default", &policy(Some("[]"), "")).await.unwrap();
         for n in ["laptop", "home", "mail"] {
             crate::db::enrol(&app.db, "default", n).await.unwrap();
         }
@@ -488,18 +525,29 @@ mod tests {
             }
         };
         yes(sam.clone()).await;
-        let e = email(&app, "default", "laptop", email_req(None)).await.unwrap_err();
-        assert!(e.message.contains("no machine in this fleet sends email"), "{}", e.message);
-
-        // Another node can't say the mail node runs a mailer: only its own reading counts.
-        let status = |node: &str| {
-            serde_json::json!({"kind": "node.status", "key": "mail", "data": {"plugins": [
+        let status = |key: &str, node: &str| {
+            serde_json::json!({"kind": "node.status", "key": key, "data": {"plugins": [
             {"name": "mail", "enabled": true, "state": "running", "roles": ["mailer"]}]}, "node": node})
         };
-        crate::readings::publish(&app, "default", "laptop", vec![status("laptop")]).await.unwrap();
+        // A plugin that says it's a mailer isn't one until an admin names it.
+        crate::readings::publish(&app, "default", "laptop", vec![status("laptop", "laptop")]).await.unwrap();
         let e = email(&app, "default", "laptop", email_req(None)).await.unwrap_err();
-        assert!(e.message.contains("no machine in this fleet sends email"), "{}", e.message);
-        crate::readings::publish(&app, "default", "mail", vec![status("mail")]).await.unwrap();
+        assert!(e.message.contains("an admin names it in the policy's mailers"), "{}", e.message);
+        crate::authz::store(&app.db, "default", &policy(None, "")).await.unwrap();
+        let e = email(&app, "default", "laptop", email_req(None)).await.unwrap_err();
+        assert!(e.message.contains("names isn't running"), "{}", e.message);
+        // Another node can't say the mail node runs it: only its own reading counts.
+        crate::readings::publish(&app, "default", "laptop", vec![status("mail", "laptop")]).await.unwrap();
+        let e = email(&app, "default", "laptop", email_req(None)).await.unwrap_err();
+        assert!(e.message.contains("names isn't running"), "{}", e.message);
+        crate::readings::publish(&app, "default", "mail", vec![status("mail", "mail")]).await.unwrap();
+
+        // `email` reaches no further than `read`.
+        let no_read = "deny:\n  - { who: \"qa@laptop\", can: read, to: [\"page:personal/*\"] }\n";
+        crate::authz::store(&app.db, "default", &policy(None, no_read)).await.unwrap();
+        let e = email(&app, "default", "laptop", email_req(None)).await.unwrap_err();
+        assert!(e.message.contains("qa@laptop may not read personal/2026-12-10-daily"), "{}", e.message);
+        crate::authz::store(&app.db, "default", &policy(None, "")).await.unwrap();
 
         let sent = email(&app, "default", "laptop", email_req(None)).await.unwrap();
         assert_eq!((sent.to.as_str(), sent.queued, sent.linked.len()), ("person:sam", true, 1));
@@ -523,10 +571,16 @@ mod tests {
 
         // Kim said yes but can't see the page; then can.
         yes(kim.clone()).await;
-        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"qa@laptop\", can: email, to: [\"page:personal/*\"] }\ndeny:\n  - { who: \"person:kim\", can: read, to: [\"page:personal/*\"] }\n").await.unwrap();
+        let kim_reads =
+            |can: &str| format!("{can}:\n  - {{ who: \"person:kim\", can: read, to: [\"page:personal/*\"] }}\n");
+        crate::authz::store(&app.db, "default", &policy(None, &kim_reads("deny"))).await.unwrap();
         let e = email(&app, "default", "laptop", email_req(Some("kim"))).await.unwrap_err();
         assert!(e.message.contains("kim can't see personal/2026-12-10-daily"), "{}", e.message);
-        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"qa@laptop\", can: email, to: [\"page:personal/*\"] }\n  - { who: \"person:kim\", can: read, to: [\"page:personal/*\"] }\n").await.unwrap();
+        let kim_allowed = policy(None, "").replace(
+            "\n  - { who: \"qa@laptop\"",
+            "\n  - { who: \"person:kim\", can: read, to: [\"page:personal/*\"] }\n  - { who: \"qa@laptop\"",
+        );
+        crate::authz::store(&app.db, "default", &kim_allowed).await.unwrap();
         assert_eq!(email(&app, "default", "laptop", email_req(Some("person:kim"))).await.unwrap().to, "person:kim");
 
         // A day's worth, then no more.
