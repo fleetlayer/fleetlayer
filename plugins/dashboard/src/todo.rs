@@ -504,7 +504,7 @@ fn filter_bar(entries: &[Entry<'_, '_>], done: Option<&[Done]>, f: Filter<'_>, i
     // The filter box (Nathan, 10 Dec): words narrow the list as they're typed, in the page; `/` comes here, Esc
     // clears it. What's typed is in the address (`?q=`), so a live update or a reload keeps it.
     let mut o = format!(
-        r#"<div class="todo-filters"><label class="todo-find" data-keep="todo-find">{}<input class="input" type="search" name="q" value="{}" placeholder="Filter" aria-label="Filter Needs you" autocomplete="off" spellcheck="false"><kbd aria-hidden="true">/</kbd></label>"#,
+        r#"<div class="todo-filters"><label class="todo-find" data-keep="todo-find">{}<input class="input" type="search" name="q" value="{}" placeholder="Filter" aria-label="Filter Needs you" aria-keyshortcuts="/" autocomplete="off" spellcheck="false"></label>"#,
         icon("search"),
         esc(f.q),
     );
