@@ -19,6 +19,7 @@ mod auth;
 mod chat;
 mod demo;
 mod edit;
+mod email;
 mod history;
 mod public;
 mod share;
@@ -658,10 +659,17 @@ async fn main() {
                 std::process::exit(1);
             }
         }
+        Some("email-preview") => match email::preview_main(&args[1..]) {
+            Ok(html) => print!("{html}"),
+            Err(e) => {
+                eprintln!("fleetlayer-pages email-preview: {e}");
+                std::process::exit(1);
+            }
+        },
         Some("--version") => println!("fleetlayer-pages {}", env!("CARGO_PKG_VERSION")),
         Some(other) => {
             eprintln!(
-                "fleetlayer-pages: unknown command {other:?} (run by a Fleetlayer node, `serve <config.json>`, `receive` or `demo`)"
+                "fleetlayer-pages: unknown command {other:?} (run by a Fleetlayer node, `serve <config.json>`, `receive`, `demo` or `email-preview`)"
             );
             std::process::exit(2);
         }

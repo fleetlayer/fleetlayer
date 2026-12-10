@@ -71,7 +71,8 @@ Use a token by name. A value that doesn't exist yet goes into the token block fi
 - JetBrains Mono only for code: commands, paths, keys and full `<tab>@<node>` addresses in technical views.
 - A session's or a machine's name, shown as a name, is in sans: the name in the normal text colour, the machine in the
   secondary grey.
-- Never a system font stack (`fleetlayer_web::check_page` fails one).
+- Never a system font stack (`fleetlayer_web::check_page` fails one). Emails are the exception: mail apps don't load the faces, so an email names Inter, then
+  Helvetica and Arial.
 - Headings are never italic.
 - The sizes are the scale in the tokens (`--text-xs` to `--text-2xl`). Marketing pages add display sizes in the
   site's tokens.

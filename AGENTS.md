@@ -88,6 +88,8 @@ with a strict `style-src` adds `fleetlayer_web::STYLE_SRC`. Each service's tests
 Text is in Inter, JetBrains Mono for code and Space Grotesk for display, never a system font stack (Nathan, 4 Dec 2026):
 `style_errors` serves the faces at `/_/fonts/`, a stylesheet starts with `web/fonts.css` (`fleetlayer_web::FONT_FACES`),
 a policy allows `font-src 'self'`, and `check_page` fails a page that names a system font (`system-ui`, `Menlo`…).
+The one exception is a page sent as an email (`plugins/pages/src/email.rs`): mail apps don't load Fleetlayer's faces,
+so it names Inter first and then a web-safe stack (Helvetica, Arial), and isn't run through `check_page`.
 
 No default HTML select controls (Nathan, 8 Dec 2026): every `<select>` has `class="input"`, which `web/select.css`
 styles and `web/select.js` turns into Fleetlayer's listbox (the native select stays hidden in the form). A page with one

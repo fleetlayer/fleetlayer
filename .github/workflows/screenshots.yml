@@ -137,6 +137,9 @@ jobs:
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7695/healthz >/dev/null && break; sleep 0.2; done
           vault=$(sed -n 's/.*made-up pages in \(.*\)): .*/\1/p' "$RUNNER_TEMP/pages-demo.log")/vault
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/pages.mjs http://127.0.0.1:7695 screenshots "$vault"
+          # A page sent as an email (sc-12226), as a mail app shows it.
+          target/debug/fleetlayer-pages email-preview --demo > "$RUNNER_TEMP/email.html"
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/email.mjs "$RUNNER_TEMP/email.html" screenshots
           # The page's chat on phones, each in its own engine, sent as its own platform below.
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/pages-phone.mjs http://127.0.0.1:7695 screenshots-phone
           target/debug/fleetlayer-ai-auth demo --listen 127.0.0.1:7697 &
