@@ -567,6 +567,22 @@ fn waiter() -> anyhow::Result<&'static str> {
     Ok(WAITER.get_or_init(|| base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, b)))
 }
 
+/// This run stopped waiting for `source`'s approval (its wait ran out, or Ctrl-C): the node's gate withdraws the
+/// requests filed with this process's waiter, so the person's card says it's no longer waiting at once. Best effort,
+/// for fifteen seconds: the control plane withdraws them two minutes after the run went quiet anyway.
+async fn withdraw_wait(socket: &Path, source: &str) {
+    use serde_json::json;
+    let Ok(waiter) = waiter() else { return };
+    let tools = socket.with_extension("tools.sock");
+    let meta = json!({"fleetlayer.dev/waiter": waiter, "fleetlayer.dev/withdraw": true});
+    let params = json!({"name": "reveal", "arguments": {}, "_meta": meta});
+    let target = format!("1password@{source}");
+    let asked = crate::tool_once(&tools, &target, None, "tools/call", params, std::time::Duration::from_secs(15));
+    if let Err(e) = asked.await {
+        eprintln!("fleetlayer: couldn't withdraw the request at once ({e}); it lapses within two minutes");
+    }
+}
+
 /// Ask a 1Password source once for 'ask each time' references (one approval for the set). The person's answer comes
 /// back sealed to this node's key and is opened here; nothing is kept.
 pub async fn reveal_once(
@@ -706,13 +722,22 @@ async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyho
     for (source, refs) in by_source {
         let mut told = false;
         loop {
-            match reveal_once(&peer, ask.socket, &source, &refs, why, command, cwd.clone()).await? {
+            let asked = reveal_once(&peer, ask.socket, &source, &refs, why, command, cwd.clone());
+            let answer = tokio::select! {
+                r = asked => r?,
+                _ = tokio::signal::ctrl_c() => {
+                    withdraw_wait(ask.socket, &source).await;
+                    anyhow::bail!("cancelled while it waited for approval: its request was withdrawn");
+                }
+            };
+            match answer {
                 Revealed::Values(v) => {
                     out.extend(v);
                     break;
                 }
                 Revealed::Waiting(id) => {
                     if started.elapsed() >= ask.wait {
+                        withdraw_wait(ask.socket, &source).await;
                         anyhow::bail!(
                             "1password@{source}: your person didn't answer request {id} while this run waited, so it \
                              was withdrawn: run it again when they're there to approve it"
@@ -726,7 +751,13 @@ async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyho
                         );
                         told = true;
                     }
-                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                        _ = tokio::signal::ctrl_c() => {
+                            withdraw_wait(ask.socket, &source).await;
+                            anyhow::bail!("cancelled while it waited for approval: request {id} was withdrawn");
+                        }
+                    }
                 }
             }
         }
