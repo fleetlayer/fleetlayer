@@ -25,6 +25,11 @@ and a run allowed after its caller left is never started. `fleetlayer run` opens
 before the command started (the restart took its stream, so nothing ran); a call in flight through a shared tool when
 the control plane goes away fails with "try again", since it may already have done its work.
 
+The other way round, a message to a session on a node that isn't linked yet waits too: a node that answered in the
+last two minutes is reconnecting (the control plane or the node restarted), so the control plane waits up to 15
+seconds for its link, within what the sender still waits, and delivers. If it isn't back by then, the sender hears
+that the node is reconnecting, not that it's offline. A node gone longer is offline, at once.
+
 Everything else a command or an MCP tool call asks the control plane (`subscribe`, `fleet`, `me`, `watch`, `events`,
 a message or a start for another node, a plugin's publish or subscribe) waits up to 45 seconds for the link the same
 way (sc-9875). What's safe to ask twice (a read, a subscription, an unwatch) is asked again over the new link when the

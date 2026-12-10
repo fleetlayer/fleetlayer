@@ -232,7 +232,7 @@ pub(super) mod start {
         }
     }
 
-    async fn link(app: &App, node: &str) -> Arc<FakeNode> {
+    pub(in crate::route) async fn link(app: &App, node: &str) -> Arc<FakeNode> {
         let (a_tx, a_rx) = mpsc::channel(16);
         let (b_tx, b_rx) = mpsc::channel(16);
         let fake = Arc::new(FakeNode::default());
