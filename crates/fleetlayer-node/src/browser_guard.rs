@@ -125,6 +125,59 @@ pub fn frame_off_web(url: &str) -> bool {
     }
 }
 
+/// The sign-in service's forward-auth cookie, under both its names (`cookie_name` in `plugins/signin/src/forward.rs`):
+/// set on a parent domain every service behind forward-auth shares, so the browser sends it to hosts that aren't the
+/// fleet's own too, and CDP's network events would show it to an agent there (sc-12049).
+pub const FORWARD_AUTH_COOKIES: [&str; 2] = ["__Secure-fleetlayer-fwd", "fleetlayer-fwd"];
+
+/// What both names have in them: a cheap look before reading a message.
+const FORWARD_AUTH_MARK: &str = "fleetlayer-fwd";
+
+/// The cookie as it's written in headers and header text: `name=value`, with the `; ` after it.
+static FORWARD_AUTH_PAIR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?:__Secure-)?fleetlayer-fwd=[^;\r\n]*(?:;[ \t]*)?").expect("a valid pattern")
+});
+
+/// A `Set-Cookie` line that sets it (in a header list, one a line, or in raw header text): dropped whole, attributes
+/// and all.
+static FORWARD_AUTH_LINE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+    regex::Regex::new(r"(?mi)^(?:set-cookie:[ \t]*)?(?:__Secure-)?fleetlayer-fwd=[^\n]*(?:\n|$)")
+        .expect("a valid pattern")
+});
+
+/// Whether `v` is the forward-auth cookie as CDP writes a cookie (`{"name": …, "value": …}`), or an entry about one
+/// (`{"cookie": {…}}`: `associatedCookies`, `blockedCookies`, `exemptedCookies`).
+fn forward_auth_cookie(v: &Value) -> bool {
+    let named = |c: &Value| c["name"].as_str().is_some_and(|n| FORWARD_AUTH_COOKIES.contains(&n));
+    (named(v) && v.get("value").is_some()) || named(&v["cookie"])
+}
+
+/// `v` without the forward-auth cookie anywhere: taken out of every header and header text (`Cookie`, `Set-Cookie`,
+/// raw `headersText`), and every cookie or entry about one dropped from its list. Returns true when `v` itself is one.
+fn strip_forward_auth(v: &mut Value) -> bool {
+    match v {
+        Value::String(t) if t.contains(FORWARD_AUTH_MARK) => {
+            let lines = FORWARD_AUTH_LINE.replace_all(t, "");
+            *t = FORWARD_AUTH_PAIR.replace_all(&lines, "").into_owned();
+            false
+        }
+        Value::Array(a) => {
+            a.retain_mut(|x| !strip_forward_auth(x));
+            false
+        }
+        Value::Object(_) if forward_auth_cookie(v) => true,
+        Value::Object(o) => {
+            for x in o.values_mut() {
+                if strip_forward_auth(x) {
+                    *x = Value::Null;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 /// CDP calls that answer with cookies (`result.cookies`): the fleet's are taken out of the answer (sc-12034).
 const COOKIE_READS: &[&str] = &["Network.getAllCookies", "Network.getCookies", "Storage.getCookies", "Page.getCookies"];
 
@@ -455,6 +508,30 @@ impl Guard {
         None
     }
 
+    /// A message from the extension (an event or an answer) without the forward-auth cookie (sc-12049): None when it
+    /// doesn't carry it.
+    pub fn without_forward_auth(&self, text: &str) -> Option<String> {
+        if !self.active() || !text.contains(FORWARD_AUTH_MARK) {
+            return None;
+        }
+        let mut v: Value = serde_json::from_str(text).ok()?;
+        strip_forward_auth(&mut v);
+        Some(v.to_string())
+    }
+
+    /// Whether a command would hand the forward-auth cookie to a request or the cookie store: in its parameters, or in
+    /// the base64 headers of an intercepted request's answer.
+    fn plants_forward_auth(params: &Value) -> bool {
+        use base64::Engine;
+        params.to_string().contains(FORWARD_AUTH_MARK)
+            || ["binaryResponseHeaders", "rawResponse", "postData"].iter().any(|k| {
+                params[*k]
+                    .as_str()
+                    .and_then(|b| base64::engine::general_purpose::STANDARD.decode(b).ok())
+                    .is_some_and(|bytes| String::from_utf8_lossy(&bytes).contains(FORWARD_AUTH_MARK))
+            })
+    }
+
     /// Whether the guard needs to read this answer from the extension: any that may carry cookies. Every one is looked
     /// at, whatever its id: an id is the client's to choose, so matching answers to the reads sent would let a client
     /// that reused one get an answer through unfiltered.
@@ -601,6 +678,7 @@ impl Guard {
                 && (text.contains("Fetch.")
                     || text.contains("Network.continueInterceptedRequest")
                     || text.contains("Cookie")
+                    || text.contains(FORWARD_AUTH_MARK)
                     || STORAGE_DOMAINS.iter().any(|d| text.contains(d))))
             || (!self.blocked_tabs.is_empty() && text.contains("chrome.debugger.sendCommand"))
             // A name written with JSON escapes is read too: what isn't picked here passes unread (sc-10114).
@@ -668,6 +746,12 @@ impl Guard {
                 }
                 if let Some(why) = self.storage_refusal(method, params) {
                     return Self::refusal(id, &why);
+                }
+                // Planting the forward-auth cookie: an interception answer or a cookie call carrying it (sc-12049).
+                if ["Fetch.", "Network.", "Storage."].iter().any(|d| method.starts_with(d))
+                    && Self::plants_forward_auth(params)
+                {
+                    return Self::refusal(id, &format!("{method} with the fleet's forward-auth cookie"));
                 }
                 match method {
                     // Playwright's own interception: merged with the guard's, never in place of it.
@@ -1152,6 +1236,100 @@ mod tests {
             let c = command(21, 7, method, params);
             assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Pass(_)), "{method}");
         }
+    }
+
+    /// The names are the sign-in service's own: a rename there fails here until the guard follows it.
+    #[test]
+    fn the_forward_auth_cookie_names_are_the_sign_in_services() {
+        let forward = include_str!("../../../plugins/signin/src/forward.rs");
+        let body = &forward[forward.find("fn cookie_name").unwrap()..];
+        let body = &body[..body.find("\n}").unwrap()];
+        for name in FORWARD_AUTH_COOKIES {
+            assert!(body.contains(&format!("\"{name}\"")), "{name} isn't in forward.rs's cookie_name: {body}");
+        }
+    }
+
+    /// On a host under the forward-auth cookie's domain that isn't the fleet's own, the cookie never reaches the agent in
+    /// CDP's network events or answers, and other cookies do (sc-12049).
+    #[test]
+    fn the_forward_auth_cookie_is_taken_out_of_every_event_and_answer() {
+        let g = guard();
+        let secret = "s3cr3tvalue";
+        let messages = [
+            json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Network.requestWillBeSentExtraInfo", {
+                "headers": {"Cookie": format!("a=1; __Secure-fleetlayer-fwd={secret}; b=2")},
+                "associatedCookies": [
+                    {"blockedReasons": [], "cookie": {"name": "__Secure-fleetlayer-fwd", "value": secret, "domain": ".apps.example.org"}},
+                    {"blockedReasons": [], "cookie": {"name": "a", "value": "1", "domain": "app.example.org"}},
+                ],
+            }]}),
+            json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Network.responseReceivedExtraInfo", {
+                "headers": {"set-cookie": format!("a=1\n__Secure-fleetlayer-fwd={secret}; Domain=.apps.example.org; Path=/; HttpOnly")},
+                "headersText": format!("HTTP/1.1 200 OK\r\nSet-Cookie: __Secure-fleetlayer-fwd={secret}; Domain=x\r\nSet-Cookie: a=1\r\n"),
+                "blockedCookies": [{"blockedReasons": [], "cookieLine": format!("fleetlayer-fwd={secret}"),
+                    "cookie": {"name": "fleetlayer-fwd", "value": secret}}],
+                "exemptedCookies": [{"exemptionReason": "None", "cookie": {"name": "__Secure-fleetlayer-fwd", "value": secret}}],
+            }]}),
+            json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Fetch.requestPaused", {
+                "requestId": "r", "request": {"url": "https://app.apps.example.org/", "headers": {"Cookie": format!("__Secure-fleetlayer-fwd={secret}; a=1")}},
+                "responseHeaders": [{"name": "Set-Cookie", "value": format!("__Secure-fleetlayer-fwd={secret}; Path=/")}, {"name": "X", "value": "a=1"}],
+            }]}),
+            json!({"method": "chrome.debugger.onEvent", "params": [{"tabId": 7}, "Fetch.authRequired", {
+                "requestId": "r", "request": {"url": "https://app.apps.example.org/", "headers": {"cookie": format!("a=1; fleetlayer-fwd={secret}")}},
+            }]}),
+            json!({"id": 40, "result": {"cookies": [
+                {"name": "__Secure-fleetlayer-fwd", "value": secret, "domain": ".apps.example.org"},
+                {"name": "a", "value": "1", "domain": "app.example.org"},
+            ]}}),
+        ];
+        for m in messages {
+            let out = g.without_forward_auth(&m.to_string()).expect("it carries the cookie");
+            assert!(!out.contains(secret) && !out.contains("fleetlayer-fwd"), "{out}");
+            assert!(out.contains("a=1") || out.contains(r#""name":"a""#), "the other cookie stays: {out}");
+        }
+        assert_eq!(g.without_forward_auth(r#"{"id":1,"result":{}}"#), None);
+        // With no fleet hosts (allow_fleet_pages), left alone like the rest.
+        assert_eq!(
+            Guard::default().without_forward_auth(&json!({"id": 1, "result": {"v": "fleetlayer-fwd=x"}}).to_string()),
+            None
+        );
+    }
+
+    #[test]
+    fn an_agent_cant_plant_the_forward_auth_cookie() {
+        use base64::Engine;
+        let mut g = guard();
+        let b64 = |t: &str| base64::engine::general_purpose::STANDARD.encode(t);
+        for (method, params) in [
+            (
+                "Fetch.continueRequest",
+                json!({"requestId": "r", "headers": [{"name": "Cookie", "value": "__Secure-fleetlayer-fwd=x"}]}),
+            ),
+            (
+                "Fetch.continueWithAuth",
+                json!({"requestId": "r", "authChallengeResponse": {"response": "Default"}, "headers": "fleetlayer-fwd=x"}),
+            ),
+            (
+                "Fetch.fulfillRequest",
+                json!({"requestId": "r", "responseCode": 200, "binaryResponseHeaders": b64("Set-Cookie: fleetlayer-fwd=x; Domain=.example.org\0")}),
+            ),
+            ("Network.setExtraHTTPHeaders", json!({"headers": {"Cookie": "__Secure-fleetlayer-fwd=x"}})),
+            (
+                "Network.setCookie",
+                json!({"name": "__Secure-fleetlayer-fwd", "value": "x", "domain": "app.example.org"}),
+            ),
+        ] {
+            let c = command(50, 7, method, params);
+            assert!(g.reads_relay(&c.to_string()), "{method}");
+            assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Refuse(_)), "{method}");
+        }
+        let c = command(
+            51,
+            7,
+            "Fetch.continueRequest",
+            json!({"requestId": "r", "headers": [{"name": "Cookie", "value": "a=1"}]}),
+        );
+        assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Pass(_)));
     }
 
     #[test]
