@@ -180,6 +180,11 @@ pub struct SessionMeta {
     pub capabilities: Option<Value>,
     /// The model it uses now (`{name, id?, value?}`), when its harness says.
     pub model: Option<Value>,
+    /// What it left running when its turn ended (`[{kind, id, description, status}]`, Claude Code's background
+    /// shells and agents), as of that end.
+    pub background: Option<Vec<Value>>,
+    /// Its current or last turn: what started it and when (`{cause, at, from?, detail}`), when its harness says.
+    pub turn: Option<Value>,
 }
 
 impl Session {
@@ -201,6 +206,23 @@ impl Session {
             return "blocked";
         }
         self.meta.status.as_deref().unwrap_or("unknown")
+    }
+
+    /// When its current turn started, while it works: the working line counts from it.
+    pub fn working_since(&self) -> Option<&str> {
+        (self.status() == "working").then(|| self.meta.turn.as_ref()?["at"].as_str()).flatten()
+    }
+
+    /// What it left running in the background when its last turn ended, by description: a finished turn isn't
+    /// finished work while one of these still runs (sc-12024).
+    pub fn background_running(&self) -> Vec<&str> {
+        self.meta
+            .background
+            .iter()
+            .flatten()
+            .filter(|b| b["status"].as_str().is_none_or(|s| s == "running"))
+            .map(|b| b["description"].as_str().filter(|d| !d.trim().is_empty()).unwrap_or("A task"))
+            .collect()
     }
 
     /// The summary's one sentence, without a leading "The session" or "This session": every line on the page is

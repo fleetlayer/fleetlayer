@@ -1722,6 +1722,9 @@ async fn session_chat(
             "forms": crate::questions::session_forms(x, &forms, &v.csrf, can, now),
             "formsKey": crate::questions::forms_key(x, &forms),
             "busy": busy,
+            "working": x.status() == "working",
+            "since": x.working_since(),
+            "tool": crate::chat::running(&items),
         }))
         .into_response(),
     )
@@ -3586,6 +3589,10 @@ mod tests {
             "{html}"
         );
         assert!(v["status"].as_str().is_some_and(|s| !s.is_empty()) && v["busy"].is_boolean(), "{v}");
+        assert!(
+            page.contains(r#"id="chat-working""#) && v["working"].is_boolean(),
+            "the working line, always there: {v}"
+        );
 
         let (_, _, body) = get(&app, "/_/sessions/workers/d1f0/chat?after=0&epoch=another", None).await;
         assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["reset"], true);
