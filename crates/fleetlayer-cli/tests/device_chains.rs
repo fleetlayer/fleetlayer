@@ -7,8 +7,8 @@
 //! `sign-policy` refuses until this device's key log monitor has checked the log (`--unlogged-root` too), then signs.
 //! The person starts their chain, adds device B (code, numbers and confirmation typed across two terminals, as a
 //! person would), and B approves a shared command's run. The refusals are the real ones: the operator's own command
-//! line, a wrong passphrase, an approval spent by its run, and a decision replayed from the audit log (on its own
-//! request and on another).
+//! line, a wrong passphrase, an approval spent by its run, a decision replayed from the audit log (on its own
+//! request and on another), and an approval given after its run gave up (sc-12208).
 //!
 //! The commands that read the person's terminal (`/dev/tty`, never stdin: `approve`, `add-device`, `join`,
 //! `sign-policy`) run in a pseudo-terminal. Nothing here sleeps for timing or retries a command: every wait is for
@@ -514,7 +514,23 @@ fn walk(kit: bool) {
     assert_eq!(status, 403, "replayed on another request: {body}");
     assert!(body.contains("doesn't match request"), "replayed on another request, refused for another reason: {body}");
     assert_eq!(status_of(&f.plane, &r2.id), "pending");
+
+    // The run gives up (sc-12208): its request is withdrawn, so B's approval, given late, grants nothing, and the
+    // next identical run asks afresh instead of running on it.
     let _ = second.kill();
     let _ = second.wait();
+    wait_until("the given-up run's request withdrawn", 30, || status_of(&f.plane, &r2.id) == "withdrawn");
+    let mut t = Tty::spawn(&f.b, &["plane", "chain", "approve", "--url", &url, &r2.id], &[]);
+    t.expect("This device's passphrase: ");
+    t.send(PASS);
+    let (approved, shown) = t.finish();
+    assert!(!approved && shown.contains(&format!("request {} is withdrawn already", r2.id)), "late approve:\n{shown}");
+    assert_eq!(status_of(&f.plane, &r2.id), "withdrawn");
+    let mut third = run("echo");
+    let r3 = new_request(&f.plane, "command:echo@a", &known, &mut third);
+    assert_eq!(r3.status, "pending");
+    assert_eq!(std::fs::read_to_string(&ran_echo).unwrap(), "ran", "a late approval ran the next run");
+    let _ = third.kill();
+    let _ = third.wait();
     assert_eq!(std::fs::read_to_string(&ran_echo).unwrap(), "ran");
 }
