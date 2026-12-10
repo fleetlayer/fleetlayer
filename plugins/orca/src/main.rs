@@ -26,8 +26,8 @@ use fleetlayer_protocol::acp::{
     SessionRef,
 };
 use fleetlayer_protocol::ext::{
-    self, Deliver, Delivered, How, NodeMeta, OpenSession, OpenedSession, PluginMeta, PluginStatusReport, Roles, SessionEnded, SessionManagerRole,
-    SessionMeta, SessionRenamed, Status, Via, meta_key, unnamed_session_id,
+    self, Deliver, Delivered, How, NodeMeta, OpenSession, OpenedSession, PluginMeta, PluginStatusReport, Roles,
+    SessionEnded, SessionManagerRole, SessionMeta, SessionRenamed, Status, Via, meta_key, unnamed_session_id,
 };
 use fleetlayer_protocol::rpc::{RpcError, code};
 use jiff::Timestamp;
@@ -177,7 +177,9 @@ impl Plugin {
         let find = |known: &HashMap<String, Agent>| {
             known
                 .values()
-                .find(|a| a.session_id.as_deref() == Some(session_id) || session_id.strip_prefix('@') == Some(&a.handle))
+                .find(|a| {
+                    a.session_id.as_deref() == Some(session_id) || session_id.strip_prefix('@') == Some(&a.handle)
+                })
                 .cloned()
         };
         if let Some(a) = find(&*self.known.lock().await) {
@@ -205,7 +207,10 @@ impl Plugin {
                 return Ok(());
             }
             if start.elapsed() > AGENT_WITHIN {
-                return Err(format!("Orca didn't see an agent start in the new terminal within {} s", AGENT_WITHIN.as_secs()));
+                return Err(format!(
+                    "Orca didn't see an agent start in the new terminal within {} s",
+                    AGENT_WITHIN.as_secs()
+                ));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
@@ -288,7 +293,7 @@ impl Handler for Shared {
                 let r: SessionRef = params(p)?;
                 let s = plugin.settings().await?;
                 let a = plugin.locate(&r.session_id).await?;
-                s.orca.close(&a.handle).await.map_err(failure)?;
+                s.orca.close_agent(&a).await.map_err(failure)?;
                 Ok(json!({}))
             }
             ext::method::SESSION_OPEN => {
@@ -309,7 +314,9 @@ impl Handler for Shared {
                 let prompt_error = match (&open.prompt, ready) {
                     (None, _) => None,
                     (Some(_), Err(e)) => Some(e),
-                    (Some(text), Ok(())) => s.orca.type_message(&handle, text).await.err().map(|e| e.message().to_string()),
+                    (Some(text), Ok(())) => {
+                        s.orca.type_message(&handle, text).await.err().map(|e| e.message().to_string())
+                    }
                 };
                 let session_id = match plugin.look().await {
                     Ok(snap) => snap.agents.into_iter().find(|a| a.handle == handle).and_then(|a| a.session_id),
@@ -323,10 +330,14 @@ impl Handler for Shared {
                 // A fresh look: a message typed into a permission prompt would answer it.
                 plugin.look().await.map_err(failure)?;
                 let a = plugin.by_handle(&d.address).await?;
-                if a.status == Status::Blocked {
-                    return Err(RpcError::new(code::BUSY, "it's waiting on a person (a permission prompt or a question)"));
+                // A chat queues a message behind a prompt: only a terminal would have it typed into one.
+                if a.status == Status::Blocked && a.chat.is_none() {
+                    return Err(RpcError::new(
+                        code::BUSY,
+                        "it's waiting on a person (a permission prompt or a question)",
+                    ));
                 }
-                s.orca.type_message(&a.handle, &d.text).await.map_err(failure)?;
+                s.orca.message(&a, &d.text).await.map_err(failure)?;
                 answer(&Delivered { via: Via::Typed })
             }
             _ => Err(RpcError::method_not_found(method)),
@@ -338,7 +349,7 @@ impl Handler for Shared {
             let Ok(r) = serde_json::from_value::<SessionRef>(p) else { return };
             let plugin = &self.0;
             let (Ok(s), Ok(a)) = (plugin.settings().await, plugin.locate(&r.session_id).await) else { return };
-            if let Err(e) = s.orca.interrupt(&a.handle).await {
+            if let Err(e) = s.orca.stop(&a).await {
                 tracing::warn!("interrupting {}: {}", r.session_id, e.message());
             }
         }
@@ -454,7 +465,12 @@ async fn watch(plugin: Arc<Plugin>, peer: Peer) {
 fn next_look(looked: &Result<Snapshot, Failure>, since_change: Duration) -> Duration {
     match looked {
         Ok(snap) if !snap.running => LOOK_NOT_RUNNING,
-        Ok(snap) if since_change < QUIET_AFTER || snap.agents.iter().any(|a| matches!(a.status, Status::Working | Status::Blocked)) => LOOK_BUSY,
+        Ok(snap)
+            if since_change < QUIET_AFTER
+                || snap.agents.iter().any(|a| matches!(a.status, Status::Working | Status::Blocked)) =>
+        {
+            LOOK_BUSY
+        }
         Ok(_) => LOOK_QUIET,
         Err(_) => LOOK_QUIET,
     }
@@ -508,6 +524,7 @@ mod tests {
     fn agent(handle: &str, tab: &str, status: Status, session: Option<&str>) -> Agent {
         Agent {
             handle: handle.into(),
+            chat: None,
             pane_key: format!("{handle}:leaf"),
             worktree: "fix-login".into(),
             repo: "app".into(),
@@ -557,7 +574,10 @@ mod tests {
         let quiet = Duration::from_secs(60);
         assert_eq!(next_look(&snap(vec![], false), quiet), LOOK_NOT_RUNNING);
         assert_eq!(next_look(&snap(vec![agent("t", "x", Status::Done, None)], true), quiet), LOOK_QUIET);
-        assert_eq!(next_look(&snap(vec![agent("t", "x", Status::Done, None)], true), Duration::from_secs(3)), LOOK_BUSY);
+        assert_eq!(
+            next_look(&snap(vec![agent("t", "x", Status::Done, None)], true), Duration::from_secs(3)),
+            LOOK_BUSY
+        );
         assert_eq!(next_look(&snap(vec![agent("t", "x", Status::Working, None)], true), quiet), LOOK_BUSY);
         assert_eq!(next_look(&snap(vec![agent("t", "x", Status::Blocked, None)], true), quiet), LOOK_BUSY);
     }
@@ -582,9 +602,13 @@ mod tests {
         let quiet = diff(&now.iter().map(|a| (a.handle.clone(), a.clone())).collect(), &now, &[]);
         assert_eq!(quiet, Changes::default(), "nothing changed, nothing said");
         let exited = diff(&before, &[], &["term_b".to_string()]);
-        assert!(exited.ended.contains(&(
-            "s-b".to_string(),
-            How::AgentExited { final_status: Some(Status::Done), terminal_closed: false }
-        )), "the agent quit, its terminal stayed: {:?}", exited.ended);
+        assert!(
+            exited.ended.contains(&(
+                "s-b".to_string(),
+                How::AgentExited { final_status: Some(Status::Done), terminal_closed: false }
+            )),
+            "the agent quit, its terminal stayed: {:?}",
+            exited.ended
+        );
     }
 }

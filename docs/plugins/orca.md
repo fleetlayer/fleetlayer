@@ -1,7 +1,7 @@
 # fleetlayer-orca
 
 The session manager plugin for [Orca](https://orca.dev), the agent IDE. Keep working in Orca as you do now: the
-Claude Code, Codex and other agents in Orca's terminals join your fleet, with their status, messages from any session
+Claude Code, Codex and other agents in Orca's terminals and its chat panel join your fleet, with their status, messages from any session
 by name, sessions started and resumed in Orca from anywhere, and close and interrupt. [Fleetlayer and Orca](../orca.md) explains how the two fit.
 
 It talks to the running Orca over the same local socket Orca's own command line uses, and never takes a session over.
@@ -27,6 +27,12 @@ have no channel of their own.
   agent gave its terminal (Claude Code's is its conversation's title). A pane you named in Orca goes by that name. A
   Claude Code session is known by its own session ID, read from Claude Code's session registry and matched to its Orca
   terminal. Other agents go by their terminal (`@term_…`).
+- **Chats.** An agent in Orca's chat panel is a session too, named the same way (`<worktree>/<the chat's title>` beside
+  other agents), from its first message on. Its address is the chat's conversation (`@orca_session_id:…`), which stays
+  the same after a `/clear`, and a Claude Code chat is matched to its own session ID like a terminal's. Messages go
+  through Orca's chat (`agent.send`), which queues one behind a turn that's running, so a chat waiting on you takes
+  messages too. Interrupting is Orca's Stop; closing closes the chat in Orca, which keeps the conversation for you to
+  open again. Sessions you start from the fleet still open in a terminal.
 - **Status.** From the status Orca keeps for each agent: `working`, `done` when it finished a turn, and `blocked` when
   it waits on you (a permission prompt, or a question it asked). Orca's local socket doesn't send changes, so the
   plugin reads them every 2 seconds while an agent works or waits on you, every 5 seconds when all is quiet, and every
@@ -69,9 +75,9 @@ after an Orca update, a refused token) shows the plugin as failing, with the rea
 
 ## Security
 
-It sees every agent terminal in its user's Orca (the worktree, the folder, the agent and its status). It opens a
-terminal only to start or resume a session, and types into one only to deliver a message or a first prompt, or to press
-Esc when someone interrupts the session, under the access policy. It
+It sees every agent terminal and chat in its user's Orca (the worktree, the folder, the agent and its status). It opens a
+terminal only to start or resume a session, and types into one, or sends to a chat, only to deliver a message or a first
+prompt, or to stop a turn when someone interrupts the session, under the access policy. It
 reads Orca's token from the runtime file each time it calls, and never writes Orca's files or Claude Code's settings.
 
 ## Adding it by hand

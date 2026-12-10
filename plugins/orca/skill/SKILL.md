@@ -1,23 +1,24 @@
 ---
 name: fleetlayer-orca
-description: Work as an agent in an Orca terminal on a Fleetlayer machine, or set up Fleetlayer's Orca plugin for the person. Use when ORCA_TERMINAL_HANDLE is set in your environment (you run inside Orca), when a message to an Orca session fails because Orca held back Return, when the person asks to put their Orca agents in the fleet, or when Claude Code's skip-permissions setting stopped working on a machine with Orca.
+description: Work as an agent in an Orca terminal or chat on a Fleetlayer machine, or set up Fleetlayer's Orca plugin for the person. Use when ORCA_TERMINAL_HANDLE or ORCA_STRUCTURED_SESSION is set in your environment (you run inside Orca), when a message to an Orca session fails because Orca held back Return, when the person asks to put their Orca agents in the fleet, or when Claude Code's skip-permissions setting stopped working on a machine with Orca.
 ---
 
 # Orca and the fleet
 
-Orca, the agent IDE, runs agents in its own terminals, one worktree per task. Fleetlayer's Orca plugin
-(`fleetlayer-orca`) puts each of those agents in the fleet. Orca stays in charge of its terminals: the plugin
+Orca, the agent IDE, runs agents in its own terminals and its chat panel, one worktree per task. Fleetlayer's Orca
+plugin (`fleetlayer-orca`) puts each of those agents in the fleet. Orca stays in charge of its terminals: the plugin
 lists them, starts and resumes sessions in them, delivers messages, interrupts and closes, and the person keeps working
 in Orca.
 
 ## When you run inside Orca
 
-`ORCA_TERMINAL_HANDLE` in your environment means Orca runs you. On a machine whose node has the Orca plugin:
+`ORCA_TERMINAL_HANDLE` (a terminal) or `ORCA_STRUCTURED_SESSION=1` (Orca's chat panel) in your environment means
+Orca runs you. On a machine whose node has the Orca plugin:
 
 - **Your name in the fleet** is your worktree's name (`fix-login@laptop`), or `<worktree>/<your title>` when the worktree
   runs several agents, or the name the person gave your pane in Orca. `fleetlayer me` shows it.
 - **Messages to you** come through Claude Code's channel when the Claude Code plugin runs beside it, else pasted into
-  your terminal by Orca. Answer the sender with `fleetlayer msg send --to <sender> "…"`.
+  your terminal by Orca, or sent to your chat (queued behind the turn you're in). Answer the sender with `fleetlayer msg send --to <sender> "…"`.
 - **Messages to other agents in Orca:** `fleetlayer msg send --to <name>@<node>` works for any session in the fleet,
   on any machine, under the access policy. Orca's own `orca orchestration send` reaches only agents in the same Orca.
 - **Starting a session in Orca:** `fleetlayer session start --manager orca --tab <name> --cwd <folder>`, with a folder

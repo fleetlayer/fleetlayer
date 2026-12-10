@@ -120,7 +120,7 @@ once when it's done, and CI results, webhooks and chat rooms reach the session t
 ## Using them together
 
 Keep working in Orca, and add Fleetlayer on the same computer: `fleetlayer up` finds Orca and adds [the Orca
-add-on](plugins/orca.md). Each agent in an Orca terminal becomes a session in your fleet, named after its worktree
+add-on](plugins/orca.md). Each agent in an Orca terminal or chat becomes a session in your fleet, named after its worktree
 (`fix-login@laptop`), with its status from Orca. Any session on any machine can then message it by name, and you can
 see it, interrupt it or close it from the dashboard, your phone or the command line. Sessions you start from the fleet
 in a folder Orca knows open in Orca, as a new tab in that worktree.
