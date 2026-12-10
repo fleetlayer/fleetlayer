@@ -422,4 +422,22 @@ class SharedMessageTests {
         assertEquals(plain, SuggestionArt.of("fleetlayer mobile", null) { null })
         assertEquals(HexColour.Rgb(0.1, 0.1, 0.1), SuggestionArt.of("y", SessionIcon(colour = HexColour.parse("#FFFFFF")!!)) { null }.ink)
     }
+
+    /** A fleet pinned to its control plane's key (sc-11359). */
+    private val pinned = home.copy(pins = listOf("q1-v_Z8KdRgXh0bN3cWm4yTfLpA2sE7uJiO9xYz6Hk0"))
+
+    @Test
+    fun aPinnedFleetsPinsGoWithItToTheShareSheetAndBack() = runTest {
+        val written = Handoff(listOf(HandoffFleet(pinned, listOf(HandoffSession("api@mac", "api", "mac", "idle")), last = "api@mac")))
+        val read = Handoff.fromJson(written.toJson())
+        assertEquals(pinned.pins, read.fleets.single().account.pins)
+        assertEquals(emptyList(), Handoff.fromJson(written.copy(fleets = written.fleets.map { it.copy(account = home) }).toJson()).fleets.single().account.pins, "a handoff without pins reads as none")
+        // The share sheet's requests carry the device token: over the fleet's pins.
+        val endpoints = mutableListOf<Endpoint>()
+        val folder = MemoryFolder()
+        val share = ShareIn(read, tokens(pinned), { endpoints += it; Scripted { 200 to """{"delivered":true}""" } }, tiny, sentFolder = folder)
+        assertTrue(share.send("Look at this", emptyList()))
+        assertTrue(endpoints.isNotEmpty() && endpoints.all { it.pins == pinned.pins }, "$endpoints")
+        assertEquals(pinned.pins, SharedMessage.take(folder, pinned).single().first.account.pins)
+    }
 }

@@ -85,6 +85,7 @@ fun launch(
     phone: Phone?,
     scope: CoroutineScope,
     http: () -> HttpClient = { Network.client },
+    pinnedHttp: (address: String, pins: List<String>) -> HttpClient = Network::pinned,
 ): Launched {
     val options = DemoOptions.from(arguments)
     if (phone == null || (options.on && phone.debug)) return demo(options, scope, phone?.handoff?.takeIf { options.share })
@@ -98,9 +99,11 @@ fun launch(
     // Someone looking around the made-up fleet gets the conversation without the tests' numbers.
     val server by lazy { DemoServer(DemoOptions(numbered = false)) }
     val fetch = Fetch(http())
+    // The model, once made: joining a chain at a fleet pinned here goes over its pins too.
+    var made: AppModel? = null
     val model = AppModel(
         scope = scope,
-        transport = { endpoint -> if (endpoint.address in DEMO_ADDRESSES) DemoTransport(server, endpoint.address) else HttpTransport(http(), endpoint) },
+        transport = { endpoint -> if (endpoint.address in DEMO_ADDRESSES) DemoTransport(server, endpoint.address) else fleetTransport(http, pinnedHttp, endpoint) },
         accounts = Saved.accounts(files),
         settings = Saved.settings(files) ?: ViewSettings(),
         keepSettings = { Saved.keepSettings(files, it) },
@@ -109,7 +112,7 @@ fun launch(
         tokens = LaunchTokens(phone.tokens),
         keepAccounts = { Saved.keepAccounts(files, it) },
         signers = signers(phone.approverKeys),
-        signIn = NetworkSignIn(fetch, phone.sheet, deviceName()),
+        signIn = NetworkSignIn(fetch, phone.sheet, deviceName()) { address, pins -> Fetch(pinnedHttp(address, pins), pinned = true) },
         iconPictures = FileIconPictures(files.folder("icon-pictures"), ::shrinkIcon, fetch),
         deviceName = deviceName(),
         shownFirst = preferences.string(Preferences.FLEET),
@@ -129,7 +132,9 @@ fun launch(
         senderPins = phone.secrets,
         secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
         issuerReads = issuerReads(fetch),
-        chains = chains(phone.approverKeys, preferences, phone.secrets) { address -> HttpTransport(http(), Endpoint(address, "")) },
+        chains = chains(phone.approverKeys, preferences, phone.secrets) { address ->
+            fleetTransport(http, pinnedHttp, Endpoint(address, "", made?.pinsAt(address).orEmpty()))
+        },
         keepHandoff = { change ->
             phone.handoff?.let { folder ->
                 val changed = Handoff.read(folder).change()
@@ -146,8 +151,16 @@ fun launch(
             }
         },
     )
+    made = model
     return Launched(options, model, Lock(phone.lock))
 }
+
+/**
+ * A real fleet's requests: over a client pinned to its control plane's key when it has pins ([Endpoint.pins],
+ * sc-11359), over the app's one client otherwise.
+ */
+private fun fleetTransport(http: () -> HttpClient, pinnedHttp: (String, List<String>) -> HttpClient, endpoint: Endpoint): Transport =
+    HttpTransport(if (endpoint.pins.isEmpty()) http() else pinnedHttp(endpoint.address, endpoint.pins), endpoint)
 
 /**
  * The share sheet's model, for an iOS share extension or Android's share activity: the [Handoff] the app left in
@@ -159,13 +172,14 @@ fun launchShareIn(
     tokens: TokenStore,
     suggested: String? = null,
     http: () -> HttpClient = { Network.client },
+    pinnedHttp: (address: String, pins: List<String>) -> HttpClient = Network::pinned,
 ): ShareIn {
     // The made-up fleet is in the handoff only when a debug build's `-demoShare` left it there, and answers itself.
     val server by lazy { DemoServer(DemoOptions(numbered = false, extras = true)) }
     return ShareIn(
         handoff?.let(Handoff::read) ?: Handoff(),
         LaunchTokens(tokens),
-        { endpoint -> if (endpoint.address in DEMO_ADDRESSES) DemoTransport(server, endpoint.address) else HttpTransport(http(), endpoint) },
+        { endpoint -> if (endpoint.address in DEMO_ADDRESSES) DemoTransport(server, endpoint.address) else fleetTransport(http, pinnedHttp, endpoint) },
         ::shrinkPicture,
         suggested,
         sentFolder = handoff?.folder(SHARED_SENT),

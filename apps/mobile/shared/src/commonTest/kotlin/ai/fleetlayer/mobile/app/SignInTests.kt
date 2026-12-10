@@ -40,6 +40,7 @@ private class AnsweringSignIn(private val token: String?) : SignIn {
 private class PairingSignIn(answers: List<Result<String>> = emptyList()) : SignIn {
     private val answers = answers.toMutableList()
     val traded = mutableListOf<Pair<String, String>>()
+    val pinned = mutableListOf<List<String>>()
 
     override suspend fun service(fleet: String): String? = null
 
@@ -49,8 +50,9 @@ private class PairingSignIn(answers: List<Result<String>> = emptyList()) : SignI
 
     override suspend fun passkeyAgain(fleet: String): PasskeyAgain = PasskeyAgain.Cancelled
 
-    override suspend fun pair(fleet: String, code: String): String {
+    override suspend fun pair(fleet: String, code: String, pins: List<String>): String {
         traded += fleet to code
+        pinned += pins
         return answers.removeAt(0).getOrThrow()
     }
 }
@@ -71,6 +73,9 @@ private class TellingLock(var available: Boolean, var unlocks: Boolean) : Device
 class SignInTests {
     private val options = DemoOptions(frozen = true, numbered = false)
 
+    /** Every endpoint the model made a transport for, in order. */
+    private val endpoints = mutableListOf<Endpoint>()
+
     @AfterTest
     fun unfreeze() {
         DisplayClock.fixed = null
@@ -86,7 +91,10 @@ class SignInTests {
         }
         return AppModel(
             scope,
-            { if (it.address == DemoOptions.ADDRESS || it.address == "https://fleet.example.com") DemoTransport(server, it.address) else nowhere },
+            {
+                endpoints += it
+                if (it.address == DemoOptions.ADDRESS || it.address == "https://fleet.example.com") DemoTransport(server, it.address) else nowhere
+            },
             emptyList(),
             jitter = { 0.0 },
             tokens = tokens,
@@ -317,5 +325,81 @@ class SignInTests {
     fun aHostWrapsOnlyAfterItsDots() {
         assertEquals("laptop.\u200Btail1234.\u200Bts.\u200Bnet:8443", breakAtDots("laptop.tail1234.ts.net:8443"))
         assertEquals("localhost", breakAtDots("localhost"))
+    }
+
+    private val pin = "q1-v_Z8KdRgXh0bN3cWm4yTfLpA2sE7uJiO9xYz6Hk0"
+    private val other = "Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx"
+
+    /** A model paired with the fleet at fleet.example.com over a link pinned to [pin]. */
+    private suspend fun TestScope.pinned(signIn: PairingSignIn): AppModel {
+        val model = fresh(signIn)
+        val form = ConnectForm(model)
+        form.prefill(Invite("https://fleet.example.com", code, pin))
+        assertFalse(form.pairingNewKey, "a fleet the phone doesn't have yet")
+        form.pair()
+        runCurrent()
+        return model
+    }
+
+    @Test
+    fun aPinnedLinkPairsOverItsPinAndTheFleetKeepsIt() = runTest {
+        val signIn = PairingSignIn(listOf(Result.success("fld_paired")))
+        val model = pinned(signIn)
+        assertEquals(listOf(listOf(pin)), signIn.pinned, "the code goes over the pin")
+        assertEquals(listOf(pin), model.current?.pins)
+        val fleet = endpoints.filter { it.address == "https://fleet.example.com" }
+        assertTrue(fleet.isNotEmpty())
+        assertTrue(fleet.all { it.pins == listOf(pin) }, "every request with the device token goes over the pin: $fleet")
+    }
+
+    @Test
+    fun signingInAgainKeepsThePins() = runTest {
+        val model = pinned(PairingSignIn(listOf(Result.success("fld_paired"))))
+        endpoints.clear()
+        // A device token typed in for the same fleet: checked over the pin, and the pin stays.
+        assertNull(model.connect("fleet.example.com", "fld_two"))
+        assertEquals(listOf(pin), model.current?.pins)
+        assertEquals(listOf(pin), model.accounts.single().pins)
+        assertTrue(endpoints.isNotEmpty() && endpoints.all { it.pins == listOf(pin) }, "$endpoints")
+    }
+
+    @Test
+    fun aCodeFromAnotherServerKeyWarnsAndKeepsTheOldPinsUntilItPairs() = runTest {
+        val signIn = PairingSignIn(
+            listOf(
+                Result.success("fld_paired"),
+                Result.failure(PairProblem("No answer.", final = false)),
+                Result.success("fld_again"),
+            ),
+        )
+        val model = pinned(signIn)
+        val form = ConnectForm(model)
+        form.prefill(Invite("https://fleet.example.com", code, pin))
+        assertFalse(form.pairingNewKey, "the same key: asked as before")
+        form.prefill(Invite("https://fleet.example.com", code))
+        assertTrue(form.pairingNewKey, "no pin for a pinned fleet")
+        form.prefill(Invite("https://fleet.example.com", code, other))
+        assertTrue(form.pairingNewKey, "another key")
+        form.pair()
+        assertEquals("No answer.", form.problem)
+        assertEquals(listOf(pin), model.accounts.single().pins, "kept until pairing succeeds")
+        form.pair()
+        runCurrent()
+        assertEquals(listOf(other), model.accounts.single().pins)
+        assertEquals(listOf(other), model.current?.pins)
+    }
+
+    @Test
+    fun aFleetWithNoPinsIsAskedAsBefore() = runTest {
+        val model = fresh(PairingSignIn(listOf(Result.success("fld_paired"))))
+        assertNull(model.connect("fleet.example.com", "fld_one"))
+        val form = ConnectForm(model)
+        form.prefill(Invite("https://fleet.example.com", code))
+        assertFalse(form.pairingNewKey)
+        form.prefill(Invite("https://fleet.example.com", code, pin))
+        assertFalse(form.pairingNewKey, "pinning a fleet that had no pin isn't a change of key")
+        form.pair()
+        runCurrent()
+        assertEquals(listOf(pin), model.current?.pins)
     }
 }

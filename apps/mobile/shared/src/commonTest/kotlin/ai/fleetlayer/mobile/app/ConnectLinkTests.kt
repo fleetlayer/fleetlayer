@@ -99,4 +99,32 @@ class ConnectLinkTests {
             assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=a.example.com&pair=$bad"), bad)
         }
     }
+
+    /** A pin of the control plane's TLS key (sc-11359): 43 characters of base64url. */
+    private val pin = "q1-v_Z8KdRgXh0bN3cWm4yTfLpA2sE7uJiO9xYz6Hk0"
+
+    @Test
+    fun theQrCodesPinIsReadInBothForms() {
+        assertEquals(
+            Invite("https://laptop.tail1234.ts.net:8443", code, pin),
+            ConnectLink.read("https://fleetlayer.ai/connect#fleet=laptop.tail1234.ts.net:8443&pair=$code&pin=$pin"),
+        )
+        assertEquals(
+            Invite("https://laptop.tail1234.ts.net:8443", code, pin),
+            ConnectLink.read("ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Flaptop.tail1234.ts.net%3A8443&pair=$code&pin=$pin"),
+        )
+        // Percent-encoded, as a page forwarding it may write it.
+        assertEquals(pin, ConnectLink.read("ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Fa.example.com&pin=${pin.replace("-", "%2D")}")?.pin)
+        assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=a.example.com&pair=$code")?.pin, "no pin: as before")
+    }
+
+    @Test
+    fun aBadOrRepeatedPinRefusesTheLink() {
+        for (bad in listOf(pin.dropLast(1), pin + "A", pin.dropLast(1) + "+", pin.dropLast(1) + "/", pin.dropLast(1) + "=", "$pin=", "", "sha256/$pin")) {
+            assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=a.example.com&pair=$code&pin=$bad"), bad)
+            assertNull(ConnectLink.read("ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Fa.example.com&pair=$code&pin=$bad"), bad)
+        }
+        assertNull(ConnectLink.read("https://fleetlayer.ai/connect#fleet=a.example.com&pair=$code&pin=$pin&pin=$pin"))
+        assertNull(ConnectLink.read("ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Fa.example.com&pin=$pin&pin=${pin.reversed()}"))
+    }
 }

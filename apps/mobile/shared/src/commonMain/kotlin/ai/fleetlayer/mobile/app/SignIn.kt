@@ -80,9 +80,10 @@ interface SignIn {
     /**
      * Trades a one-time pairing code from `fleetlayer up` (sc-11018) at the fleet at `fleet` for a device token, with
      * no sign-in service: `POST /v1/devices/pair`. Throws [PairProblem] with what to show; [PairProblem.final] when the
-     * code can't be used again.
+     * code can't be used again. With `pins` (the link's, sc-11359), the code goes only to a server presenting one of
+     * those keys ([Network.pinned]).
      */
-    suspend fun pair(fleet: String, code: String): String = throw PairProblem("This app can't pair with a code.", final = true)
+    suspend fun pair(fleet: String, code: String, pins: List<String> = emptyList()): String = throw PairProblem("This app can't pair with a code.", final = true)
 
     companion object {
         const val CLIENT = "mobile"
@@ -276,14 +277,25 @@ class ConnectForm(private val model: AppModel) {
     /** Whether the phone is signed in to the fleet it offers already: then pairing adds it again, as a new device. */
     val pairingAgain: Boolean get() = pairing?.let { model.hasFleet(it.fleet) } ?: false
 
-    /** The person said yes: trade the code for a device token and keep it as `device add`'s would be kept. */
+    /**
+     * Whether the link is for a fleet the phone has pinned to another key (sc-11359): its pin isn't one of the phone's
+     * for that address, or it has none. Then the screen warns instead of asking, with Cancel first: a computer moved or
+     * rebuilt has a new key, and so does someone in the middle. The pins the phone has stay until pairing succeeds.
+     */
+    val pairingNewKey: Boolean get() = pairing?.let { invite -> model.pinsAt(invite.fleet).let { pins -> pins.isNotEmpty() && invite.pin !in pins } } ?: false
+
+    /**
+     * The person said yes: trade the code for a device token and keep it as `device add`'s would be kept, with the
+     * link's pin as the fleet's pins from now on.
+     */
     suspend fun pair() = act {
         val invite = pairing ?: return@act null
         val code = invite.pair ?: return@act null
+        val pins = listOfNotNull(invite.pin)
         try {
-            val token = model.signIn.pair(invite.fleet, code)
+            val token = model.signIn.pair(invite.fleet, code, pins)
             pairing = null
-            model.connect(invite.fleet, token)
+            model.connect(invite.fleet, token, pins = pins)
         } catch (e: PairProblem) {
             if (e.final) pairing = null
             e.text
