@@ -82,6 +82,15 @@ pub const HIDE_PASSWORD_MANAGERS_ENV: &str = "FLEETLAYER_BROWSER_HIDE_PASSWORD_M
 /// Set by the node when the browser tool has `fill_secret`: every attached tab gets the bridge's isolated world
 /// ([`WORLD`]) even with password managers' menus allowed, since that's where a value is typed ([`fill_marker`]).
 pub const FILL_ENV: &str = "FLEETLAYER_BROWSER_FILL";
+/// The ID of the Fleetlayer for Chrome to connect to, when it isn't the one Playwright MCP opens: the Chrome Web
+/// Store's build has an ID of its own (sc-12065). Unset, the connect page goes where Playwright sent it (the build
+/// loaded unpacked, whose manifest's key gives it that ID).
+pub const EXTENSION_ENV: &str = "FLEETLAYER_CHROME_EXTENSION";
+
+/// Whether `id` is a Chrome extension's ID: 32 letters from a to p.
+pub fn extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
+}
 
 /// How long the extension has to connect after the page is opened, when it connects by itself (with a token).
 /// Playwright gives up after 30 seconds. Without a token the person approves the connection on the page, and
@@ -1570,9 +1579,20 @@ fn failed(command: &str, error: &str) -> Option<String> {
 /// The connect page's address with the bridge's address in place of the relay's (and the session's, [`SESSION_ENV`],
 /// in place of any the page had), the relay's address, and whether the page carries a token (the extension then
 /// connects by itself). None when the address isn't a connect page's (no `mcpRelayUrl`), or the relay isn't on this
-/// machine.
-pub fn reroute(page: &str, port: u16, session: Option<&str>) -> Option<(String, String, bool)> {
+/// machine. With `extension`, the page is that extension's ([`EXTENSION_ENV`]).
+pub fn reroute(
+    page: &str,
+    port: u16,
+    session: Option<&str>,
+    extension: Option<&str>,
+) -> Option<(String, String, bool)> {
     let mut url = reqwest::Url::parse(page).ok()?;
+    if url.scheme() != "chrome-extension" {
+        return None;
+    }
+    if let Some(id) = extension {
+        url.set_host(Some(id)).ok()?;
+    }
     let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
     let relay = pairs.iter().find(|(k, _)| k == "mcpRelayUrl").map(|(_, v)| v.clone())?;
     let parsed = reqwest::Url::parse(&relay).ok()?;
@@ -1656,6 +1676,8 @@ pub struct Settings {
     pub view: Option<std::path::PathBuf>,
     /// [`SESSION_ENV`].
     pub session: Option<String>,
+    /// [`EXTENSION_ENV`], when it's an extension's ID.
+    pub extension: Option<String>,
 }
 
 impl Settings {
@@ -1675,6 +1697,7 @@ impl Settings {
             fill: var(FILL_ENV).is_some_and(|v| v == "1"),
             view: var(VIEW_ENV).map(Into::into),
             session: var(SESSION_ENV),
+            extension: var(EXTENSION_ENV).map(|v| v.trim().to_string()).filter(|v| extension_id(v)),
         }
     }
 }
@@ -1817,6 +1840,7 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
         fill,
         view: view_path,
         session,
+        extension,
     } = settings;
     let log = |line: &str| log(to.as_deref(), line);
     let macos = cfg!(target_os = "macos");
@@ -1824,7 +1848,9 @@ async fn bridge(mut args: Vec<String>, settings: Settings) -> anyhow::Result<()>
     let page = if args.last().is_some_and(|a| !a.starts_with('-')) { args.pop() } else { None };
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
-    let Some((page, relay, token)) = page.as_deref().and_then(|p| reroute(p, port, session.as_deref())) else {
+    let Some((page, relay, token)) =
+        page.as_deref().and_then(|p| reroute(p, port, session.as_deref(), extension.as_deref()))
+    else {
         // Not a connect page: open what was asked, as the opener did before there was a bridge.
         let cmd = opener(chrome.as_deref(), macos, &args, page.as_deref()).map_err(anyhow::Error::msg)?;
         spawn(&cmd)?;

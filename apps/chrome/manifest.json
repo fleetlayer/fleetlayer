@@ -1,11 +1,10 @@
 {
   "manifest_version": 3,
-  "name": "Fleetlayer",
+  "name": "Fleetlayer for Chrome",
   "version": "0.6.0.2",
   "description": "Lets your Fleetlayer agents work in your own Chrome, each in a tab group named after it.",
   "permissions": [
     "debugger",
-    "activeTab",
     "tabs",
     "tabGroups",
     "storage",

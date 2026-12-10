@@ -108,10 +108,15 @@ top of each file Fleetlayer changed:
 ```sh
 cd apps/chrome
 npm ci
-npm run package        # builds dist/ and zips it as fleetlayer-chrome-<version>.zip
+npm run package        # builds dist/, and zips it twice (below)
 ```
 
-`dist/` is the folder to load unpacked. `tests/run.sh` checks it end to end in Playwright's Docker image: Chromium
+`dist/` is the folder to load unpacked. `npm run package` zips it as `fleetlayer-chrome-<version>.zip`, to load
+unpacked, and as `fleetlayer-chrome-store-<version>.zip` for the Chrome Web Store: the same files, but the store takes
+no `key` in the manifest and gives the extension an ID of its own (`FLEETLAYER_CHROME_EXTENSION` in the [browser
+guide](guides/browser.md) points agents at it). Both carry Fleetlayer's version, and the same source always zips to
+the same bytes. Every release attaches both. What the extension does with your data: [its privacy
+page](chrome-privacy.md). `tests/run.sh` checks it end to end in Playwright's Docker image: Chromium
 with the extension, the Playwright MCP version the browser guide pins opening and reading a page through it, the
 session's tab group named after it, the side panel against the dashboard's demo (signed-out frames included),
 inviting the agent to a tab while it's connected and while it isn't (and its next connection taking that tab), and

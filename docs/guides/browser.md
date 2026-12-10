@@ -94,6 +94,9 @@ What each line is for:
   session the connection is for, so its side panel opens that session's chat. It opens Google Chrome; for another browser set `FLEETLAYER_CHROME` in
   `env:` to its app (`/Applications/Google Chrome Beta.app`). On Linux set both: the opener as
   `PLAYWRIGHT_MCP_EXECUTABLE_PATH` and the browser's program as `FLEETLAYER_CHROME` (`/usr/bin/google-chrome`).
+  For Fleetlayer for Chrome from the Chrome Web Store, which has an ID of its own, set `FLEETLAYER_CHROME_EXTENSION`
+  in `env:` to that ID (on its card on `chrome://extensions`): the opener sends the connect page there instead of to
+  the ID Playwright MCP has built in, which is the build you load unpacked.
   Tested on Linux under X (Chrome 132): agents' tabs work in the background (they render, take clicks and keys, and
   screenshot while your tab stays in front) and `browser_focus` shows one. One difference from macOS: Chrome on Linux
   ignores `--open-in-background` when the page is handed to the Chrome that's running, so each new connection's

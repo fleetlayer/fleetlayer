@@ -28,9 +28,14 @@ use serde::Deserialize;
 use crate::views::{enc, esc};
 use crate::web::{App, simple, viewer};
 
-/// The pages that may frame the panel's pages: Fleetlayer for Chrome's own (its ID is the one its manifest's key gives
-/// it, apps/chrome/manifest.json), and no others.
-pub const FRAME_ANCESTORS: &str = "frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm";
+/// Fleetlayer for Chrome's IDs: the build loaded unpacked (the ID its manifest's key gives it, apps/chrome/manifest.json)
+/// and the Chrome Web Store's (sc-12065). dashboard.js lists the same, to answer only them.
+pub const EXTENSION_IDS: &[&str] = &["mmlmfjhmonkocbjadbfplnigmagldckm"];
+
+/// The pages that may frame the panel's pages: Fleetlayer for Chrome's own ([`EXTENSION_IDS`]), and no others.
+pub static FRAME_ANCESTORS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    EXTENSION_IDS.iter().fold("frame-ancestors".to_string(), |all, id| format!("{all} chrome-extension://{id}"))
+});
 
 tokio::task_local! {
     pub(crate) static FRAMED: bool;
@@ -84,7 +89,7 @@ pub async fn layer(req: Request, next: Next) -> Response {
     }
     let mut res = FRAMED.scope(framed, next.run(req)).await;
     if ok {
-        let csp = crate::web::CSP.replace("frame-ancestors 'none'", FRAME_ANCESTORS);
+        let csp = crate::web::CSP.replace("frame-ancestors 'none'", &FRAME_ANCESTORS);
         let h = res.headers_mut();
         h.insert(
             axum::http::header::CONTENT_SECURITY_POLICY,
@@ -411,6 +416,13 @@ mod tests {
     #[tokio::test]
     async fn only_the_extension_may_frame_only_the_panels_pages() {
         let ext = "frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm".to_string();
+        assert_eq!(*super::FRAME_ANCESTORS, ext, "every ID the extension has, and nothing else");
+        // The page's script answers the same extensions, and no others.
+        let js = include_str!("../web/dashboard.js");
+        let listed = js.split("const EXTENSION_IDS = [").nth(1).and_then(|r| r.split(']').next()).unwrap();
+        let listed: Vec<&str> =
+            listed.split(',').map(|i| i.trim().trim_matches('"')).filter(|i| !i.is_empty()).collect();
+        assert_eq!(listed, super::EXTENSION_IDS, "dashboard.js lists the same IDs as panel.rs");
         for path in
             ["/sessions/workers/a7c2", "/_/panel/session?to=docs-site%40workers", "/_/sessions/workers/a7c2/chat"]
         {
