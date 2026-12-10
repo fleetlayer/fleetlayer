@@ -58,3 +58,345 @@ gallery:
     - name: Status page
       title: The status page
       include: ["status-page-light*", "status-page-dark*"]
+  # Each published shot's title and description: the screen's title on fleetlayer.ai/screenshots/, and its caption and
+  # alt text. One entry per snapshot name, never a glob, so a new shot (another width, a near-duplicate state) has none
+  # until it's written here, and `strict` fails the build that publishes it. The site reads its titles and order from
+  # here too (site/src/gallery.ts).
+  entries:
+    "overview-dark-1440":
+      title: "Your whole fleet at a glance"
+      description: "What needs you, every machine with its sessions, and what just happened."
+    "overview-dark-390":
+      title: "Your whole fleet at a glance"
+      description: "What needs you, every machine with its sessions, and what just happened."
+    "overview-light-1440":
+      title: "Your whole fleet at a glance"
+      description: "What needs you, every machine with its sessions, and what just happened."
+    "overview-light-390":
+      title: "Your whole fleet at a glance"
+      description: "What needs you, every machine with its sessions, and what just happened."
+    "needs-you-dark-1440":
+      title: "Everything waiting on you"
+      description: "Answer your agents' questions and approvals from one list."
+    "needs-you-dark-390":
+      title: "Everything waiting on you"
+      description: "Answer your agents' questions and approvals from one list."
+    "needs-you-light-1440":
+      title: "Everything waiting on you"
+      description: "Answer your agents' questions and approvals from one list."
+    "needs-you-light-390":
+      title: "Everything waiting on you"
+      description: "Answer your agents' questions and approvals from one list."
+    "sessions-dark-1440":
+      title: "Every session on every machine"
+      description: "See which agents need you, which are working and which are done."
+    "sessions-dark-390":
+      title: "Every session on every machine"
+      description: "See which agents need you, which are working and which are done."
+    "sessions-light-1440":
+      title: "Every session on every machine"
+      description: "See which agents need you, which are working and which are done."
+    "sessions-light-390":
+      title: "Every session on every machine"
+      description: "See which agents need you, which are working and which are done."
+    "session-dark-1440":
+      title: "Talk to any agent"
+      description: "Read an agent's conversation as it happens, and write to it from your browser."
+    "session-dark-390":
+      title: "Talk to any agent"
+      description: "Read an agent's conversation as it happens, and write to it from your browser."
+    "session-light-1440":
+      title: "Talk to any agent"
+      description: "Read an agent's conversation as it happens, and write to it from your browser."
+    "session-light-390":
+      title: "Talk to any agent"
+      description: "Read an agent's conversation as it happens, and write to it from your browser."
+    "machines-dark-1440":
+      title: "Your machines"
+      description: "Each machine's version, plugins and shared tools, and anything that needs fixing."
+    "machines-dark-390":
+      title: "Your machines"
+      description: "Each machine's version, plugins and shared tools, and anything that needs fixing."
+    "machines-light-1440":
+      title: "Your machines"
+      description: "Each machine's version, plugins and shared tools, and anything that needs fixing."
+    "machines-light-390":
+      title: "Your machines"
+      description: "Each machine's version, plugins and shared tools, and anything that needs fixing."
+    "events-dark-1440":
+      title: "CI, alerts and mail, delivered"
+      description: "Every event that came in, and the agent it reached."
+    "events-dark-390":
+      title: "CI, alerts and mail, delivered"
+      description: "Every event that came in, and the agent it reached."
+    "events-light-1440":
+      title: "CI, alerts and mail, delivered"
+      description: "Every event that came in, and the agent it reached."
+    "events-light-390":
+      title: "CI, alerts and mail, delivered"
+      description: "Every event that came in, and the agent it reached."
+    "access-dark-1440":
+      title: "Approve what agents ask for"
+      description: "Decide your agents' requests, and see which admin windows are open."
+    "access-dark-390":
+      title: "Approve what agents ask for"
+      description: "Decide your agents' requests, and see which admin windows are open."
+    "access-light-1440":
+      title: "Approve what agents ask for"
+      description: "Decide your agents' requests, and see which admin windows are open."
+    "access-light-390":
+      title: "Approve what agents ask for"
+      description: "Decide your agents' requests, and see which admin windows are open."
+    "usage-dark-1440":
+      title: "What's left on each subscription"
+      description: "How fast your agents use each account, and when it runs out."
+    "usage-dark-390":
+      title: "What's left on each subscription"
+      description: "How fast your agents use each account, and when it runs out."
+    "usage-light-1440":
+      title: "What's left on each subscription"
+      description: "How fast your agents use each account, and when it runs out."
+    "usage-light-390":
+      title: "What's left on each subscription"
+      description: "How fast your agents use each account, and when it runs out."
+    "capacity-dark-1440":
+      title: "Room on every machine"
+      description: "How busy each machine is, and who's waiting for a shared build server."
+    "capacity-dark-390":
+      title: "Room on every machine"
+      description: "How busy each machine is, and who's waiting for a shared build server."
+    "capacity-light-1440":
+      title: "Room on every machine"
+      description: "How busy each machine is, and who's waiting for a shared build server."
+    "capacity-light-390":
+      title: "Room on every machine"
+      description: "How busy each machine is, and who's waiting for a shared build server."
+    "architecture-dark-1440":
+      title: "How your fleet fits together"
+      description: "A live diagram of your machines, services and the webhooks they receive."
+    "architecture-dark-390":
+      title: "How your fleet fits together"
+      description: "A live diagram of your machines, services and the webhooks they receive."
+    "architecture-light-1440":
+      title: "How your fleet fits together"
+      description: "A live diagram of your machines, services and the webhooks they receive."
+    "architecture-light-390":
+      title: "How your fleet fits together"
+      description: "A live diagram of your machines, services and the webhooks they receive."
+    "architecture/cloud-dark-1440":
+      title: "Where everything runs"
+      description: "Your machines and services in nested boxes, like a cloud provider's diagram."
+    "architecture/cloud-light-1440":
+      title: "Where everything runs"
+      description: "Your machines and services in nested boxes, like a cloud provider's diagram."
+    "architecture/zones-dark-1440":
+      title: "Trust zones, ready for an audit"
+      description: "Numbered flows between trust zones, with a table of each one."
+    "architecture/zones-light-1440":
+      title: "Trust zones, ready for an audit"
+      description: "Numbered flows between trust zones, with a table of each one."
+    "architecture/radial-dark-1440":
+      title: "Your fleet around its control plane"
+      description: "The control plane in the middle, machines and outside services around it."
+    "architecture/radial-light-1440":
+      title: "Your fleet around its control plane"
+      description: "The control plane in the middle, machines and outside services around it."
+    "architecture/access-dark-1440":
+      title: "Who can reach what"
+      description: "Every role against everything it could use, as your policy decides."
+    "architecture/access-light-1440":
+      title: "Who can reach what"
+      description: "Every role against everything it could use, as your policy decides."
+    "architecture/secrets-dark-1440":
+      title: "Where every secret goes"
+      description: "Where each secret is kept, and the machines it reaches, sealed to each."
+    "architecture/secrets-light-1440":
+      title: "Where every secret goes"
+      description: "Where each secret is kept, and the machines it reaches, sealed to each."
+    "ios/sessions-dark":
+      title: "Every session in your pocket"
+      description: "See who needs you, what's working and what's finished, on every machine."
+    "ios/sessions-light":
+      title: "Every session in your pocket"
+      description: "See who needs you, what's working and what's finished, on every machine."
+    "ios/conversation-dark":
+      title: "Talk to an agent from your phone"
+      description: "Follow what it's doing as it happens, and answer it."
+    "ios/conversation-light":
+      title: "Talk to an agent from your phone"
+      description: "Follow what it's doing as it happens, and answer it."
+    "ios/needs-you-dark":
+      title: "Answer your agents anywhere"
+      description: "Questions and approvals from every agent, in one list on your phone."
+    "ios/needs-you-light":
+      title: "Answer your agents anywhere"
+      description: "Questions and approvals from every agent, in one list on your phone."
+    "ios/approval-dark":
+      title: "Approve with Face ID"
+      description: "See exactly what an agent wants to do, then allow it with a glance."
+    "ios/approval-light":
+      title: "Approve with Face ID"
+      description: "See exactly what an agent wants to do, then allow it with a glance."
+    "ios/usage-dark":
+      title: "Subscriptions at a glance"
+      description: "How much of each account is left, and when it runs dry."
+    "ios/usage-light":
+      title: "Subscriptions at a glance"
+      description: "How much of each account is left, and when it runs dry."
+    "ios/machines-dark":
+      title: "Your machines, on your phone"
+      description: "Each machine in your fleet and the sessions it runs."
+    "ios/machines-light":
+      title: "Your machines, on your phone"
+      description: "Each machine in your fleet and the sessions it runs."
+    "android/sessions-dark":
+      title: "Every session in your pocket"
+      description: "See who needs you, what's working and what's finished, on every machine."
+    "android/sessions-light":
+      title: "Every session in your pocket"
+      description: "See who needs you, what's working and what's finished, on every machine."
+    "android/conversation-dark":
+      title: "Talk to an agent from your phone"
+      description: "Follow what it's doing as it happens, and answer it."
+    "android/conversation-light":
+      title: "Talk to an agent from your phone"
+      description: "Follow what it's doing as it happens, and answer it."
+    "android/needs-you-dark":
+      title: "Answer your agents anywhere"
+      description: "Questions and approvals from every agent, in one list on your phone."
+    "android/needs-you-light":
+      title: "Answer your agents anywhere"
+      description: "Questions and approvals from every agent, in one list on your phone."
+    "android/approval-dark":
+      title: "Approve with your fingerprint"
+      description: "See exactly what an agent wants to do, then allow it with a touch."
+    "android/approval-light":
+      title: "Approve with your fingerprint"
+      description: "See exactly what an agent wants to do, then allow it with a touch."
+    "android/usage-dark":
+      title: "Subscriptions at a glance"
+      description: "How much of each account is left, and when it runs dry."
+    "android/usage-light":
+      title: "Subscriptions at a glance"
+      description: "How much of each account is left, and when it runs dry."
+    "mac/approval-dark":
+      title: "Approve with Touch ID"
+      description: "A secret an agent asks for, the command it runs and why, in a window of its own."
+    "mac/approval-light":
+      title: "Approve with Touch ID"
+      description: "A secret an agent asks for, the command it runs and why, in a window of its own."
+    "mac/proposal-dark":
+      title: "Review a change to the rules"
+      description: "An agent proposes new instructions: read its reason, then the change."
+    "mac/proposal-light":
+      title: "Review a change to the rules"
+      description: "An agent proposes new instructions: read its reason, then the change."
+    "pages-page-dark-1440":
+      title: "Pages your agents write for you"
+      description: "Screenshots, results and the decisions they need from you, on one page."
+    "pages-page-dark-390":
+      title: "Pages your agents write for you"
+      description: "Screenshots, results and the decisions they need from you, on one page."
+    "pages-page-light-1440":
+      title: "Pages your agents write for you"
+      description: "Screenshots, results and the decisions they need from you, on one page."
+    "pages-page-light-390":
+      title: "Pages your agents write for you"
+      description: "Screenshots, results and the decisions they need from you, on one page."
+    "pages-chat-dark-1440":
+      title: "Ask about a page, beside it"
+      description: "Talk to the page's agent, quoting the part you mean."
+    "pages-chat-dark-390":
+      title: "Ask about a page, beside it"
+      description: "Talk to the page's agent, quoting the part you mean."
+    "pages-chat-light-1440":
+      title: "Ask about a page, beside it"
+      description: "Talk to the page's agent, quoting the part you mean."
+    "pages-chat-light-390":
+      title: "Ask about a page, beside it"
+      description: "Talk to the page's agent, quoting the part you mean."
+    "pages-edit-dark-1440":
+      title: "Edit with a live preview"
+      description: "Change a page's words and see the result as you type."
+    "pages-edit-dark-390":
+      title: "Edit with a live preview"
+      description: "Change a page's words and see the result as you type."
+    "pages-edit-light-1440":
+      title: "Edit with a live preview"
+      description: "Change a page's words and see the result as you type."
+    "pages-edit-light-390":
+      title: "Edit with a live preview"
+      description: "Change a page's words and see the result as you type."
+    "pages-history-dark-1440":
+      title: "Every version, kept"
+      description: "Who changed a page, what changed, and a way back."
+    "pages-history-dark-390":
+      title: "Every version, kept"
+      description: "Who changed a page, what changed, and a way back."
+    "pages-history-light-1440":
+      title: "Every version, kept"
+      description: "Who changed a page, what changed, and a way back."
+    "pages-history-light-390":
+      title: "Every version, kept"
+      description: "Who changed a page, what changed, and a way back."
+    "hub-accounts-dark-1440":
+      title: "All your AI accounts in one place"
+      description: "Each Claude and Codex account's sign-in and usage, shared with every machine."
+    "hub-accounts-dark-390":
+      title: "All your AI accounts in one place"
+      description: "Each Claude and Codex account's sign-in and usage, shared with every machine."
+    "hub-accounts-light-1440":
+      title: "All your AI accounts in one place"
+      description: "Each Claude and Codex account's sign-in and usage, shared with every machine."
+    "hub-accounts-light-390":
+      title: "All your AI accounts in one place"
+      description: "Each Claude and Codex account's sign-in and usage, shared with every machine."
+    "signin-login-dark-1440":
+      title: "One passkey for everything"
+      description: "Sign in to every service your fleet runs with a single passkey."
+    "signin-login-dark-390":
+      title: "One passkey for everything"
+      description: "Sign in to every service your fleet runs with a single passkey."
+    "signin-login-light-1440":
+      title: "One passkey for everything"
+      description: "Sign in to every service your fleet runs with a single passkey."
+    "signin-login-light-390":
+      title: "One passkey for everything"
+      description: "Sign in to every service your fleet runs with a single passkey."
+    "signin-passkeys-dark-1440":
+      title: "Your passkeys"
+      description: "Each passkey, when it was added and last used, and adding another."
+    "signin-passkeys-dark-390":
+      title: "Your passkeys"
+      description: "Each passkey, when it was added and last used, and adding another."
+    "signin-passkeys-light-1440":
+      title: "Your passkeys"
+      description: "Each passkey, when it was added and last used, and adding another."
+    "signin-passkeys-light-390":
+      title: "Your passkeys"
+      description: "Each passkey, when it was added and last used, and adding another."
+    "signin-stepup-dark-1440":
+      title: "Confirm what matters"
+      description: "Something only you may allow asks for your passkey, even when you're signed in."
+    "signin-stepup-dark-390":
+      title: "Confirm what matters"
+      description: "Something only you may allow asks for your passkey, even when you're signed in."
+    "signin-stepup-light-1440":
+      title: "Confirm what matters"
+      description: "Something only you may allow asks for your passkey, even when you're signed in."
+    "signin-stepup-light-390":
+      title: "Confirm what matters"
+      description: "Something only you may allow asks for your passkey, even when you're signed in."
+    "status-page-dark-1440":
+      title: "What's running on your laptop"
+      description: "Every service, whether it answers, and who hears when one stops."
+    "status-page-dark-390":
+      title: "What's running on your laptop"
+      description: "Every service, whether it answers, and who hears when one stops."
+    "status-page-light-1440":
+      title: "What's running on your laptop"
+      description: "Every service, whether it answers, and who hears when one stops."
+    "status-page-light-390":
+      title: "What's running on your laptop"
+      description: "Every service, whether it answers, and who hears when one stops."
+  strict: true

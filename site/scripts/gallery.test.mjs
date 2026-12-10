@@ -79,3 +79,37 @@ test("a shot the gallery doesn't publish fails the build, named", () => {
 test("without the manifest, the bare URL", () => {
   assert.equal(shotUrl(null, "overview-light-1440"), "https://app.visualci.com/g/docspring/fleetlayer/overview-light-1440.png");
 });
+
+// visualci.yml's entries (gallery.entries) are the page's wording: one per published shot, the same for every shot of
+// a screen, and none for a shot no group publishes.
+test("every entry in visualci.yml is a published shot, worded the same as its screen's other shots", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { parse } = await import("yaml");
+  const { parseShot } = await import("visualci-gallery/render");
+  const { gallery } = parse(readFileSync(new URL("../../visualci.yml", import.meta.url), "utf8"));
+  assert.equal(gallery.strict, true);
+  const globs = gallery.groups.flatMap((g) => g.include).map((p) => new RegExp(`^${p.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*")}$`));
+  const names = Object.keys(gallery.entries);
+  assert.ok(names.length > 100, `found ${names.length} entries`);
+  assert.deepEqual(names.filter((n) => !globs.some((g) => g.test(n))), []);
+  const byScreen = new Map();
+  for (const [name, { title, description }] of Object.entries(gallery.entries)) {
+    const key = parseShot(name).key;
+    const words = `${title} | ${description}`;
+    assert.equal(byScreen.get(key) ?? words, words, `${name} is worded differently from ${key}'s other shots`);
+    byScreen.set(key, words);
+  }
+});
+
+test("each group has its own page, with a title and description", async () => {
+  const { gallery } = await import("../src/gallery.ts");
+  for (const name of ["Web", "Architecture", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"]) {
+    const g = gallery.groups[name];
+    assert.match(g.pageTitle, / \| Fleetlayer$/, name);
+    assert.ok(g.description.length >= 40, `${name}'s description`);
+  }
+  assert.deepEqual(
+    { size: gallery.groups["Mac approver"].size, fit: gallery.groups["Mac approver"].fit },
+    { size: "desktop", fit: "contain" },
+  );
+});
