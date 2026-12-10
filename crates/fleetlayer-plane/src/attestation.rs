@@ -287,7 +287,9 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
 }
 
 /// The parsers on any bytes, for the fuzz targets (`crates/fleetlayer-plane/fuzz`, `scripts/on-dev fuzz`). Each
-/// runs every check it can reach and must never panic; none can confirm anything, since nothing here is pinned.
+/// runs every check it can reach and must never panic; none can confirm anything, since nothing here is pinned. Built
+/// only under cargo-fuzz (`cfg(fuzzing)`), never into what ships.
+#[cfg(fuzzing)]
 #[doc(hidden)]
 pub mod fuzz {
     use super::*;

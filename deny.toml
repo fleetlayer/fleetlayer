@@ -38,11 +38,11 @@ allow = [
   "Unlicense",
   "CC0-1.0",
   "MPL-2.0",
-  # The University of Illinois/NCSA licence (permissive): LLVM's libFuzzer, inside libfuzzer-sys, which only the
-  # attestation fuzz targets use (crates/fleetlayer-plane/fuzz), never a shipped binary.
-  "NCSA",
 ]
 confidence-threshold = 0.9
+# The University of Illinois/NCSA licence (permissive), for libfuzzer-sys alone: LLVM's libFuzzer, which only the
+# attestation fuzz targets use (crates/fleetlayer-plane/fuzz, a workspace of its own), never a shipped binary.
+exceptions = [{ crate = "libfuzzer-sys", allow = ["NCSA"] }]
 unused-allowed-license = "allow"
 
 [bans]
