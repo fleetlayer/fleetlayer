@@ -76,8 +76,8 @@ where
 
 /// `GET /v1/fleet?forms=true`: only the sessions with something waiting on a person, a question (`meta.forms`, on a
 /// session that has ended too: a question outlives its session, and answering resumes it) or a live session's harness
-/// prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and no nodes. Its etag moves only when one of
-/// those does.
+/// prompt (`meta.prompt`), each as [`questions_only`] with its prompt, and each node only as `{name, online}`. Its
+/// etag moves only when one of those does.
 pub fn forms_only(mut fleet: Value) -> Value {
     let waiting = |s: &Value| {
         let live = s["ended"].is_null() && s["meta"]["running"] != json!(false);
@@ -95,7 +95,13 @@ pub fn forms_only(mut fleet: Value) -> Value {
             q
         }));
     }
-    fleet.as_object_mut().map(|o| o.remove("nodes"));
+    // Each node only by name and whether it's linked, so an empty list from a linked node can't be mistaken for a
+    // silent one (sc-11938).
+    if let Some(nodes) = fleet["nodes"].as_array_mut() {
+        for n in nodes.iter_mut() {
+            *n = json!({"name": n["name"], "online": n["online"] == json!(true)});
+        }
+    }
     fleet
 }
 
@@ -203,7 +209,7 @@ mod tests {
 
     #[test]
     fn the_http_questions_view_keeps_sessions_with_a_question_and_live_ones_with_a_prompt() {
-        let fleet = json!({"nodes": [{"name": "laptop"}], "sessions": [
+        let fleet = json!({"nodes": [{"name": "laptop", "online": true, "publicKey": "k", "lastSeenAt": 1}], "sessions": [
             {"sessionId": "a", "node": "laptop", "status": "working", "meta": {"tab": "api", "forms": [{"id": "q_1"}]}},
             {"sessionId": "b", "node": "laptop", "meta": {"tab": "web", "prompt": {"id": "p1", "kind": "permission"}}},
             {"sessionId": "c", "node": "laptop", "meta": {"tab": "idle", "forms": []}},
@@ -211,7 +217,7 @@ mod tests {
             {"sessionId": "e", "node": "laptop", "meta": {"running": false, "prompt": {"id": "p2"}}},
         ]});
         let v = forms_only(fleet);
-        assert!(v.get("nodes").is_none());
+        assert_eq!(v["nodes"], json!([{"name": "laptop", "online": true}]));
         let want = json!([
             {"sessionId": "a", "node": "laptop", "meta": {"tab": "api", "forms": [{"id": "q_1"}]}},
             {"sessionId": "b", "node": "laptop", "meta": {"tab": "web", "prompt": {"id": "p1", "kind": "permission"}}},
