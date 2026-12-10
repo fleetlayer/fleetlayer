@@ -1703,7 +1703,13 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
                 (None, true) => "<p class=\"hint\">Manage people on the dashboard.</p>".to_string(),
                 _ => String::new(),
             };
-            let next = phone_app_next(&app.settings);
+            // Only asked when there's an app step to show: the control plane's own word on how phones reach it.
+            let reach = if app.settings.fleet.is_some() && app.settings.clients.iter().any(|c| c.device) {
+                app.control.reach().await
+            } else {
+                None
+            };
+            let next = crate::phone_next::phone_app_next(&app.settings, reach.as_ref());
             let joined = q.joined.is_some_and(|j| j > 0);
             page_with(
                 StatusCode::OK,
@@ -1733,53 +1739,6 @@ async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(q): Query<H
         }
         None => Redirect::to("/login").into_response(),
     }
-}
-
-/// Fleetlayer's phone app in the App Store.
-const APP_STORE: &str = "https://apps.apple.com/app/fleetlayer/id6841242922";
-
-/// The signed-in page's next step when an app on a phone signs in here: install it, type the fleet's address, sign in
-/// with the passkey just made. Someone who has just accepted an invite lands on this page, and it's what they do next.
-fn phone_app_next(s: &Settings) -> String {
-    if !s.clients.iter().any(|c| c.device) {
-        return String::new();
-    }
-    let Some(f) = &s.fleet else {
-        return format!(
-            "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
-             (<a href=\"{APP_STORE}\">App Store</a>), type your fleet's address when it asks (whoever invited you \
-             has it), and sign in with the passkey you just made.</p></div>"
-        );
-    };
-    // The app (0.2.1 on) opens on this fleet from the link, filled in, and waits for Continue (sc-10137). Without the
-    // app, or with an older one, the link does nothing, so the address to type stays beside it.
-    let link = format!(
-        "ai.fleetlayer.mobile:/connect?fleet={}",
-        form_urlencoded::byte_serialize(f.as_bytes()).collect::<String>()
-    );
-    format!(
-        "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
-         (<a href=\"{APP_STORE}\">App Store</a>), type <b class=\"address\">{}</b> when it asks for your fleet, and \
-         sign in with the passkey you just made.</p>\
-         <a class=\"btn btn-block\" href=\"{}\">Open in the Fleetlayer app</a>\
-         <p class=\"hint\">On a computer? Scan this with your phone's camera:</p>{}</div>",
-        esc(f.trim_start_matches("https://")),
-        esc(&link),
-        qr_svg(&link)
-    )
-}
-
-/// `text` as a QR code, an inline SVG (the pages' policy loads no images).
-fn qr_svg(text: &str) -> String {
-    let Ok(qr) = qrcode::QrCode::new(text.as_bytes()) else { return String::new() };
-    let svg = qr
-        .render::<qrcode::render::svg::Color<'_>>()
-        .min_dimensions(160, 160)
-        .dark_color(qrcode::render::svg::Color("#000000"))
-        .light_color(qrcode::render::svg::Color("#ffffff"))
-        .build();
-    let svg = svg.find("<svg").map_or(svg.as_str(), |at| &svg[at..]);
-    svg.replacen("<svg", r#"<svg class="qr" role="img" aria-label="The link to open the app, as a QR code""#, 1)
 }
 
 /// The public page that explains Fleetlayer to someone just invited (docs/what-is-fleetlayer.md). Its first tab is the

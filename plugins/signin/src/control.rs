@@ -142,6 +142,16 @@ pub struct Decision {
     pub reason: String,
 }
 
+/// How phones reach the control plane (`Control::reach`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Reach {
+    /// At its own address: a tailnet name, or one of the person's own.
+    Direct,
+    /// Through the hosted relay (sc-11018), whose operator could get a certificate for the name: only the pin, which the
+    /// phone app checks from sc-11359 on, tells the control plane apart.
+    Relay { pin: Option<String> },
+}
+
 pub struct Control {
     base: String,
     token: String,
@@ -512,6 +522,19 @@ impl Control {
             format!("the control plane answered {status}")
         } else {
             text.trim().to_string()
+        })
+    }
+
+    /// How phones reach the control plane, from its `/healthz`: through the relay (with its certificate's pin, when it
+    /// has one) or not. `None` when it can't tell: no answer, or one that isn't the control plane's JSON.
+    pub async fn reach(&self) -> Option<Reach> {
+        let r = self.http.get(format!("{}/healthz", self.base)).send().await.ok()?;
+        let v: Value = r.json().await.ok()?;
+        v.get("ok")?;
+        Some(if v["relay"].is_null() {
+            Reach::Direct
+        } else {
+            Reach::Relay { pin: v["tls"]["pin"].as_str().map(str::to_owned) }
         })
     }
 
