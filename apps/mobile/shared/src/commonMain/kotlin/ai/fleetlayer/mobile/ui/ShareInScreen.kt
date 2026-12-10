@@ -32,6 +32,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +60,8 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun ShareInScreen(share: ShareIn, items: List<SharedItem>, words: String = "", loading: Boolean = false, done: (Boolean) -> Unit) {
-    CompositionLocalProvider(LocalPalette provides if (isSystemInDarkTheme()) Palette.dark else Palette.light) {
+    val palette = if (isSystemInDarkTheme()) Palette.dark else Palette.light
+    CompositionLocalProvider(LocalPalette provides palette, LocalTextSelectionColors provides palette.selection) {
         var text by remember { mutableStateOf(words) }
         // Words past the limit, moved into a file of their own to go with what was shared (sc-10565).
         var asFiles by remember { mutableStateOf(listOf<SharedItem>()) }

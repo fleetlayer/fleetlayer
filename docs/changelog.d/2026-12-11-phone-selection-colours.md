@@ -1,0 +1,1 @@
+- **A text selection on the phone shows in dark mode and in your own messages.** A long press on a message highlights the word in a clear wash of the accent, which Compose's pale default all but hid on the dark screen; in your own blue bubbles the selection is white.

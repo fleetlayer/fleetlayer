@@ -58,6 +58,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -173,6 +174,7 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
     CompositionLocalProvider(
         LocalModel provides model,
         LocalPalette provides if (dark) Palette.dark else Palette.light,
+        LocalTextSelectionColors provides (if (dark) Palette.dark else Palette.light).selection,
         LocalStartPage provides start.page,
         LocalStartTyped provides start.typed,
     ) {
