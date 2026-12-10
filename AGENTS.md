@@ -159,11 +159,19 @@ pre-push hook runs it on every branch you push (the secret scan over the commits
 
 ## Screenshots in CI (VisualCI)
 
-**VisualCI** checks the dashboard's screens on every push that touches it (the `Screenshots` workflow,
-`visualci.yml`, `scripts/screenshots/take.mjs` against `fleetlayer-dashboard demo --frozen`). A change never fails CI:
-the commit's VisualCI check waits, and the merge queue doesn't require it. Nobody else reviews these builds: the agent
-whose pull request changes the dashboard's HTML, CSS or demo data reviews that pull request's build before it queues it, read over the VisualCI MCP server (`get_pr_changeset` or `get_build`, then `get_snapshot` with `crop: changed` for each change). Approve intended
-changes with `review`; fix the code and push again when a change wasn't meant. What you approve becomes main's baseline when the pull request merges; one merged before its review puts its changes on main unreviewed. fleetlayer.ai/screenshots shows only approved shots and rebuilds when the screenshots are taken, before anyone approves them: after approving new or changed shots, rebuild it once with `gh workflow run site.yml` (otherwise they show after the daily build). Never commit screenshots. Demo data
+**VisualCI** checks every screen on every pull request and every merge queue commit, in three suites: the dashboard's
+and the other web pages' (the `Screenshots` workflow, `visualci.yml`, `scripts/screenshots/take.mjs` against
+`fleetlayer-dashboard demo --frozen`), the Android app's and the iPhone app's (`android-screenshots.yml` and
+`ios-screenshots.yml`). Each takes its pictures only when its files changed, and otherwise sends an empty build, so its
+check (`VisualCI`, `VisualCI: android`, `VisualCI: ios`) always arrives. A change never fails CI: the check waits for a
+review, and main's merge queue requires all three, so it never merges an unapproved change. Nobody else reviews these
+builds: the author of every pull request reviews its own pull request's builds, all three suites, before queueing it,
+read over the VisualCI MCP server (`get_build`, then `get_snapshot` with `crop: changed` for each change). Approve
+only the changes you meant with `review`; fix the code and push again when a change wasn't meant. The queue's builds
+carry the pull request's approvals. What you approve becomes main's baseline when the pull request merges.
+fleetlayer.ai/screenshots shows only approved shots and rebuilds when the screenshots are taken, before anyone approves
+them: after approving new or changed shots, rebuild it once with `gh workflow run site.yml` (otherwise they show after
+the daily build). Never commit screenshots. Demo data
 stays made up and timed from the frozen clock, never real hostnames or names.
 
 ## Guides

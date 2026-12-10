@@ -6,13 +6,16 @@ name: iPhone screenshots
 # "VisualCI: ios"). A changed screen never fails this; it waits for review on VisualCI. Approved shots on main are published in the gallery
 # (visualci.yml, group "iPhone") for fleetlayer.ai/screenshots/ and the App Store listing.
 #
-# It runs on every push and pull request, so the check always arrives, but takes pictures only when the app changed:
-# GitHub's hosted macOS runners are often short. Otherwise a quick job sends an empty build (`--subset`,
-# `--allow-empty`) that carries the last pictures forward, and the check passes as unchanged.
+# It runs on every push, pull request and merge queue commit, so the check always arrives, but takes pictures only
+# when the app changed: GitHub's hosted macOS runners are often short. Otherwise a quick job sends an empty build
+# (`--subset`, `--allow-empty`) that carries the last pictures forward, and the check passes as unchanged.
 on:
   push:
     branches: [main]
   pull_request:
+  # Main's merge queue requires the check, so it runs on each queue commit too (compared with the main it's
+  # built on).
+  merge_group:
   # On demand (`gh workflow run ios-screenshots.yml`): pictures whatever changed, for new baselines when VisualCI's have
   # gone (fleetlayer.ai's screenshots page needs them to build).
   workflow_dispatch:
