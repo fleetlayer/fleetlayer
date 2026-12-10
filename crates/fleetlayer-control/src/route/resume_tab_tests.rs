@@ -58,3 +58,29 @@ async fn a_resume_of_a_session_only_its_node_remembers_goes_under_its_own_tab() 
     }
     assert_eq!(home.served.lock().await.len(), 7, "asked once each, nothing started");
 }
+
+/// The questions plugin resumes an ended session with the answer as its first prompt (sc-12302): under the session's own
+/// tab that needs `start` and `message` of it, the rule its docs give, and neither `close` nor `read`. Without
+/// `message`, the first prompt is refused.
+#[tokio::test]
+async fn the_questions_plugin_resumes_with_start_and_message_alone() {
+    let (app, home) = fleet().await;
+    agrees(&app, true).await;
+    let answered = || {
+        let mut t = resume("id-asked");
+        t.caller = "plugin:questions".into();
+        t.spec.prompt = Some("Your question q_1 was answered: yes".into());
+        t
+    };
+    let only_start = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"plugin:questions@home\", can: [start], to: \"*@home\" }\n";
+    crate::authz::store(&app.db, "default", only_start).await.unwrap();
+    let e = start_session(&app, "default", "home", answered()).await.unwrap_err();
+    assert!(e.message.contains("first prompt is a message"), "{}", e.message);
+    let documented = "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: \"plugin:questions@home\", can: [start, message], to: \"*@home\" }\n";
+    crate::authz::store(&app.db, "default", documented).await.unwrap();
+    start_session(&app, "default", "home", answered()).await.unwrap();
+    let served = home.served.lock().await.clone();
+    let started = served.last().unwrap();
+    assert_eq!(started["tab"], "asker", "{served:?}");
+    assert_eq!(started["resume"], "id-asked", "{served:?}");
+}
