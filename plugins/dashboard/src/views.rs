@@ -1450,15 +1450,6 @@ pub fn session_status(x: &Session, now: i64) -> String {
     if let Some(p) = x.prompt_line() {
         sub.push(format!(r#"<span class="tag is-warn">{}</span>"#, esc(&p)));
     }
-    // Its turn ended but work it started goes on: said beside "Finished", so it doesn't read as all done (sc-12024).
-    // The tasks are named under Details.
-    let bg = x.background_running().len();
-    if bg > 0 && matches!(x.status(), "idle" | "done") {
-        sub.push(format!(
-            r#"<span class="session-bg">{} running in the background</span>"#,
-            if bg == 1 { "1 task".to_string() } else { format!("{bg} tasks") }
-        ));
-    }
     if let Some(p) = x.share_line() {
         sub.push(esc(&p));
     }
@@ -1466,6 +1457,15 @@ pub fn session_status(x: &Session, now: i64) -> String {
         sub.push(esc(&p));
     }
     sub.push(esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)));
+    // Its turn ended but work it started goes on: said after the rest, so it doesn't read as all done (sc-12024), and
+    // last, so on a phone it takes the second line whole rather than cutting off how long ago. Named under Details.
+    let bg = x.background_running().len();
+    if bg > 0 && matches!(x.status(), "idle" | "done") {
+        sub.push(format!(
+            r#"<span class="session-bg">{} running in the background</span>"#,
+            if bg == 1 { "1 task".to_string() } else { format!("{bg} tasks") }
+        ));
+    }
     sub.join(" · ")
 }
 

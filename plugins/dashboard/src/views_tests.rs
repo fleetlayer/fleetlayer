@@ -15,8 +15,9 @@ fn a_finished_turn_with_work_running_says_so_and_the_working_line_follows_status
     .unwrap();
     let st = session_status(&x, 0);
     assert!(
-        st.contains("Finished") && st.contains(r#"<span class="session-bg">1 task running in the background</span>"#),
-        "{st}"
+        st.contains("Finished")
+            && st.ends_with(r#" · <span class="session-bg">1 task running in the background</span>"#),
+        "last, so a phone's second line never cuts off how long ago: {st}"
     );
     assert!(!st.contains("alive"), "named under Details, never only on hover: {st}");
     let now = iso_ms("2026-12-10T00:01:05Z").unwrap();
