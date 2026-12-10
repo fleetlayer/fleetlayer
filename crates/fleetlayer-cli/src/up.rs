@@ -64,6 +64,10 @@ pub struct UpArgs {
     /// The session to tell when anything goes down (`tab` or `tab@node`).
     #[arg(long, value_name = "SESSION")]
     pub alerts_to: Option<String>,
+    /// Add a gateway to a machine set up without one. A fresh setup always has one; on a machine already set
+    /// up, `up` runs only what node.yaml names, and this adds the `gateway:` line, gateway.yaml and its service.
+    #[arg(long)]
+    pub gateway: bool,
     /// The gateway's port. Default 7680, or 7690 for a second instance (`$FLEETLAYER_INSTANCE`).
     #[arg(long = "port", value_name = "PORT")]
     pub port_arg: Option<u16>,
@@ -761,11 +765,16 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
     a.control_port = a.control_port_arg.unwrap_or(if second { 7700 } else { 7600 });
     let l = Layout { config: config_dir(), state: state_dir() };
     let node_bin = find_bin("fleetlayer-node")?;
-    let gateway_bin = find_bin("fleetlayer-gateway")?;
     // A node.yaml that already links elsewhere means this machine joined a fleet: no control plane here.
-    let existing_control = existing_control_url(&Layout { config: config_dir(), state: state_dir() }.node_yaml());
+    let existing_control = existing_control_url(&l.node_yaml());
     let joined = a.join.is_some() || existing_control.as_deref().is_some_and(|u| !is_local_control(u, a.control_port));
-    let control_bin = if joined { None } else { Some(find_bin("fleetlayer-control")?) };
+    // A machine already set up runs only what its files name (sc-12042): a node.yaml without a control: section and no
+    // control plane's files here is a node on its own, not one waiting for a control plane.
+    let existing_yaml = std::fs::read_to_string(l.node_yaml()).ok();
+    let control_here = !joined && control_plan(existing_yaml.as_deref(), l.control_yaml().exists());
+    let control_bin = if control_here { Some(find_bin("fleetlayer-control")?) } else { None };
+    let gateway = gateway_plan(existing_yaml.as_deref(), l.gateway_yaml().exists(), a.gateway);
+    let gateway_bin = if gateway == Gateway::Leave { None } else { Some(find_bin("fleetlayer-gateway")?) };
     if !a.no_hub {
         find_bin("fleetlayer-ai-auth")?;
     }
@@ -773,7 +782,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         find_bin("fleetlayer-pages")?;
     }
     // The dashboard needs a token from the control plane, so it runs where the control plane does.
-    let dashboard = !a.no_dashboard && !joined;
+    let dashboard = !a.no_dashboard && control_here;
     if dashboard {
         find_bin("fleetlayer-dashboard")?;
     }
@@ -877,7 +886,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         }
     } else {
         let text = std::fs::read_to_string(&node_yaml)?;
-        if !text.lines().any(|l| l.starts_with("gateway:")) {
+        if gateway == Gateway::Add {
             let mut f = std::fs::OpenOptions::new().append(true).open(&node_yaml)?;
             std::io::Write::write_all(
                 &mut f,
@@ -888,6 +897,13 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
                 .as_bytes(),
             )?;
             println!("Added gateway: to {}.", node_yaml.display());
+        }
+        if gateway == Gateway::Leave {
+            notes.push(format!(
+                "{} names no gateway, so `up` left it out{}. `fleetlayer up --gateway` adds one.",
+                node_yaml.display(),
+                if a.alerts_to.is_some() { ", and --alerts-to with it (alerts are the gateway's)" } else { "" }
+            ));
         }
         if !text.lines().any(|l| l.starts_with("control:")) {
             notes.push(format!(
@@ -986,21 +1002,23 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         );
     }
 
-    // The gateway.
-    let gateway_yaml = l.gateway_yaml();
-    if create(
-        &gateway_yaml,
-        &gateway_yaml_text(a.port, control_bin.is_some().then_some(a.control_port), a.alerts_to.as_deref()),
-        0o600,
-    )? {
-        println!("Wrote {}.", gateway_yaml.display());
-    } else if a.alerts_to.is_some() {
-        notes.push(format!(
-            "{} existed, so --alerts-to wasn't written: set alerts.session there.",
-            gateway_yaml.display()
-        ));
+    // The gateway, unless this machine is set up already and names none.
+    if let Some(gateway_bin) = &gateway_bin {
+        let gateway_yaml = l.gateway_yaml();
+        if create(
+            &gateway_yaml,
+            &gateway_yaml_text(a.port, control_bin.is_some().then_some(a.control_port), a.alerts_to.as_deref()),
+            0o600,
+        )? {
+            println!("Wrote {}.", gateway_yaml.display());
+        } else if a.alerts_to.is_some() {
+            notes.push(format!(
+                "{} existed, so --alerts-to wasn't written: set alerts.session there.",
+                gateway_yaml.display()
+            ));
+        }
+        units.push(gateway_unit(gateway_bin, &gateway_yaml));
     }
-    units.push(gateway_unit(&gateway_bin, &gateway_yaml));
 
     for u in &units {
         u.install()?;
@@ -1033,7 +1051,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
     if dashboard && fresh_node_yaml {
         want.push("dashboard");
     }
-    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    let deadline = std::time::Instant::now() + Duration::from_secs(if gateway == Gateway::Leave { 0 } else { 45 });
     let mut status = None;
     while std::time::Instant::now() < deadline {
         if let Some(body) = local_get(a.port, "fleetlayer.localhost", "/api/status").await
@@ -1054,6 +1072,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     match &status {
+        None if gateway == Gateway::Leave => {}
         None => println!(
             "\nThe gateway isn't answering yet on 127.0.0.1:{}. Logs: {}",
             a.port,
@@ -1094,6 +1113,39 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What `up` does about the gateway (sc-12042). A fresh setup (no node.yaml) runs one; a machine already set up runs
+/// the one its node.yaml names, or whose gateway.yaml is there from before node.yaml named it, and adds one only when
+/// asked (`--gateway`). Otherwise `up` leaves it out: it never adds a piece to a machine set up some other way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gateway {
+    /// Write gateway.yaml if it's missing, and run it.
+    Run,
+    /// Add `gateway:` to node.yaml, then run it.
+    Add,
+    /// None here.
+    Leave,
+}
+
+fn gateway_plan(node_yaml: Option<&str>, gateway_yaml_exists: bool, asked: bool) -> Gateway {
+    match node_yaml {
+        None => Gateway::Run,
+        Some(t) if t.lines().any(|l| l.starts_with("gateway:")) => Gateway::Run,
+        Some(_) if asked => Gateway::Add,
+        Some(_) if gateway_yaml_exists => Gateway::Run,
+        Some(_) => Gateway::Leave,
+    }
+}
+
+/// Whether `up` runs a control plane here, for a machine that hasn't joined one elsewhere (sc-12042): on a fresh
+/// setup, and on one whose node.yaml links to a control plane here or whose control plane's settings are here. A
+/// node.yaml without a `control:` section and no control.yaml is a node on its own.
+fn control_plan(node_yaml: Option<&str>, control_yaml_exists: bool) -> bool {
+    match node_yaml {
+        None => true,
+        Some(t) => control_yaml_exists || t.lines().any(|l| l.starts_with("control:")),
+    }
 }
 
 /// The addresses `up` serves and the login keys it made, for `fleetlayer status` (they were the end of `up`'s output
@@ -1301,6 +1353,25 @@ mod tests {
         std::fs::write(&f, "name: laptop\n").unwrap();
         assert_eq!(existing_control_url(&f), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A machine set up some other way (its node.yaml written by config management) keeps exactly what it names: no
+    /// gateway or control plane is added unasked (sc-12042). A fresh setup gets both.
+    #[test]
+    fn an_existing_setup_runs_only_what_it_names() {
+        let joined = "control:\n  url: wss://plane.example/v1/link\n  token_file: /x/node-token\nplugins: []\n";
+        let on_its_own = "plugins: []\n";
+        let named = "control:\n  url: ws://127.0.0.1:7600/v1/link\ngateway: http://127.0.0.1:7680\n";
+        assert_eq!(gateway_plan(None, false, false), Gateway::Run, "a fresh setup");
+        assert_eq!(gateway_plan(Some(joined), false, false), Gateway::Leave, "names none: left out");
+        assert_eq!(gateway_plan(Some(joined), false, true), Gateway::Add, "--gateway");
+        assert_eq!(gateway_plan(Some(joined), true, false), Gateway::Run, "its gateway.yaml from before");
+        assert_eq!(gateway_plan(Some(named), false, false), Gateway::Run);
+        assert_eq!(gateway_plan(Some("# gateway: off\n"), false, false), Gateway::Leave, "a comment isn't a setting");
+        assert!(control_plan(None, false), "a fresh setup");
+        assert!(!control_plan(Some(on_its_own), false), "a node on its own stays on its own");
+        assert!(control_plan(Some(on_its_own), true), "its control plane's settings are here");
+        assert!(control_plan(Some(named), false));
     }
 
     #[test]
