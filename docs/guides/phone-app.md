@@ -255,7 +255,8 @@ is the number waiting.
   (`fleetlayer ask --replaces`). It's cleared once the answer goes, when you dismiss the question, and at sign-out.
 - **A question withdrawn while you were answering it keeps your words:** it stays open saying "<session> withdrew this
   question. Your answer is still here.", with **Send it to <session> as a message**, **Copy** and **Discard**, as on the
-  dashboard. One withdrawn while the app was closed waits at the top of Waiting until you do one of the three.
+  dashboard. One withdrawn while the app was closed waits at the top of Waiting until you do one of the three, for up
+  to a week, as on the dashboard.
 - **Snooze is per item:** until you're at your desk, for an hour, until this evening or until tomorrow morning.
 - **Nothing leaves until it's taken:** sending words, Done and Snooze keep the item where it is, with a spinner on the
   button pressed, until the control plane takes it; only then does it leave the list or move. Each is written to the

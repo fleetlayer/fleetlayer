@@ -1176,8 +1176,8 @@ class Chats(
         const val DRAFTS = "drafts"
         const val ANSWER_DRAFTS = ANSWER_DRAFTS_FILE
 
-        /** How long a question's draft is kept without being typed in: two weeks. */
-        const val ANSWER_DRAFT_KEPT_MS = 14L * 24 * 60 * 60 * 1000
+        /** How long a question's draft is kept without being typed in: a week, as the dashboard keeps a withdrawn card. */
+        const val ANSWER_DRAFT_KEPT_MS = 7L * 24 * 60 * 60 * 1000
         const val DRAFT_FILES = "draft-files"
         const val FORM_ANSWERS = "form-answers"
         const val TRIES = "say-tries"
