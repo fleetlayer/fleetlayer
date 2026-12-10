@@ -396,6 +396,24 @@
         <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1" placeholder="Message docs"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
       </div>
     </template>
+    <template data-pair data-frame="frame is-phone is-full" data-label="Needs you, nothing waiting">
+      <div class="chat">
+        <header class="chat-head is-centred"><span></span><div class="chat-head__who"><div class="chat-head__name">Needs you</div></div><span></span></header>
+        <div class="seg"><span class="on">Waiting 0</span><span>Done</span></div>
+        <div class="caught-up">
+          <div class="caught-up__mark" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+          <p class="caught-up__title">All caught up</p>
+          <p class="caught-up__line"><span class="sq is-working"></span>2 of your 9 sessions are working · <a class="link" href="#">Sessions</a></p>
+          <div class="caught-up__recent">
+            <p class="caught-up__h">Answered lately</p>
+            <div class="caught-up__row"><span><b>Which data should the staging copy use?</b><small>docs on server</small></span><a class="link" href="#">Follow up</a></div>
+            <div class="caught-up__row"><span><b>Wants to run a command</b><small>deploy on edge</small></span><a class="link" href="#">Follow up</a></div>
+            <div class="caught-up__row"><span><b>Merge the parser split?</b><small>billing-bugfix on server</small></span><a class="link" href="#">Follow up</a></div>
+            <a class="caught-up__all link is-quiet" href="#">All answered ›</a>
+          </div>
+        </div>
+      </div>
+    </template>
     <template data-pair data-frame="frame is-panel is-full" data-label="Didn't load">
       <div class="chat">
         <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-offline"></span>billing-bugfix <span class="on">on server</span></div><div class="chat-head__status">Couldn't load</div></div></header>

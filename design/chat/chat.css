@@ -700,3 +700,23 @@
 .sheet-row { display: flex; align-items: center; gap: var(--space-xs); padding: var(--space-2xs) 0; font-size: var(--chat-small); }
 .sheet-row .sub { color: var(--color-ink-3); font-size: var(--chat-meta); }
 .btn.is-on { background: var(--color-surface-2); }
+
+/* ── Nothing waiting on you (Needs you, the phone's Needs you tab): the page keeps its frame; in the list's place, the
+ * logo's nine squares all done, "All caught up", what the agents are doing, and the last few answers with Follow up.
+ * No card behind it, no filler line. */
+.caught-up { display: grid; justify-items: center; gap: var(--space-xs); width: min(30rem, 100%); margin: 0 auto; padding: 3rem var(--chat-side) var(--space-lg); text-align: center; }
+.caught-up__mark { display: grid; grid-template-columns: repeat(3, 14px); gap: 5px; margin-bottom: var(--space-xs); }
+.caught-up__mark i { width: 14px; height: 14px; border-radius: 3px; background: var(--color-ok); }
+.caught-up__mark i:nth-child(even) { opacity: 0.55; }
+.caught-up__title { margin: 0; font: 600 var(--chat-headline) / 1.2 var(--font-display); letter-spacing: -0.02em; color: var(--color-ink); }
+.caught-up__line { margin: 0; display: inline-flex; align-items: center; gap: 0.5rem; color: var(--color-ink-2); font-size: var(--chat-small); }
+.caught-up__line .sq { --sq: 8px; }
+.caught-up__recent { width: 100%; margin-top: var(--space-lg); text-align: left; }
+.caught-up__h { margin: 0 0 var(--space-2xs); font-size: var(--chat-meta); font-weight: 600; color: var(--color-ink-3); }
+.caught-up__row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-sm); align-items: center; padding: 0.625rem 0; border-top: 1px solid var(--color-rule); }
+.caught-up__row b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; font-weight: 600; font-size: var(--chat-small); color: var(--color-ink); }
+.caught-up__row small { font-size: var(--chat-meta); color: var(--color-ink-3); }
+.caught-up__all { display: block; padding-top: 0.625rem; border-top: 1px solid var(--color-rule); font-size: var(--chat-small); color: var(--color-ink-2); }
+.seg { display: flex; gap: 2px; padding: 2px; margin: var(--space-sm) var(--chat-side) 0; border-radius: var(--radius-md); background: var(--color-surface-2); width: max-content; font-size: var(--chat-meta); }
+.seg span { padding: 0.3rem 0.75rem; border-radius: calc(var(--radius-md) - 2px); color: var(--color-ink-2); }
+.seg span.on { background: var(--color-surface); color: var(--color-ink); box-shadow: 0 0 0 1px var(--color-rule); }
