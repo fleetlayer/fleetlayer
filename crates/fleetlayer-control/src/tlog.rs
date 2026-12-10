@@ -695,10 +695,29 @@ impl Log {
     }
 
     /// A tile's data (C2SP tlog-tiles), from the stored hashes.
-    pub async fn tile_data(&self, db: &Db, tile: &Tile) -> anyhow::Result<Vec<u8>> {
+    pub async fn tile_data<'c, E>(&self, db: E, tile: &Tile) -> anyhow::Result<Vec<u8>>
+    where
+        E: sqlx::Executor<'c, Database = sqlx::Sqlite>,
+    {
         let have = self.fetch_hashes(db, &tile.hash_indexes()).await?;
         tile.data(|i| have.get(&i).copied()).ok_or_else(|| anyhow::anyhow!("tile {} has hashes missing", tile.path()))
     }
+}
+
+/// Whether a wider copy of the partial `tile` is published (the full tile, or a wider partial) that begins with
+/// `data`, the narrower tile's own bytes: publishing removes the narrower ones then, so a partial tile that's gone
+/// isn't missing (sc-12334: a publish during `audit verify`). Only a copy holding the same hashes counts, so an empty
+/// or made-up wider file can't stand in for a deleted tile.
+pub(crate) fn has_wider_copy(dir: &Path, tile: &Tile, data: &[u8]) -> bool {
+    let base = Tile { width: tiles::WIDTH, ..*tile }.path();
+    let holds = |p: &Path| !data.is_empty() && std::fs::read(p).is_ok_and(|d| d.starts_with(data));
+    holds(&dir.join(&base))
+        || std::fs::read_dir(dir.join(format!("{base}.p"))).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                e.file_name().to_str().and_then(|w| w.parse::<u64>().ok()).is_some_and(|w| w > tile.width)
+                    && holds(&e.path())
+            })
+        })
 }
 
 /// Remove the partial copies of `tile` narrower than it: the spec allows it, and their hashes are all in it.
