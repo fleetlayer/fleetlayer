@@ -17,10 +17,14 @@
 // Fleetlayer's side panel (docs/chrome.md): beside an agent's tab, the agent's chat, which is the person's own
 // dashboard's page for that session, framed. The dashboard signs the person in and checks every message, as on its
 // own pages; the panel keeps only the dashboard's address. On a tab no agent has, the dashboard's invitation: pick an
-// agent, the dashboard tells it (as the person) that it has the tab, and the panel puts the tab in its group.
+// agent, the dashboard tells it (as the person) that it has the tab, and the panel puts the tab in its group. A fresh
+// install's panel leads with setup: the browser tool's token, then the dashboard's address; the token stays one click
+// away (Browser tool token) once an agent has connected with it.
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+
+import { TOKEN_FILE, TOKEN_USED_KEY, TokenField, tokenUsed, useAuthToken } from './authToken';
 
 import type { TabContext } from '../sessions';
 import type { PageMessage } from '../types';
@@ -94,14 +98,41 @@ const Invite: React.FC<{ dashboard: string, tab: ActiveTab, onInvited: () => voi
   );
 };
 
-const Links: React.FC<{ onChangeDashboard?: () => void }> = ({ onChangeDashboard }) => (
+const GUIDE = 'https://fleetlayer.ai/docs/guides/browser/';
+
+const Links: React.FC<{ onToken: () => void, onChangeDashboard?: () => void }> = ({ onToken, onChangeDashboard }) => (
   <div className='panel-links'>
+    <button type='button' onClick={onToken}>Browser tool token</button>
     <a href='manage.html' target='_blank' rel='noreferrer'>Agents using this browser</a>
     {onChangeDashboard && <button type='button' onClick={onChangeDashboard}>Change dashboard</button>}
   </div>
 );
 
-const SetDashboard: React.FC<{ current?: string, onSet: (origin: string) => void }> = ({ current, onSet }) => {
+// Where the token goes, in one sentence.
+const TokenHint: React.FC = () => (
+  <p>With it, your agents' browser tool connects without asking you each time. Save it in <code>{TOKEN_FILE}</code>,
+    as <a href={GUIDE} target='_blank' rel='noreferrer'>Share your browser</a> sets up.</p>
+);
+
+// The token on its own: one click from every view of the panel.
+const TokenView: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const [token, rotate] = useAuthToken();
+  return (
+    <main className='panel-state'>
+      <h1>Browser tool token</h1>
+      <TokenHint />
+      <TokenField token={token} />
+      <p>Rotating makes this token invalid. Agents already connected stay connected until you disconnect them.</p>
+      <div className='panel-links'>
+        <button type='button' onClick={rotate}>Rotate token</button>
+        <button type='button' onClick={onBack}>Back</button>
+      </div>
+    </main>
+  );
+};
+
+// The first run, and changing the dashboard later. Until an agent has connected with the token, the token leads.
+const SetDashboard: React.FC<{ current?: string, withToken: boolean, onSet: (origin: string) => void, onToken?: () => void }> = ({ current, withToken, onSet, onToken }) => {
   const [typed, setTyped] = useState(current ?? '');
   const [error, setError] = useState<string>();
   const submit = (e: React.FormEvent) => {
@@ -113,9 +144,8 @@ const SetDashboard: React.FC<{ current?: string, onSet: (origin: string) => void
     }
     onSet(origin);
   };
-  return (
-    <main className='panel-state'>
-      <h1>Chat with your agents beside their tabs</h1>
+  const [token] = useAuthToken();
+  const form = (
       <form onSubmit={submit} noValidate>
         <label className='label' htmlFor='dashboard'>Your Fleetlayer dashboard's address</label>
         <input id='dashboard' className='input' type='url' inputMode='url' autoComplete='url' spellCheck={false}
@@ -125,8 +155,32 @@ const SetDashboard: React.FC<{ current?: string, onSet: (origin: string) => void
         {error
           ? <p className='field-error' id='dashboard-error' role='alert'>{error}</p>
           : <p className='field-hint'>The address you open your dashboard at.</p>}
-        <button className='btn btn-primary btn-block' type='submit'>Connect</button>
+        <button className={`btn btn-block${withToken ? '' : ' btn-primary'}`} type='submit'>Connect</button>
       </form>
+  );
+  if (!withToken) {
+    return (
+      <main className='panel-state'>
+        <h1>Chat with your agents beside their tabs</h1>
+        {form}
+        {onToken && <Links onToken={onToken} />}
+      </main>
+    );
+  }
+  return (
+    <main className='panel-state'>
+      <h1>Set up Fleetlayer for Chrome</h1>
+      <ol className='setup-steps'>
+        <li>
+          <h2>Give your browser tool this token</h2>
+          <TokenHint />
+          <TokenField token={token} />
+        </li>
+        <li>
+          <h2>Connect your dashboard</h2>
+          {form}
+        </li>
+      </ol>
     </main>
   );
 };
@@ -135,12 +189,20 @@ const PanelApp: React.FC = () => {
   const [dashboard, setDashboard] = useState<string | null>();
   const [changing, setChanging] = useState(false);
   const [context, setContext] = useState<ActiveTab>();
+  const [showToken, setShowToken] = useState(false);
+  const [used, setUsed] = useState(tokenUsed);
 
   const refresh = useCallback(() => void activeTabContext().then(setContext, () => setContext({ connected: false })), []);
 
   useEffect(() => {
     void chrome.storage.local.get(DASHBOARD_KEY).then(stored => setDashboard((stored[DASHBOARD_KEY] as string) ?? null));
     refresh();
+    // An agent connecting with the token (on the connect page) moves the panel past the setup step.
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TOKEN_USED_KEY || e.key === null)
+        setUsed(tokenUsed());
+    };
+    window.addEventListener('storage', onStorage);
     // The panel follows the tab in front: switching tabs, a tab joining or leaving a group, another window.
     const onUpdated = (_tabId: number, change: chrome.tabs.OnUpdatedInfo) => {
       if (change.groupId !== undefined || change.status === 'complete')
@@ -153,6 +215,7 @@ const PanelApp: React.FC = () => {
       chrome.tabs.onActivated.removeListener(refresh);
       chrome.tabs.onUpdated.removeListener(onUpdated);
       chrome.windows.onFocusChanged.removeListener(refresh);
+      window.removeEventListener('storage', onStorage);
     };
   }, [refresh]);
 
@@ -165,8 +228,11 @@ const PanelApp: React.FC = () => {
   // Nothing drawn until the address is read: the panel opens straight onto the chat.
   if (dashboard === undefined || context === undefined)
     return null;
+  const onToken = () => setShowToken(true);
+  if (showToken)
+    return <TokenView onBack={() => setShowToken(false)} />;
   if (!dashboard || changing)
-    return <SetDashboard current={dashboard ?? undefined} onSet={save} />;
+    return <SetDashboard current={dashboard ?? undefined} withToken={!used && !changing} onSet={save} onToken={onToken} />;
   if (context.session) {
     const src = `${dashboard}/_/panel/session?to=${encodeURIComponent(context.session)}`;
     return <iframe className='chat-frame' key={src} src={src} title='Chat with the agent'
@@ -176,7 +242,7 @@ const PanelApp: React.FC = () => {
     return (
       <main className='panel-invite'>
         <Invite dashboard={dashboard} tab={context} onInvited={refresh} />
-        <Links onChangeDashboard={() => setChanging(true)} />
+        <Links onToken={onToken} onChangeDashboard={() => setChanging(true)} />
       </main>
     );
   }
@@ -184,7 +250,7 @@ const PanelApp: React.FC = () => {
     <main className='panel-state'>
       <h1>Agents can't use this page</h1>
       <p>Open a web page to invite an agent to it.</p>
-      <Links onChangeDashboard={() => setChanging(true)} />
+      <Links onToken={onToken} onChangeDashboard={() => setChanging(true)} />
     </main>
   );
 };

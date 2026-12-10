@@ -15,42 +15,78 @@
  */
 // Modified by Fleetlayer (2026): Fleetlayer's wording; its styles moved into common.css.
 
-import React, { useCallback, useState } from 'react';
-import { CopyToClipboard } from './copyToClipboard';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Button } from './tabItem';
 
-export const AuthTokenSection: React.FC = () => {
-  const [authToken, setAuthToken] = useState<string>(getOrCreateAuthToken);
+// Fleetlayer: the token is shown and copied bare, exactly what the browser tool's token file holds; and the extension
+// notes once an agent has connected with it, so the side panel stops leading with it.
+const TOKEN_KEY = 'auth-token';
+export const TOKEN_USED_KEY = 'auth-token-used';
 
-  const onRegenerateToken = useCallback(() => {
-    const newToken = generateAuthToken();
-    localStorage.setItem('auth-token', newToken);
-    setAuthToken(newToken);
+export const tokenUsed = (): boolean => localStorage.getItem(TOKEN_USED_KEY) === '1';
+export const markTokenUsed = (): void => localStorage.setItem(TOKEN_USED_KEY, '1');
+
+// The token and a way to rotate it, kept in step across the extension's pages (the panel and the manage page).
+export function useAuthToken(): [string, () => void] {
+  const [token, setToken] = useState<string>(getOrCreateAuthToken);
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === TOKEN_KEY)
+        setToken(getOrCreateAuthToken());
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, []);
+  const rotate = useCallback(() => {
+    const newToken = generateAuthToken();
+    localStorage.setItem(TOKEN_KEY, newToken);
+    localStorage.removeItem(TOKEN_USED_KEY);
+    setToken(newToken);
+  }, []);
+  return [token, rotate];
+}
 
+// Where Fleetlayer's guide keeps it: the setting `token_file:` names it on the browser tool.
+export const TOKEN_FILE = '~/.config/fleetlayer/browser-token';
+
+export const TokenField: React.FC<{ token: string }> = ({ token }) => {
+  const [copied, setCopied] = useState<'yes' | 'failed'>();
+  useEffect(() => setCopied(undefined), [token]);
+  useEffect(() => {
+    if (copied !== 'yes')
+      return;
+    const timeout = setTimeout(() => setCopied(undefined), 3000);
+    return () => clearTimeout(timeout);
+  }, [copied]);
+  const copy = () => navigator.clipboard.writeText(token).then(() => setCopied('yes'), () => setCopied('failed'));
   return (
-    <div className='card'>
-      <div className='card-header'>
-        <h2 className='card-title'>Token</h2>
-      </div>
-      <div className='card-body'>
-        <div className='muted'>An agent's browser tool with this token connects without asking you each time. Fleetlayer's guide keeps it in a file on this computer:</div>
-        <div className='auth-token-container'>
-          <code className='auth-token-code'>{authTokenCode(authToken)}</code>
-          <CopyToClipboard value={authTokenCode(authToken)} />
-        </div>
-      </div>
-      <div className='card-footer'>
-        <div className='muted'>A new token makes this one invalid. Agents already connected stay connected until you disconnect them.</div>
-        <Button variant='default' onClick={onRegenerateToken}>Rotate token</Button>
-      </div>
+    <div className='token-field'>
+      <code className='auth-token-code' aria-label='Browser tool token'>{token}</code>
+      <button type='button' className='btn btn-primary' onClick={copy}>
+        {copied === 'yes' ? 'Copied' : copied === 'failed' ? "Couldn't copy" : 'Copy'}
+      </button>
     </div>
   );
 };
 
-function authTokenCode(authToken: string) {
-  return `PLAYWRIGHT_MCP_EXTENSION_TOKEN=${authToken}`;
-}
+export const AuthTokenSection: React.FC = () => {
+  const [token, rotate] = useAuthToken();
+  return (
+    <div className='card'>
+      <div className='card-header'>
+        <h2 className='card-title'>Browser tool token</h2>
+      </div>
+      <div className='card-body'>
+        <div className='muted'>Agents whose browser tool has this token connect without asking you each time. Fleetlayer's guide keeps it in <code>{TOKEN_FILE}</code>.</div>
+        <TokenField token={token} />
+      </div>
+      <div className='card-footer'>
+        <div className='muted'>A new token makes this one invalid. Agents already connected stay connected until you disconnect them.</div>
+        <Button variant='default' onClick={rotate}>Rotate token</Button>
+      </div>
+    </div>
+  );
+};
 
 function generateAuthToken(): string {
   // Generate a cryptographically secure random token
@@ -69,10 +105,10 @@ function generateAuthToken(): string {
 }
 
 export const getOrCreateAuthToken = (): string => {
-  let token = localStorage.getItem('auth-token');
+  let token = localStorage.getItem(TOKEN_KEY);
   if (!token) {
     token = generateAuthToken();
-    localStorage.setItem('auth-token', token);
+    localStorage.setItem(TOKEN_KEY, token);
   }
   return token;
 };

@@ -118,7 +118,7 @@ tools:
       # The node writes it. It opens Playwright's connect page and keeps background tabs working (the browser guide).
       PLAYWRIGHT_MCP_EXECUTABLE_PATH: ~/.local/state/fleetlayer/open-chrome
       PATH: /opt/homebrew/bin:/usr/bin:/bin
-    env_files: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: ~/.config/browser-mcp/extension-token }   # read at start; keep it 0600
+    token_file: ~/.config/fleetlayer/browser-token   # Fleetlayer for Chrome's browser tool token; keep it 0600
     description: Your Chrome, signed in to your sites   # optional: one line agents see in `fleetlayer me`
     allow: ["*@server"]          # <tab>@<node> patterns; nobody when empty
     networks: ["192.168.1.0/24"] # optional: offer it only while this machine is on these networks (at home)
