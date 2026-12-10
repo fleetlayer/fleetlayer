@@ -346,6 +346,12 @@ forward_auth:
 serves, not only the protected ones, or a browser could claim to be anyone. `/forward-auth` is best reachable only
 from the proxy; nothing breaks if it isn't (it answers only about the caller's own cookie).
 
+**The forward-auth cookie stays with the proxy.** Once `/forward-auth` has checked it, the proxy takes it out of the
+`Cookie` header it sends on, keeping the service's own cookies. A service that shows request headers in a page (a
+debug or "who am I" page, an error page that dumps them) would otherwise put the cookie in the page, where anyone or
+anything reading it could replay it to your other forward-auth hosts. The snippets below do it for Caddy and nginx;
+Traefik can't edit one cookie out of the header without a plugin.
+
 Caddy (`route` keeps the order: the headers go before `forward_auth` copies its own in):
 
 ```caddyfile
@@ -357,12 +363,17 @@ Caddy (`route` keeps the order: the headers go before `forward_auth` copies its 
 }
 
 grafana.example.com {
+	@no_cookies header_regexp Cookie ^$
 	route {
 		import strip_identity
 		forward_auth 127.0.0.1:7650 {
 			uri /forward-auth
 			copy_headers X-Fleetlayer-Person X-Fleetlayer-Tenant X-Fleetlayer-Teams X-Forwarded-User
 		}
+		# The forward-auth cookie, checked above, isn't sent on: the service keeps its own cookies.
+		request_header Cookie "(^|; *)(__Secure-)?fleetlayer-fwd=[^;]*" ""
+		request_header Cookie "^; *" ""
+		request_header @no_cookies -Cookie
 		reverse_proxy 127.0.0.1:3000
 	}
 }
@@ -375,7 +386,7 @@ other.example.com {
 }
 ```
 
-Traefik (strip first, then check):
+Traefik (strip first, then check, then clear the cookies):
 
 ```yaml
 http:
@@ -391,16 +402,42 @@ http:
       forwardAuth:
         address: http://127.0.0.1:7650/forward-auth
         authResponseHeaders: [X-Fleetlayer-Person, X-Fleetlayer-Tenant, X-Fleetlayer-Teams, X-Forwarded-User]
+    no-cookies:
+      headers:
+        customRequestHeaders:
+          Cookie: ""
   routers:
     grafana:
       rule: Host(`grafana.example.com`)
-      middlewares: [strip-identity, fleetlayer]
+      middlewares: [strip-identity, fleetlayer, no-cookies]
       service: grafana
 ```
+
+Traefik's headers can only set or remove a whole header, so `no-cookies` sends the service no cookies at all. Use
+it for a service that keeps no cookies of its own (the person's identity comes in the `X-Fleetlayer-*` headers). A
+service that needs its own cookies goes without `no-cookies`, and then mustn't show request headers in its pages.
 
 nginx (`auth_request` can't pass a redirect on, so the sign-in service answers 401 with where to go):
 
 ```nginx
+# In the http block: the Cookie header without the forward-auth cookie. A map takes out one match, so it runs twice:
+# another host under cookie_domain could plant a second fleetlayer-fwd cookie that sorts first.
+map $http_cookie $fl_cookie_once {
+    default $http_cookie;
+    "~^(?:__Secure-)?fleetlayer-fwd=[^;]*(?:; *)?(?<rest>.*)$" $rest;
+    "~^(?<before>.*?); *(?:__Secure-)?fleetlayer-fwd=[^;]*(?<after>.*)$" $before$after;
+}
+map $fl_cookie_once $fl_cookie {
+    default $fl_cookie_once;
+    "~^(?:__Secure-)?fleetlayer-fwd=[^;]*(?:; *)?(?<rest>.*)$" $rest;
+    "~^(?<before>.*?); *(?:__Secure-)?fleetlayer-fwd=[^;]*(?<after>.*)$" $before$after;
+}
+# Still one left (more than two were planted): no cookies at all, as Traefik's no-cookies does.
+map $fl_cookie $fl_cookie_safe {
+    default $fl_cookie;
+    "~(^|; *)(__Secure-)?fleetlayer-fwd=" "";
+}
+
 location = /_fleetlayer/auth {
     internal;
     proxy_pass http://127.0.0.1:7650/forward-auth;
@@ -421,6 +458,8 @@ location / {
     proxy_set_header X-Forwarded-User $fl_person;
     proxy_set_header X-Fleetlayer-Tenant $fl_tenant;
     proxy_set_header X-Fleetlayer-Teams $fl_teams;
+    # The service gets its own cookies, never the forward-auth one (auth_request still sees it).
+    proxy_set_header Cookie $fl_cookie_safe;
     proxy_pass http://127.0.0.1:3000;
 }
 ```

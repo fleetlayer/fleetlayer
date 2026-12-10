@@ -438,7 +438,8 @@ grafana.example.com, service: grafana, tenant: acme}]}`, as in [Sign-in](guides/
 - Allowed sign-in but refused by the policy: 403 with the reason.
 - The cookie is set on a parent domain shared by the services (`cookie_domain`), separate from the sign-in session's
   cookie, and holds only an opaque, revocable session ID. Services behind forward-auth must strip any
-  `X-Fleetlayer-*` headers the client sends (the guide shows the proxy config).
+  `X-Fleetlayer-*` headers the client sends, and the proxy keeps the forward-auth cookie out of what it sends the
+  service, so a page that shows request headers can't show it (the guide shows the proxy config).
 
 ## Audit
 
