@@ -1010,6 +1010,39 @@
   padding: 0 20px;
   white-space: nowrap;
 }
+.front .wform[hidden] {
+  display: none;
+}
+.front .wform__trap {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+.front .wform__status {
+  margin: -8px 0 0;
+  font-size: 0.875rem;
+  color: var(--color-fail);
+}
+.front .wform__status:empty {
+  display: none;
+}
+.front .wform__sent p {
+  margin: 0;
+}
+.front .wform__again {
+  justify-self: start;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: 0.875rem;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
 .front .wform__note {
   margin: -6px 0 0;
   font-size: 0.8125rem;
