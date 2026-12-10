@@ -1021,10 +1021,13 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
+  /* Stacked, the event, its arrow and the session it reaches share one centre line (Nathan, 10 Dec 2026: the arrow sat
+     off to the left, under neither the icon nor the session's square). */
   .front .pointer {
+    justify-self: center;
     width: 1px;
     height: 18px;
-    margin: 0 0 0 24px;
+    margin: 0;
     background: linear-gradient(var(--rule), var(--accent));
   }
   .front .pointer::after {
