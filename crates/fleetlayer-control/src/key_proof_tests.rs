@@ -96,13 +96,14 @@ async fn only_a_current_admin_binds_the_key_logs_key_and_only_this_planes_key() 
     let future = Binding::make(&root, &key, &admin, now() + 3600).unwrap();
     assert_eq!(accept(db, &future, now()).await.unwrap_err().0, StatusCode::BAD_REQUEST);
 
-    let b = Binding::make(&root, &key, &admin, now() - 10).unwrap();
+    let at = now() - 10;
+    let b = Binding::make(&root, &key, &admin, at).unwrap();
     accept(db, &b, now()).await.unwrap();
     assert_eq!(bindings(db).await.unwrap(), vec![serde_json::to_value(&b).unwrap()]);
     let older = Binding::make(&root, &key, &admin, now() - 20).unwrap();
     assert_eq!(accept(db, &older, now()).await.unwrap_err().0, StatusCode::CONFLICT);
     // The same binding again is no change.
-    assert!(!accept(db, &Binding::make(&root, &key, &admin, now() - 10).unwrap(), now()).await.unwrap());
+    assert!(!accept(db, &Binding::make(&root, &key, &admin, at).unwrap(), now()).await.unwrap());
     // It comes with every checkpoint.
     let r = checkpoint_on(crate::key_log::log(), db, None, None).await.unwrap();
     assert_eq!(r.bindings, vec![serde_json::to_value(&b).unwrap()]);
@@ -480,19 +481,21 @@ fn from(ip: u8) -> axum::http::request::Parts {
 async fn a_key_log_binding_sent_again_is_answered_but_audited_once() {
     let (app, root) = planted().await;
     let admin = EdSigner::new(ed(1).0);
-    let b = Binding::make(&root, &log_key(), &admin, now() - 10).unwrap();
+    // One time for both sends: a second call to now() can land in the next second on a slow machine.
+    let at = now() - 10;
+    let b = Binding::make(&root, &log_key(), &admin, at).unwrap();
     let body = || axum::body::Bytes::from(serde_json::to_vec(&b).unwrap());
     assert_eq!(post(State(app.clone()), from(1), body()).await.unwrap().0["ok"], true);
     assert_eq!(audited(&app.db, "key_log.bind").await, 1);
     // The same bytes again (an admin vouching twice in a second, or anyone replaying the public binding): answered,
     // nothing stored, nothing audited.
-    let again = Binding::make(&root, &log_key(), &admin, now() - 10).unwrap();
+    let again = Binding::make(&root, &log_key(), &admin, at).unwrap();
     assert_eq!(serde_json::to_vec(&again).unwrap(), serde_json::to_vec(&b).unwrap(), "Ed25519 is deterministic");
     assert_eq!(post(State(app.clone()), from(1), body()).await.unwrap().0["ok"], true);
     assert_eq!(audited(&app.db, "key_log.bind").await, 1);
     assert_eq!(bindings(&app.db).await.unwrap(), vec![serde_json::to_value(&b).unwrap()]);
     // An older one is refused.
-    let older = Binding::make(&root, &log_key(), &admin, now() - 20).unwrap();
+    let older = Binding::make(&root, &log_key(), &admin, at - 10).unwrap();
     let err = post(State(app.clone()), from(1), serde_json::to_vec(&older).unwrap().into()).await.unwrap_err();
     assert_eq!(err.0, StatusCode::CONFLICT);
     // So is a different body from the same second: the kept one's bytes with its signature changed.
@@ -512,21 +515,23 @@ async fn a_sealing_key_binding_sent_again_is_answered_but_audited_once() {
     let admin = EdSigner::new(ed(1).0);
     let recipient = age::pq::Identity::generate().to_public().to_string();
     let make = |at: i64| fleetlayer_plane::envelope::Binding::make(&root, &admin, &recipient, at).unwrap();
-    let b = make(now() - 10);
+    // One time for both sends: a second call to now() can land in the next second on a slow machine.
+    let at = now() - 10;
+    let b = make(at);
     let body = |b: &fleetlayer_plane::envelope::Binding| axum::body::Bytes::from(serde_json::to_vec(b).unwrap());
     assert_eq!(post_seal_key(State(app.clone()), body(&b)).await.unwrap().0["ok"], true);
     assert_eq!(audited(&app.db, "seal.key").await, 1);
     // The same binding again, as from `root init` then `seal-key` in one second: answered, nothing audited.
-    assert_eq!(post_seal_key(State(app.clone()), body(&make(now() - 10))).await.unwrap().0["ok"], true);
+    assert_eq!(post_seal_key(State(app.clone()), body(&make(at))).await.unwrap().0["ok"], true);
     assert_eq!(audited(&app.db, "seal.key").await, 1);
     assert_eq!(seal_keys(&app.db).await.unwrap().len(), 1);
     // An older one is refused, and a different one from the same second too.
-    assert_eq!(post_seal_key(State(app.clone()), body(&make(now() - 20))).await.unwrap_err().0, StatusCode::CONFLICT);
+    assert_eq!(post_seal_key(State(app.clone()), body(&make(at - 10))).await.unwrap_err().0, StatusCode::CONFLICT);
     let other = fleetlayer_plane::envelope::Binding::make(
         &root,
         &admin,
         &age::pq::Identity::generate().to_public().to_string(),
-        now() - 10,
+        at,
     )
     .unwrap();
     assert_eq!(post_seal_key(State(app.clone()), body(&other)).await.unwrap_err().0, StatusCode::CONFLICT);
