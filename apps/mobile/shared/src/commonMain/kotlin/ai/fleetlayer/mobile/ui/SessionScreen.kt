@@ -83,6 +83,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -223,7 +224,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
-                JumpButton(follow.away && !follow.pinned, Modifier.align(Alignment.BottomEnd)) { jump += 1 }
+                JumpButton(follow.away && !follow.pinned, Modifier.align(Alignment.BottomCenter)) { jump += 1 }
             }
             Header(session, back, menu = { menu = true })
             (standing as? Standing.Reconnecting)?.let { r ->
@@ -548,26 +549,34 @@ private suspend fun LazyListState.scrollBy(by: Float) {
     scroll { scrollBy(by) }
 }
 
-/** The way back to the newest message, once the reader is well above it. */
+/**
+ * The way back to the newest message, once the reader is well above it: a pill centred over the composer's top edge,
+ * as the dashboard's (one look on every surface).
+ */
 @Composable
 private fun JumpButton(shown: Boolean, modifier: Modifier, jump: () -> Unit) {
     AnimatedVisibility(
         shown,
-        modifier.padding(end = 12.dp, bottom = 10.dp),
+        modifier.padding(bottom = 10.dp),
         enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f),
         exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.8f),
     ) {
-        Box(
+        Row(
             Modifier
-                .size(38.dp)
+                .height(34.dp)
                 .shadow(4.dp, CircleShape, ambientColor = colours.shadow, spotColor = colours.shadow)
                 .background(colours.bar, CircleShape)
                 .border(0.5.dp, colours.separator.copy(alpha = 0.6f), CircleShape)
                 .clickable(remember { MutableInteractionSource() }, indication = null, onClick = jump)
-                // Its name for VoiceOver and TalkBack (the chevron alone says nothing), and for the UI tests.
-                .semantics { contentDescription = "Latest"; role = Role.Button },
-            contentAlignment = Alignment.Center,
-        ) { Symbol(Symbols.chevronDown, colours.label, 8.5.dp) }
+                // One name for VoiceOver, TalkBack and the UI tests.
+                .clearAndSetSemantics { contentDescription = "Latest"; role = Role.Button }
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Symbol(Symbols.chevronDown, colours.label, 7.dp)
+            Txt("Latest", Type.footnote.weight(FontWeight.Medium), colours.label, maxLines = 1)
+        }
     }
 }
 
