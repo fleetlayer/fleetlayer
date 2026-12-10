@@ -8,8 +8,9 @@ the [pages service](../plugins/pages.md), the [mail plugin](../plugins/mail.md) 
 ## 1. Turn on pages by email
 
 On the dashboard, open **Access**, and under **Notifications** tick **An agent emails you a page**, then **Save**.
-It's yours alone: no agent or admin can turn it on for you, and you can turn it off there at any time (every email
-also has a **Stop page emails** link).
+It's yours alone: no agent or admin can turn it on for you, and you can turn it off there at any time. When the
+control plane knows the dashboard's address (`dashboard:` in its config), each email links there too (**Stop page
+emails**).
 
 ## 2. Check the pieces
 

@@ -248,18 +248,17 @@ mod tests {
     #[test]
     fn references_parse_with_and_without_a_section() {
         let t = Target::parse("op://agents/OpenAI/credential").unwrap();
-        assert_eq!((t.vault.as_str(), t.item.as_str(), t.section.as_deref(), t.field.as_str()), (
-            "agents",
-            "OpenAI",
-            None,
-            "credential"
-        ));
+        assert_eq!(
+            (t.vault.as_str(), t.item.as_str(), t.section.as_deref(), t.field.as_str()),
+            ("agents", "OpenAI", None, "credential")
+        );
         assert_eq!(t.assignment(), "credential[password]=paste-the-value-here");
         let t = Target::parse("op://agents/Stripe key/live/secret key").unwrap();
         assert_eq!(t.section.as_deref(), Some("live"));
         assert_eq!(t.assignment(), "live.secret key[password]=paste-the-value-here");
         assert_eq!(t.reference(), "op://agents/Stripe key/live/secret key");
-        for bad in ["agents/x/y", "op://agents/x", "op://a/b/c/d/e", "op://a//c", "op://a/b/c?attribute=otp", "op://a/b/c.d"]
+        for bad in
+            ["agents/x/y", "op://agents/x", "op://a/b/c/d/e", "op://a//c", "op://a/b/c?attribute=otp", "op://a/b/c.d"]
         {
             assert!(Target::parse(bad).is_err(), "{bad}");
         }
@@ -294,7 +293,9 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(std::process::Command::new("install").args(["-m", "755"]).arg(&src).arg(&path).status().unwrap().success());
+        assert!(
+            std::process::Command::new("install").args(["-m", "755"]).arg(&src).arg(&path).status().unwrap().success()
+        );
         path.display().to_string()
     }
 
