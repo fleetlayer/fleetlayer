@@ -137,9 +137,8 @@ you can move to another machine or swap for something else. https://fleetlayer.a
 We're building a hosted version: we run the control plane for you, and managed machines for your agents are ready
 in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
 
-Join the waitlist at https://app.fleetlayer.ai/ with your email address (optionally, who it's for and what you'd use
-it for). You'll confirm your address by email; we'll only email you about hosted Fleetlayer, and every email has a
-link to leave the list.
+Join the waitlist at https://fleetlayer.ai/#waitlist with your email address and, if you like, who it's for (just
+you or your team). One email to confirm. Only news about hosted Fleetlayer; leave any time.
 
 ## Your agent sets it up for you
 

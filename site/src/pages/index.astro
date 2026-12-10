@@ -9,6 +9,8 @@ import { site, appStore } from "../../site.config.mjs";
 import "../styles/front.css";
 
 const title = "Fleetlayer: manage your AI agents across every machine";
+// Where the waitlist form posts: the cloud app, in one step. A dev server points PUBLIC_WAITLIST_URL at a dev copy of it.
+const waitlistUrl = import.meta.env.PUBLIC_WAITLIST_URL ?? "https://app.fleetlayer.ai/waitlist/join";
 
 // Each machine with the agents that live on it: the squares are their states.
 const machines = [
@@ -333,23 +335,90 @@ const archLayouts = [
             in a click. Fleetlayer stays open source, and you can move to your own machines whenever you like.
           </p>
         </div>
-        <form class="wform" method="get" action="https://app.fleetlayer.ai/">
-          <label for="waitlist-email">Email</label>
-          <div class="wform__row">
-            <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
-              placeholder="you@example.com" />
-            <button type="submit" class="btn btn--primary">Join the waitlist</button>
-          </div>
-          <fieldset>
+        <!-- One step: the form posts to the cloud app (JSON from the script below; an ordinary form post without
+             JavaScript, which comes back as /?waitlist=sent|invalid|busy#waitlist). "website" is a honeypot: people
+             never see it, so it stays empty. -->
+        <form class="wform" method="post" action={waitlistUrl} novalidate>
+          <fieldset class="wform__for">
             <legend>Who's it for? <span>Optional</span></legend>
-            <label><input type="radio" name="for" value="own" /> My own agents</label>
-            <label><input type="radio" name="for" value="team" /> My team's agents</label>
+            <div class="opts">
+              <label class="opt"><input type="radio" name="audience" value="own" /><span class="opt__box">Just me</span></label>
+              <label class="opt"><input type="radio" name="audience" value="team" /><span class="opt__box">My team</span></label>
+            </div>
           </fieldset>
-          <p class="wform__note">
-            Next you can tell us what you'd use it for, then confirm your address by email. We'll only email you about
-            hosted Fleetlayer, and every email has a link to leave the list.
-          </p>
+          <div class="wform__email">
+            <label for="waitlist-email">Email</label>
+            <div class="wform__row">
+              <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
+                placeholder="you@example.com" aria-describedby="waitlist-status" />
+              <button type="submit" class="btn btn--primary">Join the waitlist</button>
+            </div>
+          </div>
+          <div class="wform__trap" aria-hidden="true">
+            <label>Website <input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
+          </div>
+          <p class="wform__status" id="waitlist-status" role="status" aria-live="polite"></p>
+          <p class="wform__note">One email to confirm. Only news about hosted Fleetlayer; leave any time.</p>
         </form>
+        <div class="wform wform__sent" hidden>
+          <p><strong>Check your inbox:</strong> we sent you a link.</p>
+          <button type="button" class="wform__again">Wrong address?</button>
+        </div>
+        <script>
+          const form = document.querySelector<HTMLFormElement>("#waitlist form");
+          const sent = document.querySelector<HTMLElement>("#waitlist .wform__sent");
+          const status = form?.querySelector<HTMLElement>(".wform__status");
+          const email = form?.querySelector<HTMLInputElement>('input[name="email"]');
+          const say = (text: string) => {
+            if (status) status.textContent = text;
+          };
+          const showSent = (address: string) => {
+            if (!form || !sent) return;
+            // Back from a post without JavaScript, the address isn't known here.
+            sent.querySelector("p")!.innerHTML = "<strong>Check your inbox:</strong> we sent you a link.";
+            if (address) sent.querySelector("p")!.lastChild!.textContent = ` we sent a link to ${address}.`;
+            form.hidden = true;
+            sent.hidden = false;
+          };
+          // Back from a form post without JavaScript.
+          const back = new URLSearchParams(location.search).get("waitlist");
+          if (back === "sent") showSent("");
+          if (back === "invalid") say("That address doesn't look right.");
+          if (back === "busy") say("Too many tries from your network. Try again in ten minutes.");
+          sent?.querySelector(".wform__again")?.addEventListener("click", () => {
+            if (!form || !sent) return;
+            sent.hidden = true;
+            form.hidden = false;
+            say("");
+            email?.select();
+          });
+          form?.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const data = new FormData(form);
+            const address = String(data.get("email") ?? "").trim();
+            const button = form.querySelector("button[type=submit]") as HTMLButtonElement;
+            button.disabled = true;
+            say("");
+            try {
+              const response = await fetch(form.action, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  email: address,
+                  audience: data.get("audience") || null,
+                  website: String(data.get("website") ?? ""),
+                }),
+              });
+              const body = await response.json().catch(() => ({}));
+              if (response.status === 202) showSent(address);
+              else say(body.message ?? "That didn't go through. Try again in a moment.");
+            } catch {
+              say("That didn't go through. Check your connection and try again.");
+            } finally {
+              button.disabled = false;
+            }
+          });
+        </script>
       </div>
     </section>
     <section class="sec sec--start" id="start" aria-labelledby="start-title">
