@@ -420,9 +420,15 @@ service that needs its own cookies goes without `no-cookies`, and then mustn't s
 nginx (`auth_request` can't pass a redirect on, so the sign-in service answers 401 with where to go):
 
 ```nginx
-# In the http block: the Cookie header without the forward-auth cookie.
-map $http_cookie $fl_cookie {
+# In the http block: the Cookie header without the forward-auth cookie. A map takes out one match, so it runs twice:
+# another host under cookie_domain could plant a second fleetlayer-fwd cookie that sorts first.
+map $http_cookie $fl_cookie_once {
     default $http_cookie;
+    "~^(?:__Secure-)?fleetlayer-fwd=[^;]*(?:; *)?(?<rest>.*)$" $rest;
+    "~^(?<before>.*?); *(?:__Secure-)?fleetlayer-fwd=[^;]*(?<after>.*)$" $before$after;
+}
+map $fl_cookie_once $fl_cookie {
+    default $fl_cookie_once;
     "~^(?:__Secure-)?fleetlayer-fwd=[^;]*(?:; *)?(?<rest>.*)$" $rest;
     "~^(?<before>.*?); *(?:__Secure-)?fleetlayer-fwd=[^;]*(?<after>.*)$" $before$after;
 }
