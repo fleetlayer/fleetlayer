@@ -149,4 +149,6 @@ filtered = "No sessions here"
 
 # Needs you with nothing waiting (one quiet line).
 [empty.todo]
+# With nothing waiting but a machine whose questions can't be read (sc-12174).
+partial = "Nothing waiting from your other machines"
 title = "All caught up"
