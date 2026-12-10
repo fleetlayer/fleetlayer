@@ -326,7 +326,11 @@ const pick = words[1].split(" ").find((w) => w.length > 3 && words.some((x) => !
 check(pick, `a word that narrows the list (${words[1]})`);
 await page.locator(`a.todo-row[href="${everyRow[1]}"]`).click();
 let filterAsked = 0;
-const count = (r) => { if (!r.url().includes("fragment=1")) filterAsked += 1; };
+// Only what asks the dashboard for data (a page, a fetch): a font or an icon the narrowed list first shows can load
+// now (JetBrains Mono once a session ID in mono is the first mono text, since #376 took the "/" chip away).
+const count = (r) => {
+  if (["document", "fetch", "xhr"].includes(r.resourceType()) && !r.url().includes("fragment=1")) filterAsked += 1;
+};
 page.on("request", count);
 await page.evaluate(() => document.activeElement?.blur());
 await page.keyboard.press("/");
