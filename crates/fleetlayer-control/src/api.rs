@@ -2574,13 +2574,18 @@ pub async fn healthz(
     // The plane's ID (public anyway, on its card) and whether its owner made the root: what a hosted cell's manager
     // reports to the account service, which can't reach the cell itself.
     let plane_root = db_free && crate::plane_root::state(&app.db).await.is_ok_and(|s| s.is_some());
+    // And whether it has rules of its own, or still runs on the built-in ones (sc-11257): the account service asks
+    // its owner to sign a first policy until it does.
+    let plane_policy =
+        db_free && crate::authz::effective(&app.db, crate::db::DEFAULT_TENANT).await.is_ok_and(|(_, builtin)| !builtin);
     Ok((
         status,
         Json(
             json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "database": crate::checkpoint::database(), "statusWaiting": status_waiting,
             "revocation": crate::revocation::summary(&app), "tls": tls, "relay": crate::relay::status(),
             "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit(),
-            "plane": crate::plane::own_id(), "planeWaiting": crate::plane::waiting_for_owner(), "planeRoot": plane_root}),
+            "plane": crate::plane::own_id(), "planeWaiting": crate::plane::waiting_for_owner(), "planeRoot": plane_root,
+            "planePolicy": plane_policy}),
         ),
     ))
 }
@@ -3313,6 +3318,20 @@ mod tests {
         let (_, Json(v)) = healthz(State(app.clone()), query(false)).await.unwrap();
         assert_eq!(v["ok"], true);
         assert!(app.audit.db_busy_since.lock().unwrap().is_none(), "a free database ends the spell");
+    }
+
+    #[tokio::test]
+    async fn healthz_says_whether_the_plane_has_rules_of_its_own() {
+        let app = app().await;
+        let (_, Json(v)) = healthz(State(app.clone()), query(false)).await.unwrap();
+        assert_eq!(v["planePolicy"], false, "on the built-in rules: {v}");
+        sqlx::query("INSERT INTO policy_files (tenant, text, applied_at) VALUES (?, 'version: 2', 0)")
+            .bind(crate::db::DEFAULT_TENANT)
+            .execute(&app.db)
+            .await
+            .unwrap();
+        let (_, Json(v)) = healthz(State(app.clone()), query(false)).await.unwrap();
+        assert_eq!(v["planePolicy"], true, "{v}");
     }
 
     #[tokio::test]

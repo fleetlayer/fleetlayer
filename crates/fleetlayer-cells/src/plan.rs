@@ -39,6 +39,7 @@ pub struct PlaneSeen {
     pub id: Option<String>,
     pub waiting: bool,
     pub root: bool,
+    pub policy: bool,
 }
 
 impl PlaneSeen {
@@ -49,6 +50,7 @@ impl PlaneSeen {
             id: id.map(str::to_string),
             waiting: v["planeWaiting"].as_bool().unwrap_or(false),
             root: v["planeRoot"].as_bool().unwrap_or(false),
+            policy: v["planePolicy"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -76,6 +78,7 @@ pub fn decide(spec: &CellSpec, current: &CellStatus, seen: &Observed, config: &C
         s.plane_id = p.id.clone().or(s.plane_id.take());
         s.plane_waiting = p.waiting && s.plane_id.is_none();
         s.plane_root = p.root;
+        s.plane_policy = p.policy;
     }
 
     // The health of the generation that's meant to run.
@@ -342,6 +345,23 @@ mod tests {
         let d = step(&sp, &d.status, &up("n1"), 10);
         assert_eq!(d.status.phase, Phase::Running);
         d.status
+    }
+
+    #[test]
+    fn the_plane_its_health_check_reports_is_kept_in_the_status() {
+        let sp = spec("0.5.0");
+        let health = |root: bool, policy: bool| {
+            let v = serde_json::json!({"plane": "fp_abcdefghijklmnopqrstuvwxyz", "planeWaiting": false,
+                "planeRoot": root, "planePolicy": policy});
+            Observed { plane: Some(PlaneSeen::from_health(&v)), ..up("n1") }
+        };
+        let d = step(&sp, &started("0.5.0"), &health(true, false), 20);
+        assert!(d.status.plane_root && !d.status.plane_policy, "made its fleet key, still on the built-in rules");
+        let d = step(&sp, &d.status, &health(true, true), 30);
+        assert!(d.status.plane_policy, "its owner signed a policy");
+        // A plane from before the field says nothing: no rules of its own as far as the status knows.
+        let old = Observed { plane: Some(PlaneSeen::from_health(&serde_json::json!({"planeRoot": true}))), ..up("n1") };
+        assert!(!step(&sp, &d.status, &old, 40).status.plane_policy);
     }
 
     #[test]

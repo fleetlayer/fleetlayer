@@ -171,6 +171,9 @@ pub struct CellStatus {
     /// Its owner's app made the plane's root.
     #[serde(default)]
     pub plane_root: bool,
+    /// The plane has rules of its own: its owner signed a policy, so it no longer runs on the built-in rules.
+    #[serde(default)]
+    pub plane_policy: bool,
 }
 
 #[derive(Deserialize, Serialize, Clone, Debug, Default, PartialEq, Eq, JsonSchema)]

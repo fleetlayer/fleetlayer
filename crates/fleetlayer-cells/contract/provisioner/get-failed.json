@@ -20,6 +20,7 @@
     "plane_id": null,
     "waiting_for": null,
     "plane_root": false,
+    "plane_policy": false,
     "suspended_reasons": [],
     "suspended_at": null,
     "purge_at": null,
