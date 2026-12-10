@@ -190,6 +190,18 @@ An email still waiting after 15 minutes is the plugin's problem on the node's he
 of the node), with the provider's last answer, so a wrong password or a full quota pages like any other failure.
 Postmark is asked not to track opens or links.
 
+## Emails the fleet asks for
+
+The control plane can also ask the plugin for an email it has already allowed, such as a page sent to the person who
+asked for it (`_fleetlayer.dev/mail/send`, from the node; the plugin takes the `mailer` role for it). The control
+plane decides who may send what to whom; the plugin checks only what a provider would refuse or a person shouldn't
+get: the address, a one-line subject, images of JPEG, PNG or GIF only (at most 60, and 7 MB in all, under Postmark's
+10 MB a message once encoded), no address that bounced for good, and no more than 50 such emails a day to one person,
+however many agents ask. Each waits in the outbox like any other, once per key.
+
+Images go inside the email, shown by content ID: a `multipart/related` message over SMTP and SES, inline attachments
+with Postmark and Resend.
+
 ## Bounces and complaints
 
 With Postmark, the plugin hears when an address bounces for good or marks an email as spam, and keeps that address's
