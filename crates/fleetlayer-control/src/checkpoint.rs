@@ -233,19 +233,25 @@ mod tests {
     async fn writes_wait_for_no_checkpoint_and_the_task_keeps_the_wal_short() {
         let tmp = tempfile::tempdir().unwrap();
         let db = crate::db::open(&tmp.path().join("control.db")).await.unwrap();
-        let auto: i64 = sqlx::query_scalar("PRAGMA wal_autocheckpoint").fetch_one(&db).await.unwrap();
+        // The writes go through one connection held open throughout, with the pool's settings: when a database's
+        // last connection closes, SQLite checkpoints and starts the WAL over, so writes through the pool, whose
+        // connections can come and go, made this flaky (450 pages on a busy CI runner).
+        let mut w = connect(&db).await.unwrap();
+        let auto: i64 = sqlx::query_scalar("PRAGMA wal_autocheckpoint").fetch_one(&mut w).await.unwrap();
         assert_eq!(auto, 0, "commits never run a checkpoint themselves");
-        sqlx::query("CREATE TABLE t (x BLOB)").execute(&db).await.unwrap();
+        let pooled: i64 = sqlx::query_scalar("PRAGMA wal_autocheckpoint").fetch_one(&db).await.unwrap();
+        assert_eq!(pooled, 0, "nor the pool's");
+        sqlx::query("CREATE TABLE t (x BLOB)").execute(&mut w).await.unwrap();
         // About 1,500 pages: past the 1,000 at which SQLite would have checkpointed inside a commit.
         for _ in 0..1500 {
-            sqlx::query("INSERT INTO t VALUES (zeroblob(4000))").execute(&db).await.unwrap();
+            sqlx::query("INSERT INTO t VALUES (zeroblob(4000))").execute(&mut w).await.unwrap();
         }
         let mut conn = connect(&db).await.unwrap();
         let (wal, behind) = once(&mut conn).await.unwrap();
         assert!(wal > 1000, "the WAL held every page until the checkpoint: {wal}");
         assert_eq!(behind, 0, "and the checkpoint copied them all");
         // The next write starts the WAL over from its beginning.
-        sqlx::query("INSERT INTO t VALUES (1)").execute(&db).await.unwrap();
+        sqlx::query("INSERT INTO t VALUES (1)").execute(&mut w).await.unwrap();
         let (_, wal, _): (i64, i64, i64) =
             sqlx::query_as("PRAGMA wal_checkpoint(PASSIVE)").fetch_one(&mut conn).await.unwrap();
         assert!(wal < 10, "{wal}");
