@@ -434,6 +434,28 @@ try allowed "a new setup code in cell-setup" patch secret cell-setup -n cell-acm
 k create secret generic plane-settings -n cell-acme --from-literal=support.json={} >/dev/null
 k create secret generic support-relay -n cell-acme --from-literal=token=flr_x >/dev/null
 try allowed "new plane settings" patch secret plane-settings -n cell-acme -p '{"stringData":{"support.json":"{\"windows\":false}"}}'
+# put_plane_setting writes one key with a merge patch (sc-11366): writing the witnesses leaves the support settings
+# alone, and the reverse. Real writes as the provisioner, each read back as admin.
+setting() { k get secret plane-settings -n cell-acme -o "jsonpath={.data.$1}" | base64 -d; }
+put() { # put <key> <value>: the value as a JSON string, its quotes and backslashes escaped
+  local v
+  v=$(printf '%s' "$2" | sed 's/\\/\\\\/g; s/"/\\"/g')
+  k "${as[@]}" patch secret plane-settings -n cell-acme -p "{\"stringData\":{\"$1\":\"$v\"}}" >/dev/null ||
+    fail "$who: couldn't write $1 in plane-settings"
+}
+put support.json '{"windows":true}'
+put witnesses.json '[{"url":"https://w1.example/","key":"KEY"}]'
+if [ "$(setting 'support\.json')" = '{"windows":true}' ]; then
+  pass "$who: writing witnesses.json leaves support.json alone"
+else
+  fail "$who: writing witnesses.json changed support.json: $(setting 'support\.json')"
+fi
+put support.json '{"windows":false}'
+if [ "$(setting 'witnesses\.json')" = '[{"url":"https://w1.example/","key":"KEY"}]' ]; then
+  pass "$who: writing support.json leaves witnesses.json alone"
+else
+  fail "$who: writing support.json changed witnesses.json: $(setting 'witnesses\.json')"
+fi
 try denied "changing the support relay token" patch secret support-relay -n cell-acme -p '{"stringData":{"token":"flr_mine"}}'
 if k "${as[@]}" get secrets -n kube-system >/dev/null 2>&1; then fail "provisioner: can read other Secrets"; else pass "provisioner: can't read other Secrets"; fi
 if k "${as[@]}" get secrets -n cell-acme >/dev/null 2>&1; then fail "provisioner: can list a cell's Secrets"; else pass "provisioner: can't list a cell's Secrets"; fi

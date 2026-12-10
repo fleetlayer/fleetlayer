@@ -13,6 +13,7 @@ pub mod key_leaf;
 pub mod note;
 pub mod tiles;
 pub mod tree;
+pub mod witnesses;
 
 pub use cosign::{Cosigner, CosignerKey};
 pub use entry::{Actor, AuditEntry, Receipt};

@@ -25,26 +25,14 @@ pub struct Witness {
     pub key: String,
 }
 
-/// Refuse a list control would refuse: an address that isn't http(s), a key that isn't a cosignature key, a witness
-/// listed twice.
+/// Refuse a list control would refuse: the same check (`fleetlayer_tlog::witnesses::check`).
 pub fn check(list: &[Witness]) -> anyhow::Result<()> {
-    let mut seen: Vec<fleetlayer_tlog::Cosigner> = vec![];
-    for w in list {
-        anyhow::ensure!(
-            w.url.starts_with("https://") || w.url.starts_with("http://"),
-            "provisioner.key_log_witnesses: {} isn't an http(s) address",
-            w.url
-        );
-        let key = fleetlayer_tlog::Cosigner::parse(&w.key)
-            .map_err(|e| anyhow::anyhow!("provisioner.key_log_witnesses: the key of {}: {e}", w.url))?;
-        anyhow::ensure!(
-            !seen.iter().any(|o| o.key == key.key || (o.name == key.name && o.id == key.id)),
-            "provisioner.key_log_witnesses lists {} twice",
-            key.name
-        );
-        seen.push(key);
-    }
-    Ok(())
+    fleetlayer_tlog::witnesses::check(
+        "provisioner.key_log_witnesses",
+        list.iter().map(|w| (w.url.as_str(), w.key.as_str())),
+    )
+    .map(drop)
+    .map_err(|e| anyhow::anyhow!(e))
 }
 
 /// The plane's witnesses file for this list.

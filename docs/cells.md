@@ -501,8 +501,9 @@ control plane reads it from `key_log_witnesses_file: /secrets/plane/witnesses.js
   at its next restart (an upgrade, a move, or deleting its pod).
 - **A wrong list only weakens.** The control plane's list is never what a client trusts: once nodes check the key log, they'll
   check its checkpoints against the witnesses in their own settings, never against the control plane's, so a list with a witness taken out or a stranger's added can make a checkpoint fail to reach
-  the cosignatures nodes want, but can't make one pass. The provisioner and the control plane both refuse a list with a
-  witness that isn't an http(s) address and a cosignature key, or that's listed twice.
+  the cosignatures nodes want, but can't make one pass. The provisioner and the control plane refuse the same lists, with
+  one shared check: a witness whose address isn't a plain http(s) address with a host (no user name, password, query or
+  fragment), whose key isn't a cosignature key, or that's listed twice.
 - **Witnesses must be reachable.** `network.egress` must let the cells reach each witness's address, or every cell's
   key log stays without cosignatures and reports itself degraded.
 - **No witnesses, no file.** Without `key_log_witnesses` a new cell gets no file, and a cell without one has a key log
