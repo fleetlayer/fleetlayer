@@ -1,1 +1,0 @@
-- **The iPhone pictures show the app people run.** fleetlayer.ai/screenshots' iPhone tab now comes from the shared app, the same screens as the Android tab (Needs you, the floating tab bar, recovery kit, joining a device chain and the rest), where it used to come from an older iPhone app nobody runs any more. `apps/mobile/iosApp/scripts/shots` takes them on a simulator.

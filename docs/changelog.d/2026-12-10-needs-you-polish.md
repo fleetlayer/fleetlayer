@@ -1,2 +1,0 @@
-- **Needs you is the phone's second tab.** It sits beside Sessions, where you go when its badge shows.
-- **An approval in Needs you says what it asks.** Its title is the request without who's asking ("Call “reveal/deploy”, a tool of the 1password plugin on secrets"), with who asked in the line under it. `GET /v1/todo` gives approvals this title.

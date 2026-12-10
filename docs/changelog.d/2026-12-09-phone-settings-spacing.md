@@ -1,1 +1,0 @@
-- **The phone's switches are cobalt, and This phone sits as far below the title as the other Settings groups.** Settings' switches used green, the only green control left in the redesign; they now use the app's one accent.

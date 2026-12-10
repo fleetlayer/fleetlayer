@@ -1,1 +1,0 @@
-- **The dashboard asks the control plane for events only on Overview and Events, and keeps them for 10 seconds.** Every page's refresh used to ask for them; read as a person, that's the control plane's heaviest query (its last thousand events with their bodies), and with a busy fleet and little memory it slowed the whole control plane to tens of seconds per call (8 Dec 2026).

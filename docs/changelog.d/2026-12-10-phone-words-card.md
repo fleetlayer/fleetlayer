@@ -1,1 +1,0 @@
-- **Text boxes on the phone are cards.** The box for your own words (on a question, a step and an approval) sits on a hairline like the choices beside it, and turns cobalt when your words are the chosen answer.

@@ -1,1 +1,0 @@
-- **No stray blank tab when an agent opens its first tab.** Fleetlayer for Chrome gives each agent a blank tab to start in. An agent that opened a new tab first (`browser_tabs` `new`) used to leave that blank tab beside its real one; now the blank tab closes once the new tab has joined the agent's group.

@@ -1,5 +1,5 @@
 {
-  "from": "8b8f0b70, 6 Dec 2026",
+  "from": "v0.4.30",
   "messages": {
     "Hello": {
       "$defs": {
@@ -98,6 +98,10 @@
           ],
           "description": "Its `capacity:` limits (`crate::room`), when node.yaml sets any: the control plane refuses a start, resume or\nhandoff onto it while it's full. Limits this build doesn't know are dropped (`room::from_wire`)."
         },
+        "checksSessionRules": {
+          "description": "It checks rules for single sessions before delivering (sc-10590): its user pinned this plane's root.",
+          "type": "boolean"
+        },
         "commit": {
           "description": "The commit the node was built from (`build::commit`), when its build knows it.",
           "type": [
@@ -137,8 +141,19 @@
           "description": "The node seals its sessions' names itself (`names: {sealed: true}` in its node.yaml, sc-10086), whatever the\ncontrol plane says: the plane records it for good, and refuses rules that name some of its sessions and not\nothers.",
           "type": "boolean"
         },
+        "sealedTranscripts": {
+          "description": "The node seals its transcripts (`transcripts: {sealed: true}`, sc-10323): the control plane keeps none of what\npeople say to its sessions (named_says), since the node names speakers itself (sc-10391). Only ever used to\nkeep less.",
+          "type": "boolean"
+        },
         "signKey": {
           "description": "The node's Ed25519 sign key (base64url, 32 bytes), which signs the statements it puts in the audit log\n(`method::AUDIT_APPEND`). Kept like `publicKey`: the first one seen, a different one refused.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signKeyProof": {
+          "description": "Proof that the node holds `signKey` (sc-10343): its signature over this link's challenge (`method::CHALLENGE`),\n`publicKey`, `pqPublicKey` and `signKey` (`fleetlayer_secrets::workload::NodeKey::sign_hello`), base64url. The\nage keys are public, so without it a hello proves only the node's token. Required from a node once one of its\nhellos carried a proof.",
           "type": [
             "string",
             "null"

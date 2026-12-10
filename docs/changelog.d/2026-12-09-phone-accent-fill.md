@@ -1,1 +1,0 @@
-- **In dark mode, the phone fills its buttons with a deeper blue,** so their white words read clearly, as on fleetlayer.ai: Approve, Done, Send answer, the send arrows and a ticked box. Links and blue text keep the lighter blue.

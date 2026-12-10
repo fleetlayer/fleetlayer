@@ -1,1 +1,0 @@
-- **A step reads as a title and its steps.** On the phone, only the first line of a question or step is in the bold display face; a numbered list under it is body text, in the conversation and on Needs you.

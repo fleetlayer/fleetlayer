@@ -1,1 +1,0 @@
-- **`scripts/build-images` no longer gives up on a build that has to wait for a slot.** The background build tied its place in line to the script that launched it, which exits at once, so the request left the line four seconds later and the build never ran (the auto-deploy then waited on it for good). It's now tied to itself.

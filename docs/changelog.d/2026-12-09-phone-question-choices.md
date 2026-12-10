@@ -1,1 +1,0 @@
-- **A question's choices on the phone are cards with a radio circle** (a box to tick when several can be picked), on a hairline, outlined in blue once picked, with a "Recommended" pill on the one the agent suggests. The question itself is in Space Grotesk.

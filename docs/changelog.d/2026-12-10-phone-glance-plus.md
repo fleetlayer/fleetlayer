@@ -1,1 +1,0 @@
-- **The phone's Sessions glance lines up.** The counts (needs you, working, done) centre on the grid of squares, and "+1" for sessions beyond the grid sits on its own line under it instead of pushing the counts down.

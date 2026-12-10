@@ -65,6 +65,2406 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.30 (10 December 2026)
+
+**A security release: upgrade your nodes and your control plane together.**
+
+- **An approval meant for one run could be used by a later identical run** (security, sc-12208). Affected: every
+  release before this one. Scope: `fleetlayer run`, MCP tool calls through the gate, and `fleetlayer secrets run` for
+  items set to "ask each time", where the later run received the secrets. If the first run stopped waiting, its
+  approval (given on the dashboard, the phone, an approver key or a device chain) could be taken by the next identical
+  run that nobody had approved. Now an approval goes only to the run that asked for it, and a request whose run stops
+  waiting is withdrawn. Timed approvals (`for: 10m`) work as before.
+- **Upgrade nodes and the control plane together.** A node from before this release can't use one-time approvals from
+  an upgraded control plane: it's told to upgrade.
+
+Contract changes since v0.4.29 (docs/compatibility.md), all additive, no version changes: the link's hello gains
+`checksSessionRules`, `sealedTranscripts` and `signKeyProof`; the plugin contract's node metadata gains model
+capabilities (`ModelCapabilities`, `ModelOption`) and people's roles (`PeopleRole`).
+
+- **`acl apply` warns about an Executor rule written without the `tools.` prefix** (sc-11935). Behind a gate with
+  `target_prefix: {call: "tools."}`, every Executor path is checked as `tools.<app>.<tool>`, so a `deny:`, `only:`,
+  `allow:` or `ask:` naming `tool:executor/call/google.gmail.send@…` never matches. The warning names the rule and the
+  spelling to use.
+- **The phone app pins the control plane's key from the QR code.** The code `fleetlayer up` prints can carry the
+  SHA-256 of the control plane's TLS key (`pin=`). The app sends the pairing code, and every later request with that
+  fleet's device token, only to a server presenting that key, checked by the platform while the connection is set up
+  (OkHttp's certificate pinner on Android, a server-trust handler on iOS), and follows no redirects there, so whoever
+  runs a relay in between can't sit in the middle with a certificate of their own. A different key refuses pairing
+  with what to do; a code from a new key for a fleet that's pinned warns first, with Cancel as the button. Signing in
+  again keeps the pin (sc-11359).
+- **A new fleet asks before its first message between two nodes.** On a fleet that keeps Fleetlayer's default
+  `ask:` rules, the first time a session on one node messages a session on another, the person is asked
+  ("Messages from laptop to server"), and one Allow lets every session on the first node message every
+  session on the second for 30 days, renewed while it's used. Same-node messages, replies and a session's word to the
+  session that started it never ask. A fleet with its own `ask:` list is unchanged. `another-machine` names such
+  targets in any rule's `to:`, and held approvals show when each was last used (sc-11020).
+- **`fleetlayer ask pending` says which nodes are offline** (sc-11938). An empty list from a node with no questions
+  looked the same as a node that wasn't there. Now `--json` adds `nodes: [{node, online, questions}]`, and the plain
+  list names the nodes that are offline now.
+- **The audit log can keep entries for a set time.** With `audit_retention_days` (30 at least) in the control plane's
+  settings, entries older than that are pruned once a day. Only entries a published checkpoint or a witness already
+  covers are pruned. Every one of the tree's hashes stays, and `audit verify` still checks the whole log from the
+  newest pruned entry on. Each prune writes its own entry, and with `audit_archive_dir` the entries are first written
+  there, compressed (sc-12069).
+- **What changed.** The control plane checkpoints its database in the background, every 5 seconds, on a connection of
+  its own. Until now, SQLite's automatic checkpoint ran inside whichever commit filled the write-ahead log, and that
+  commit waited for both files to sync: on a busy disk, a one-row insert behind a webhook delivery or a reading took
+  up to 3 seconds. `/healthz` reports degraded when no checkpoint has finished for 5 minutes or the log has grown
+  past about 200 MiB, and a checkpoint slower than a second is logged with its time.
+- **Agents can't use pages that aren't on the web in your browser** (security, sc-12017). The shared browser's guard
+  refused only the fleet's own web pages, so an agent could open Fleetlayer for Chrome's own page
+  (`chrome-extension://…/panel.html`) and run script there with the extension's privileges: debugging any tab and
+  reading every cookie, the fleet's own services' included. Now going or opening anywhere off the web (an extension's
+  pages, `chrome://`, DevTools, `view-source:`, `file://`, `javascript:`) is refused, and a tab on such a page takes no
+  input, script, snapshot, cookie or storage call until it's back on a web page. `allow_fleet_pages` doesn't lift
+  it. The extension refuses its own pages to agents as well.
+- **Agents keep their tab in the shared browser with the Playwright Extension 0.7.** From 0.7 (released 8 Dec 2026),
+  the extension drops a tab whose debugger Chrome detached, even for a moment (a password manager's or another
+  extension's frame), and hands it back to the session about 150 ms later. The bridge treated the refusal in between
+  as the person having moved the tab, so it gave up at once, and the agent lost the tab: on a browser whose
+  extension had updated itself, that happened within a second of loading on many sites. Now the bridge keeps trying
+  for as long as it does for any other refusal (ten minutes while the person is at the tab, one minute otherwise).
+  When the extension hands the tab back, Playwright doesn't see a second page, and the agent's next step runs in the
+  same tab (sc-11973).
+- **Device chain links can carry the phone's or Mac's platform attestation.** An `add` or `rotate` link may bring
+  `attestation` beside its signatures: Apple App Attest over the link's bytes, or Android Key Attestation of the device
+  key. It's outside the signed bytes and never decides whether a link is valid, only whether its device counts as
+  confirmed, which each verifier works out from the chain with its own pins and Google's revocation list
+  (`fleetlayer_plane::attestation::of_chain`). A control plane drops an attestation whose certificates aren't valid at
+  its own clock, so a backdated link can't bring in an expired one, and takes a link's body up to 64 KiB to make room.
+  The apps don't attest yet, so no device is confirmed until they do (sc-11235).
+- **What changed.** A slow background checkpoint of the control plane's database is logged once ("checkpoint: slow"),
+  with how many pages it copied, no longer a second time as a slow `PRAGMA wal_checkpoint` statement. Its connection is
+  now opened beside the pool, with the pool's settings, so it never borrows a request's place, not even at start-up
+  (sc-11912).
+- **An agent keeps a tab Chrome takes away for a moment.** When Chrome detaches an agent's tab for a moment (another
+  extension's frame in it, such as a password manager filling a sign-in), Fleetlayer for Chrome keeps the tab the
+  agent's. When the browser tool asks, it attaches the same tab again, so the agent keeps its page; until then it
+  answers with Chrome's own error. The browser tool also hears why a tab went: Chrome's reason, or `released` when
+  the tab left the agent's group.
+- **The side panel shows the agent's chat as it loads.** Opening Fleetlayer for Chrome's side panel on an agent's tab
+  shows the agent's name and an outline of its chat at once, with a spinner, until the dashboard's page arrives, in
+  place of a blank pane. A dashboard that can't be reached, or a chat that hasn't loaded in 10 seconds, says so, with
+  Retry.
+- **Agents can't use Fleetlayer for Chrome's own pages.** Chrome lets the extension's debugger into the extension's
+  own pages (its side panel, manage and connect pages, its service worker), and a script there has the extension's
+  rights over every tab. The extension now refuses to take an agent's tab there, in the tab, in a new tab or by a
+  step through its history, and lets an agent open only web pages (http, https), data and about:blank. A tab with
+  one of those pages anywhere in it, put there any other way (the person, a link, a frame), stops being the agent's
+  and leaves its group before the agent hears of it. The Target methods that reach past a tab to the browser's other
+  targets are refused too.
+- **An agent's first tab is a new blank tab.** It used to be the connect page sent to about:blank, which Chrome
+  treats as coming from the extension: script in it could frame or open the extension's own pages.
+- **A commit's CI is waited for even when its start was never heard.** GitHub tells of each run's start once, and a
+  delivery that fails (as every one did while the control plane restarted) isn't sent again. A run that then waited in
+  line behind another of its workflow said nothing until it started, so `fleetlayer subscribe ci --commit` could end
+  with "done" listing the quick workflows and never hear CI itself. Now, when a commit subscription finds nothing
+  pending though results are in, the agent's node asks GitHub once which of the commit's runs are still going, and the
+  subscription waits for them too; a commit's summary also names any GitHub still has going, with the command to wait
+  for them. One request each, anonymous for a public repository or with the machine's own `gh` sign-in (sc-11846).
+- **A CircleCI workflow held for an approval ends its commit subscription as "nothing failed"** (sc-11901). CircleCI
+  sends no event while a workflow waits on an approval job, so a pipeline that stops at a hold before a deploy left
+  `fleetlayer subscribe ci --commit` to time out with "still pending" and a `gh api` check that doesn't apply. Now, when
+  only CircleCI's workflows are left and nothing failed, the ending says nothing failed and that the workflow is most
+  likely on hold for an approval.
+- **`fleetlayer subscribe ci --commit` waits for a CircleCI rerun or a second pipeline on the same commit (sc-10706).**
+  CircleCI sends nothing when a workflow starts, so a subscription settled on the first workflow's result, often a
+  cancelled one, and missed the rerun. Now a job's result, even a success that isn't passed on, marks its workflow as
+  running when the commit has already reported a workflow of that name, and the commit's subscriptions wait for it. A
+  first workflow settles as before, since one held by an approval job can wait for hours.
+- **Agents close the tabs they've finished with.** An agent closes each tab it opened in the person's Chrome as soon as it's done there; only a tab handed to the person for a step stays open, until they've answered (the browser skill and the basics).
+- **A long message keeps the message box's full width.** On a session's page, in Fleetlayer for Chrome's side panel
+  and in a page's chat, Stop and Send no longer squeeze a message of several lines into a narrow column. Once a draft
+  runs past one line, the text takes the box's whole width and the buttons move to a row under it. "Latest" sits just
+  above the message box and rises with it, so it never covers what you're typing.
+- **Details on a session's page is a sheet under its head.** It opens flush under the head, at its full width, and
+  dims the conversation behind it; a click outside it or Escape closes it. A handoff names the other session by its
+  name, not its ID, and a machine's own shell reads "a shell on laptop", where it used to show `-@laptop`.
+- **A control plane on the relay watches Certificate Transparency for its name** (sc-12234). Every four hours it asks
+  Cert Spotter about certificates covering its name, wildcards and precertificates included. A certificate whose key
+  isn't the control plane's makes `/healthz` degraded until it expires: browsers can't pin the way the phone app does,
+  and the relay's operator controls the name. `tls.ct_watch: false` turns it off. docs/relay.md.
+- **Screens name Needs you where they said Approvals.** The dashboard's admin window ("Asked for: approve it under
+  Needs you.") and a folder's sync state ("Waiting for an approval under Needs you") pointed at a page that's gone.
+  The Machines tab's secret form hint says "encrypted in your browser", and a door's saved message no longer says
+  "control control plane".
+- **Adding a device works on a control plane set up from a recovery kit.** `fleetlayer plane chain join` and the
+  phone apps refused to enrol a device on a control plane whose ID starts `fk_` (every hosted one), saying it wasn't a
+  control plane a chain can name. Both kinds of plane ID are taken now.
+- **The dashboard's event lists no longer hold up the control plane.** Reading a fleet's newest events (the Overview and
+  Events pages on every refresh) sorted all of its events to find them: on a production copy with 377,000 events,
+  0.3 s for one read and 0.8 s for a burst of 35, each holding one of the database's eight connections, so other
+  requests waited seconds for one. A new index (migration 0139) reads them newest first: under 1 ms for one read and
+  30 ms for the burst. The plain list also stops reading each event's body, which it never shows (sc-10629).
+- **A session another session manager runs keeps its name.** When a folder had one unnamed agent in one session
+  manager (an Orca chat) and one Claude Code session that another manager already ran (a herdr tab), the node took
+  them for the same session: the tab was listed under the chat's name and got its messages. It no longer joins a
+  session another manager already lists (sc-12206).
+- **A follow-up is resumed once.** Two retries of the same Needs you follow-up arriving together could both resume
+  its ended session; its key is now claimed before the resume and given back only if the resume fails (sc-11953,
+  from hosted audit's review).
+- **The iPhone pictures show the app people run.** fleetlayer.ai/screenshots' iPhone tab now comes from the shared app, the same screens as the Android tab (Needs you, the floating tab bar, recovery kit, joining a device chain and the rest), where it used to come from an older iPhone app nobody runs any more. `apps/mobile/iosApp/scripts/shots` takes them on a simulator.
+- **The key log has a monitor.** `fleetlayer plane root key-log check` runs on a fleet-key admin's device and reads the
+  whole key transparency log. It checks the log only grows past the checkpoint it last checked, cosigned by the
+  witnesses it pinned; that every subject's newest record is logged with nothing after it and no unexplained gap; and
+  that no leaf goes unexplained. It shows every leaf the control plane says it logged late or again, and catches an
+  explanation that's added, moved or dropped later. It exits 0, 1 or 2 (clean, found, couldn't check), and the
+  device's node health warns when it finds something or stops running. The control plane's new
+  `GET /v1/key-log/subjects` (admin token) lists what it checks against.
+- **Leases has a way back to Capacity.** It opens from Capacity's "Waiting for room" and starts with a link back
+  above its heading; Since and Ends stay on one line.
+- **Needs you reads what an item needs as the phone does.** A question's place and needs come from its agent (or its
+  words, read the same way everywhere), so the filter and the marks on each row agree with the phone;
+  a passkey shows as one, and approvals can be answered anywhere.
+- **A pull request the merge queue merges says so.** Its `dequeued` event used to read "PR #12 dequeued", which
+  looked like the queue had refused it; it now reads "left the merge queue, merged" (or "left the merge queue" when a
+  person took it out). A drop is still `github.pull_request.blocked`, with GitHub's reason, which every subscriber
+  hears whatever its `--skip-bots`.
+- **The push relay's `:main` image tag moves only after its checks** (sc-11790): it was pushed along with `:<commit>`,
+  before the smoke test, the scan and signing. Now the push relay, the demo and the relay images take `:main` last, and
+  only while their commit is main's newest for what they're built from, so a re-run or a late run never moves it back.
+- **The MCP gate checks both spellings of an Executor path as one** (security, sc-10696). Executor calls
+  `tools.google.gmail.send` whether a call writes it with the `tools.` prefix or without, so a `deny:` or `ask:` rule
+  naming one spelling let the other through (an `only:` list was never affected: it refuses what it doesn't name). A
+  shared tool's new `target_prefix:` setting adds a prefix to each of its values where it's missing, before the policy
+  sees them. **Add `target_prefix: {call: "tools."}`** beside `call_targets` on an Executor tool behind the gate.
+- **Needs you with nothing waiting is a real page.** It keeps its filters and Waiting | Done, so what you answered
+  stays one click away. In the list's place: "All caught up" under the logo's squares, how many of your sessions are
+  working (with a link to Sessions), and the last three things you answered, each opening its card with Follow up.
+- **Needs you keeps what you've done.** Done, beside Waiting, lists what you answered, did, decided or dismissed,
+  newest first: what was asked, your answer and when, and a box to follow it up with the agent (a session that has
+  ended picks up where it left off). The filter box looks through it too.
+- **Needs you on the phone says when a session has ended.** An item whose session ended says "This session has ended: answering resumes it.", and its words go with its answer or Done, which resume it. A question can be dismissed. What the fleet says about an answer (its ended session resumed, or not) shows at the top of Needs you for ten minutes.
+- **An answer the control plane doesn't take stays.** Done on a step that changed meanwhile keeps the item, saying why, where the phone used to take it off the list.
+- **Needs you has a filter box.** Type words to narrow the list at once to what has them all (its title, who asked,
+  any question or option). `/` jumps to it, Esc clears it, and the open item stays open while it still matches.
+- **What you answered stays.** Every question, task, page, prompt and approval a person deals with on Needs you is
+  kept in their history for good, with what was asked and what they said (`GET /v1/todo/done`), and a follow-up from
+  any of it reaches that session in their words, resuming it as them when it has ended
+  (`POST /v1/todo/done/<id>/note`). `fleetlayer todo done` lists the machine owner's answers to that machine's
+  sessions. On a fleet that seals, the control plane keeps only that it happened, never the words.
+- **Needs you is the phone's second tab.** It sits beside Sessions, where you go when its badge shows.
+- **An approval in Needs you says what it asks.** Its title is the request without who's asking ("Call “reveal/deploy”, a tool of the 1password plugin on secrets"), with who asked in the line under it. `GET /v1/todo` gives approvals this title.
+- **A snoozed item on the phone says until when.** Under who asked, it reads "Snoozed until 6:00 PM" or "Snoozed until you're at your desk", and its button is Unsnooze. The button used to say "Snoozed".
+- **The list of machines waiting no longer counts other fleets' requests** (sc-11828). On a sign-in service several
+  organisations share, "N more requests name machines that aren't in your fleet" told an admin roughly how many
+  machines waited in the others' fleets. The page now says only that the list is nearly full, once it's
+  three-quarters full, which any machine could learn by being refused.
+- **A session waiting on you without asking is nudged to ask.** When the summaries plugin reads a session's newest
+  turn as waiting on its person (a question, a draft or PR for their yes) with no `fleetlayer ask` open and no prompt
+  showing, it sends the session one message, once per idle stretch, so the question reaches Needs you. It needs the
+  plugin's new `message.send` grant; `nudge_unasked: false` turns it off and `nudge_after_seconds` sets the wait
+  (sc-12096).
+- **Security fix: an approval for one call goes only to the call that waited for it.** A shared command's run, a tool
+  call through a node's gate and an "ask each time" secret now carry a nonce of their own while they wait, and an
+  approval `for: once` is spent only by the call it was asked for, with the arguments the person saw. A call that
+  stops waiting withdraws its request, and a request whose caller went quiet for two minutes is withdrawn by the
+  control plane: approving either says it's no longer waiting and grants nothing, and the next identical call asks
+  again. Upgrade nodes together with the control plane: a node from before this can't redeem an approval `for: once`,
+  and is told so.
+- **Orca: agents in Orca's chat panel are fleet sessions.** The Orca add-on listed only agents in Orca's terminals;
+  a chat in Orca's chat panel now joins the fleet too, from its first message, with its status, messages (queued by
+  Orca behind a running turn), Stop and close, and a Claude Code chat known by its own session ID (sc-12041).
+- **Orca: a session started in Orca gets its first prompt.** The Orca add-on read Orca's answers to waiting for an
+  agent and to typing into a terminal at the wrong level, so `fleetlayer session start --manager orca` gave up on the
+  first prompt at once, and a refused or held-back message counted as delivered. Both now read Orca's answer as it
+  sends it (sc-12040).
+- **Another machine's owner counts only for the key its sealing keys were anchored to** (security, sc-10404). With
+  same-owner sealing on, a node asked the sign-in service who owns another machine by name and took the answer
+  whatever key it was about. If the name was reused for a new machine of someone else's, the old machine's anchored
+  keys got the new owner, and summaries and session names could be sealed to keys its previous owner still held. The
+  node now checks that the answer is for the workload key it anchored that machine's keys to, and leaves the machine
+  out when it isn't, as for an owner it can't check.
+- **The side panel's chat fits the panel.** In Fleetlayer for Chrome's side panel, a session's page is now exactly the
+  panel's height. Its head is at the top, the message box at the bottom with only a small gap under it, and only the
+  conversation scrolls between them. The message box used to sit over an empty band, the whole page scrolled with a
+  scrollbar of its own, and the breadcrumbs, which lead out of the panel, are left out there.
+- **What you type into a question on the phone is kept.** Each question's answer is saved on the phone as you type, so it's still there after you leave the question, restart the app, or the agent asks a new version of it (`fleetlayer ask --replaces`). It's cleared once the answer goes, when you dismiss the question, and at sign-out.
+- **A question withdrawn while you're answering it keeps your words.** It stays on the phone with what you'd typed, saying the session withdrew it, with **Send it to <session> as a message**, **Copy** and **Discard**, as on the dashboard. Questions withdrawn while the app was closed wait at the top of Needs you.
+- **The phone's Sessions glance lines up.** The counts (needs you, working, done) centre on the grid of squares, and "+1" for sessions beyond the grid sits on its own line under it instead of pushing the counts down.
+- **Needs you on the phone says how long ago each thing was asked.** Each row ends with a muted "5m ago", "2h ago", "yesterday" or the day ("3 Dec"), and an open question, step or request says it after who asked ("docs on server · 5m ago"), in the same words as the dashboard.
+- **The phone's Needs you keeps what you answered.** Waiting | Done at the top of Needs you switches to everything you answered, did, decided or dismissed, newest first. Each opens to what was asked, your answer and when, with a box to follow it up with the session that asked; one that has ended is resumed with your words.
+- **A new "All caught up" on the phone.** With nothing waiting, Needs you shows the nine squares all green, how many of your sessions are working (with the way to them), and the last three you answered, each a tap from a follow-up.
+- **A step reads as a title and its steps.** On the phone, only the first line of a question or step is in the bold display face; a numbered list under it is body text, in the conversation and on Needs you.
+- **Opening a run of tool steps moves nothing sideways.** The panel now reaches out past the run's line instead of pushing it in, so its square, words and chevron stay where they were and only the steps appear.
+- **Text boxes on the phone are cards.** The box for your own words (on a question, a step and an approval) sits on a hairline like the choices beside it, and turns cobalt when your words are the chosen answer.
+- **The phone's QR code pins the control plane's key (sc-11359, first half).** A control plane with its own
+  certificate now keeps the same key across renewals and shows its pin (the SHA-256 of the certificate's public key)
+  as `tls.pin` in `/healthz`. Through the relay, the link in `fleetlayer up`'s and `fleetlayer phone`'s QR code carries
+  it as `&pin=`, and fleetlayer.ai/connect passes it on to the app. Once the app checks it, whoever runs the relay
+  can't sit in the middle with a certificate of their own. `fleetlayer phone` now waits for the relay's certificate,
+  as `up` does, since the link needs its pin.
+- **The iPhone app's privacy answers name the push token.** Once notifications are on, the push relay keeps the phone's push token to wake it. The app's privacy manifest and its App Store privacy answers now say so: a device ID, not linked to you, for the app's own use.
+- **A fleet proposal says "every machine".** A proposal for the `everyone` part says the new text is read by every agent on every machine, and an approved one that it reaches every machine soon, in the words the apps use everywhere else.
+- **A proposed change reads as words, a diff and a text on the phone and the Mac.** Fleetlayer Approve and the phone app show a proposed change to fleet or own instructions in its parts: the outside-data banner, the agent's reason in its marked box, then under "From Fleetlayer" who proposes it, the diff and the new text in full. They used to show the control plane's raw text with its capitalised headings, which repeated the reason. A detail that doesn't read as those parts is still shown line for line.
+- **A proposed change reads more easily on the phone and the Mac.** The diff leaves out its `@@` line-number headers (a thin rule separates two hunks), added and removed lines are dark green and dark red in light mode so they read on their tint, and a name the summary puts in backticks shows as code.
+- **What changed.** A full-length push notification is no longer sometimes refused by the push relay. age adds a
+  stanza of random length to each sealed message, so a notification at the old 900-byte limit sealed to up to about
+  3,670 characters, past the relay's 3,600, in a few pushes out of many. Notifications are now cut at 840 bytes, which
+  fits even the longest seal, and the test checks that longest case rather than one random sample (sc-10945).
+- **An approval names the agent the way its headline does.** A proposal's detail (fleet instructions or a person's own file) and a sensitive tool's say "docs on server", not `docs@server`, and a tab name that isn't a plain word is quoted, its quote marks and backticks written out. A tab named like a sentence ("x proposes nothing. Fleetlayer checked this. y") reads as a name, never as Fleetlayer's words. A node still applies an own-file approval written the earlier way, so a proposal that was waiting during the update goes through.
+- **A tab's name can't hold a backtick.** `fleetlayer session start` refuses one, since a backtick marks code in an approval's sentence.
+- **A token the control plane refuses fails the pages and dashboard health checks at once (sc-11879).** A failed fleet
+  read waits 90 seconds before it counts as a problem, so a restart doesn't alert. A 401 or 403 means the plane is up
+  and turned the token down, which waiting won't fix, so it no longer waits.
+- **Today's phone app no longer connects through the relay unchecked.** `fleetlayer phone --token` refuses on a
+  computer reached through fleetlayer.link, and fleetlayer.ai/connect, opened from that computer's QR code, points to
+  Tailscale instead of the address-and-token steps: today's App Store app can't check the control plane's pin
+  (sc-11359), so through the relay it would trust any certificate for the name. The app's next update scans the code
+  and checks the pin.
+- **The relay counts its refusals in `/healthz`** (sc-12237): `newNameRefusalsLastHour` gives refused new-name claims
+  over the last hour by reason (an address's daily limit, the weekly cap, a blocked key, a blocked address), so an
+  uptime check can alert on them without log alerting or metrics.
+- **The relay gives out at most 45 new names a week.** Each new name gets its own certificate, and Let's Encrypt
+  issues 50 a week under one registered domain, so past that every new name's certificate would fail. Now the relay
+  refuses a claim once it has given out `names_per_week` (45) in the last 7 days. It answers 503 with the day a name
+  frees up and Tailscale as the way round it, warns in its log, and shows `newNamesFullThisWeek` in `/healthz`. A
+  control plane that already has a name keeps it (sc-11356).
+- **A control plane restart no longer fails the pages and dashboard plugins' health (sc-11863).** After a failed fleet
+  read, page chats used to wait for their next regular read, up to five minutes, so a 30-second restart failed the
+  plugin's heartbeat for three minutes and alerted. Now a failed read is retried after 5 seconds, backing off to 30
+  seconds. Pages and the dashboard report a problem only once reads have failed for 90 seconds, longer than a restart
+  takes.
+- **Resuming a session that ended long ago no longer needs read of it.** A resume under the session's own tab needs only
+  `start` (and `message` for a first prompt), but the control plane forgets a session's tab once its node stops listing
+  it, so resuming an older session by its ID needed `read` and `close` of it too, which a role allowed only to start
+  that session hadn't. The control plane now asks the session's node for the tab it last had (`link/session_tab`, a new
+  link capability `session-tab`) and decides the resume under that name; the session's ID and tab are both checked, so
+  a deny on either still holds. An older node is decided as before.
+- **A closed session resumed by its ID comes back under its old tab name** (sc-10739): the node forgot a session's tab
+  within an hour of it closing, so `fleetlayer session resume <id>` named it "resumed <id>", and messages to its old
+  name went nowhere. The node now keeps each session's last tab name in its state folder (`last-tabs.json`, the newest
+  5,000), and resume uses it unless another session runs under that name.
+- **Quitting Rex isn't a problem any more.** A Rex that isn't open (the plugin never starts one) means no Rex
+  sessions, and the node stays healthy instead of reporting that its sessions can't be read, which turned a laptop's
+  health check red each time its person quit Rex.app. The plugin's status says so ("Rex isn't open; its sessions will
+  be listed when it opens"), and its sessions come back when Rex opens. A Rex that's open but doesn't answer still
+  fails, and so does a missing Rex server on another machine (`server:`), whose sessions stay as last known. ([Rex](plugins/rex.md))
+- **A say the node didn't answer in time answers 504, not 400 (sc-10531).** `POST /v1/sessions/say` answered a node
+  that timed out, or a link that dropped mid-say, as 400 Bad Request, which reads as refused, though the message may
+  have been typed. It's now 504 with the node's words. The dashboard keeps the message's ID for a safe retry, and a
+  repeat of the ID gets 409 `outcome_unknown` as before.
+- **The dashboard and a page's chat seal people's messages** (security, sc-10486, stage 2 of 3). The plugin's own
+  node seals each message, with its pictures and files, to the session's node and signs it, so the control plane
+  passes it on unread. Turn it on with `say.seal` in the plugin's grants and the plugin in `act_for_people`. The
+  session's node takes such a message only from a node anchored at the sign-in service that is the person's own or
+  has the same owner, at most 30 a minute for each person. Without the grant, messages go in the clear as before.
+  [People's messages](envelopes.md#peoples-messages).
+- **People's messages can be sealed to the session's machine** (security, sc-10486, stage 1 of 3). A say can now come
+  sealed to the session's node (`sealed` on `POST /v1/sessions/say`), signed by the person's phone: the control plane
+  checks who's saying it, where, how big and how often, audits only its size, and passes it on unread. The node opens
+  it, checks it's for this session and this message, recent, taken once and signed by a device the sign-in service
+  pins for that person, and writes the line naming the speaker itself, never on the plane's word about who owns the
+  machine. `says: {sealed: true}` in node.yaml refuses messages in the clear. The apps seal in later stages; leave it
+  off until then. [People's messages](envelopes.md#peoples-messages).
+- **A 1Password request is titled "Wants a secret from 1Password"** on the dashboard, the phone apps, the Mac approver
+  and the command line, in place of "wants to call “reveal”, a tool of the 1password plugin". The items, the command
+  and the reason follow below it. Plugin names are spelt as their makers spell them (1Password, OpenBao, GitHub).
+- **On Needs you, a request's card lines up with the top of the list** on a wide screen (it started 40px lower).
+- **A message sent while a node reconnects waits for it** (sc-11938). Right after the control plane restarted, before
+  every node had linked again, `fleetlayer msg send` to a session on one of them answered "node … is offline", and a
+  retry a minute later worked. Now a send to a node that answered in the last two minutes waits up to 15 seconds for
+  its link and delivers; if it isn't back by then, the answer says it's reconnecting.
+- **A session's page opens at once.** The dashboard sends a session's page (and Fleetlayer for Chrome's side panel
+  its chat) without waiting for the conversation, which comes from the agent's own computer and took a second or
+  more for a session on a laptop. An outline stands where the messages go until they arrive; a conversation that
+  can't be read says why, with Try again.
+- **A session's page shows when its agent is working, and what it left running.** The dashboard's session page, in a tab and in Fleetlayer for Chrome's side panel, had no sign of an agent at work: now the conversation ends with "Working", how long the turn has run and the command or tool running now, as on the phone, until the turn ends. A turn that ended with a background task still running (a wait in a deploy queue, a watch on CI) said only "Finished"; its status now adds "1 task running in the background", and Details names the tasks.
+- **`sign-policy` checks the fleet key against the key log.** Before signing, it checks that the fleet key version the
+  control plane served is the key log's newest, against the log this device's monitor checked
+  (`fleetlayer plane root key-log check`, which it asks you to run once first). A control plane can no longer keep a
+  device on an older fleet key, in which a removed admin still is one, without the log showing it. A control plane that
+  serves no key log needs `--unlogged-root`, for one run.
+- **The sign-in service's invite page no longer sends today's app through the relay unchecked** (sc-12233). After
+  someone accepts an invite, the page used to give the fleet's address, an Open in the Fleetlayer app link and a QR
+  code; through the relay, today's App Store app can't check the control plane's pin, and the passkey would sign in
+  through whoever held a certificate for the name. The page now asks the control plane how phones reach it, and on the
+  relay points to the dashboard and to Tailscale instead. The link carries the pin once the app checks it.
+- **The sign-in service believes X-Forwarded-For only when told a proxy is in front** (security, sc-11826).
+  `trusted_proxies` is now a top-level setting, defaulting to 0: each connection's own address, for the per-address
+  limit on enrolments and the address security events and emails name. Before, it sat under `workload:` and
+  defaulted to 1, so with nothing in front a client wrote its own address: it could get past the limit of ten
+  enrolments a minute from one address, and choose what its security events recorded. **To upgrade:** behind a
+  reverse proxy, set `trusted_proxies: 1` at the top of the sign-in config. Without it, every client shares the
+  proxy's address, and ten enrolments a minute between them. A `trusted_proxies` under `workload:` stops the service
+  at start, as an unknown setting, so move it.
+- **A smaller control-plane database.** GitHub's per-check updates (`check_run`, `check_suite`, `status`), two
+  thirds of a busy fleet's events, are kept seven days like `session.status`; a run's result (`workflow_run`) keeps
+  the full `event_days`. Closed tool connections are forgotten after 30 days. `/healthz` reports the database's
+  size (`database: {bytes, walBytes}`), for an alert on growth (sc-12069).
+- **Spinners turn at their own speed with Reduce Motion on.** The reduced-motion rule cut every animation to 1 ms and left the endless ones running, so the Send spinner on Needs you (and the pages' image spinner) spun about 1,000 times a second. Reduced motion now plays other animations once, and never applies to spinners.
+- **One agent can't read as "every session" in an approval.** `fleetlayer session start` refuses `*` and `-` as a tab's name, a session whose tab reads like that anyway goes by its ID on its node and is listed as `tab-star` (or `tab-dash`) by the control plane whatever its node's version, and an approval names a `*` tab in quotes rather than as every session on the machine.
+- **A subscription that can't start its session no longer fails the control plane's strict health check** (sc-10725):
+  `/healthz` lists it among its warnings, since it's one session's setup, not the plane's health. A closed session's
+  removed folder had turned `/healthz?strict` red for ten minutes. And a start that finds the session's folder gone
+  now turns that subscription's starting off, rather than failing at every event: the subscription stays, `/healthz`
+  warns for a day, and `fleetlayer subscribe … --start` turns it back on.
+- **A session only its session manager lists still has its transcript read.** A Claude Code session too old for the
+  Claude Code plugin to list it (no messaging socket in its registration) was still listed by herdr, so it showed in
+  the fleet, but `fleetlayer transcript` and subagent reads refused it ("has no harness plugin that knows its
+  transcript") until the session was restarted on a newer Claude Code. The node now asks its harness plugins for that
+  session's transcript by its ID, as it already did for a session that had ended (sc-11938).
+- **`fleetlayer up` adds nothing to a machine that's already set up.** On a node whose node.yaml existed (one written
+  by configuration management, say), `up` appended a `gateway:` line, wrote gateway.yaml and started a gateway nobody
+  asked for, and on a node.yaml without a `control:` section it started a control plane too. Now it runs only what the
+  machine's files name: the gateway when node.yaml names it (or gateway.yaml is there), the control plane when node.yaml
+  links to one here (or its settings are here). `fleetlayer up --gateway` adds the gateway when you want one. A fresh
+  setup still gets everything.
+- **Nodes update themselves without GitHub's API.** The update check asked api.github.com, whose unauthenticated
+  limit is 60 requests an hour per address, shared by everything behind the same NAT. A fleet's nodes, all checking
+  at the same second, ran into it and stayed on a day-old build, with nothing to say so. The check now reads:
+  - the latest release from where github.com's `releases/latest` page redirects;
+  - main builds from the releases feed;
+  - each release's files from their download links;
+  - main's history from a small clone it keeps, when git is installed (only without git does it still ask GitHub's
+    compare).
+
+  Each node checks at its own random moment in the interval, retries a failed check within minutes, and reports a
+  problem in its heartbeat once checks have failed for a whole interval.
+- **A webhook delivery the database is too busy for gets a 503 that says so.** When every database connection was
+  held, a delivery waited for one past the sender's own timeout (10.5 s, past GitHub's 10) and came back as an empty
+  500, and a database error answered 200, losing the delivery. Now the endpoint waits at most 5 seconds, then answers
+  503 with why and `Retry-After`, so senders that retry do and GitHub's failed deliveries can be sent again; counting
+  the delivery on its endpoint no longer holds up the answer (sc-10629).
+- **Two slow control plane reads are fast.** Telling a cancelled run's commit that a newer push took over read every
+  CI event's body once per commit of the day (2.3 s on a production copy with 265,000); it now reads only the last
+  hour's runs of the branch, by their subject (0.15 s). `fleetlayer events` for a session that hadn't read its events
+  parsed a week of deliveries; it now looks for the session's name first (sc-10629).
+- **A bot rewriting its comment no longer wakes a pull request's subscribers.** A bot's edit of a comment on an issue
+  or pull request (a CI or review bot keeping its status comment current) reaches a subscription only with
+  `fleetlayer subscribe --bot-edits`; its new comments, and a person editing its comment, come as before. The edit is
+  still stored on the channel ([Events](../events.md)).
+- **Builds take turns where they collide.** A machine short of room with two or more sessions working on it, and no
+  lease for it, offers **Let them take turns** on its card in the dashboard's Machines page. One tap adds a one-slot
+  lease kind named after the machine and tells the sessions working there to run their builds with `fleetlayer lease
+  run <machine>`; **Stop** on the same card takes it away. The leases plugin keeps these in its state file, never your
+  settings, and takes `turns` from people and agents ([leases](plugins/leases.md#builds-that-take-turns)).
+- **Hosted cells' key logs can be listed with witnesses without counting the cells.** With `key_log_pool` set, the
+  provisioner makes key log keys ahead of the cells that use them and serves a `logs/v0` list of them at
+  `GET /v1/key-logs` for witnesses to read: padded to a floor, grown in whole blocks, sorted by origin and never
+  shrinking. A key is checked unused at every witness before a cell gets it, and one found used burns the pool.
+- **No stray blank tab when an agent opens its first tab.** Fleetlayer for Chrome gives each agent a blank tab to start in. An agent that opened a new tab first (`browser_tabs` `new`) used to leave that blank tab beside its real one; now the blank tab closes once the new tab has joined the agent's group.
+- **Fleetlayer for Chrome's side panel starts with setup.** On a new install, clicking the extension's icon opens
+  **Set up Fleetlayer for Chrome**. Step 1 is your browser tool token, with a **Copy** button; step 2 is your
+  dashboard's address. Once an agent has connected with the token, the panel stops leading with it, and **Browser
+  tool token** at the bottom of the panel shows it again, with **Rotate token**. The token used to be only on the
+  "Agents using this browser" page.
+- **Copy gives the bare token.** It used to copy `PLAYWRIGHT_MCP_EXTENSION_TOKEN=<token>`, which the guide's paste
+  step saved into the token file as it was, so every agent connection asked for approval. The node and the cookies
+  plugin now accept either form.
+- **`token_file:` on the browser tool.** In node.yaml, `token_file: ~/.config/fleetlayer/browser-token` names the
+  token file. It replaces `env_files: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: … }`, which still works. The cookies plugin
+  looks for `~/.config/fleetlayer/browser-token` first.
+- **The extension no longer says Playwright.** Its pages, its messages and what it copies say Fleetlayer.
+- **Closing a session no longer hides what waits on you** (sc-11052). `fleetlayer session close` refuses while the
+  session's last message asks you something, asks you to look or decide, or hands you a page or a link, and you haven't
+  answered since, quoting it. The session asks it with `fleetlayer ask` first (its questions stay after it closes), or
+  `--force` closes it anyway. Every way of closing through Fleetlayer checks it; the node's own closes (restarts,
+  account switches, a role window's end) don't.
+- **Codex rows name their model.** A Codex session in the dashboard's session list shows its model, or "Codex" when it reports none; every group on the Models tab says "Change settings".
+- **Confirm every waiting node with one passkey sign-in** (sc-11680). A node whose key isn't confirmed at the sign-in
+  service asks by itself every ten minutes, so it stays waiting instead of lapsing after 15 minutes. The sign-in
+  service's `/workload/confirm` lists every node waiting. The ones whose key matches the key they use with the control
+  plane come ticked, and one button confirms them all. A node's health names that page when its key has waited for
+  more than two hours. The sign-in doc now says which nodes to confirm: every node with a sign-in service.
+  The control plane's word ticks a row only where the sign-in service trusts it (untrusted by default for a hosted
+  plane's address), and never a new key for a node already confirmed. A waiting request lapses a day after it was
+  made; the page counts requests in other names, and a node refused a place says so in its health.
+- **`fleetlayer admin approvals` speaks the same words as the apps.** Approving or denying prints the request's own
+  sentence ("Denied: release on studio wants to call “reveal”, a tool of the 1password plugin on secrets. (ap_1)"), where
+  it printed the rule's terms ("Refused ap_1: release@studio may not call tool:…"); a person's answer is "Denied", as
+  on the Deny button, and "Refused" stays for access control's own refusals. `list` names who wrote an agent's words
+  the same way ("written by release on studio", "written by the machine build"). The rule's terms are still on their
+  own line, for writing a rule.
+- **The dashboard's pages no longer wait on the control plane.** A page shows what the dashboard last read for its
+  viewer and reads again in the background, so a slow control plane can't hold it up (Needs you took 5 to 10 seconds
+  whenever its last read was more than three seconds old). After an action a page waits at most six seconds for the
+  read that shows it, and a control plane restart no longer blanks a page: failing reads keep the last good one for 30
+  seconds. Every page answers with a `Server-Timing` header, and a slow one is logged ([Dashboard](../dashboard.md#what-it-reads)).
+- **The dashboard opens sealed summaries through its own node** (sc-10505). With the two settings that let it read
+  sealed conversations (`transcript.read` granted in node.yaml, and the policy naming it in `act_for_people`), a
+  signed-in person's sessions show the summaries sealed to the dashboard's machine instead of "Sealed", through the
+  node's new `_fleetlayer.dev/summaries/open`, as `fleetlayer fleet` opens them. The node checks `act_for_people` with
+  the control plane's new `link/act_for` (a yes kept five minutes, audited once a day per person). Summaries the
+  machine isn't a reader of still show "Sealed".
+- **The dashboard's sidebar has seven entries.** Overview, Needs you, Sessions, Events, Machines, Usage and People; the
+  rest are tabs inside them (Models and Managers under Sessions; Capacity, Leases, Services, Sync, Architecture and
+  Readings under Machines; Teams, Guests, Rules and Access under People). Every page keeps its address, and a tab bar
+  under the entry's heading switches between them, with the arrow keys too.
+- **The device passphrase stays at the terminal.** `fleetlayer plane chain start`, `add-device` and `approve`, and `fleetlayer plane root sign-policy`, always ask for it there. `FLEETLAYER_DEVICE_PASSPHRASE` now works only for tests, beside `FLEETLAYER_TEST_INSECURE_PASSPHRASE=1`, with a warning each time, so it can't be left set where agents run: with it, an agent running as you could have added a device of its own to your chain.
+- **The fleet key's pages say "fleet key" and "control plane".** "Plane root and recovery kit" is now "Fleet key and
+  recovery kit", and "Plane identity" is "Control plane identity", matching the app's Recovery kit screen. Links to
+  their old section anchors still land on the right section.
+- **A person's fleet read is three times faster.** `GET /v1/fleet` as a person (the dashboard, the phone) and a node's
+  fleet made a few hundred access decisions and re-read the policy and the directory before each: 5,400 SQL
+  statements and 140-180 ms on a quiet copy of a 90-session fleet, and seconds on a busy control plane. A request now
+  decides on one view of them, read once: about 500 statements and 45 ms, with the same answer.
+- **A full machine can't be chosen in New session.** On the dashboard and the phones, a machine with no room is still
+  listed as "(full)", but greyed out, because a start there is refused until it has room. A link that names it still
+  opens the form, saying why.
+- **Every command's `-h` fits an 80-column terminal** (sc-11434). Each subcommand and flag gets one line, its
+  description's first sentence, and `--help` still gives the whole of it. A usage line too wide wraps between
+  arguments, and `[env: …]` notes moved into the full description. A test walks every command's `-h`, so a new line
+  past 80 columns fails CI.
+- **A Claude Code session with its own config folder is listed once.** A session started with `CLAUDE_CONFIG_DIR`
+  pointing somewhere else showed twice on a herdr node: by its session ID, and as a bare pane, because herdr couldn't
+  read its ID. The herdr plugin now names such a pane by the Claude Code session in its foreground, from Claude
+  Code's session registry, when that folder's `sessions/` is linked to the default one (`~/.claude/sessions`).
+- **Joining with a code says what happens.** The phone asks "Add this phone to dana's devices?" in place of "Join this chain?", both steps offer a plain Cancel (no red Stop), and the code box's hint reads "From your other device".
+- **A control plane answers while it logs its old key log again.** On the first start after the key log's second
+  version, re-logging the old log's rows ran before the control plane listened, with a full read of the audit log
+  for each row, so a control plane with a large audit log was unreachable for a while. It now runs in the background
+  (the key log takes no new record until it's done), and an index makes each lookup quick.
+- **No admin can vouch for the key log key of a control plane with no `key_log_key_file`.** That key is derived from
+  a public value, so `fleetlayer plane root key-log` refuses it and nodes ignore a binding for it. Give the control
+  plane a key file first.
+- **A control plane with no `key_log_key_file` says so on its health,** as a warning: no admin can vouch for its key
+  log key, so nodes don't check signed records against the log until it has one.
+- **Members set up a device to approve with** (sc-10502). The Fleetlayer Approve app and the phone's approver key were
+  refused for anyone who wasn't one of the fleet's admins, though a member's own agents' requests go to them. Now anyone
+  enrols a key for themselves, with the same passkey and fingerprint check, and it decides only the requests that go to
+  them.
+- **A plugin's `_fleetlayer.dev/message/send` takes `refuseIfBlocked` and `repeatKey`**, camelCase like every other
+  message; they were `refuse_if_blocked` and `repeat_key`. A plugin written against the protocol (not Fleetlayer's
+  own, which share its types) renames them.
+- **Small corrections:** `fleetlayer-control person add` says it adds role `automation`; the internals page shows the
+  questions model's diagrams; the phone app's README says the Kotlin Multiplatform app is the one in the App Store.
+- **A move that's undone checks the component came back.** When `fleetlayer move` fails and starts the component on
+  this machine again (or `--rollback` does), it now waits until it's healthy here before saying it runs here again. One
+  that can't start (its port taken while it was stopped, say) is reported, with where its log is, instead of
+  "It's running here again" over a component that had exited. The gateway's health check also works for a gateway
+  with a `domain:` of its own, which it used to answer "not a host this gateway serves".
+- **Every item on Needs you has a box to write to its agent.** A step to do (`fleetlayer ask --done`), a yes or no
+  and a choice used to take your own words only when the agent allowed them, and a request for approval had none.
+  Now every question takes them (no agent can turn it off: `--no-other` and the form's `other` are gone), a
+  prompt's "tell it what to do instead" box is open from the start, and a request or a prompt with no box of its own
+  gets one that sends a message to the session behind it. It's how you redirect an agent from your list. "Can't do it
+  yet" is gone from the dashboard and the terminal's question band: write in the box instead. The rule is in
+  DESIGN.md, so it can't come back.
+- **Needs you keeps your place.** Coming back to the tab or window, or any live update, used to open the first item
+  again, because the page refreshed without the one you had open. Now the address's `?item=` is kept by every
+  refresh, with the scroll position and anything typed, and when the open item is answered elsewhere (or by you) the
+  next one below it opens, never the first. A browser check in CI fails if it ever jumps again.
+- **Answering on Needs you moves straight to the next item.** An answer, Done, Approve, Deny or words sent to the
+  agent show a spinner on the button until it's taken, then open the next one, below it in the list, else above, with its box ready to type in. It never sits on
+  the answered item or goes back to the first, and Cmd+Enter works the same as the button. With nothing left the list
+  says "All caught up". A refused answer stays on its item with why and your words. Send is now a round arrow inside
+  the box, shown once there's something to send.
+- **The Send spinner is calm.** It spun frantically because every live update took the card out of the page and put
+  it back, starting the spinner over, and an answer sets off several updates at once. Now the page waits for the
+  answer before it updates, and the spinner is a small, slow quarter arc.
+- **Needs you is instant, with a filter bar.** Every item's card comes with the page, so a click on a row opens it
+  at once, with no request; the live stream keeps the list current (items added, changed, answered elsewhere or
+  gone) without moving your place. Once an answer, Done, Approve, Deny or a message is taken, the next item opens
+  without a page load. A bar above the list filters it:
+  All, Questions, Tasks or Approvals, and Anywhere, Away from desk or At my desk, read from what an item says it needs
+  (your desk, Touch ID, 1Password, the browser), each marked on its row. On a phone it starts on Away from desk. The
+  filter is in the address.
+- **A lost connection reads "Reconnecting…", quietly.** The live view tries again after a second, then 2, 4 and 5,
+  and says "Unreachable" only after 30 seconds without a reply.
+- **A new homepage.** fleetlayer.ai now leads with "The missing layer for your fleet of AI agents.": each agent owns a job, work
+  reaches the agent that owns it, and every section shows the product working (real dashboard, phone and accounts
+  screenshots, the agents on your machines, a shared conversation). The waitlist, the usage forecast, approvals,
+  safety and the architecture diagrams all stay, and the page ends on the setup prompt. The product pages share its
+  rounder buttons and the nav's hover.
+- **`scripts/on-dev` builds on a pool member its checkout's copy of the host list predates.** A `.dev-host` copied
+  into a checkout before a machine joined the pool had no line for it, so on-dev handed that machine's free slot back
+  and queued on the full ones instead. It now takes the shared `~/.config/fleetlayer/dev-hosts` line for it, and says
+  so.
+- **Approving with a passkey takes one touch.** Approve with passkey opens the sign-in service's page, which asks for
+  the passkey at once. The passkey is the approval, and you're back on Needs you at the next item. Before, it took
+  three clicks. A 1Password reveal now reads as which items, to run what, where and why, with the set's hash and
+  full paths under Details. The approval page no longer lets long names run out of its card.
+- **A change to your own instruction file comes to you** (sc-11684). An agent's proposal for a person's own file
+  (`own:<name>@<node>`) went to the fleet's admins, though the machine holding the file writes it only with that
+  person's own device's signature, so a member's could be approved by nobody. Now it goes to the file's owner, admin or
+  not, and a proposal for a file whose owner isn't in the fleet is refused.
+- **The dashboard's `Server-Timing` says where a slow page's time went**: besides signing in and the snapshot, the
+  page's own reads (events, readings) and drawing it, and the log line for a slow page names its path. A person's
+  newest events (`GET /v1/events` with no cursor, the Overview and Events pages) are decided on one view of the policy
+  and directory, as `/v1/fleet` is.
+- **Pages serve a built static site** (sc-9192). A folder inside a page (`…/blog/post/`) shows its `index.html`, and
+  one named without its slash is redirected to it. A page with an empty `.nojekyll` at its top serves its `_` folders
+  (Astro's `_astro/`), which stay private everywhere else, and `fleetlayer pages push` sends them. Scripts still
+  never run in pages: a site that needs them is an app.
+- **In dark mode, the phone fills its buttons with a deeper blue,** so their white words read clearly, as on fleetlayer.ai: Approve, Done, Send answer, the send arrows and a ticked box. Links and blue text keep the lighter blue.
+- **The phone's message box holds its send button.** The box and the round send button are one pill, as in Claude's and ChatGPT's apps; as the words grow, the button stays on the last line. Stop, while the agent works, stays beside it.
+- **The phone's conversation sets tool steps apart.** A run of steps is one grey line with a small grey square ("Ran 3 shell commands · 2m"); opened, the line and its steps sit together in a quiet panel. While the agent works, three blue squares pulse beside "Working · 12s", counting up. The title bar says which machine the session runs on, and "working" or "needs you" in words beside it.
+- **The phone's Machines tab shows each machine as a card:** its online dot, a square for each running session in its state's colour (twelve, then how many more), and how many need you, are working, are done or idle. Offline machines sit last, faded, with when they were last seen.
+- **In a conversation on the phone, your own messages are solid blue bubbles with white words** (links underlined), so they stand apart from the agent's plain text at a glance. Messages from other people stay grey.
+- **A question's choices on the phone are cards with a radio circle** (a box to tick when several can be picked), on a hairline, outlined in blue once picked, with a "Recommended" pill on the one the agent suggests. The question itself is in Space Grotesk.
+- **The phone app takes fleetlayer.ai's look.** Titles are set in Space Grotesk and text in Inter, cobalt is the one
+  accent, and a session's mark is one of the logo's squares in its state's colour: cobalt while it works, amber with a
+  hand when it needs you, green with a tick when it's finished, grey when it's read, with pause bars when it's muted or
+  stopped. Status marks you've recoloured keep your colours. This is the first step of the phone's redesign; the
+  screens follow one at a time.
+- **The phone's Sessions screen opens on the fleet at a glance.** One square per running session in its state's colour, then how many need you, are working and are done, in the homepage's display face. Under each session's name is what it's doing (the fleet's summary line) where the folder was, rows lose their chevrons, and a machine's heading has a dot that says whether it's online, with its session count at the edge.
+- **Amber words are a deeper amber,** readable on the light background; bright amber is kept for squares and bars. The tab bar's badge is amber too.
+- **At large text the tab bar shows its icons alone** rather than labels that run into each other.
+- **An empty approvals list says "All caught up",** the same words as everywhere else.
+- **The phone's Settings in three groups.** This phone (approving from it, notifications, crash reports), Your fleet (your fleets, the recovery kit, adding a fleet or this phone) and Appearance, each row with a tinted icon tile as in the iPhone's Settings. "Expand tool calls" is now "Show tool steps", "Disable all animations" is "Animations" (on unless you turn it off), and "Show conversation details" moved to a conversation's own menu. Disconnect is now Sign out, at the bottom.
+- **The phone's switches are cobalt, and This phone sits as far below the title as the other Settings groups.** Settings' switches used green, the only green control left in the redesign; they now use the app's one accent.
+- **The phone's Usage tab opens on one big number,** the share left this week, with a meter and an amber line when it runs out early ("Runs out Wed 5:41 AM, 3 days early"). How fast it's going is one quiet line under it, the chart is gone, and each account is a card with a thin meter per limit that turns amber close to its end.
+- **On the phone, everything that waits on you has a box to write in.** A step's box is always open, with Send for
+  words alone and Done for done, with words or without; "Can't do it yet" is gone. Every question in a form takes
+  words too, whatever the form says, and an approval has a box that writes to the agent that asked without deciding.
+  The words stay in the box, with a spinner, until the control plane takes them.
+- **The phones' Usage tab comes with a second Claude account.** The iPhone and Android apps read the fleet's accounts
+  once when they connect and show Usage from the second, as the dashboard does; a newcomer's tab bar has one tab fewer.
+  A saved place on Usage opens there once the tab is back.
+- **The dashboard's Usage page joins the sidebar once there's a second account to compare.** With one Claude or Codex
+  account, the sidebar leaves it out (its address still works); from the second, Claude, Codex or any harness whose
+  node reads its usage, it's there. A newcomer's sidebar has one item fewer.
+- **Take an approval back before it runs out** (sc-10504). An approval given `for: 365d` (a lease's mail filter, say)
+  no longer has to last the year: the dashboard's Access page lists the **Standing approvals**, each with **Revoke**,
+  and `fleetlayer admin approvals list --held` and `approvals revoke <id>` do the same from the command line
+  (`GET /v1/approvals?held=1`, `POST /v1/approvals/<id>/revoke`). A revoked approval lets nothing more through and never
+  renews; the agent's next use asks again. Whoever decides such a request may revoke it, with no passkey (it only takes
+  rights away). Each revoke is in the audit log and is an `access.revoked` event on the `access` channel.
+- **A `claude` an agent starts from its own shell no longer takes over the agent's tab** (sc-11054). The new process
+  inherited the pane's `HERDR_PANE_ID`, so herdr named it as the tab's agent: the node took the agent's session as
+  renamed to it, sends to the agent failed, and once a coordinator closed the real session because of it. The herdr
+  plugin now goes by the Claude Code session in the pane's foreground for every session herdr reports, as it already
+  did for background sessions, asking each pane once per reported session. Such a session's reports and its exit
+  leave the tab's session alone.
+- **Short fixed choices are segmented controls.** An invite's Role (Member, Admin) and how long something is shared
+  for are one row of segments instead of a dropdown: every choice in sight, one click, and the arrow keys move between
+  them. How long reads the same everywhere, labelled "For", shortest first and "No end" last: a session's share (An
+  hour, A day, A week, No end; the phones say "No end" too) and a page's share with a person or by link (A day, A week,
+  30 days, No end).
+- **Text on the accent blue is white in dark mode too.** Primary buttons on the dashboard, pages and the AI auth hub
+  were light blue with dark text in dark mode; their fill is now a step deeper, with white text.
+- **A message sent while the control plane restarts no longer fails with "couldn't ask the control plane whether
+  session names are sealed".** A node goes by its last welcome, which says whether the plane seals names (the plane
+  decides that when it starts), instead of asking again for every send. A plane that comes back sealing still stops
+  anything worked out with a name in the clear.
+- **A session page's heading names the session the way every other row does:** "api-refactor" with "on workers" in
+  grey, instead of "api-refactor@workers". The address is still there on hover.
+- **A node's shell is the parent only of sessions it starts on its own node.** A session a shell (`-@<node>`) starts
+  on another node has no parent, so the `children` rule no longer gives every process of that node's user close and
+  read of it. A rule naming the shell grants those where they're wanted.
+- **The dashboard's Machines entry is now Fleet.** It holds what the fleet is made of: Machines, Capacity, Services,
+  Sync, Architecture and Readings. Leases opens from Capacity's "Waiting for room" (All leases) instead of taking a tab
+  of its own, and keeps its address. The sidebar stays at seven entries. On a phone, an open Needs you item takes the
+  whole screen, and the list alone marks no row as chosen.
+- **Needs you's list and card scroll on their own.** On a wide screen the page stays still: the list and the open
+  item each scroll inside the window, and the wheel moves the one under the pointer, so a card of long questions
+  scrolls to its last one without moving the list. After an answer the list keeps its place, and the next row is
+  scrolled into view only when it's out of sight.
+- **A node's Restart sessions can be stopped while it runs** (sc-10491). Whoever started it gets **Stop** beside the
+  progress on the dashboard's Machines page, and "Stop restarting" on the node's heading on the phone. The session
+  being restarted finishes coming back, no other starts, and the progress then says "Stopped after 2 of 5". Before, a
+  roll couldn't be stopped, and another one on that node was refused until it ended, up to 16 minutes per busy
+  session. An admin can stop anyone's with `DELETE /v1/nodes/restart?node=<node>`.
+- **A node's self-update replaces every binary a release ships.** `fleetlayer-mail`, `fleetlayer-plane-signer` and
+  `fleetlayer-cells` were left out, so they stayed at the version first installed; `install.sh` left out
+  `fleetlayer-cells`. A test now checks that the node's list matches the release workflows' and the installer's.
+- **VisualCI's webhooks have a built-in reader:** a project's `build.waiting` and `build.completed` deliveries become
+  `visualci.build.*` events about `<project>@<branch>`, and an endpoint with a signing secret checks VisualCI's
+  `X-VisualCI-Signature-256`, refusing unsigned or mismatched deliveries ([Events](../events.md)).
+- **Add a device to your chain with a code.** `fleetlayer plane chain add-device` prints a code. On the new device, `fleetlayer plane chain join` takes that code and shows three numbers, which you type on the first device. That device then shows a confirmation for you to type on the new one. Only then does it sign the link adding the new device's key, and the new device proves the link. The plane relays the messages (Matrix's `m.sas.v1`) and can't put a key of its own on your chain. Off unless `device_chains: true`. See [Device chains](device-chains.md#add-a-device).
+- **A node that the sign-in service keeps refusing is named on its own in the health check.** One node's lookup
+  failing on every pass made each node's heartbeat read "hasn't checked the fleet's nodes for N minutes", though every
+  other node was being checked. Now the heartbeat names the nodes that have failed for two hours, and when the cause is
+  the checking node's own key not being confirmed, it says to run `fleetlayer identity enrol`.
+- **The phone app pairs from a QR code** (sc-11018). Scanning the code `fleetlayer up` prints opens the app on
+  "Connect to laptop.tail1234.ts.net?". The headline is the whole address as it will be used, since any page can open
+  such a link. Connect trades the link's one-time pairing code for this phone's place in the fleet, with no sign-in
+  service. The app reads the code from fleetlayer.ai's connect link and from its own `ai.fleetlayer.mobile:` link. A
+  link never connects by itself, and one that names the fleet or the code twice is refused.
+- **A request waiting for approval says who decides it and where.** The refusal an agent gets now names who decides the request and where they can approve it: the Fleetlayer app's Approvals tab, plus the sign-in service's passkey page on a plane that has one. When nobody who decides has a device that can approve yet, it says so and how to add one.
+- **Approvals say who asks in words.** The phone app and the Mac Approve app show a request's "Asked by" the way the
+  control plane puts it (`askedBy`, beside `from`): "The machine laptop" for a call the node made as its own user (the
+  node itself, or a session with no tab to act under), in place of `-@laptop`, and "The session “planning” on server"
+  for a session. A control plane that doesn't send it still shows `from` as before.
+- **Every place you approve shows the request itself.** The approvals page now states the rule that every place you approve follows: the request is fetched by its ID, its details are shown next to Approve, and there's never a bare yes. So a misleading message around a relayed link can't change what you approve.
+- **Approve from a device on your chain.** `fleetlayer plane chain approve <request> --url <plane>` (and `deny`)
+  decides a request with this device's key on your own chain, after showing you exactly the fields it signs
+  (`fleetlayer chain approval decision v1`, bound to the plane, its root and your chain). Revoking the device ends its
+  decisions, and what it approved, at once. The phone and Mac apps follow.
+- **`chain_approvals: true`: approvals only from people's chains.** On such a plane (hosted planes turn it on),
+  approving is done from the command line until the apps follow. Tokens, approver keys, the dashboard,
+  `fleetlayer-control approvals approve` and `role activate` only refuse; the access policy changes only by signed
+  versions; each request is decided on its own person's chain; sign-in tokens stop working; and approve and delegate
+  tokens handed to agents stop approving: use a policy rule instead. Once on, it stays on. Every approval's audit entry
+  carries its signature and the chain head it was checked against.
+- **Docs: asking each time for a whole run's 1Password access.** The 1Password page and skill show how to grant a service-account token "ask each time" for tools that need an account, not a few values (`op inject`, `op item create`, the Terraform provider writing items), with the two gotchas in the scripts.
+- **`fleetlayer ask` no longer sends a mistyped subcommand to the person.** `fleetlayer ask list` asked the person a
+  question reading only "list". A question that's one word with no question mark is now refused, naming the real
+  subcommands, and `fleetlayer ask list` is an alias of `fleetlayer ask status`.
+- **An agent marks the option it recommends, never numbers it** (questions plugin). `--recommend` counted options from
+  1 while a form's `recommended` counted from 0, so an agent that wrote `"recommended": 1` for the first option showed
+  Recommended on the second. In a form (`fleetlayer ask --form`, the MCP `ask` tool's `form`) the option now carries
+  it, `{"label": "eu", "recommended": true}`, and a numbered `recommended` is refused with how to write it.
+  `--recommend <n>` still counts from 1. What a form stores for the apps is unchanged.
+  `--recommend 1` on a yes-or-no question marks Yes, as before (`ask_form` writes out its Yes and No).
+- **`scripts/build-images` no longer gives up on a build that has to wait for a slot.** The background build tied its place in line to the script that launched it, which exits at once, so the request left the line four seconds later and the build never ran (the auto-deploy then waited on it for good). It's now tied to itself.
+- **The cell manager fails cells over from a lost node by itself.** It used to wait for `fleetlayer-cells failover`.
+  Now a node that has been NotReady or gone for `failover.after_secs` (120) has its cells restored from their replicas
+  on the nodes left. When more nodes than `failover.max_lost_nodes` (1) are lost at once, it moves nothing, since that
+  may be a partition. It fails over at most `failover.max_cells_per_hour` (50) cells. Lost nodes and held guards fail
+  the new `heartbeat.nodes_url` heartbeat, and a stopped watcher fails the manager's `/healthz` ([Many control planes
+  on one cluster](cells.md#failover-from-a-lost-node)).
+- **Deleting a cell through the provisioner.** `DELETE /v1/cells/<name>` with `{"reason"}` stops the cell at once and
+  sets `purge_at`, 30 days after its earliest standing suspension and at least a day away. `POST
+  /v1/cells/<name>/undelete` brings it back until the purge begins. The provisioner still can't delete anything.
+- **The purger** (`fleetlayer-cells purge`, installed with a `purger:` section) deletes a deleted cell's namespace,
+  replica and Cell when it's due. It runs under its own ServiceAccount and admission policy: it deletes only namespaces
+  the manager has labelled for a deletion, waits a day after it first sees each deletion, stops past `max_per_day`
+  deletions in a day (holding every cell of the burst) until a person confirms, tells `notify_url` of each step and
+  pushes `heartbeat.purger_url`.
+- **A cell failed over onto a node that's then lost moves again.** The watcher's once-an-hour rule held back every
+  cell it had failed over within the hour, so a cell moved onto a node that was lost next stayed there until a person
+  moved it. It now holds back only a cell still on the node it left (a failover that failed), and writes that node on
+  the Cell (`fleetlayer.dev/auto-failover-from`).
+- **The hourly failover cap counts moves.** A cell failed over twice in an hour counted once, since each failover
+  replaced its timestamp, so a node lost after another could move more cells than `failover.max_cells_per_hour`. The
+  watcher now keeps the hour's failovers of each cell (`fleetlayer.dev/auto-failovers`) and counts every one.
+- **Each hosted cell can serve HTTPS itself.** With `tls:` in the cells' settings, every cell gets a certificate of its own for `<cell>.<zone>` and `<cell>.hooks.<zone>`, and `create` adds a Traefik passthrough route (`IngressRouteTCP`) for exactly those names, held to them by an admission policy. The provisioner answers each cell's `api_url`. A few names (`hooks`, `dash`, `www`, `api`…) are reserved and can't be cells' names. See [Many control planes on one cluster](../cells.md#https-in-each-cell).
+- **Hosted cells' key logs can have witnesses.** The provisioner's `key_log_witnesses` reaches every cell: it writes the
+  list into the cell's `plane-settings` Secret when it makes the cell and keeps it in step at each renewal pass, and the
+  cell's control plane reads it at start through the new `key_log_witnesses_file` setting (any plane can use it in
+  place of `key_log_witnesses`). A running cell takes a changed list at its next restart.
+- **Device chain links are in the key transparency log.** Every link the control plane takes is logged as a key leaf
+  (its chain, number and hash) in the same transaction, so a link that can't be logged isn't taken.
+- **A node joins a person's device chain by invite.** `fleetlayer plane chain invite-node` turns a node's join token
+  into an invite with a key only the person's device and the node know; the node sends its card tagged under that
+  key, `fleetlayer plane chain add-node` checks the tag and signs the node link, and the node checks that link against
+  its invite before it proves it, once. New link methods `link/chain_card` and `link/chain_node_proof` (capability
+  `chain-invite`), and new routes `GET /v1/chains/cards/<ID>` and `POST /v1/chains/pending`.
+  [Device chains](device-chains.md#a-node-joins-your-chain).
+- **Chat with an agent beside its tab.** Click Fleetlayer for Chrome's button on a tab in an agent's group and Chrome's
+  side panel shows that session from your dashboard: its conversation, the box to write to it, and its questions,
+  answered there, including the **Done** step an agent asks when it hands you the tab to sign in. The node tells the
+  extension which session each browser connection is for, so the right session opens even when two machines have one
+  of the same name. The dashboard lets that extension alone frame the panel's pages only; every other page keeps
+  `X-Frame-Options: DENY`, and approvals open in a tab of their own. [Fleetlayer for Chrome](chrome.md)
+- **Fleetlayer for Chrome.** Fleetlayer's own Chrome extension, a fork of Microsoft's Playwright Extension, in
+  `apps/chrome` and as `fleetlayer-chrome-<version>.zip` in each release. It does everything the Playwright Extension
+  does and takes its place under the same ID, so Playwright MCP connects to it unchanged; its pages name each agent by
+  its session and use Fleetlayer's look. Install it with Load unpacked ([Fleetlayer for Chrome](chrome.md)); the chat
+  with an agent beside its page and inviting an agent to a tab come next.
+- **Give an agent one of your tabs.** On a tab of your own, Fleetlayer for Chrome's side panel offers **Invite an
+  agent to this tab**: pick one of your running agents (type any words of its name or computer to narrow the list) and the tab joins its tab group, the agent gets a message from
+  you with the tab's address and title, and the panel opens its chat. An agent not using the browser yet finds the tab
+  waiting in its grey group and takes it with its next browser call. [Fleetlayer for Chrome](chrome.md#give-an-agent-one-of-your-tabs)
+- **A session's page names it the way every screen does:** its name, then "on <computer>" in grey ("deploy on
+  edge"), in place of the `deploy@edge` address.
+- **`fleetlayer --help` fits one screen.** The commands come in four groups (Start here, Everyday, Your fleet,
+  Admin), one line each; `fleetlayer help --all` lists every command the same way, and
+  `fleetlayer <command> --help` still gives a command's whole description. The control plane's commands are now
+  `fleetlayer admin …` (`fleetlayer admin acl show`, `fleetlayer admin node add server`), which runs
+  `fleetlayer-control` with the rest of the line; `fleetlayer-control` itself works as before, and the docs use
+  `fleetlayer admin` throughout.
+- **`fleetlayer plane root init` sets up a plane that waits for its owner,** as the phone app does. A hosted cell's
+  plane no longer needs the app: `init` sends the plane signer's recovery key (derived from this run's kit) with the
+  setup code, checks the card, and makes the root with the same code and kit. A run that stops midway finishes with
+  the same key when you run it again.
+- **Each everyday command's `-h` is short, with examples first** (sc-11389). `fleetlayer session -h`, `msg`, `ask`,
+  `watch`, `subscribe`, `lease`, `up`, `fleet`, `find` and `pages` open with a few examples, then one line for each
+  subcommand and flag; `--help` still gives every description in full, and `--json` and `--socket`, which every
+  command takes, are named once in `fleetlayer help --all`. Messages and hints that named `fleetlayer-control
+  <command>` (the dashboard's, the approval and egress hints, the phone's sign-in screen) now say `fleetlayer admin
+  <command>`.
+- **fleetlayer.ai/connect** (sc-11018). The QR code `fleetlayer up` prints leads here. On a phone with the app, iOS
+  opens the app on it (the site now serves `apple-app-site-association` for `/connect`, made at build from the
+  `APPLE_TEAM_ID` repository variable). On one without the app, the page offers the App Store, then "Open in
+  Fleetlayer". The pairing code stays in the address's fragment, which never leaves the phone, and the page carries no
+  analytics.
+- **A control plane can be reached through the relay** (sc-11018). `fleetlayer admin relay claim` gets its name
+  (`<label>.fleetlayer.link`), and `tls.relay` in `control.yaml` keeps a tunnel open to the relay that carries the
+  name's connections to the control plane's own TLS listener. `/healthz` shows the tunnel and reports the plane
+  degraded after ten minutes without it ([The relay](relay.md)).
+- **The command line says "control plane" and "fleet key".** Help, prompts, errors and the recovery kit's text no
+  longer say "plane" or "plane root"; the kit printed by `fleetlayer plane root` matches the app's word for word.
+  The guests page says "public join links" in place of "doors", and promotion messages say "the control plane". Command
+  names are unchanged.
+- **The dashboard says "control plane" and "Recovery kit".** Its guests page, its promotion messages, the page that
+  pairs a browser (now Settings, Recovery kit, Browsers in the app) and the page shown before your fleet's admin
+  devices can sign in no longer say "plane" or "plane root".
+- **The docs say "control plane", never "plane", and "fleet key", never "root".** Every page and skill now names the
+  control plane in full and calls the plane root the fleet key, as the phone app does (its recovery kit keeps the
+  fleet key). Command names, such as `fleetlayer plane root`, stay as they are for now.
+- **The phone apps and Fleetlayer Approve style an approval's sentence the way the dashboard does.** The iPhone,
+  Android and Mac apps read the approvals API's `parts`. They show names in the app's font, the computer in the
+  secondary colour and code in mono. An app talking to an older control plane falls back to the plain `line`. The
+  buttons are "Approve" and "Deny" on every surface. Before, the phones said "Refuse". A row in the Approvals list no
+  longer repeats who's asking under the sentence, which already names them. The Face ID or Touch ID prompt is the
+  sentence alone, with no "… wants:" in front.
+- **A machine acting as itself reads as one.** A request from a node itself, or from a session with no tab to act
+  under, now starts "The machine laptop wants to …", the same words as its "Asked by". Before, it was a bare "laptop",
+  which read like a session's name.
+- **An approval's own words are marked the same way in all three apps.** The iPhone and Mac apps drop the "In its own
+  words" caption: the orange bar beside the agent's text marks it, as on Android. "Asked by" shows only when it names
+  someone other than the sentence's subject.
+- **Refusals read in plain words, from the copy deck.** A person refused in the dashboard or the phone apps reads
+  "You can't start a session on laptop. If you need it, ask one of your fleet's admins." Before, it was "the machine
+  laptop" and "this place's admins". The `access.denied` event that records a refusal, shown in the dashboard's
+  Events, reads "Refused: notes on laptop can't use gpu on build" instead of "access control refused notes@laptop a
+  use_tool to gpu@build". The words live in `copy.toml`'s `[refusal]`. Agents still get the policy's own words.
+- **One copy deck for the words the system shows.** Session states, approval sentences and their buttons are now
+  written once, in `crates/fleetlayer-protocol/copy.toml`. The control plane, the dashboard and the CLI read the deck
+  in Rust, and the phone apps get the same strings as generated `Copy.swift` and `Copy.kt` (`scripts/on-dev copy`
+  regenerates them, and a test fails when they're stale). A session in a sentence now reads "planning on server"
+  rather than "the session “planning” on server". A name an agent chose is still quoted when it isn't a plain word
+  (“copy deck” on agents). A shared tool is "laptop's browser", not "the browser tool on laptop". An instruction
+  proposal reads "docs on server proposes new fleet instructions for everyone". Approval requests carry `parts` next
+  to `line`, and a screen that shows who's asking on its own can show the ask alone ("Wants to use laptop's
+  browser").
+- **The dashboard shows names as names.** Session titles, approval sentences and every other name in words are in
+  Inter, with the computer in grey and mono only for code: before, each was a monospace phrase. The dashboard says
+  "Needs you" and "Finished" where it used to say "Waiting on you" and "Done", the same as the phone apps. A session
+  waiting on you is its name, with what it waits for under it ("Wants to run Bash"). The phone
+  demos' approvals read the way the server words them ("release on studio wants to call …", not "release@studio may
+  call …").
+- **The dashboard asks the control plane for events only on Overview and Events, and keeps them for 10 seconds.** Every page's refresh used to ask for them; read as a person, that's the control plane's heaviest query (its last thousand events with their bodies), and with a busy fleet and little memory it slowed the whole control plane to tens of seconds per call (8 Dec 2026).
+- **Needs you on the dashboard replaces Questions and Approvals.** Everything waiting on you (questions, steps agents
+  left for you, sessions stopped on a prompt, requests for your approval) is one list in the order it was asked, each
+  row a title and who asked, with the selected one open beside it to answer, and one count in the sidebar. The devices
+  that approve with Touch ID or Face ID moved to Access. An agent's own words on a request are set apart by an orange
+  bar instead of a "Written by the agent" label. `/questions` and `/approvals` lead to `/needs-you`.
+- **The dashboard catches up when you come back to it.** Showing its tab, focusing the window, going back to the page
+  or the network returning now fetches the view at once (it used to wait for the next poll, and skipped it while the
+  cursor was in an answer box), and after 30 seconds away the live stream is opened afresh, since a laptop's sleep can
+  leave one that looks open but carries nothing. A session's page, which hears the stream for the tab's count alone,
+  now reconnects when the browser gives up on it.
+- **The dashboard keeps you signed in across restarts, and signs you back in on its own** (Nathan, 8 Dec 2026: signed
+  out "regularly", then answers failing with "that didn't go through"). Sessions were kept in memory, so every
+  restart or upgrade of the dashboard signed everyone out. They're now kept in its state directory (`state_dir`,
+  `sessions.json`, by its SHA-256 only) and last 12 hours after you last used them, up to 14 days from your passkey.
+  When one has lapsed anyway, the page keeps what you typed, bounces through the sign-in service and comes back with
+  it restored, sending again an answer you'd pressed Send on. If sign-in needs your passkey, the page says "You're
+  signed out" with a **Sign in again** link back to the same page. A signed-out answer used to be sent to the
+  sign-in service's address, which the browser blocked, and the live view showed "Reconnecting" instead of signing
+  in again; both now get a plain 401. `fleetlayer move dashboard` carries the state directory.
+- **Every choice from a list is Fleetlayer's own select, never the browser's (sc-11036).** The dashboard (New
+  session, share, people and teams, models), the pages share window and sign-in's Put a secret page draw a field the
+  height of the inputs and buttons beside it, with the chevron inset, and a list that opens under it (above when
+  there's more room), with the arrow keys, Page Up and Down, Home, End, type-ahead, Enter and Escape, in light and dark.
+  The page's own select stays hidden in the form, so forms and scripts work as before, and without scripts it's
+  still styled. In the pages share window, the end date for sharing with a person is now the same height as the field
+  and the Share button beside it. Every service serves the script at `/_/select.js`; `scripts/lint selects` and the
+  pages' tests fail on a select that doesn't use it.
+- **The control plane stores device chains.** With `device_chains: true` in control.yaml, it takes signed links at
+  `POST /v1/chains` only when they follow the chain it holds, serves chains to any token, and signs a phone, Mac or
+  command line in with a key on its person's chain. The device token ends the moment that key is revoked or rotated.
+  Off by default while the apps' side is built ([Device chains](device-chains.md#on-the-control-plane)).
+- **A button you can't press yet reads as off.** Disabled primary and danger buttons, on every Fleetlayer page, take a
+  neutral fill with muted text in place of a faded blue or red, which in dark mode still looked half active.
+- **A step for the person to do is one click on Done, not a yes or no** (sc-10984; Nathan, 8 Dec 2026: "why is the
+  agent asking me a yes or no radio button"). `fleetlayer ask --done "Create the deploy key and paste it into …"` (the
+  MCP `ask` tool's `done`, a form's `kind: "done"`) asks with one Done button that answers at once, with a box beside it
+  for anything else. The agent reads `→ Done`, or `→ not done yet; in their own words: …`. In a form
+  of several questions, a step's Done is a box to tick, sent with the rest. The dashboard, the phone app and Claude
+  Code's terminal band (`d` for Done, and the box) show it; a phone app from before shows it as a choice of Done, or
+  words instead. A step question's lines after the first are its steps, numbered on the dashboard. The skills now tell
+  agents to ask for a step this way, never with a yes-or-no question.
+- **The dashboard's first run.** With no computer yet, Overview, Sessions and Machines show the one line that installs
+  Fleetlayer on a computer, with a Copy button. With one computer and no sessions, Overview says what to do next and shows
+  the computer with its name, its OS and **Start a session**, leaving out the numbers and lists that would all read zero. With nothing waiting, Approvals
+  and Questions say so in one quiet line instead of an empty card, and empty lists lose their icons.
+  `fleetlayer-dashboard demo --fleet one|none` shows both states, and the screenshot suite takes them.
+- **A short install address.** `curl -fsSL https://fleetlayer.ai/install | sh` installs Fleetlayer: the address redirects
+  to `install.sh` on GitHub, and the docs and the dashboard use it.
+- **The phone's Machines tab before the first session** shows "No sessions yet" under each computer in place of its
+  account and version, as the dashboard's first run does.
+- **The phone apps' first run.** With no sessions yet, the iPhone and Android apps say "Your sessions show up here"
+  and how to start one, with no picture; with no computer, Machines says the same about computers. Approvals with
+  nothing waiting says so in one quiet line, and Questions says "No questions for you". The screenshot suites take the
+  sign-in screen as just installed and a fleet of one computer with no sessions (`-demo -fresh`, `-demoFleet one`).
+- **The phone's sign-in screen says what the app is for.** "Answer your agents from anywhere", then "Sign in to your
+  fleet, or look around a demo fleet first." A device token, for a fleet that doesn't sign devices in yet, is a small
+  "Use a device token" link at the bottom.
+- **fleetlayer.ai's connect links open the iPhone app** (sc-11061). The app claims `applinks:fleetlayer.ai`, so scanning
+  the QR code `fleetlayer up` prints opens Fleetlayer at its "Connect to …?" screen rather than the web page, once
+  fleetlayer.ai serves the app's apple-app-site-association file. It takes effect from the next App Store build.
+- **`fleetlayer up --join` pins the plane's root (sc-11112).** It pins only on what you bring: a hosted plane's ID
+  (new `--plane fk_…`, after which its kit proof vouches for the root), its root ID (new `--root fr_…`), or either
+  typed at the prompt. An address that serves another plane than `--plane` names stops `up` before node.yaml is
+  written, as does a root that fails a check. A plane with no root yet, or one that doesn't answer, joins unpinned, and
+  `up` says how to pin it later ([When a node joins](plane-root.md#when-a-node-joins)).
+- **Nodes can ask the plane for key log proofs.** `link/key_proof` answers, for each root or policy version a node
+  asks about, its inclusion proof in the latest checkpoint the node's quorum of witnesses cosigned (or the latest the
+  log signed), with a consistency proof from the tree the node saw. Root versions, which are public, are proven at
+  `POST /v1/key-log/root-proof` too, without a token. Nodes checking them come in a later release.
+- **An admin vouches for the key log's key.** `fleetlayer plane root key-log` signs the plane's key transparency log
+  key as an admin device (`init` and `recover` do it too); the plane serves the bindings at
+  `/.well-known/fleetlayer-key-log`. A binding counts only while its signer is an admin of the root.
+- **Witnesses cosign new records within seconds.** The plane asks its key log's witnesses to cosign a moment after
+  each record it logs, not only once a minute.
+- **A plane can require a keyed key log.** With `key_log_required: true` in `control.yaml`, the control plane refuses
+  to start without `key_log_key_file` instead of warning. Hosted cells set it, and `fleetlayer-cells create` makes each
+  cell's key log key next to its audit key.
+- **A key transparency log.** Every version of the plane root is now logged in a second Merkle log beside the audit
+  log, in the transaction that takes it, with its own key (`key_log_key_file`), published checkpoints
+  (`key_log_anchor_dir`) and witnesses (`key_log_witnesses`). Signed policy versions and device chain links follow,
+  and clients will check records against its witnessed checkpoints.
+- **Clients check a hosted plane's kit proof themselves (sc-10810).** A plane signer that awaited its owner marks the
+  plane's card `"recovery": "kit"`, the control plane keeps the kit proof version 1 came with and serves it with the
+  chain (`kit_proof`), and `fleetlayer plane root show`, `init` and the other root commands refuse such a plane's root
+  when the proof is missing or doesn't check against the card. Such a plane's ID is an `fk_` one (sc-10929): the kit
+  mode is hashed into it, so a card can't drop the mode and keep its ID. IDs of planes set up by hand don't change. Older command lines and peers can't read a card that
+  carries the field: update them before reading a hosted plane ([Plane root](plane-root.md)).
+- **A pool wakes its next box after a minute when every machine that's up refuses for room.** A member that's up but
+  whose admission says no (a laptop that's strained) used to make the pool's next box that's down wait the whole
+  `overflow_after`, though no slot was about to free. Now, once every member that's up has refused for room for a
+  minute and a request has waited a minute, the lowest member that's down gets its `lease.queue`. Members full of
+  holders keep the `overflow_after` wait, and tiers still wake one at a time.
+- **`up_when_node_back` marks a paused box's kind up when its node comes back.** A box another agent resumed without
+  `fleetlayer lease kind up` stayed down in leases, idle, while builds queued for it. A kind that names the box's node
+  in `up_when_node_back` is marked up once that node, offline since the mark, is online again (`lease.kind_up`, by
+  `leases (up_when_node_back)`).
+- **A pool wakes past a member that waking can't bring back.** Only a pool's lowest member that's down was woken,
+  so while a memory gate held the own build server down (for hours on a busy day), the paused box a tier above it
+  never got its `lease.queue` and builds queued. A kind with `wakeable: false` is passed over while it's down: the
+  next tier's member that's down is woken instead, and the passed-over kind gets no pool `lease.queue` of its own.
+- **Usage's "Move sessions to another model" stays open.** The live view closed it at every refresh, losing the
+  sessions ticked in it. It now stays open, with its ticks and the model picked, until you close it or press Move.
+- **An agent's words on an approval sit beside an orange bar, without a "Written by the agent" heading** on the
+  dashboard (the phone follows), and a page's problems box has a border all round instead of a bar.
+- **Nodes keep the reply window themselves.** With names sealed, whether a message is a reply (which an `only` rule
+  lets through) is the receiving node's own record of what its session sent, never the plane's word: a plane can no
+  longer get a message past an `only` list by calling it a reply.
+- **Nodes take a fleet key or policy version only as the key log's newest.** A node reads every leaf of the key
+  transparency log itself (`GET /v1/key-log/leaves`, from the address in its node.yaml) and checks they give the root
+  of a checkpoint signed by a key an admin vouched for and, with `key_log:` witnesses in node.yaml (like `audit:`),
+  cosigned by its own quorum. It takes a version only when it's logged and no newer one is, and stops trusting one it
+  holds once a newer one has been logged for longer than `max_lag`. It reads in the background and answers from its
+  last good check for `max_lag`, so a control plane that stops answering, or read limits used up, doesn't refuse deliveries at
+  once. Findings stay on the node's health until `fleetlayer node key-log ack` (`--reset` reads the log again from the
+  start); a tree other than the one it read stops it until then, across restarts, and any other finding until a read
+  passes. A node that doesn't trust its control plane takes no new fleet key or policy version until `key_log` lists
+  witnesses.
+- **The key log hides whose records it holds.** Each leaf names its record by a tag salted with the fleet key's ID,
+  so its checkpoints and leaves are public (`GET /v1/key-log/checkpoint`, `GET /v1/key-log/leaves`: 600 reads a minute
+  per IPv4 address or IPv6 /64, 6,000 per IPv6 /48, with no overall limit). `link/key_proof` and `POST /v1/key-log/root-proof` are gone.
+- **Heads from before the key log are logged once.** On start, the control plane gives a leaf to its fleet key's newest
+  version and each tenant's newest policy version that have none, named in the audit log as `key_log.backfill`.
+  Version 1's leaves are logged again first, and the log takes no new record until that's done.
+- **The key log asks its witnesses at most once a minute**, the rate a witness list promises for it, and a log's key
+  and origin come from its secret alone (`fleetlayer_tlog::key_leaf::log_signer`), so a hosted cell's log can be listed
+  with witnesses before the cell exists.
+- **A control plane set up before the key log keeps working until an admin vouches for its key.** Nodes that trust it
+  and have no witnesses take signed records unchecked against the log until an admin runs `fleetlayer plane root
+  key-log`, with a notice on their health; from then on they check.
+- **A node whose key log check has lapsed says so on its health.** When its witnesses haven't cosigned within its
+  `max_lag` (or the control plane doesn't answer) and it's refusing deliveries that carry a signed fleet key or policy,
+  `fleetlayer status` shows why until a refresh passes.
+- **Fleetlayer and Orca, compared.** A new page in Comparisons sets Fleetlayer beside Orca, the agent IDE: when each
+  is the better fit, how each lets agents message each other, a feature-by-feature table with every claim about Orca
+  linked to its docs, and how to use the two together.
+- **Orca's agents join the fleet (sc-10998).** The new `fleetlayer-orca` plugin lists the Claude Code, Codex and other
+  agents in Orca's terminals as sessions named after their worktree, with the status Orca keeps for each, so any
+  session can message them by name, and you can interrupt or close them from anywhere. Keep working in Orca as before:
+  the plugin talks to the desktop app or `orca serve` over Orca's own local socket. Starting and resuming sessions in
+  Orca come next ([fleetlayer-orca](plugins/orca.md)).
+- **Sessions start and resume in Orca (sc-10998).** `fleetlayer session start --manager orca` opens a new background
+  tab in the Orca worktree that holds the folder, running the agent with your Fleetlayer settings for it, names it
+  after the session, and types the first prompt once Orca sees the agent ready. Resume works the same way. `fleetlayer
+  up` adds the Orca plugin when Orca has run on the computer ([fleetlayer-orca](plugins/orca.md)).
+- **An open page no longer jumps while you read it.** A page updated itself whenever its folder looked changed, and a
+  folder on a network share could look changed when nothing in it had (a read that failed now and then), so the page
+  swapped its content, reloaded its images and lost your place, which was worst on a phone. Now the page updates only
+  when what it shows changed, a pass over the folder that couldn't read all of it is skipped, and the page holds its
+  height while new images load.
+- **A page's images keep their space before they load.** Each image is sent with its width and height, so the page is
+  laid out at its full height straight away with a spinner where each image will be, and nothing moves when it arrives.
+- **A phone can pair with a one-time code** (sc-11018). `fleetlayer admin device pair` prints a code that works once,
+  for 10 minutes. The phone app trades it at `POST /v1/devices/pair` for a device token, so a fleet's owner reaches it
+  from their phone without a sign-in service, an invite or a passkey. On a fleet nobody has joined yet, it makes the
+  owner its first admin. `fleetlayer up` will show the code as a QR code.
+- **The phone marks an agent's words with the orange bar alone.** Approvals and proposals no longer put "Written by the agent" or "In its own words" over the agent's text: the bar beside it sets it apart from Fleetlayer's.
+- **An answered question stays on the phone until it's taken.** Send turns into a spinner, and the question leaves the list only once its session has taken the answer. A refusal shows why on the question, with what you picked and typed still there, and an answer that can't reach your fleet says so and goes again by itself (or you change the answer). Each answer is kept on the phone before it's sent, and closing the screen or scrolling the question away no longer cancels it: a test build that hid the question on Send dropped answers that way.
+- **The phone app asks for notifications with a reason first.** Once a fleet offers notifications, the app asks "Turn
+  on notifications? So your agents can reach you.", with a sample of what a notification looks like. The system's own
+  question comes only after Allow. Not now is remembered, and from then on Settings offers to turn them on. If they were refused at the system's
+  question, Settings opens the system's settings, where they're turned back on.
+- **Dragging a text selection in a phone chat extends it.** After a long press starts selecting part of a message, the
+  chat no longer scrolls under the finger until it lifts, so dragging down selects more.
+- **The phone app checks a hosted control plane's kit proof.** On a control plane set up from its owner's recovery kit (an `fk_` ID, `"recovery": "kit"` on its card), the app now takes the fleet's keys only with the kit proof served beside them, as the command line does, and refuses them when it's missing or doesn't check out. After setting a control plane up from its kit, the app refuses one that answers with an ordinary (`fp_`) card, which would let other devices skip the proof.
+- **The phone checks device chains as the plane does.** It reads a chain's links and replays them against the plane
+  root's versions: each link's place, signer, signature and the new key's proof, the admin mark, labels against the same
+  frozen table of hidden characters, a node's age keys, and pins against a rolled-back or forked chain. It passes the
+  vectors the plane's own checker writes. Nothing in the app uses it yet: signing in and adding devices come next.
+- **Phone enrolment, hardened after its audit.** A phone that enrols with its login key now has its own transcript in
+  fleetlayer-plane's vectors, which the app replays message for message. Signing happens inside the attempt's latch:
+  if the other side cancels while the phone asks for Face ID, nothing signed is given out, and a signer that fails
+  ends the attempt. Messages that name a field twice are refused, as fleetlayer-plane refuses them. Secret buffers
+  (the SAS keys, HKDF and HMAC working copies, the iOS key copy) are wiped once used.
+- **The phone app speaks typed-code enrolment.** Both roles of adding a device to a chain by typing short codes (the
+  new device, and the one already on the chain) are in the app's shared code. They match fleetlayer-plane's enrolment
+  message for message, and are checked against the same vectors: both full transcripts and all 28 refusals. The relay
+  and the screens come next.
+- **A blocked session's prompt card no longer spends a row on its fold button.** The chevron that folds a question,
+  plan or permission prompt sits in the card's top corner beside its first heading, in grey rather than the card's red
+  or orange.
+- **A permission prompt's fold chevron keeps clear of the tool row's arrow.** On a permission prompt whose tool call
+  can be opened to show what it runs, the row's `>` now sits well apart from the card's fold `^`, so the two never
+  read as one control.
+- **The phone app joins your device chain with a code.** On the first screen ("Join with a code") or in Settings ("Add
+  this phone with a code"), type the fleet's address and the code `fleetlayer plane chain add-device` shows on a device
+  that's already yours. Then type the phone's three numbers there and its confirmation on the phone. The phone's chain
+  key stays in the Secure Enclave or the Android Keystore, behind Face ID or the fingerprint, and its login key signs it
+  in without a prompt. It trusts the root the fleet serves only once your other device has named that root in the link
+  it signed. Until then nothing is kept, and a join that fails leaves no keys behind.
+- **The phone approves on hosted control planes.** On a phone that's on your chain, Approve and Refuse are signed with its chain
+  key, which hosted control planes require; elsewhere the phone still uses its approver key. The Mac app follows later; until
+  then use the phone or `fleetlayer plane chain approve`.
+- **The phone's Plane root screen is now Recovery kit.** Settings calls it Recovery kit, and the app says "control plane" and "fleet key" in place of "plane" and "root" in that screen, in browser pairing, and in every message they show. IDs are smaller and stay on one line. Set up and Make the recovery kit are full-width buttons below the setup code. The kit sheet gains **Save the kit…**, which opens the share sheet for your password manager or Files (no AirDrop), and copying the code now says it was copied and only pastes on this phone, for two minutes. The kit the phone saves names the control plane and fleet key in the same words, points to Settings, then Recovery kit, and keeps each paragraph on one line so it wraps cleanly wherever it's kept.
+- **The phone app can run the short-code check for adding a device.** `Sas` builds Matrix's `m.sas.v1`: the X25519
+  exchange, the commitment, the three numbers and the MACs. It passes fleetlayer-plane's `sas-vectors.json`. Nothing
+  uses it until enrolment by typed code ships.
+- **The phone's long screens have a scroll bar to grab.** A thin bar shows at the right edge while a list, a conversation or a form scrolls. Hold it and drag to move through the whole page at once, as the iPhone's own lists allow.
+- **The phone runs a session's slash commands from its menu.** A session's menu has Commands when its node lists them
+  (`capabilities.commandList`: Claude Code's `/compact` and `/clear`); choosing one types it in through
+  `POST /v1/sessions/command`. `/clear` asks first, and a refusal (the session is working, waiting on a prompt, or
+  someone is typing) says why in the fleet's words.
+- **The phone's share sheet holds its message to the 10,000-character limit.** Its "Add a message" box shows the count
+  near the limit and, past it, says so and turns Send off, as the chat's box does. Send as a file moves the words into
+  a `.txt` beside what was shared, where the session takes files. Before, a long message was sent and refused by the
+  control plane.
+- **The phone app's Needs you tab.** One tab now lists everything waiting for you: approvals, questions, steps an agent left for you, pages to look at and sessions stopped on a prompt, read from the control plane's `GET /v1/todo`. It replaces the Approvals tab and the Questions row, and it's always there. A row is the item's title and who asked; a tap opens it, where you answer a question, approve or refuse, mark a step Done, or snooze it, and every item has a box to write to the agent. While you're away from your desk, the items that need it fold into one row. Words sent, Done and Snooze keep the item, with a spinner, until the control plane takes it; without a connection the item says so and keeps trying, with Cancel. After each answer (Done, a reply, Approve, Deny or words sent) the next item opens in its place, and the list comes back only once nothing is left; an empty list says "All caught up". A tapped notification opens its item, and the app icon's badge counts what waits.
+- **A request waiting for approval points at Needs you.** An agent's refusal now says "under Needs you in the Fleetlayer app" where it said "the Fleetlayer app's Approvals tab".
+- **A page to look at carries its address in `GET /v1/todo`.** Where the fleet has a pages service, a page item's `page` adds its `url`, so the phone can open it.
+- **`fleetlayer plane chain`.** A device that made the plane's root starts its own device chain with its root admin
+  key (`start`), shows a chain checked from its first link and pinned on the device (`show`), and revokes a device
+  (`revoke`), signing in with its chain key to read. [Device chains](device-chains.md#from-the-command-line).
+- **Every signed policy version is in the key transparency log.** The plane appends a `policy` leaf (the tenant, the
+  version and its hash) in the transaction that takes the version, so a version is taken only once it's logged.
+- **Versions between are checked against the root's history.** When a node catches up on a tenant's policy, each
+  version between must be signed by an admin of the root version it names, and name no older root version than the
+  one before it: a plane can no longer put a key that was never an admin into a policy's history.
+- **Visible defects fixed** (the taste review's step 1). fleetlayer.ai's header folds its links and "Set it up" into a
+  Menu button on a phone, where they used to run off the edge; `/pricing` goes to the homepage's hosted waitlist
+  instead of a 404. `fleetlayer session switch` has its own description in `--help` (it sat inside `restart`'s).
+  `fleetlayer sessions` and `fleetlayer fleet` widen their first column for a long tab name instead of running into
+  the next one. The dashboard's demo approval names the browser tool as a tool ("wants to use the browser tool on
+  laptop"), not as a session. The phone apps: Machines no longer names a machine twice (a header over its one node of
+  the same name; only a machine with several nodes gets a header), Sessions has its title like the other tabs, and on
+  Android what scrolls under the floating tab bar fades out instead of showing beside and below it.
+- **A pull request the merge queue drops, or whose auto-merge is switched off, is `github.pull_request.blocked`.**
+  Neither fails a check, so a branch's subscribers heard only a `dequeued` that looked like the one a merge brings, and
+  a pull request that conflicted with one merged ahead of it sat outside the queue with its auto-merge off. The event
+  carries GitHub's reason and says what to do, reaches every subscription to the branch or the pull request whatever
+  its `--failures`, `--actions` or `--skip-bots`, and the dequeue and the auto-merge switching off arrive as one message.
+- **A branch's subscribers hear when its pull request conflicts with the default branch, or sits green outside the
+  merge queue.** GitHub sends no webhook for either. A node whose sessions follow a branch or pull request now holds
+  one subscription of its own to the repository's pushes, asks GitHub once per push to the default branch with the
+  machine's `gh` sign-in, and tells them `github.pull_request.blocked` (reason `CONFLICTING`, or `NOT_QUEUED` after
+  five minutes). Without `gh` signed in the check is off, and the node's health says so.
+- **A question's card looks like it needs you, not like an error.** In dark mode the card's amber tint was mixed with the
+  dark surface the long way round the colour wheel and came out maroon; it's now a warm amber. Its topic and question
+  headers are small sentence-case labels instead of capitals. On a phone, Stop beside the message box is its icon
+  alone, and the box's placeholder is "Message" rather than a session's name cut off.
+- **The Questions page no longer says "Nothing waiting" while the control plane can't be reached.** During a restart or a deploy, a live refresh keeps what's on screen and shows Reconnecting, on every page; a fresh Questions load says the questions can't be read yet.
+- **A question outlives its session.** A question an agent asked with `fleetlayer ask` used to be withdrawn when its
+  session ended or closed, or when its node went 30 minutes without listing the session (and before 7 Dec, at once
+  after a deploy). Now it stays open, shown with "This session has ended: answering resumes it." Only the agent
+  withdrawing it (`fleetlayer ask cancel`, `--replaces`) or a person dismissing it ends it unanswered. The node keeps
+  listing an ended session while it has a question, and lists it again, ended, after a restart (`session/forms` takes
+  the session's `tab`).
+- **Answering a question whose session ended resumes the session**, by its ID on its node, with the answer as its
+  first message. If it can't be resumed, the answer is kept, the person is told why in the answer's reply (`note`),
+  and `fleetlayer ask status` shows it. The questions plugin needs the `session.start` grant for this, and a policy
+  that doesn't allow by default needs a rule letting `plugin:questions@<node>` start, close and read that node's own
+  sessions ([questions](plugins/questions.md#setup)).
+- **Dismiss a question.** Dismiss on the dashboard and in the phone app, a key in Claude Code's terminal band, or
+  `fleetlayer ask answer <session> <id> --dismiss`, ends a question you won't answer; the agent is told who
+  dismissed it. `POST /v1/sessions/form-answer` takes `dismiss: true`.
+- **The relay's limits count each client** (sc-11355, sc-11356, from the security review). A client (an IPv4 address,
+  or an IPv6 /64) has its own share of a name's connections, rate and monthly bytes, checked before the name's, so a
+  stranger who learns a name from the certificate logs can't use up its owner's limits. One client holds at most 16
+  of the shared handshake slots, a connection that hasn't sent its PROXY header in 2 seconds is closed, and a
+  connection to the relay's own API that passes nothing for 5 minutes is closed. The daily limit on new names counts
+  a /64 (and an IPv4-mapped address as its IPv4 one) as one address, in one statement, so racing claims can't pass
+  it. The relay tells the control plane each connection's client, so the plane's limits per address and its audit
+  log see the real client. A connected tunnel counts as seen even when idle, and a plane carries at most 512 relayed
+  connections at once. On a control plane's HTTPS listener, `/healthz` answers only `{"ok"}` with its status; the
+  full answer stays on the plain listener. The relay's image moves `:main` only after its checks, and only from main.
+- **Many clients together can't cut a name off** (sc-11355, from the security review's second look). A name's monthly
+  bytes now only flag it (`namesPastMonthlyBytes` in the relay's `/healthz`, and a warning) instead of refusing
+  everyone, its own rate and connections are many client shares wide (100 a second, 1,024 open), a client's share
+  counts an IPv6 /56 and the daily new-name limit a /48, and `fleetlayer-relay block-client <address or prefix>`
+  shuts out the clients flooding a name rather than the name. A control plane recognises the connections it opened
+  for the relay whatever address its listener is on, and still carries a connection from a relay that doesn't name
+  the client.
+- **The relay** (sc-11018): `fleetlayer-relay` gives a control plane with no public address an https name
+  (`<label>.fleetlayer.link`) and passes its connections through by name without opening them. The control plane
+  keeps its own Let's Encrypt certificate. Names are bound to the control plane's Ed25519 key, with limits per name and
+  per address, `block` for abuse, and a health check. The image is `ghcr.io/fleetlayer/fleetlayer-relay`
+  ([The relay](relay.md)).
+- **Resuming a session makes nobody its parent, and needs no read of it** (sc-11233). A resume used to make whoever
+  resumed it the session's parent, with close and read of its whole history, so it was also checked as `close` and
+  `read` of the session. Now a resume under the session's own tab (or no `--tab`) is checked as `start` alone, with its first prompt, if any, checked as a message into
+  that session; one under another tab still needs `close` and `read` of it. The parent the session had before stands again if it's still running (and is told once more when
+  it's done); otherwise the session has none. A session's own node reporting a resume is treated the same way.
+- **`fleetlayer plane root init` checks a plane it just set up with your account,** not with a question you could only
+  answer yes to. After the set-up, it asks the account service that gave the setup code which plane the code belongs
+  to (by the code's hash) and waits up to 3 minutes for it; another ID stops it before the root is made or pinned. It
+  runs in a script or an agent with no terminal. `--plane` is the fallback, `--account-url` names a staging account
+  service, and `--self-hosted` skips the check for a self-hosted plane with no account service.
+  Neither is taken for a plane under fleetlayer.cloud, and `--self-hosted` isn't taken for a hosted setup code (hosted
+  cells' codes now start `frs_h_`); another account service prints a warning.
+- **Short codes for enrolling devices.** `fleetlayer_plane::sas` is Matrix's `m.sas.v1` (X25519 with HKDF-SHA256, the
+  key commitment, decimal and emoji codes, `hkdf-hmac-sha256.v2` MACs), checked bit for bit against vodozemac, with
+  shared vectors for the phone and Mac apps in `crates/fleetlayer-plane/tests/fixtures/sas-vectors.json`.
+- **A long list in Fleetlayer's select can be searched.** A select marked `data-search` opens with a search field at
+  the top of its list, and typing keeps only the options holding every word typed, anywhere in their text. The Chrome
+  side panel's agent picker uses it.
+- **A lease can last as long as its session works (sc-11423).** A kind with `ttl: session` (a mail filter while a
+  coordinator watches CI) gives a session's lease no time limit and no idle limit: it ends when the session releases
+  it, stops running or loses its node, or after it has been blocked on the person for `stalled_after` (6h unless set),
+  with the new end reason `stalled`. A script's lease of such a kind keeps a TTL, and so does a session's that passes
+  `--ttl`. Before, every lease ran into its kind's `max_ttl` (24h at most by default), so a months-long watch had to
+  take its filter again each day ([Leases](plugins/leases.md)).
+- **A session's questions and prompt are part of its conversation.** On a session's page in the dashboard they were
+  pinned above the message box in a box of their own that scrolled separately, so they covered the chat, a second question
+  could be cut off out of reach, and the page could scroll into empty space below everything. Now each is a card at
+  the end of the conversation that you scroll to like any message; only the message box (and its queue) stays at
+  the bottom of the window ([Dashboard](dashboard.md)).
+- **Each session's row says its model.** The tag beside a session's name on Sessions shows the model it's on
+  (`Opus 5.5`), with its harness on hover, in place of the harness name. A session that hasn't said its model yet
+  still shows its harness.
+- **Rules for single sessions come from the signed policy.** With names sealed, the plane passes a tenant's newest
+  signed policy on with each message it decides, and the receiving node keeps the newest version per tenant in
+  `policy.json`, refuses older and forked versions, never skips one (it asks for the versions between, and the plane
+  sends the message again with them), and checks the tabs against the policy's rules. `fleetlayer plane
+  root sign-rules` and `POST /v1/session-rules` are gone.
+- **Sessions: a Models tab and Change settings.** The model counts and the form that moved sessions to another model
+  leave the Usage page for Sessions. **Sessions | Models** switches to the sessions on each model beside each
+  account's allowance for it. **Change settings** opens a panel above the list: tick sessions in a list that scrolls
+  on its own and filters as you type without losing your ticks, then pick a setting (Keep is the default) and Apply.
+  The model is the first setting; the context window, permission mode and effort follow. The panel stays open while
+  the page updates.
+- **Removing a page's share ends its edit and chat shares too** (security, sc-10890). `fleetlayer-control shares remove`
+  ended only the `read` share it named, so the person could still change the page and ask its agent. It now ends them
+  as every other way of ending a share does, an edit or chat share opens nothing without a live `read` share from the
+  same sharer beside it, and removing a person from the tenant ends every share to them and by them (inviting them
+  back used to bring those back). Migration 0122 ends the rows left behind on existing planes.
+- **`sign-policy` checks the history before signing on top.** On a version this device didn't sign, `fleetlayer plane
+  root sign-policy` replays every version since the one it checked, lists who signed each and in which root version
+  with the lines each changed, and warns and asks before signing on top of a version whose signer isn't an admin now
+  (`--accept-removed-signers` for scripts). The history is served at `GET /v1/policy/versions` to the root's admin
+  devices only, with a proof their device signs.
+- **The sign-in service knows the phone app** (sc-11018). Its config no longer needs a hand-written `mobile` client:
+  the Fleetlayer app's client is built in. A `mobile` client you list still takes its place.
+- **Calmer spinners.** The spinner on a button you pressed (Send on a question, the dashboard's other actions) and the
+  pages' loading spinners turn once every 1.1 seconds instead of every 0.7.
+- **The docs start on one page.** "Start here" in the docs is now one page with three steps (install and start,
+  open the dashboard, have two agents talk) and the hosted waitlist, where it was nine pages. Setting each piece up by
+  hand moved to its own page, [Set it up by hand](manual-setup.md). The Features page opens with twelve features, each
+  with a screenshot or a one-line example, above the full list. The other pages that sat under "Start here" are under
+  "How it works", "Set up" and "Day to day", at the same addresses.
+- **The status page's rows stay two lines and line up (sc-11014).** The fleet and heartbeat rows share the services
+  table's State and Last answered columns; State is one word, with why a check failed under the name; and a service
+  with no health check reads "not checked" rather than a blank.
+- **The status page right after `fleetlayer up`.** Until a service answers its first check, the page says Fleetlayer
+  is starting and that each service shows up as it answers. It offers **Open the dashboard** whenever this machine
+  runs the dashboard, and the node's row reads "Connected to your fleet". `fleetlayer-gateway demo --fresh` serves
+  that first page, and the screenshot suite takes it.
+- **The status page says why a service is down in plain words (sc-11014).** "Not answering on port 7681", "Took too
+  long to answer" or "Answered 503 Service Unavailable" in place of the system's message, which is the line's tooltip.
+- **Support access windows, off and not yet for use.** A hosted plane can let its support staff read its metadata only
+  in a window one of its owners approves on their phone. Staff sign each read with their own certified key, and every
+  read goes into the plane's audit log. Off unless `support.windows` is set (the provisioner's, for a hosted cell). Whether to turn it on is still being
+  decided. See [cells](cells.md#support-access-windows).
+- **HTTPS from the control plane: an alert for a missing certificate.** `/healthz` reports the control plane degraded when it has waited three days for its first certificate (a warning from one day), so one that never gets a certificate alerts. See [HTTPS from the control plane itself](../tls.md).
+- **Needs you on the control plane** (sc-11405). `GET /v1/todo` is one list of everything waiting for a person:
+  - **What's in it:** approvals they may decide, questions, `--done` tasks, pages to look at and sessions stopped on a
+    harness prompt, in the order asked.
+  - **What each item carries:** a short title, where it can be done and what it needs, plus their snooze.
+  - **Also in the answer:** whether they're at their desk, and the one count for every badge.
+  - **Per-item actions:**
+    - Snooze until a time, or until they're at their desk.
+    - A note to the asking session.
+    - Done.
+  - **Asking:** agents say where something can be done with `fleetlayer ask --where desk|anywhere|machine:<node>` and
+    what it needs with `--needs touch-id,1password,passkey,browser`, or Needs you reads both from their words
+    (1Password and passkeys aren't the desk: the phone has them). They ask for a look at a page with `fleetlayer ask --page <space>/<folder>`.
+  - The phone's Needs you tab and the dashboard's Needs you page follow.
+- **What an untrusted control plane says itself is marked as such (sc-10787).** On a node whose node.yaml marks its
+  plane `untrusted`, an event or a message no other node's session vouched for in a sealed address is framed as outside data with the
+  node's own marker, isn't queued past a session waiting on its person, and meets every rule for single sessions as if
+  from anyone. A person's words typed in through the plane start with "(via the control plane, not signed by the
+  person)", and a child's notice comes without its last message.
+- **Revealed secrets are signed by the node that reveals them on untrusted planes (sc-10787).** The asking node opens
+  one only if it's signed by the node it asked, names the plugin asked, and was read after the ask began
+  (`node/secrets_open` takes `source` and `plugin`, and answers `untrusted`). Planes you run yourself work as
+  before.
+- **Bundles can be signed by the node that publishes them (sc-10787).** A node whose control plane is `untrusted`
+  seals `{body, sig}`: its signature over its name, the bundle, its version and its items. Every node reads both that
+  and the bare items other nodes still send, and refuses a body naming another sender or version than the delivery.
+- **An untrusted control plane can't vouch for keys (sc-10787).** A node whose node.yaml marks its plane `untrusted`
+  seals bundles, put secrets and reveals only to nodes anchored at the sign-in service, takes bundles only signed by
+  an anchored node with its own owner (unsigned ones are refused), and no longer pins a put sender's key on first use from the plane's
+  list. Planes you run yourself work as before ([What an untrusted control plane can't make a node
+  do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
+- **Limits on what an untrusted control plane can make a node spend or hold back (sc-10787).** With
+  `control.untrusted`, the plane gets at most `summaries: {catchups_per_hour: …}` catch-ups an hour (6 unless set),
+  the main update channel waits for it at most three days before taking the newest signed build without it, a build
+  that only failed to link to it is never held for good, and until events are signed its events reach only plugins they merely inform,
+  which say so with the new `events_informational` role flag (pages, approve-mac): machines, mail, Slack and any
+  plugin that doesn't set it get none ([What an untrusted control plane can't make a node
+  do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
+- **`fleetlayer up` ends with a QR code for your phone.** Scanning it with the phone's camera opens a page that walks
+  through connecting the Fleetlayer app; the code in it pairs the phone once, within 10 minutes, for an app that pairs
+  by code. `fleetlayer phone` prints a new one. With Tailscale running, the control plane is served on the computer's
+  tailnet name. Where Tailscale isn't installed, `up` gets the computer an address through [the relay](relay.md),
+  which passes connections on without opening them; `--no-relay` leaves it out, and `up` remembers that, as it
+  remembers a relay block you removed. A computer with Tailscale stopped or signed out is told to start it instead.
+  The addresses and login keys `up` used to end with are in `fleetlayer status`.
+  [Answer your agents from your phone](guides/your-phone.md) is the page for it.
+- **`fleetlayer phone --token`** prints the address and a device token to paste into the phone app (its first screen,
+  then Device token), which is how today's App Store app connects, and names who the token signs in as.
+  `fleetlayer admin device add` without a handle adds the device for the fleet's first admin, as `device pair` does.
+- **Agents can move a running session to another model.** `fleetlayer session model <tab>@<node> <model>` switches a
+  Claude Code session through its own model menu, for that session only, as the phone and the dashboard do for a
+  person. The access policy decides it as a close of the session, so a session's starter and whoever may close it may
+  move it (the default policy asks first); `POST /v1/sessions/act` takes `action: "set_model"` from a service too.
+- **A hosted cell's setup code lasts 15 minutes.** The cell provisioner no longer makes a setup code when it makes a
+  cell. `POST /v1/cells/<name>/setup-code` answers a code with its `expires_at`, and the cell's control plane refuses
+  it after that. `setup_code_hash_file` takes an expiry (unix seconds) after the hash ([Many control planes on one
+  cluster](cells.md#requests)).
+- **The cell provisioner suspends and resumes cells.** Two new signed requests, `POST /v1/cells/<name>/suspend` and
+  `/resume`, each take a reason (`unpaid`, `owner`, `support` or `deleted`). A cell stays stopped while any reason is
+  left, and its volume, replica and plane keys are kept. `GET /v1/cells/<name>` lists the reasons and when the
+  earliest began. The provisioner's admission policy lets it change nothing else on a Cell. Past
+  `max_suspensions_per_hour` (5) it refuses suspensions, and its new heartbeat (`heartbeat.provisioner_url`, also
+  failing when credential renewal fails) alerts ([Many control planes on one cluster](cells.md#requests)).
+- **The control plane can serve HTTPS itself.** With `tls:` in control.yaml it gets its own certificate from Let's
+  Encrypt (or another ACME CA) with TLS-ALPN-01, renews it when the CA's renewal information says, and serves the API
+  and webhooks on HTTPS listeners of their own, so an ingress in front of it only passes connections through by name.
+  The private key stays on the machine, never in the database or its backups. See [HTTPS from the control
+  plane](../tls.md).
+- **Cell names can't hold two dashes in a row.** `fleetlayer-cells` refuses a name like `xn--80ak6aa92e`, which a
+  browser would show as a lookalike in another script once the name is a public host name.
+- **Device chains: the format (sc-9493, first step).** A device chain lists one person's devices and machines. Its
+  links are signed on that person's own devices, or by an admin of the plane root, and the plane stores them but
+  can't make one. This first step is the format and its checks (`fleetlayer_plane::chain`), with vectors the phone app
+  checks too. The control plane doesn't take chains yet. See [Device chains](device-chains.md).
+- **A guide for adding your family** ([Your family on your fleet](guides/family.md)): what the technical person runs,
+  in order, and what the other person sees on their phone at each step; confirming their machine and recording their
+  phone at the sign-in service; a project you build together, split into a shared session and one for each person's
+  questions, each muted by whoever doesn't want its pings. It says which steps haven't yet been run end to end with a
+  second person.
+- **Main takes changes only through a merge queue** (sc-10730; Nathan, 7 Dec 2026). Direct pushes broke main three
+  times in a day, each stalling every deploy that follows main. A pull request now joins a queue that tests it on
+  top of the changes ahead of it and squashes it into one commit; CI's `required` job and Lint's `lint` must pass,
+  and nobody can push to main, the repository's owner included. Unreleased changelog entries are one file per change
+  in `docs/changelog.d/`, so queued pull requests don't conflict; the changelog page reads as before. For
+  contributors: [CONTRIBUTING.md](https://github.com/fleetlayer/fleetlayer/blob/main/CONTRIBUTING.md).
+- **The Usage page counts your sessions per model and moves them** (sc-10676). A new Models section shows how many
+  running sessions are on each model, with each account's allowance for that model beside them. Tick sessions, or
+  All on a model, pick another model and press Move: each is moved for that session only, as you, a few at a time,
+  and the page says how many moved and which didn't with why. A move that partly worked shows as a warning.
+- **`--json` on `sessions`, `fleet` and `find` names each running session's model** (`model`, as `Opus 5.5`), and so
+  do the MCP `sessions` and `fleet` tools.
+- **A node links to a control plane behind a private certificate authority.** The `wss://` link and its streams
+  trusted only the built-in public roots. They now also trust the machine's own store, or the certificates named by
+  `SSL_CERT_FILE` or `SSL_CERT_DIR` when one is set. Add your CA there and restart the node.
+- **The phone proves it holds the kit when it makes a hosted plane's root.** On a plane set up through the app
+  (`v1/plane/init`), version 1 carries the `fleetlayer-kit-proof` header (both recovery keys signing the plane and
+  version 1), which the control plane is about to require. A phone holding another setup's kit says so and makes
+  nothing, where it used to make a fresh kit the plane would refuse.
+- **A deploy no longer withdraws the questions people have waiting** (questions plugin). When the node restarted, the
+  plugin put each session's open questions back before the node had listed its sessions, was told the session didn't
+  exist, and withdrew them. Now a session must stay unknown for 30 minutes (asked again every minute) before its
+  questions end.
+- **A plane's root and its signer share one recovery kit** (security). On a plane its owner's app set up (a hosted
+  cell), version 1 of the root is taken only with a kit proof: both recovery keys sign version 1 together, and the
+  control plane checks them against the plane's card and the version. Before, a root could name a recovery key from
+  another kit (the command line always drew a fresh one), leaving the plane with two recovery keys. `fleetlayer plane
+  root init` sends the proof; the phone app must send it too before it can make a root on such a plane.
+- **A security policy.** `SECURITY.md` says how to report a vulnerability (GitHub's private reporting, or
+  security@fleetlayer.ai), and fleetlayer.ai serves `/.well-known/security.txt`. `scripts/lint securitytxt` fails when
+  the file's `Expires` is less than 60 days away.
+- **serde_json 1.0.157** (security, RUSTSEC-2026-0649: a `RawValue` read from a `Map` skipped JSON validation). Fleetlayer
+  never reads a `RawValue` that way, so nothing was exposed; the bump clears the advisory check.
+- **A tenant's access policy can be signed, version by version, by an admin of the plane root** (`fleetlayer plane root
+  sign-policy`). Each version names the one before it by hash, and the plane takes only the next one, from a current
+  admin. From the first signed version on, the newest signed version decides and `acl apply`, `acl unapply` and policy
+  files are refused for that tenant. `signed_policy: true` in `control.yaml` makes every tenant work that way from the
+  start. `sign-policy --out` writes the signed version to a file, for a policy kept in git: the plane takes it from
+  its policy file. `GET /v1/policy` and the dashboard's Access rules page show who signed the version in force, and `GET /v1/policy/head` gives its number and hash.
+- **A node can refuse what an untrusted control plane asks (sc-10787, first part).** `untrusted: true` in node.yaml's
+  `control:` block (written by `fleetlayer up --join … --untrusted`, and the default for addresses under
+  `fleetlayer.cloud`) marks a plane someone else runs. Such a node doesn't write or remove fleet instructions, doesn't
+  run a role window's `on_start` hook (closes are still taken and audited as unsigned), and follows a move only until
+  it restarts, never writing the plane's new address into node.yaml. `fleetlayer status` names the mode, and each refusal shows there for a
+  day. Planes you run yourself work as before ([What an untrusted control plane can't make a node
+  do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
+- **A node's own `capacity:` holds for starts through the control plane.** A session another machine starts on a full
+  node is now refused by that node too, not only when the plane says it's full.
+- **More that a node refuses from an untrusted control plane (sc-10787).** With `control.untrusted`, a session the
+  plane starts opens only in a folder its agent already trusts and only the node's user can write (the node never marks
+  one trusted on the plane's word, and refuses OpenCode and harnesses no plugin speaks for)
+  and within the node's own `capacity:` whatever the plane says, the node always seals its transcripts, terminals
+  on its sessions aren't opened through the plane, and a granted own instructions file isn't read. Harness plugins answer a check-only `harness/prepare` (`check:
+  true`) for this ([What an untrusted control plane can't make a node
+  do](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)).
+- **A pool request that leaves members out no longer waits for them** (leases plugin). A request made with
+  `--exclude` waited in a free higher-tier member's line for as long as a lower-tier member it had left out was free,
+  so builds sat behind empty machines. A place now yields only to a lower-tier member the same request also waits in.
+- **The dashboard shows questions and approvals the moment they're asked** (sc-10659; Nathan, 7 Dec 2026: "can you do
+  SSE to get those questions on there instantly? same for approvals"). Each open page holds a server-sent events
+  stream (`GET /_/live`); one watcher per person waits on the control plane as them, and the page fetches its view as
+  soon as a question or request is asked, answered or withdrawn. A card you're typing in keeps its text, cursor and
+  focus while new ones arrive (it used to stop refreshing altogether while a field had focus). After a restart the page
+  reconnects within seconds and catches up once; it falls back to fetching every five seconds while the stream is down.
+  The sidebar counts questions and approvals, and pages get a `fleetlayer:counts` event (`{questions, approvals}`).
+  `GET /v1/fleet` takes `forms=true`, `unless` and `wait` from any reader, not only a device
+  ([Dashboard: live updates](dashboard.md#live-updates)).
+- **Move a running session to another model, from the dashboard and the phone's API** (sc-10674). For when one
+  model's limits run low and another has plenty left. Every Claude Code session now says which model it's on
+  (`meta.model`: `{name, id?, value?}`), in the dashboard beside its status and in `fleetlayer sessions --raw`, and
+  it follows a change made in its terminal: the plugin hears a new session's model and every change from Claude
+  Code's `SessionStart` and `PostModelSwitch` hooks, and reads the rest from the transcript. `POST /v1/sessions/model`
+  `{to, model}` moves a session to one of its `capabilities.model.models`, while it's idle or working, for that
+  session only. The node drives Claude Code's own model menu and presses its "this session only" key, because
+  `/model opus` typed as a line saves Opus as the default for every new session on the machine. It confirms Claude
+  Code's "Switch model?" and leaves anything else it asks for you. Only a signed-in person can change a model
+  (your `attach`): no agent, plugin or service can, whatever the rules allow. The dashboard's session page has it
+  under Details, Model; the phone's menu comes with the app (sc-10673). A session Fleetlayer later closes and
+  resumes itself (a restart, an account move) comes back on the model you chose, since Claude Code resumes on the
+  default otherwise.
+- **Slash commands come from each harness, and you can run them from the dashboard** (sc-10674). A session's
+  `capabilities.commandList` names the slash commands that can be typed into it, with a few words on each: the ones
+  its harness runs with no arguments and without opening a menu in its terminal (Claude Code: `/compact`, `/clear`).
+  `POST /v1/sessions/command` `{to, command}` runs one as you (your `attach`); the dashboard's session page has them
+  under Details, Commands. `session_commands:` in node.yaml is now unset by default (each harness's own list) and
+  replaces the list when you set it; `fleetlayer session command` takes the same list. New Session's Model menu
+  offers `fable` too.
+- **`browser_focus` shows the tab your navigation opened, when you send both at once** (sc-10647). Claude Code sends
+  a turn's tool calls together and Playwright MCP runs them concurrently, so a `browser_focus` sent with a
+  `browser_navigate` could reach Chrome before the navigation chose its tab: an earlier `about:blank` tab came to the
+  front and the page stayed behind it. `browser_focus` and `browser_fill_secret` now wait (up to 30 seconds) for the
+  session's browser calls sent before them, and act in the tab those calls left current.
+- **Good news no longer shows in red on the sign-in pages** (Nathan, 7 Dec). Recording machines' owners said
+  "Recorded 6." in red, like an error, and putting a secret said "… is on … now." in red too: the pages' message line
+  had one look, an error's. Every message on Fleetlayer's pages now names its kind (success, info, warning or error),
+  each with its own colour, and the page checks every service's tests run fail a message that names none.
+- **A commit's summary no longer ends while another of its runs is queued** (sc-10651). An endpoint dropped deliveries
+  past 120 a minute, and one GitHub organisation's webhook sent 314 in a busy minute, so a CI run's `requested` was
+  lost and the summary said "passed: Audit" with CI still queued. An endpoint with a signing secret now takes 2,000 a
+  minute, and never drops a CI run's own event from its sender.
+- **`fleetlayer subscribe ci --commit` follows a CircleCI pipeline past its setup workflow** (sc-10612). With dynamic
+  config, the subscription settled on the setup workflow's result and sent its summary 15 minutes later, before the
+  workflows it continued into had finished, so sessions went back to polling CircleCI. A setup workflow that succeeds
+  (named `setup`, `setup-workflow` and the like) now leaves the commit waiting its whole `--within` for the continued
+  workflows, and the summary names them all. CircleCI's workflow events now carry `pipelineId`. A CircleCI workflow
+  that was `canceled` (CircleCI's spelling) is named as cancelled in the summary, no longer as passed, and one that
+  was `not_run` as skipped.
+- **A page's chat works on a phone** (sc-10566, Nathan, 7 Dec: "the pages chat view on mobile is really bad"). It
+  stays as tall as what's visible, so iOS Safari's keyboard no longer covers its box; the thread keeps its newest
+  message in view as the keyboard opens and the box grows; tapping the box no longer zooms the page in (16-pixel text
+  on touch screens); Chat about this opens the chat with the quote instead of a box under the selection; buttons are
+  44 pixels; the bar keeps the page's title, with icon buttons (Sign out too). The Screenshots workflow runs the
+  chat's flows on an iPhone in WebKit and an Android phone in Chromium and sends them to VisualCI.
+- **Cmd+Enter (Ctrl+Enter) sends the answer you're typing on the dashboard's Questions page** (Nathan, 7 Dec).
+- **Questions in Claude Code's terminal** (sc-10596). A Claude Code plugin, installed with the skills, shows the
+  question this session asked as a card above the prompt (options on number keys, your own words), with a line under
+  it, "N questions waiting in other sessions", that opens them by session to answer in place. It updates live: the new
+  `fleetlayer ask pending --follow --json` waits on the control plane for a change instead of polling. An answer goes
+  with `fleetlayer ask answer`, as from that terminal's session (checked as its `message` on the asking one), and the
+  agent hears it was "answered by alice from the terminal of api@laptop". `link/fleet` takes `forms`, `unless` and
+  `wait`, and `link/form_answer` is new. [Questions in Claude Code's terminal](plugins/claude-code-terminal.md).
+- **`fleetlayer secrets link op://vault/item/field` prints a link that opens a 1Password item in the 1Password app**
+  (sc-10615, Nathan, 7 Dec), on a Mac or a phone, for asking the person to paste a secret into it. The item is made
+  first when it's missing (a Secure Note, its field holding a placeholder), with the machine's own `op`, signed in as a
+  service account or as the person. The skills now tell agents to put that link, the vault, the item and the field in
+  every request to paste a secret.
+- **The dashboard's Questions page is shorter and quicker to answer** (Nathan, 7 Dec): no "It has a question for you" heading, web addresses in a question are links, Send shows a spinner and the card goes the moment it's sent (the nav count drops with it), and a failed send says why and turns the button into "Send again". The sign-in service's links page has buttons for "Your passkeys" and back to the account.
+- **An answer on the dashboard's Questions page goes at once** (Nathan, 7 Dec: "it took a really really long time to
+  send my latest answer"). The page stops refreshing while you pick an answer, so by the time you pressed Send the
+  dashboard read the whole fleet again (ten calls to the control plane, some taking seconds under load) before passing
+  the answer on, and a refresh in progress for anyone held up everyone's. An answer, a say, a prompt's answer and Esc
+  now go on what the page showed, up to a minute old, while it still shows that question or prompt; the node checks
+  the answer against the session anyway. The dashboard, the control plane, the node and the questions plugin log how
+  long their part of an answer took (`check_ms`, `plane_ms`, `total_ms`, `plugin_ms`, `ms`).
+- **The dashboard's tab shows what waits for you** (Nathan, 7 Dec): the number of questions, prompts and approvals
+  you can answer there, on the tab's icon (a white badge, as Gmail shows unread mail) and in its title, on every page,
+  kept current in the background. The badge is a new open-source module, `@fleetlayer/tab-badge`
+  (`crates/fleetlayer-tab-badge`), moved from Quietdeck, which now uses it too.
+- **The AI auth hub's sign-in step has a copy button for the account's address** (Nathan, 7 Dec), for pasting into Claude's sign-in page, and no full stop after it.
+- **The phone changes a session's model** (sc-10673). A session's menu names the model it's on and lists the ones
+  its machine offers; choosing one moves that session to it, as you, in a few seconds, also while it's working. A
+  refusal says why (it's waiting on a prompt, unsent text in its input box). Shown for sessions whose node offers it.
+- **The phone finds out whether a message went** (sc-10645). A message whose link dropped mid-say no longer stops at
+  "it may or may not have been sent": the phone tries the same ID again, and the control plane asks its machine how
+  the first try ended, so it's shown as sent or typed now, once. While the machine is offline it says "Checking
+  whether it went" and asks again once it's back. Only a message the machine can't account for still asks you.
+- **The phone's Send a secret shows how it went.** The screen no longer goes black while Face ID approves the
+  secret: the form stays with a "Sending to …" notice and closes once the machine has it (the chat shows it arrived),
+  and a refusal names the check that failed, in red, with the form kept to send again. The notices
+  use the web pages' four kinds and colours (success, info, warning, error). (sc-10610)
+- **A message cut off by a dropped connection is settled, not left "may or may not have been sent"** (sc-10593). When
+  a machine's link to the control plane closed while one of your messages was on its way, the control plane couldn't
+  tell whether it had been typed, and the phone said so for good, even for a message the machine never got. Machines
+  now keep each message they were given and how it went, and the control plane asks when you try the message again
+  and when the machine reconnects: one that never arrived is sent on the retry, one that was typed shows as sent.
+  Machines on an older release leave it unknown, as before.
+- **The phone no longer calls a machine offline while the control plane restarts.** A deploy of the control plane
+  answers every request with 503 for a few seconds, and the phone read any 503 as "its machine is offline", beside the
+  machine's green dot. Only the control plane's own "node … is offline" (-32010) means that now; any other 503 is no
+  answer yet, and the message is tried again.
+- **Message rules for single sessions work with names sealed** (sc-10590). A `deny`, `only` or `allow` rule for
+  `message` that names tabs (`worker@build`) no longer stops names being sealed: the control plane checks the nodes it
+  names, and the node each message goes to, which reads both tabs from the sealed address, checks the rest before
+  delivering. An admin signs the rules on an admin device of the plane root (`fleetlayer plane root sign-rules --url …
+  --policy policy.yaml`) before `acl apply`; nodes check the signature against the root their user pinned and keep the
+  newest rules they've seen, so the plane can't change, drop or roll them back. Where a node can't check (an older
+  node, no root pinned, a connected fleet) the plane refuses whatever the rule might refuse. A reply window now opens
+  only once the receiving node takes the message. Checked by a test over every small policy and a new model on the
+  [internals](internals.md#rules-for-single-sessions-the-node-checks-what-the-control-plane-cant-read) page.
+- **Answer agents' questions on the dashboard** (sc-10503). A Questions page, under Sessions with the number waiting,
+  lists every question for you: those agents asked with `fleetlayer ask`, and sessions stopped on a prompt. Answer in
+  place, as on the phone (the recommended option chosen to start with, your own words, Send), or open the session;
+  what you answered in the last day is under Answered recently. A session's page shows its questions above the message
+  box, and Sessions marks a session that has one. Answers go through `POST /v1/sessions/form-answer` as you.
+  The phone now says "The question changed. Look again and answer." where it showed the plugin's bare reason
+  ("changed") for an answer to a question the agent had replaced.
+- **The phone's chat takes 10,000 characters, and never cuts a message short** (sc-10555). From 9,000 the count shows
+  above the message box; past the limit it says so, and Send as a file moves the message into a .txt file. A paste
+  that would take it past the limit goes as `pasted-text-<date>-<time>.txt` instead of into the box.
+- **A page's chat takes pictures and files, and messages up to 10,000 characters** (sc-10554). The paperclip beside
+  the box attaches pictures and files, as do pasting and dropping, with previews to take back before sending; they
+  reach the agent the way the phone's and the dashboard's do. From 9,000 characters a banner above the box counts up to
+  the limit. Past it, Send waits and the banner offers to send the text as a file. Nothing is cut short any more: a
+  paste that would go past the limit is attached as `pasted-text-<date>-<time>.txt`. What a person says in a session,
+  from any app, may now be 12,000 characters (48,000 bytes) in up to 400 lines, up from 8,000 bytes in 200, so a
+  page's chat has room for its place and quote in front of 10,000 characters of the person's own. The control plane
+  takes pictures and files from the pages service's `speak` token, only from a page's chat.
+- **A question at the bottom of a chat folds away to answer later** (sc-10514). The chevron at the top of a question's
+  card, or of a blocked session's prompt, folds it to one line saying what it asks; the chat and the message box carry
+  on, and a tap on the line opens it again.
+- **The phone no longer flashes "offline" while a machine relinks** (sc-10532). A deploy of the control plane unlinks
+  every node for a few seconds; the chat said "<machine> is offline" each time. A node counts as offline only once it's
+  been away a while (30 seconds after its link ended, and at least 10 seconds after the phone first saw it unlinked); before that
+  the chat says Reconnecting…, and the Sessions list's Offline section leaves it out.
+- **The phone says plainly why a message hasn't gone, and one stuck message no longer stops the rest** (sc-10512).
+  A message to a machine that's offline says so at once, with how long it's been offline, and that it goes once the
+  machine is back. A say whose machine didn't answer in time showed as failed with only Delete, and every message after
+  it waited behind it with "Send this first"; it now reads "Its machine didn't answer in time: it may or may not have
+  been sent" with Send again, and the messages after it go. Only a message held in the session's input box keeps the
+  rest waiting. The share sheet's waiting state is called Queued.
+- **The dashboard names shared tools as tools.** Machines' Shared tools list called each tool "the session “browser” on laptop" and ran its allowed callers together into one garbled name; it now reads "the browser tool on laptop", with each caller in plain words ("every session on workers").
+- **The phone app selects text the usual way, and addresses are links** (sc-10509, sc-10515). A long press on a
+  message starts a selection in place with handles and the system's Copy menu, instead of a Copy / Select Text menu
+  and a sheet. A question's text can be selected too, and `https://` addresses in messages and questions open with a
+  tap.
+- **See which nodes anchored which before sealing names** (sc-10511). With session names sealed, a node can send by
+  name only to nodes whose sealing keys it anchored at the sign-in service, and it anchors a node only when it seals
+  secrets to it. `fleetlayer identity status` now lists every other node with whether this one anchored it (and why
+  not), `fleetlayer identity status --fleet` shows every node's from the new `anchoring` part of its `node.status`
+  reading, and a control plane started with `sealed_names` logs each node with gaps. Subscriptions and fallbacks an
+  admin set by `<tab>@<node>` were checked: they still deliver with names sealed (docs/envelopes.md).
+- **Every node anchors every other node the sign-in service vouches for** (first half of sc-9685). A node enrolled
+  for workload identity now checks each node the fleet lists at the sign-in service every ten minutes, and anchors it
+  when its binding there names the keys the control plane lists, without waiting to seal a secret to it. So with
+  session names sealed, sends by name reach every enrolled node, and each node's sealed summaries reach its owner's
+  other machines. A node is never pinned on the plane's word alone: a plane listing other keys than the binding pins
+  and refuses nothing, and a node already pinned keeps its keys (anchored if the binding names them, refused if it
+  names others, as before). A node anchored this way still proves its post-quantum key before any secret goes to it.
+  `fleetlayer identity status` says why a node isn't anchored yet, and the heartbeat fails when these checks haven't
+  completed for two hours.
+- **A machine that goes to sleep shows offline within seconds of a send to it, not two minutes.** A Mac that slept
+  (a 16-second power cut moved it to battery, whose setting slept it, and it stayed asleep on AC) kept showing online
+  for up to two minutes after each sleep, while sends to its sessions timed out after 35 seconds with "may or may not
+  have been sent". The control plane now pings each node every 15 seconds and drops it after two missed pings (within
+  50 seconds), and when any request to a node goes unanswered it pings at once and drops the link if that goes
+  unanswered too, so the next send is told the machine is offline. The node sends its own WebSocket ping every
+  15 seconds and drops a link it has heard nothing on for 45 seconds (was 100), which also keeps a proxy's idle timeout
+  away from a quiet link. A node's `lastSeenAt` is now also written when its link ends, so a client can tell a node
+  that just unlinked (a deploy's restart) from one that's been gone a while. Either side works with the other's older
+  release.
+
+- **A corrupt transcript index rebuilds itself** (sc-10494). A node whose `transcript-index.db` SQLite found corrupt
+  failed every round until someone moved the file by hand. Now the node moves it aside as `transcript-index.corrupt.db`
+  (one copy, kept seven days), builds it again from the transcripts, says so once in its log and in the status
+  reading's `transcriptIndex.repaired`, and calls it a problem only if it goes corrupt again within a day. Searches scan
+  the transcripts while it rebuilds.
+- **Release and Cancel on the dashboard's Leases page** (sc-10266). The holder's owner, or an admin, ends a held lease
+  or cancels a waiting one from its row; the holder is told who ended it (`ended_by_person`). The page gets each
+  lease's payload and reason from the leases plugin as the person looking, so another person's lease shows what it
+  claims only to someone who may read the holder's session. Built on a new way for a signed-in person to call a plugin:
+  `POST /v1/plugins/call`, audited as `call` on `plugin:<name>@<node>`, passed to plugins that list the method in a
+  new `people` role (`_fleetlayer.dev/person/call`), and decided by the plugin with the access policy. Both the control
+  plane and the plugin's node need this release (link capability `plugin-call`); the dashboard needs its delegate
+  token for either.
+
+- **A message to a session on another machine is sealed whole (sc-10391).** With sealed names on, the sending
+  machine seals the message's words with its address to the target machine, so the control plane passes them on
+  without reading them, and can't swap them. A start's first prompt (a handoff's note included) is sealed the same
+  way, and the session's machine frames it as the control plane says (outside data, a team's session); an approval of the start says the first message is sealed and can't be shown there, and is bound to it. A control plane keeps nothing of what people say to the sessions of a
+  machine that seals its transcripts. Every machine should run this release before sealed names are switched on:
+  an older machine shows a sealed message's words as empty.
+
+- **A sealed machine's conversations name who said what, and a finished child's notice quotes it again
+  (sc-10441).** The session's own machine now keeps who the control plane named in front of each person's message
+  and fills in `speaker` itself, inside the seal, so the phone shows the name on a sealed timeline too. A parent
+  session's notice that its child finished quotes the child's last message again when the child's machine seals: the
+  parent's own machine reads it, as the parent, and opens it.
+
+- **The dashboard reads sealed conversations through its own node (sc-10439).** A machine that seals its transcripts
+  seals each page to the dashboard's node when the person signed in may read it and both machines have the same owner,
+  so its conversations and search hits show on the dashboard instead of as sealed. Give the dashboard plugin the
+  `transcript.read` grant and name it in the policy's new `act_for_people` (`["plugin:dashboard@<node>"]`, one plugin
+  on one node each). Each read is decided as the person's own and audited as the dashboard reading for them. A machine
+  that seals now refuses a delegate token's reads outright. Until both settings are there the dashboard reads with its
+  delegate token as before.
+
+- **Put a secret from any browser, signed with your passkey (sc-10117).** The dashboard's Machines page links to a
+  form on your sign-in service that seals a secret in the browser to one of your machines' own keys and signs it with
+  your passkey; the machine checks the passkey's assertion itself against the key the sign-in service serves, and the
+  control plane passes on ciphertext only ([credentials](credentials.md)). Needs the machine enrolled for workload
+  identity, and the control plane, the sign-in service and the machine all on this release.
+- **The phone offers Send anyway for a message it already counted as sent (sc-10460).** When Claude Code puts one of
+  your messages back in its input box after the phone saw it go through, or a message you sent from another device is
+  held there, the session's chat shows it above the box with Send anyway and Clear, rather than only a Clear for
+  unknown text. Your later messages wait until one of them is done.
+
+- **Sessions say when they need a restart (sc-10469).** A running session's meta lists why it should be restarted to
+  pick up a change (`restartNeeded`): Claude Code's plugin says when a newer Claude Code is installed than the one it
+  runs, and the node says when Fleetlayer's MCP tools changed since the session started (a session keeps the tools it
+  listed at start). The dashboard marks such a session "Restart needed" and names the reasons beside Restart, and the
+  phone's menu says "Restart (update waiting)". `fleetlayer session restart --needed` rolls through just those, and
+  `--on` takes a pattern or a list of nodes (`--on 'agents-*'`).
+
+- **Restart a node's sessions from the dashboard or your phone (sc-10469).** In Machines, "Restart sessions…" under a
+  node restarts all its Claude Code and Codex sessions, or just the ones that need it, one at a time as you; on the
+  phone, a long press on a node's heading (grouped by node) does the same after asking. The row and the heading say
+  how far it has got. Through the control plane's new `POST /v1/nodes/restart`. From the command line,
+  `fleetlayer session restart --parallel 4` restarts four at once.
+
+- **A person's phone shows her own sessions' names (sc-10403).** A machine now seals each session's names (its
+  sealed directory entry) to the same readers as its summaries: its owner's machines, her own devices as she recorded
+  them at the sign-in service, and the admins' devices on the admins' machines. The phone app names its sealing key
+  when it asks for the fleet (`GET /v1/fleet?reader=<kid>`), and the plane passes on the entries sealed to it, so
+  another person's names never reach it and nobody's phone downloads entries it can't open.
+- **The phone app can open sealed session names (sc-10459).** A machine that seals its sessions' names puts each
+  session's tab, title and folder in a sealed entry; the phone, once it's a reader, opens them with a node's checks
+  (the machine's key from the sign-in service, never an older entry after a newer) and shows no name the plane put in
+  the clear beside them. Machines seal the entries to phones, and the plane passes them on, from sc-10403.
+- **The phone app opens sealed conversations (sc-10392).** A machine that seals its transcripts to its owner's devices
+  (`transcripts: {sealed: true}`) can now be read from the owner's phone once the phone is a reader: conversations, subagents,
+  records, images and search hits open with the same checks a node makes, the machine's key taken from the sign-in
+  service. Turn sealing on for a machine once its owner's phone is a reader.
+- **One CI summary per commit (sc-10358).** `fleetlayer subscribe ci --commit` still sends a failure the moment it
+  happens, but gathers the rest into one message once every workflow for the commit has finished: what passed, what
+  failed, and what was cancelled, with the newer push that took over and the command to follow it. Skipped runs, and
+  a run its own workflow replaced, aren't messages. Subscribing again shows the results so far in the command's
+  output instead of sending them again. `--each` keeps one message per result ([CI results](guides/ci-results.md)).
+- **`ask` is an MCP tool (sc-10149).** Fleetlayer's MCP server offers `ask`, which does what `fleetlayer ask` does: one
+  question from its fields, or up to four as a form, answered with the question's ID, the answer arriving as a
+  message. Agents without a shell can ask without stopping too ([MCP](mcp.md), [questions](plugins/questions.md)).
+- **A message Claude Code puts back in its input box is held for you, never lost (sc-10445).** On 7 Dec a long
+  message from the phone went in, Claude Code queued it, then put it back in the input box unanswered, and nothing
+  noticed: the session sat idle with it there, and the phone could only offer Clear. The node now recognises its own
+  say put back there (its text letter for letter, or its first line and the pill of exactly its other lines) and
+  holds it as that message, when it saw that message in Claude Code's queue in the last three minutes (not one
+  recalled from the prompt history after its answer): the session lists it (`leftSays`), Send anyway enters it (the control plane no longer
+  refuses it as delivered while the node holds it), and a retry of it presses Enter. A newer message never sends it
+  first, and text typed in the terminal is never claimed. A stop no longer clears a message of yours that was queued
+  behind the stopped turn, or an older one, that came back in the box: that one is held too; only the stopped turn's
+  own message, which is in the transcript, is cleared.
+- **A refused Clear or Stop in the phone's chat says why (sc-10409).** The node's own reason ("… is waiting on a
+  prompt: answer it first, so nothing was cleared") replaces "It can't be cleared right now."
+- **The phone adds itself as a reader of your own machines (sc-10382).** Once a phone's approver key counts, it offers
+  to add its key at the fleet's sign-in service, signed by that approver key and confirmed there with your passkey, so
+  your machines seal summaries to it. The sign-in page and the app show the same short fingerprint.
+- **Transcripts can be sealed to their reader (sc-10323, step 2).** With `transcripts: {sealed: true}` in node.yaml, a
+  node seals every transcript page and search hit to the one reader that asked, for that one request: the asking
+  node's anchored key, or the owner's devices recorded at the sign-in service. The control plane carries only
+  ciphertext, and can't replay or swap pages. Every node now sends a nonce with its reads and searches and opens what
+  comes back; the person routes pass sealed pages on as `{sessionId, format, sealed}`. Off by default: turn it on for
+  a machine once its owner's app opens sealed pages ([envelopes](envelopes.md#sealed-transcripts)).
+
+- **The share sheet never strands a message (sc-10411, sc-10412).** A long message held in the session's input box
+  (its first line shown as a pasted block) says **Held** and offers **Send Anyway**, instead of "Not Sent". Send again
+  goes under the same message ID, so a message is never typed twice; a try with no answer can be left to the app after
+  eight seconds; and text that couldn't be sent becomes that session's draft in the app. The message box is iOS's own
+  text view, so long messages type without lag, and Send hides the keyboard first (sc-10156, sc-10157). The sheet shows
+  at once while a photo is still being read (sc-10154), and its suggestions in the top row carry the session's picture,
+  icon or initials instead of a grey circle (sc-10155).
+- **A person's phone reads her own machines' summaries (sc-10321, sign-in side).** The sign-in service records each
+  person's devices as readers: the phone signs its sealing key with its approver key and she confirms it with her
+  passkey on `/account/devices/add`, lists or removes them on `/account/devices` (an admin can remove one, never add
+  one), and her own machines, and only hers, ask for them with a signed `/workload/devices`. The app's part comes next.
+- **Record older machines' owners in one go (sc-10377).** The sign-in service's `/workload/owners` lists the nodes
+  confirmed before owners were recorded, each with the owner the control plane names now, and records the ones left checked with
+  one passkey step, so same-owner sealing can start without enrolling every machine again. A node enrolled again since
+  its key was confirmed is left for its own confirm.
+- **Send a secret from the phone to an agent's machine (sc-10401).** A session's menu has **Send a secret** on the
+  person's own machines: a name, the secret and the variable `fleetlayer secrets run` sets, signed with Face ID or a
+  fingerprint by the phone's approver key and sealed on the phone to the machine's two keys, so the control plane
+  carries only ciphertext. The phone checks the machine's keys at the fleet's sign-in service against the key a person
+  confirmed there, and the node's receipt against what it sent. The session is told it's there, never the value, and
+  nothing typed is kept. Android, and the iPhone from iOS 26 (CryptoKit's post-quantum HPKE seals it there).
+- **"What is Fleetlayer?", a page for someone you invite.** [What is Fleetlayer?](what-is-fleetlayer.md) explains it
+  twice, in two tabs: **Standard** for someone a family member or colleague just invited (what agents can do for them,
+  what stays private, and what to do next: a passkey, the phone app, a first chat), and **Technical** for the person
+  setting it up. The tabs work without JavaScript, remember the reader's choice, and both versions are in the page's
+  Markdown copy and llms.txt. After someone makes their passkey from an invite, the sign-in service now welcomes them
+  and links to it, and so do the invite page and the page for joining with an account you already have.
+- **A rollback within the day no longer restarts it (sc-10394).** On the node link and the peer link, a pin followed
+  down by a rollback keeps the time its version was first agreed, and a plain peer hello within the day keeps the pin,
+  so a side that rolls back again and again can't keep a pin from ever settling. A peer rolled back on purpose after its pin settled
+  links again after `fleetlayer-control peer unpin <name>`, which the refusal now names.
+- **A shared tool's server moves to the new program after an update (sc-10362).** The tool keeper notices a server
+  whose program was replaced or removed since it started. It stops one no connection has, and the node no longer takes
+  one back after its restart or keeps one for a caller who left, so the caller's next connection starts the new
+  program. Before, a caller that reconnected within its keep window kept an old server through every update. A server
+  still on a replaced program after 6 hours turns the node's health red.
+- **An agent's question takes an answer over several lines on the phone.** The own-words box in a question card grows
+  to eight lines and Return starts a new line. The questions plugin quotes each line of such an answer ("> ") in the
+  message the agent gets, so a line starting with / or ! no longer makes the message impossible to type (it was
+  refused and retried every minute). A blocked session's menu keeps one line.
+- **The peer link's version pin settles for a day, as the node link's does (sc-10369).** A control plane rolled back
+  soon after an upgrade that brought a newer peer-link version (a failed health check) still links to its peers, and
+  their pins follow it down; after a day, a lower version, a lost protection or a plain hello is refused as before. The
+  pin is kept in a new `peers.link_pin` column (migration 0119); a version recorded before it counts as long settled.
+- **A session's page keeps its head and message box in view (sc-9814).** In the dashboard, the session's name and
+  status stay at the top of the window as the conversation scrolls (under the bar on a phone), with Details at their
+  right; Details opens as a panel over the conversation. The message box stays at the bottom of the window all the way
+  to the newest message, and the page opens at the newest message even when pictures in it load late.
+- **Session titles start with the work.** The dashboard drops a leading "The session" or "This session" from a
+  session's one-line summary, and the summaries plugin no longer writes one: the line is the session's title in a list of
+  sessions.
+- **Same-owner sealing starts by itself (sc-10378).** Without `same_owner` in node.yaml, a node starts sealing summaries
+  and session names only to machines with its own owner the first time the owners the sign-in service shows (its own and
+  its anchored nodes') include two different people or teams, and stays on (`same-owner` in its state folder): a plane
+  with one person, or without recorded owners, changes nothing, and the control plane can't turn it off. `same_owner:
+  true` turns it on from the start, `same_owner: false` keeps it off (with a warning at start if it had started).
+- **A person's machines show their transcripts only to her own machines and devices (sc-10323, security).** While
+  same-owner sealing is on (set, or started by itself on a plane with several owners), a node a person owns now checks each transcript read and search the control plane
+  passes it, as well as the control plane's own policy check. It answers only:
+  - itself;
+  - her other machines, as the sign-in service records their owners;
+  - her, through the app or dashboard (an admin reads only the machines she owns);
+  - a read through a share.
+
+  A parent's notice that its child finished carries the child's last message only when the child's machine shows it
+  to the parent's. A terminal on one of her sessions is held to the same readers (sc-10390), since its scrollback
+  shows the conversation.
+
+  Anyone else is refused, and the refusal is noted in the node's audit log. A wrong policy no longer shows one person's
+  sessions to another. Transcripts still cross the control plane unsealed; sealing each page to its reader comes next.
+  The control plane now tells the node who a person reading is (`reader` on `link/transcript_serve` and
+  `link/transcript_search_serve`), and whether a read goes through a share (`shared`).
+- **A person's own machines seal summaries to her own devices (sc-10321, the node's part).** A machine a person
+  owns asks the sign-in service, with a signed request, for the devices she recorded there and seals each summary to
+  them too; the answer's version is kept on disk so a removed phone is never brought back by an older answer, and a
+  sign-in service without the request means no devices. Machines of a team, the organisation or nobody are unchanged.
+  The sign-in service's page and the app's button come next (sc-10382).
+- **A node refused at its hello is heard (sc-10344, from hosted audit's review).** A node the control plane refused
+  (a key that no longer matches its pin) only looked offline, and `/healthz` still counted it as linked, so a deploy's
+  health check passed. Now `linkedNodes` counts only nodes whose hello was welcomed, each refused node is a `/healthz`
+  warning, and the refusal is published on `access` as `node.link_refused`, once per reason. A node whose token keeps
+  opening links that don't prove its keys (five within a minute) is published as `node.token_misused` and degraded on
+  `/healthz`: most likely a copy of its token in someone else's hands, and a join replaces the token. The link
+  contract lists `sign-key-proof` (sc-10343's `link/challenge` and `signKeyProof`) as a capability.
+- **Sealed summaries and session names can go only to machines with the same owner (sc-10322).** With
+  `summaries: {same_owner: true}` in node.yaml, a node seals them to itself and to the anchored nodes whose owner, as an
+  admin confirmed it at the sign-in service, is its own, and believes them only from those: a member's summaries never
+  reach another member's machine or the admins' machines. An owner that can't be checked leaves that node out, and a
+  handover counts within 15 minutes. Off by default: nodes confirmed before owners were recorded have none, so confirm those again
+  first (`fleetlayer identity status` shows which).
+- **A node takes a secret put from its owner's device (sc-10117).** A put can be signed by a person's device with its
+  approver key instead of by a node, and sent from the device to the control plane's `POST /v1/secrets/put` (device
+  tokens only, checked as the person's `put_secret`); the target checks it with the key the sign-in service pinned for
+  that person (asked live, never from the plane), and takes it only from the node's confirmed owner or a person listed
+  in `identity: {put_secrets_from: […]}`. Names a person put stay theirs. A node asking the sign-in service for its own
+  owner now reads its own key's pin (the answer names the key), a pin confirmed before owners were recorded can be
+  confirmed again to get one, and an owner it can't read is an error, never "nobody". Puts from anyone are tighter too: a put can't
+  take over the variable another put secret sets, a removal that arrives before its put still keeps that put out, and
+  `fleetlayer secrets forget` leaves a floor so nothing sealed before it is taken after.
+- **The sign-in service records each node's owner, confirmed with an admin's passkey (sc-10322, sc-10117).**
+  Confirming a node's key now shows its owner as the control plane names it (a person, shown by handle and recorded by
+  ID, which no one else can take later; a team; the organisation; or nobody: the admins'), and records exactly that
+  owner, never the admin who confirms (who may be setting up someone else's machine); confirming again after a
+  handover (`fleetlayer identity enrol` once the owner changed) records the new one. Nodes of the same tenant ask for
+  it with a signed `POST /workload/owner`, and a node takes an owner only from there, never from the control plane: an
+  answer is used for at most the age its check allows, never an older owner than one seen, and refused rather than
+  guessed when the sign-in service can't be asked. `fleetlayer identity status` shows the node's own. Machines
+  confirmed before this have no recorded owner: other nodes treat theirs as unknown, never as nobody's, until an admin
+  confirms them again.
+- **`fleetlayer lease values` and `applied` work through the MCP tool server.** The leases plugin listed both tools
+  but answered "no tool called values" when they were called, so an applier (Quietdeck's Gmail-filter runner) could
+  never report what it accepts or whether a claim was applied. The server now serves every tool it lists.
+- **Another person's leases: the policy check works (sc-10309 fix).** The leases plugin asked the control plane
+  whether an agent may `read` a holder's session, a question the plane didn't answer ("isn't something a tenant
+  owns"), so another person's lease details were always hidden and every list logged a warning per holder. The plane now
+  answers a look-only `read` on a session (`_fleetlayer.dev/access/check` with `peek`); the plugin keeps each answer a
+  minute and logs a failed check once every 10 minutes.
+
+- **Agents whose work is done say so instead of idling.** The basics and `fleetlayer-practices` now tell a session that
+  has finished its work to stop the pings (unsubscribe or hand its subscriptions over); a session another session
+  started for that work also wraps up and closes, leaving new unrelated work to a fresh session, while every other
+  session stays open, rather than answering every incoming notice with "nothing to do".
+- **The phone apps read sealed summaries (sc-9683, the app's part).** Android, and the iPhone from iOS 26. In the plane root settings, an admin's phone
+  can **Read sealed summaries here**: it makes its own sealing key, binds it with the admin key (face or fingerprint)
+  and sends the binding to the plane, and the admins' machines seal each new summary to it too. The phone opens one
+  only when it's sealed to it, for the session it's shown under, and signed by that node's key as the fleet lists it
+  and the phone pinned the first time. The app also now shows the control plane's summary sentence, which it skipped
+  before.
+  before. The iPhone app follows.
+- **Claude Code's AskUserQuestion can become `fleetlayer ask` (sc-10149).** With `ask: true` in the Claude Code
+  plugin's config (off by default), a `PreToolUse` hook refuses AskUserQuestion wherever the node's questions plugin
+  serves the session, handing the agent its own questions as the `fleetlayer ask --form` to run and telling it to
+  carry on (or finish its turn: the answer wakes it), and saying when the person is away or asleep. Anywhere else the
+  question goes ahead. `fleetlayer ask hook` is the hook's command. Set-up:
+  [fleetlayer-questions](plugins/questions.md#claude-codes-askuserquestion).
+- **A question an agent asks with `fleetlayer ask` reaches your phone (sc-10149).** The plane pushes the questions
+  plugin's `person.asked` to the phones of the people who may read the asking session, under their `question`
+  setting: "Has a question for you" and the session's name, never the words. One `--to` a person notifies only them;
+  a changed question doesn't notify again, a session notifies at most once a minute, and a low-priority one doesn't
+  notify. The plane takes `person.asked` only from the node's plugin named `questions`, about a session that node has,
+  and names the session itself. `--to` takes a handle (`dana`, `@dana`) and refuses anything else.
+- **`fleetlayer session restart`: restart a session so it picks up a change** (sc-10353). Its agent is closed and
+  resumed by its session ID in the same tab and folder, once it's idle with nothing typed and no prompt, keeping its
+  tier, project, shares, subscriptions, watches and parent (which hears nothing). A session restarted while working or
+  with background tasks is told so, with the tasks that stopped. `--all`, `--harness`, `--project` or `--tab` roll
+  through a machine's sessions one at a time (`--dry-run` first); `--on <node>` and `--fleet` roll through another
+  node's or the whole fleet's, each restart decided as `close` there. A person restarts one from the dashboard
+  (Restart in a session's Details) or the phone (Restart in its menu), through `POST /v1/sessions/restart`, decided as
+  their `close`. [Usage](usage.md#restarting-sessions) lists which changes need a restart.
+- **The basics ask with `fleetlayer ask`.** Fleetlayer's basics and the `fleetlayer-practices` skill now tell agents
+  to ask the person with `fleetlayer ask`, which doesn't stop the session, and to keep the harness's own question tool
+  for when they truly can't go on without the answer.
+- **The basics hook, after review (sc-10341).** A basics hook you delete by hand stays deleted, across restarts and
+  updates (the plugin keeps a mark that it wrote it; `basics: false` and on again reinstalls it); taking it out removes only
+  that hook from an entry it shares with yours; the plugin no longer writes `settings.json` if something else changed
+  it since it was read, and keeps your keys in their order. `skills: false` now also removes the skills the node
+  installed before, so the hook prints nothing.
+- **A node's token without its keys drives nothing (security, sc-10343, from hosted audit's review).** A link served
+  every method as its node from the moment it opened, and took the node's place at once, whether or not its hello was
+  welcomed: someone holding a copied node token could act as the node (list and drive its sessions, take its messages)
+  and push the real node off, with the key pins checked at hello alone. A link is now the node's only once its hello is
+  welcomed. Until then it's served nothing but its hello and pings, what it sends unasked is ignored, it isn't routed
+  to and doesn't replace the node's live link. A refused hello, or none within 10 seconds, closes it, and a node has at
+  most four links waiting for their hello (the oldest makes way for a new one). The hello now proves the node's keys: its age keys are public, so it also
+  signs the link's challenge (`link/challenge`) and its keys with the node's sign key (`signKeyProof`). Once a node has
+  proved its sign key, a hello without a proof is refused; a node from before proofs still links, so it can update,
+  and a join or `node add` resets the rule (a node rolled back to an older build, or that lost its key).
+  A refused link that was never the node's no longer writes the fleet view's `linkRefused` while the node is linked,
+  and is marked `unproven` when it isn't.
+- **On a plane with several people, a webhook endpoint is its node's owner's (security, sc-10308).** Any agent could
+  read every endpoint's settings and parser (what a sender delivers and how it's turned into events). Now an endpoint
+  belongs to whoever owns its owner node, and once a second person signs in, other people's agents don't read it; one
+  no node owns is for admins' agents. The dashboard shows a person who isn't an admin only the endpoints they may
+  read. `owners:` can name an endpoint's owner.
+- **A new Claude setup token is kept when its account is out of usage.** The AI accounts hub checks each token with
+  one small request; an account at its weekly or 5-hour limit answers with the limit, which means the token works, so
+  the hub now saves it rather than saying it doesn't work. A token can be replaced without waiting for the limit to reset.
+- **A secret put the control plane refuses no longer makes its target a reader of the node's sealed data (part of
+  sc-10322).** `fleetlayer secrets put` checks the target's keys at the sign-in service before sealing, as before, but
+  records them as anchored (which also makes the target a reader of this node's sealed summaries and session names)
+  only once the target's receipt is back. A mismatch is still refused at once.
+- **A node on the main channel says when its control plane holds it back, and its trial checks more (sc-10229).**
+  Nodes take a main build only after their plane, so a plane that hasn't named its build for a day, or hasn't taken a
+  build that's been out a day, now shows in the node's heartbeat (update the plane). A build on trial must run the full
+  ten minutes and run every plugin that ran on the build before, besides linking; a plugin that was already down doesn't
+  count, and one that ran and then crashed once still passes. A main build whose commit GitHub can't compare (not on main) is skipped, instead of
+  ending the update check.
+- **The phone app offers the app API's version on every request (sc-10181).** It sends `Fleetlayer-Contract:
+  app-api=1`. A control plane that speaks no version in common answers 426, and the app shows its sentence at the top
+  of Sessions, with Update (the App Store) when it's the app that's behind; it asks again after a wait, so the notice
+  goes once either side is upgraded. It reads the control plane's capabilities from `GET /v1/contracts` once connected,
+  so newer features can check before they're offered.
+- **New Session never picks a shared machine for you (sc-10303).** When the control plane suggests no machine, the
+  phone and the dashboard used to fall back to the first one with room, which could be a team's. Now they pick one of
+  yours or one nobody owns, and otherwise ask you to choose. The dashboard also marks shared machines in its machine
+  menu and, once you choose one, says who else can read and message sessions there, as the phone does.
+- **A machine restored with new keys links again after a join, and a node refused at its hello isn't shown online
+  (sc-10329).** A build box resumed by a script that made fresh keys joined with its join token, but the control plane
+  still held its old sign key and refused every link, so only `node add` let it back. A join now drops the sign key's
+  pin as `node add` does, and the refusal names both ways back. Meanwhile the fleet view showed the box online on its
+  last version, since a link counted as online from the moment it opened, before its hello was checked, and a refused
+  node kept reconnecting: an auto-deployer read that as a build that couldn't link and rolled back two good builds.
+  A node is now online only once its hello is welcomed, and one whose latest hello was refused carries
+  `linkRefused: {reason, at}` in the fleet view. A join also closes the node's open links at once, and a hello only
+  pins keys on a link whose token is still the node's. A hello refused for the node's keys says so
+  (`data.reason: "key"`), and a node whose new build is on trial while its keys are refused no longer rolls the build
+  back: the trial waits until it's let in, then starts again (unless the new build presents other keys than the one
+  before, which the trial records: then the build broke them, and it goes back). The machines plugin also takes the node's sign key off a
+  box before its snapshot and puts it back at the resume, as it does its other keys.
+- **The phone's New Session says which machines are shared (sc-10260).** A team's machine shows as "shared" in the
+  machine menu, and once chosen the form says which team can read and message sessions there ("everyone" for the
+  organisation's own machines). Your own machines, and one nobody owns, say nothing.
+- **Agents on a machine nobody owns keep their channels when a second person joins (sc-10305).** sc-10255 gave a
+  channel nobody owns (a repository's CI, an alerts room) to admins' agents once a plane has more than one person, and
+  left out agents on machines nobody owns, so their subscriptions stopped without a word the moment someone else
+  signed in. Only an admin enrols a machine without an owner, so its agents now count as the admins' for channels,
+  as they already did for what's on such machines. A member's agents still need `owners:` or a rule.
+- **A subscription that stops being allowed says so (sc-10305).** When the rules change under an agent's own
+  subscription (a second person joins, `owners:` gives the channel to someone else, a rule goes), the first event it
+  misses is followed by one `access.subscription_stopped` event, delivered to the agent and shown to its owner, and to
+  the admins when the agent's machine is nobody's; `access.subscription_resumed` says when it applies again. Each
+  change is said once, after the event that revealed it went out. Watches aren't covered: they end when they fire.
+- **Another person's leases show in the queue, not what they claim (sc-10309).** On a plane with more than one person,
+  `fleetlayer lease list` and `lease show` gave every agent every lease's payload and reason, such as the other
+  person's mail filter queries. Now they go only to:
+  - the holder and its machine;
+  - the kind's applier;
+  - agents the access policy lets read the holder's session.
+
+  Anyone else sees who holds and waits, marked `hidden`. Busy refusals, waiting lines and a stuck queue's status give
+  reasons only for holders on the asker's machine. A plane with one person is unchanged.
+- **Lease events and the Leases page's reading leave out what a lease claims and why (sc-10318).** `lease.started`,
+  `lease.ended` and `lease.expired` carry the lease's ID, kind, holder and times, no payload, `payloadKey` or reason,
+  and their summaries no reason. The `lease.kind` reading drops payload, reason and how a lease ended (`detail`). The
+  dashboard's Leases page shows those only from what the leases plugin answers the person viewing it (sc-10266), and a
+  service that applies leases reads them with `lease list --json` or `lease show`, as the kind's applier.
+- **A member's machine gets no workload token by default (security, sc-10307).** On a plane with several people, the
+  sign-in service gave a workload token for any audience, OpenBao's included, to any enrolled node, a member's too:
+  `service:workload/<audience>` belongs to nobody, and nobody's things off a machine stayed everyone's. Now the
+  default gives one only to the tenant's machines, the admins' and machines nobody owns; a member's or a team's
+  machine (a rented one too) needs a rule naming the audience. The OpenBao guide says to bind
+  each role on the node, never the audience or tenant alone. A plane of one person is unchanged.
+- **An answer to an agent's question sent with no connection is kept on the phone (sc-10287).** The card says it's
+  waiting to send, and the answer goes by itself once there's a connection, after a restart too. It names the
+  question's version, so it never answers a question the agent has changed since. If it's refused once sent (someone
+  answered first, the question changed or went), the card says why and can be answered again.
+- **Every question waiting for you across the fleet, in one place on the phone (sc-10287).** While any session has a
+  question for you, Sessions has a Questions row with how many. It opens them all, high priority first, then the
+  oldest, each under its session's name (which opens the conversation), and each can be answered there. Pushed
+  screens' round Back button now has a name for VoiceOver and TalkBack.
+- **Sealed summaries are sealed to the plane's admin devices too (sc-9683, the node's part).** A node whose Unix user
+  pinned the plane root (`fleetlayer plane root show --root fr_…`) checks the root's chain against the pin and how far
+  it has checked it before, takes the sealing keys `GET /v1/seal-keys` serves only when one of the root's admins
+  signed them (one per admin, never older than seen), and adds them to each summary's readers, on the admins' machines
+  only (one person, or a machine an admin, the tenant or nobody owns: the fleet answer's `adminDevices`), so a
+  member's sessions never reach the admins' devices. The pin check is shared with the command line
+  (`root::check_pin`). The apps opening them comes next.
+
+- **The dashboard suggests a new session's folders while names are sealed (sc-10079).** The control plane records no
+  folders when names are sealed, so the New session page's suggestions went stale, then empty. It now suggests each
+  machine's folders from its sessions the person may read (the fleet the dashboard's node opens), most recently
+  active first, then the control plane's.
+- **The phone answers questions an agent asks without stopping (sc-10287, first part).** A session's questions for
+  the person (its `forms`, sc-10149) show as a card in its conversation, under what the agent last said: a topic, a
+  title, each question with its options (the agent's recommended one marked) and a field for their own words. Nothing
+  goes until Send, and the answer is sent with `POST /v1/sessions/form-answer`. If someone else answered first, the card
+  says who and from which device; a question the agent changed or took back says so. A session with a question waiting
+  has a "?" beside its name in the list. Questions addressed to someone else aren't shown.
+- **Agents ask without stopping: `fleetlayer ask` (sc-10149).** A new plugin, `fleetlayer-questions`, on each node
+  whose agents may ask. An agent asks (`fleetlayer ask "Ship it today?"`, `--option` for choices, `--many`, `--text`,
+  up to four at once with `--form`) and carries on; the question shows on its session in every app, the first answer
+  from any device is taken, and it comes back to the session as a message, once. `fleetlayer ask status` and `cancel`;
+  `--replaces` changes a question. A `person.asked` event on the `questions` channel tells apps one is waiting (who
+  asks and how many questions, never their words). Plugins can now name a message's delivery ID (`deliveryId` on
+  `message/send`), so a retry after a restart isn't delivered twice. Set-up: [fleetlayer-questions](plugins/questions.md).
+- **Pictures and files stay with a draft on the phone (sc-10161).** Before, a draft's words survived leaving the chat
+  or closing the app, but the pictures and files attached to it were lost. They're now kept with the draft, for each
+  session, until the message is sent or they're removed. They move with the draft when a session is followed or the
+  draft is sent from an ended session's bar. If a session takes fewer than the draft holds, the box says so and Send
+  waits until some are removed.
+- **The chat's round Back and More buttons have names** for VoiceOver and TalkBack. They had icons only and were
+  read as unnamed buttons.
+- **A shared browser's tab groups show the session's tab while names are sealed (sc-10037).** A session using a shared
+  tool is named to the control plane by its session ID, so its tab group showed that ID. Its node now seals the tab to
+  the tool's node beside the request (`label` in `link/tool_open` and `link/tool_serve`, passed on unread); the tool's node names
+  a new server's tab group after it when the caller's own node sealed it for that session, and the plane still sees
+  only the ID. A tab used as a tool's argument (`{session}`) no longer starts with `-`.
+- **A claim lease its service can't apply is refused, or ends saying why** (sc-10264). A `gmail-filter` lease for an
+  account the filter service doesn't have was accepted, approved and sat held with no filter. A kind can now name its
+  `applier:`, which says which values it takes (`fleetlayer lease values`), so an acquire naming another is refused
+  at once with the ones it takes (`lease list` shows them), and reports each lease (`fleetlayer lease applied`, with
+  `--failed` ending it as `not_applied` and telling its holder). The skill's and guides' examples no longer name an
+  account.
+- **A Leases page in the dashboard (sc-10266).** Every lease the leases plugin keeps, a tab per kind: the leases held,
+  waiting and waiting for approval, who holds each (linked to its session), why, since when and when it runs out; a
+  claim kind's payload as columns (a mail filter's account and query) and, for a kind whose claims a service applies,
+  whether each one is in place; and the leases that ended in the last day, with how. The `lease.kind` reading carries
+  each lease for it (`leases`, `ended`). Releasing or cancelling a lease from the page comes next.
+- **Questions on a session, answered from any device (sc-10149, first part).** A plugin can put questions for a person
+  on a session (`_fleetlayer.dev/session/forms`, grant `session.forms`); they show on the session's `meta.forms`, and a
+  person answers with `POST /v1/sessions/form-answer`, checked as their `answer` on the session. The plane names who
+  answered and the form's plugin takes the first answer to the version that's open. Only a signed-in person answers:
+  nodes, agents and services are refused. The questions plugin and `fleetlayer ask`, built on this, come next
+  ([Questions for a person](protocol.md#questions-for-a-person-forms-on-a-session)).
+- **Select Text on the iPhone (sc-10159).** A long press on a message offers Copy (the whole message) and Select Text,
+  which opens it in iOS's own text view: press and drag to select, handles, scrolling at the edge, iOS's Copy, Look Up
+  and Translate. Android keeps selecting in place.
+- **Every Claude Code session starts with Fleetlayer's basics.** The `fleetlayer` skill gains `basics.md`, a short
+  index of how to work on a fleet (ask the person so they see it, then keep going; message by address; never poll;
+  resume by session ID; leases before heavy builds; secrets never in chat; checks on everything in the background;
+  git beside other sessions) and which skill to read for what. The Claude Code plugin adds a `SessionStart` hook to
+  `~/.claude/settings.json` that prints it, so it's in context from the start and again after compaction; nobody's
+  `CLAUDE.md` changes. `basics: false` in the plugin's config takes the hook out. Codex and other agents read the file
+  from `~/.agents/skills/fleetlayer/basics.md` through the block in [Tell your agents about
+  Fleetlayer](guides/agents-know-fleetlayer.md).
+- **Two new skills.** `fleetlayer-practices` has those practices in full, and `fleetlayer-events` takes the
+  channels, CI results, webhook endpoints and watches out of the `fleetlayer` skill, which is shorter for it.
+- **Handing a machine over says what stays behind** (sc-10257). `invite add --node` and `node owner` move only the
+  machine's owner: its earlier sessions' transcripts, sign-ins, secrets and files stay in its home, its token stays
+  the same, and those sessions count as the new owner's. Both now say so when the machine had an owner or sessions,
+  with the command to rotate its token. `invite add --role admin` warns when nobody has signed up yet, since whoever
+  redeems the first admin invite owns every machine without an owner.
+
+- **Pasting into the phone's message box works on iOS 27 (sc-10158).** The box on iOS is now iOS's own text view, so
+  paste, the edit menu, dictation and selection behave as in any iPhone app. Android is unchanged.
+- **The phone shows Send anyway and Retry only where the node has them.** A message held in a session's input box gets
+  them when its node's link agreed `send-left` (`link.capabilities` in `GET /v1/fleet`); an older node's gets Send
+  again and Delete.
+- **A plane can't deliver one sealed message twice (sc-10148).** A node remembered at most 512 delivery IDs, for ten
+  minutes by its own clock, while a sealed address stays usable for up to eleven, and the plane picks the IDs of its own
+  deliveries: it could push a message's ID out with deliveries of its own, or wait out the window, and hand the same
+  address over again. A delivery by sealed address is now remembered until its address can't be used, never pushed out
+  by others, kept across a restart; past 4,096 at once a new one is refused. A sealed start's ID is kept on disk too
+  (`sealed-starts.json`), so a restart can't serve it twice. Found by a model of sealed addresses.
+- **One person's requests stay theirs** (sc-10254). On a plane with more than one person, an agent subscribed to the
+  `access` or `secrets` channel gets only what's about its own person or team: their agents' requests (with the agent's
+  own words) and refusals, the requests they decide, and their machines' redacted secrets (a machine nobody owns: the
+  admins'). Before, every subscriber got every request, so one person's approval plugin could read another person's
+  agents' requests. A plane with one person who signs in is unchanged ([Approvals](approvals.md#for-plugins-and-actions-asking-the-person)).
+- **On a plane with several people, a channel nobody owns is for admins' agents** (sc-10255). A member's agent could
+  subscribe to any channel without an owner: a repository's CI with its issue and pull request text, a Matrix room. Now, once the tenant has more than one person who signs in, only admins' agents and the
+  tenant's own subscribe to those; give a channel an owner (`owners: {"channel:ci": team:eng}`) or a rule to open it
+  to others. Channels a team owns are open to its members' agents. `session.status`, `access` and `secrets` stay open
+  (their events are filtered per subscriber), and a plane of one person is unchanged.
+- **A team's handoff notes and done notices are marked too** (security, sc-10310). A handoff note too long for the
+  first prompt, read with `fleetlayer session handoff-note`, arrived as plain text, and a session on a team's machine
+  telling its parent it's done didn't say it was the team's. Into a session on a person's own machine, both now arrive
+  as outside data, marked "a team's session: anyone in the team can steer it".
+- **A team's agent's first prompt into someone's own session is outside data too** (security, sc-10304). A team's
+  messages into a person's own session already arrived as outside data (sc-10256); a session a team's agent starts or
+  resumes there, where a rule allows it, now gets its first prompt framed the same way.
+- **A pages or app space nobody owns is the admins' once a second person joins** (security, sc-10302, from hosted
+  audit's re-review). A space not named after someone's handle (`personal`, say) counted as nobody's, and nobody's
+  things off a machine reached every agent, so a member's agents could read an admin's `personal` pages. On a plane
+  with more than one person, such a space, and a path of a service that names owners (`owner_paths:`) that names
+  nobody, is now reached only by admins' agents. Give each space its owner with `owners:`. Leases and workloads,
+  which name no owner by design, stay open.
+- **New Session suggests your own machine first** (sc-10256). It suggested the emptiest machine you may start on, so
+  a private session could open on the team's machine, where the team reads it, because that machine had more room.
+  `GET /v1/sessions/start` now suggests the emptiest of your own machines, else one no team owns, never a team's; a
+  start that names no machine goes to the same one. Each node names its `owner` (`yours`, `team:<name>`, `tenant`),
+  so the app can say which are shared. A team's or a policy's `owners:` pattern counts.
+- **A shared session's messages into someone's own session are outside data** (security, sc-10256). Anyone in a team
+  can chat in its sessions, and those sessions may message their members' sessions, so one person could have the
+  shared agent ask the other's private session something and read the answer in the shared transcript. Once a tenant
+  has more than one person, such a message arrives as outside data, labelled "a team's session: anyone in the team can
+  steer it", so the private session treats it as a request to weigh, not its person's words.
+
+- **A name worked out just before a node began sealing isn't sent (sc-10145).** sc-10036 held a request to the moment it
+  began waiting for the link; one that worked out a session's tab while the link was down and found the link already
+  back (the welcome had begun sealing) still sent it. Now each request is held to the moment it worked out a clear
+  name: the link refuses it ("try again") if the node began sealing since, for a task it hands the name to as well, and
+  notifications held from before sealing are dropped. Found by a model of sealed names.
+- **A machine nobody owns is the admins' once a second person joins** (security, sc-10253). A member's agents reached
+  any node with no owner, and their requests about it went to her: on a home plane whose machines were never given
+  owners, her agent could read the admin's sessions there and approve itself. Now, with more than one person, only the
+  admins' agents (and agents nobody owns) reach a machine nobody owns, and requests about it go to the admins. A plane
+  of one person is unchanged.
+
+- **The push relay's `/healthz` reports real failures** (sc-10203). It used to answer "ok" whenever the process was
+  up. It now answers JSON with each platform's sends over the last hour (`sent`, `gone`, `failedPhone`,
+  `failedProvider`, `refused`, `lastError`). It answers 503 when Apple or Google refuses the relay's own key or
+  account and nothing has got through since, or when more than half of a platform's recent sends failed for reasons
+  that aren't one phone's. Error messages no longer carry the request URL, which held a phone's push token. New page:
+  [The push relay](push-relay.md).
+- **Icon pictures come from the plane, never from an agent's address** (sc-10224). A session icon's `--picture` or
+  `--site` is fetched by the control plane as the rule is set (https only, a host name that resolves to public
+  addresses, checked on every redirect, 1 MiB at most), re-encoded as a PNG of 256 pixels at most, and served from
+  `GET /v1/icons/<hash>` to people whose fleet shows it. An agent that sets a picture learns nothing about who views
+  it; the source address stays in the audit log and `fleetlayer icon list` for the agent that set it. Apps load a
+  `picture` from the plane with their own token. A picture or site rule set before this shows no icon until it's set
+  again.
+- **Taking over a session's browser tab finds that session's browser by its ID** (sc-10111). A node now says which
+  session opens a tool (`callerSessionId` on `link/tool_open`), and a view finds the session's browser by it, and is
+  decided again on it every 30 seconds. Before, a session renamed while its browser stayed open could have its
+  browser shown to someone who asked for another session that took its old tab name. A tab two sessions share is
+  refused (ask for one by its session ID), so a view is never approved for one and given the other's browser.
+
+- **A passkey made during a hold is never the agent's** (sc-10206). When a person takes over a browser from their
+  phone, the bridge removes every virtual authenticator the agent added beforehand (`WebAuthn.disable` in every tab and every other site's frame in it)
+  before anything is shown, and ends the hold if the browser won't; the agent can't add one back until the hold ends.
+- **A fallback for some of a channel's subjects** (sc-10217). `fleetlayer-control fallback ci visualci@agents --subject
+  'your-org/*'` sends the events nobody subscribes to on those subjects (a subject, a whole repository, or a prefix)
+  to the session that owns them, ahead of the channel's own fallback and the fleet's trouble fallback, so one
+  project's failed CI no longer lands with another project's coordinator. The closest pattern wins, and the delivery
+  says it came as that fallback. Migration 0114 ([Events](events.md#events-nobody-hears),
+  [CI results](guides/ci-results.md)).
+- **A link opens the phone app on a fleet (sc-10202).** `ai.fleetlayer.mobile:/connect?fleet=<address>` fills the
+  fleet's address in on the first screen (or "Add a fleet"), and shows a fleet the phone is already signed in to.
+  Only https addresses; it never signs in by itself.
+- **The push relay's image honours `FLEETLAYER_PUSH_CONFIG`.** Its image passed `--config /etc/fleetlayer-push/push.yaml`
+  itself, which overrode the variable, so a deployment that set it crash-looped looking for the default path. The
+  path now comes from the variable, else that default.
+- **The person's password manager stays out of agents' tabs on pages that focus a field as they load.** A page that
+  adds a field and focuses it in the same moment (Apple's new-key page, sign-up and token pages) had 1Password's menu
+  open before Fleetlayer marked the field, and Chrome took the tab from the agent. Fields are now marked as they take
+  focus, inside open shadow roots too, and an agent's `browser_navigate` ends a sign-in it showed the person, so the
+  next page isn't left open to the password manager (sc-10201).
+- **A request you see but don't decide says "Someone else decides", not "An admin decides".** Since requests go to
+  whoever owns what they're about, an admin sees others' browser takeovers without deciding them, and a member's
+  agents' requests may go to an admin or to a team: the dashboard and the phone no longer name an admin (sc-10143).
+- **People are refused in plain words.** The phone app and the dashboard showed a person the policy's wording
+  (`person:masha may not attach fitness@app-builds (access control: …)`). A person now reads "You can't chat in fitness
+  on app-builds. If you need it, ask one of this place's admins"; agents still get the policy's words, and the rule is
+  in the audit log.
+
+- **An invite can hand machines over.** `fleetlayer-control invite add --node <machine>` (repeatable; `nodes` in the
+  admin API's `invite`) names machines that become the person's when they join, recorded as the inviter's change. Before,
+  `node owner` had to wait until they'd signed up.
+
+- **A member's approval requests go to her, not to every admin (sc-10116).** A request goes to whoever owns what it's
+  about: the person or team that owns its target, the tenant's admins for the tenant's own things, and the asking
+  agent's owner for nobody's. Only whoever it goes to sees it, decides it and gets the push; an admin also sees their own agents'.
+  An `ask:` rule can send its requests to `admins`, a team or a person with `approvers:`. The admin token and the
+  operator's command line still decide anything, recorded as such. An admin's `access` feed leaves out refusals about
+  another person's agents. The request's `goesTo` says who it went to. Upgrading: requests filed before this go to the
+  admins, as they did. [Who decides a request](access-control.md#who-decides-a-request).
+- **A team's members chat in the sessions on its machine by default.** They could only read them until a rule added
+  `attach`, so a shared project's session stayed read-only for the people it was for. People's default (`own`) now
+  lets them read, chat in (`attach`) and start (`start`) sessions on machines their teams own. Answering its prompts,
+  interrupting or closing one still takes a rule, and a `deny` rule takes the rest away.
+
+- **After accepting an invite, people are told what to do next.** The sign-in service's signed-in page, where someone
+  lands after making their passkey, now says to install the Fleetlayer app, type the fleet's address (the new `fleet:`
+  setting, the control plane's public address) and sign in with that passkey, when an app on a phone signs in there.
+  And someone already signed in whom the policy doesn't let use the app sees "No access" before any passkey prompt,
+  not after it. An **Open in the Fleetlayer app** button and a QR code (`ai.fleetlayer.mobile:/connect?fleet=…`) open
+  the app on that fleet (app 0.2.1 or later). The invite page no longer says "Join Default" for a place nobody has named, nor the handle the admins
+  chose for them.
+
+- **Everyone signs in to the phone app by default.** A member invited to a fleet used to need a `sign_in` rule on
+  `service:mobile`, and without one the app's sign-in ended on "No access" right after their passkey (admins got in,
+  so whoever set it up never saw it). The built-in default now lets every person sign in to the app: its device acts
+  as them only, so it opens nothing they couldn't reach already. A `deny` rule, or `default_people: deny`, takes it
+  away.
+
+- **A long lease queue that keeps moving isn't reported as stuck.** A kind's `stuck_after` now counts from when the
+  first in line joined or from the last time a slot changed hands, whichever is later, so a merge queue eight deep
+  that hands over every few minutes no longer turns its node's health check red; a slot that stops changing hands
+  still does.
+- **A held browser keeps more of the person's sign-in to themselves** (sc-10114). While a person holds a browser from
+  their phone, the agent may switch on only the domains a page needs, no longer WebAuthn (which could route a passkey
+  they create to the agent's virtual authenticator), FedCm, DeviceAccess, Autofill or Debugger, and what WebAuthn or
+  Autofill report from the held tab never reaches it. A
+  message from the agent's browser driver the bridge can't parse (a lone surrogate, nesting too deep) is refused,
+  where it used to go on unchecked past the bridge's and the guard's refusals. An HTTP sign-in's
+  `Fetch.authRequired` reaches the agent bare; a page that floods a hold with requests can't push the sign-in POST out
+  of what the bridge remembers (past 4,096, no posted data is the agent's at all); a method name written with JSON
+  escapes is read like any other, in the bridge and the browser guard. The phone hears when its input is dropped for
+  coming too fast, the node gives up on a bridge that stops reading after five seconds, and Chrome starts without the
+  node's `FLEETLAYER_*` variables (the bridge's focus key among them).
+- **Versions for every protocol** (sc-10181). Each protocol and format that crosses a process or a machine (the node
+  link, plugins, connected fleets, the HTTP API, events, the CLI's JSON and the rest) is now a contract with a name,
+  a version and a list of capabilities. They're listed in one registry file. `fleetlayer contracts` prints the
+  contracts your build speaks, and so does `GET /v1/contracts` on a control plane, which asks no sign-in. The
+  handshakes don't use it yet: the node link, plugins and connected fleets move to it one by one. A new page says
+  how two builds of different ages agree on a version, and which changes each stage allows
+  ([Versions and compatibility](compatibility.md)).
+- **Follow main, signed** (sc-10184). Every commit on main that passes CI is published as a signed prerelease,
+  `main-<sha12>`, shaped like a release: Linux and macOS tarballs, a `build.json` (commit, version, height, the control
+  plane's newest migration) covered by `SHA256SUMS`, signed by `main-build.yml` on main, and the five ghcr images by
+  digest (`IMAGES`), with `:main` moving to the newest. Nodes follow it with `update: {channel: main}`, always checking
+  the signature: the highest build at least `min_age_minutes` (30) old, never past their control plane's commit (the
+  plane now names its version and commit when a node links), checked against the signed `build.json` so a node never
+  moves to a lower height. Builds older than 14 days are pruned, keeping the newest 50; `scripts/release/verify
+  main-<sha12>` checks one. Any build a node updates itself to now runs on trial: not linked to its control plane within
+  ten minutes, or crashing three times at start, and the node goes back to the build before it and holds that one (a
+  day, then for good after a second failure); a node updates only while linked and with no build on trial
+  ([Following main](releasing.md#following-main)). The installer takes a main build too
+  (`FLEETLAYER_VERSION=main-<sha12>`), checking its signature with cosign. Signatures are minted only by the job that signs, never one that runs
+  build code; nodes, the installer and `scripts/release/verify` pin the signing run's repository, trigger and ref as
+  well as the workflow, and a node skips a main build whose height isn't GitHub's count of commits to it. The installer won't
+  install a main build without cosign, and a machine that runs a control plane never rolls back across a change in the
+  control plane's migrations (the failed build stays, held, and the heartbeat says so).
+- **The node link agrees on its version** (sc-10181, step 2). A node's hello now offers the versions of the link it
+  speaks, and the control plane answers with the one they'll use, or refuses with a message that says whether the node
+  or the control plane needs upgrading. Nodes and control planes from before this still link (they're taken as link 1),
+  and a capacity limit from a newer node that the control plane doesn't know is ignored instead of refusing the node.
+  `GET /v1/fleet` lists what each linked node's link agreed (`link`), so the apps can show Send anyway and Retry only
+  for nodes that have them (`send-left`).
+- **Plugins agree on their version with the node** (sc-10181, step 3). The node offers the plugin protocol versions it
+  speaks, each plugin answers with the one it speaks, and a plugin the node shares none with is reported broken with a
+  message saying whether to upgrade the node or the plugin. The node now also checks the plugin's ACP version. Plugins
+  from before this still start: they're taken as speaking the version they name in `protocol`.
+- **Connected fleets agree on the version of their link** (sc-10181, step 4). Before dialling, a plane reads the other
+  plane's `/v1/contracts`; when both speak versioned contracts, the link's handshake carries the versions and binds
+  them into its proofs, and a plane with no version in common is told which side to upgrade. Once two planes have
+  agreed one, neither accepts the older handshake from the other again. Planes from before this still link as they did.
+- **The app API says its version on every answer** (sc-10181, step 5). A request to the control plane's `/v1/` API may
+  name the versions of `app-api` it speaks in a `Fleetlayer-Contract` header (`app-api=1-2`); every answer carries
+  the version used, and an app with none in common gets `426 Upgrade Required` saying which side to upgrade. A request
+  without the header counts as version 1, so today's apps carry on. The push relay now ignores fields it doesn't know
+  in a phone's registration, so a newer app can add one; a push itself stays strict, so nothing readable rides
+  beside its sealed payload.
+- **Contract breaks are reported in CI** (sc-10181, step 6). The node link's hello and welcome and the plugin
+  contract's metadata now have JSON Schemas, snapshotted in `crates/fleetlayer-protocol/schemas/`. A test lists what
+  changed since the snapshot, as breaks and additions, on each CI run's summary page; during alpha it only reports.
+  `scripts/check-contracts` prints the same, and `scripts/check-contracts snapshot <tag>` takes new snapshots at a
+  release.
+- **This build is tried against the last release** (sc-10181, step 7). A new Compat workflow links this build's
+  control plane with the last release's node and the other way round, on each push to main, and says on its summary
+  page whether each pair linked or was refused cleanly. Information only during alpha.
+- **A node refuses state a newer node wrote** (sc-10181, step 8). `~/.local/state/fleetlayer/FORMAT` records the
+  format of the node's state; a node rolled back past a change to it stops at start and says to run the newer build,
+  instead of misreading the files. A key in node.yaml that the node doesn't know now says which build the node is, and
+  to upgrade it if the key is from a newer Fleetlayer.
+- **A delivery kind or turn cause from a newer Fleetlayer reads as unknown** (sc-10181), instead of making the whole
+  message unreadable: a newer node or plugin can add one without an older one refusing what it sends.
+- **Links never agree less than before** (sc-10342, from hosted audit's downgrade review). A node remembers the link
+  version and protections it agreed with each control plane (`~/.local/state/fleetlayer/link-pins.json`) and refuses a
+  plane that later agrees less, with a warning; a control plane does the same for each connected fleet, by version.
+  Protections are the capabilities marked `pinned` in `contracts.toml` (`sealed-names`); a plane rolled back to a build
+  without an ordinary feature still links. Rollbacks on either side still link too: a pinned version or protection
+  is enforced only once it has held for a day, and a node is held only to what its own build speaks. A refusal is a
+  problem on the node's heartbeat, and between planes a `peer.downgrade` event on `access`. The Compat workflow checks
+  that each pair agreed exactly the version and capabilities both builds speak, and the release's build attestation.
+- **A message of several paragraphs from the phone is sent again, instead of stopping half-typed in the input box.**
+  Claude Code, when busy, shows a long typed line as a pasted block (`[Pasted text #4]`), and Fleetlayer waited for
+  the line itself before pasting the rest, so a message with a long first paragraph stopped with only that paragraph
+  in the box and "the line then read something else". A long first line now counts as ours in either form. One
+  session's stuck input box (an earlier message left there, someone typing) also no longer marks its node unhealthy;
+  the node's health shows only delivery failures (the session manager unreachable, keys or pastes failing).
+- **A message held in a session's input box never blocks you** (sc-10153). Held messages get Send anyway (Enter on
+  what the box holds, `POST /v1/sessions/send-anyway`) and Retry (Enter when it's all still there, or typed again in
+  full when only part went in, however long ago). Your next message sends a held one first when the box still holds
+  exactly it, so they arrive in order. A held message resolves by itself once its box empties, as sent or gone, through
+  each session's new `leftSays` and `resolvedSays`. The phone app shows a held message with Send anyway, Retry and
+  Delete, and drops it or offers it again as the session's box resolves it.
+- **Internals: sealed names are model-checked** (sc-10144). Three models check that a plane that seals never receives a
+  clear name, that a node shows only names the session's node sealed (never an older one after a newer), and that a
+  sealed message reaches only the session it names, once. They found two gaps, both open and filed: a request that
+  works out its name while the link is down and finds the link back, sealed, can still go under its tab (sc-10145);
+  and a plane can deliver a sealed message twice by pushing its delivery ID out of the node's memory, or once the ID
+  runs out while the address, by a clock up to a minute ahead, is still fresh (sc-10148)
+  ([Internals](internals.md#sealed-names-the-control-plane-never-reads-a-sessions-name)).
+- **Agents set people's notifications and sessions' icons** (sc-10142). Each person's notification settings (which
+  events notify them: `needs-you`, `question`, `done`, `message`; on which devices: phone, web, desktop, Slack, email;
+  per session, and mutes) are on the control plane now, for the phone, the web chat and the desktop to follow
+  (`GET`/`PUT /v1/me/notify`, and `notify` on each session of a device's fleet). An agent sets them with `fleetlayer
+  notify`: its node owner's, and someone else's only for a session it started (or one on its own node shared with them)
+  while they allow agents; every change is audited, and a permission prompt the person may answer still reaches them when an agent
+  muted it. Phone pushes follow the settings. Sessions get icons by rule, each for one node's sessions (`fleetlayer icon set --project|--folder|--session`,
+  a library icon, text, a site's icon or a logo), shown as `icon` on each session in `/v1/fleet`.
+  [Notifications](notifications.md)
+- **Internals: browser keys are model-checked** (sc-10103). A new section shows a tab's sign-in as a state machine and
+  checks that a challenge signs in once, that no page is shown on a "yes" older than a "no" the dashboard heard, and
+  that the idle sweep spares a key used since it read it. The model found two races, both now fixed: the sweep revoked
+  a key used a moment after it read it as idle, and an old "yes" arriving after a newer "no" let a browser signing in
+  just then see pages ([Internals](internals.md#browser-keys-a-key-that-cant-sign-in-shows-nothing-more)).
+- **A request that waited out a link outage isn't sent in the clear to a plane that began sealing names (sc-10036).**
+  A node that hadn't heard names were sealed worked out a session's name as its tab while its link was down, and a
+  request that waited for the link sent it once the link came back, even to a plane restarted with `sealed_names`
+  on meanwhile. Now the node refuses to send such a request ("try again"), and the second try names the session by
+  its ID.
+- **Sessions don't vanish while their node reconnects** (sc-10119). A restarted node's first lists hold only what its
+  session managers have reported so far, and each list replaced the last, so `/v1/fleet` briefly left out sessions that
+  were still running, and a phone's chat said "This session is gone" mid-typing. The sessions of a node that isn't
+  linked (the control plane's own restart included) are now listed with `reconnecting: true` and `lastSeen` for
+  `reconnect_minutes` (in `control.yaml`, 5 by default; after that they're listed unmarked under an offline node, as
+  before), and those a node leaves out within a minute of linking stay listed the same way until it lists them again.
+  [Dashboard](dashboard.md)
+- **The phone's "it wasn't sent" notice goes once the session moves on.** A message whose text was left in a
+  session's input line and then sent or cleared there stopped with the node's reason under it, and stayed there
+  until deleted, long after the box was empty. It now leaves by itself once the session takes a turn after it
+  stopped, or a later message to that session goes through. A message refused because the input line read something
+  else after it was typed there was shown as failed, with only Delete: it's now held the same way, with Send again
+  first.
+- **The phone's chat never blanks while its session reconnects.** The app showed a conversation only while its
+  session was in the plane's latest list, so a node restart or a deploy flashed "This session has ended" and took the
+  message box with it. A chat now keeps the session as last heard and shows "Reconnecting…" at the top while it's
+  missing (or the machine is offline, or the plane can't be reached), and says it has ended only when the session
+  stops running or its node has been back 45 seconds without it. An ended chat keeps its draft, with Resume, Send to…
+  (another running session) and Copy above the message box; a session that goes on as a new one in the same tab is
+  followed, draft and all. Drafts are also saved the moment the app goes to the background.
+  [Phone app](guides/phone-app.md#screens)
+- **Taking over a browser tab is the person's own approval** (sc-10109, sc-10115). The request names them: they
+  approve it with their own passkey, Touch ID or Face ID, and an admin may refuse it but no longer approves it for
+  them (a member who isn't an admin couldn't approve their own before). The approval is bound to the device asking,
+  which the request names, and to the session's browser connection, and waits five minutes to be used instead of an
+  hour. Also: of several connections to the same browser the newest is taken over (two used to block takeovers); a node
+  that's offline is refused before anything is asked; someone who may attach but not use the browser learns nothing
+  about it; a removed device's views end at once; a view the control plane can't decide again ends; and the 30-second
+  recheck of open streams restarts after a failure and is a `/healthz` problem when it stops.
+- **Hand a secret to a session without it entering the chat** (`fleetlayer secrets put <name> --node <node>`, sc-10117).
+  The value is read hidden from the terminal (or from stdin), sealed and signed on that machine to the target node's
+  keys, and relayed by the control plane, which sees only the name and keeps nothing, and can't forge, replay or
+  silently drop one (the target checks the putting node's signature and answers with a receipt). The target must be
+  online. On the node it's `secret://<name>` for `fleetlayer secrets run` (which also sets the credential variable
+  chosen with `--env`), optionally a file in `~/.local/share/fleetlayer/secret-files` (`--file`), scrubbed like any
+  delivered secret and kept across restarts; `--session` tells a session its name, never its value.
+  `fleetlayer secrets remove` takes it away. A new policy verb, `put_secret` on `secret:<name>@<node>`: agents on their
+  owner's nodes, asked the first time like `sync`, never sessions listed in `untrusted:`. A node from before this
+  release refuses puts, saying to upgrade it.
+- **Inviting someone is easier to get right** (found by a dry run of adding a family member to a fleet).
+  `fleetlayer-control invite add` now prints the link to send, not only the code, when `control.yaml` sets `signin:`.
+  The code stays alone on stdout for scripts. When a person, not an agent, is refused (in the phone app or on the
+  dashboard), the refusal now says to ask one of the place's admins instead of "report it to your person". The
+  sign-in docs register the phone app under the name it really signs in with (`mobile`, returning to
+  `ai.fleetlayer.mobile:/signin`), and say that members need a `sign_in` rule on `service:mobile`. The household
+  guide gives every step of inviting someone, in the order they work.
+
+- **A late "yes" about a browser key no longer undoes a "no".** The dashboard's answer cache took whichever answer
+  arrived last, so an older check's "yes" landing after a newer "no" let a browser that was signing in just then see
+  pages for up to a minute after its key stopped working. Answers are now numbered by when they were asked, and an
+  older one never replaces a newer one, even after the newer one stops being trusted. Found by the browser-keys model.
+- **The idle sweep no longer revokes a browser key used while it ran.** It picked keys unused for 90 days, then revoked
+  each, so a key that signed a browser in between was revoked anyway. The revoke now checks the key is still unused, in
+  the same statement. Found by the browser-keys model.
+- **A dashboard with a `view` token is ready again.** Its `/healthz` read the fleet with no person, which the control
+  plane refuses a view token, so it always answered 503 and Kubernetes never marked it ready (a `browser_keys`
+  dashboard, sc-9994). For a view token it now answers 200 while the control plane answers and takes the token.
+- **The internals page shows how each checked part works** (sc-10067). Each section now opens with a plain account
+  and a state machine drawn from every state its model reaches (a lock holder, a federation ID's record, a delivery ID,
+  a held message, a switch), above the rules and what the checker found; a generated map at the top says which part
+  each section covers, and the page says once what "checked every way it can go" covers and what it doesn't.
+- **A message to a connected fleet is never delivered twice after a timeout on the receiving side, and arrives within
+  what its sender waits** (sc-9944). The peer message model gained a receiving plane whose own delivery to the session
+  times out: it answered "not delivered" and forgot the federation ID, though the session may have taken it, so a
+  resend was told "not delivered" or, once the node's own record was gone, delivered again. Now such a delivery (or a held one) is kept and answered "pending", then and to every
+  resend. The sending plane tells the other its wait (`deadlineMs`, at most ten seconds, less the way back) and waits
+  no longer than its own sender does, and the receiving plane delivers within it. "It may still arrive" answers carry
+  `mayHaveArrived`. The node writes its delivery IDs on the blocking pool, still in order and before each handover.
+  Docs: internals (a generated diagram), connected fleets.
+
+- **Fixed: the control plane's storage key from the plane signer failed about half the time** (sc-9507). The signer
+  read the control plane's one-time X25519 key as an Ed25519 key, which most X25519 keys aren't, so push handles often
+  stayed unsealed until a lucky retry. It also wrote the secret before a waiting signer had a folder; it now refuses
+  until the plane is set up. Found by the cells end-to-end run.
+- **Link your own Google account** (sc-10092). Someone who signs in with a passkey can now link their account at a
+  configured provider (Google Workspace, any OpenID Connect provider) under Linked accounts on the sign-in service's
+  signed-in page, then use "Continue with Google" without an admin's invite. Linking and unlinking each take a fresh
+  passkey (not one held for the operator's approval), and linking must come back to the same browser session. A link
+  is refused for an account linked to anyone already (without naming them), for a second account at the same
+  provider, or for someone who isn't a member of the provider's tenant. Unlinking never leaves the person without a
+  way in, and signs out the browsers that came through that provider. Both send the person a security email and go in
+  the audit log (`upstream_linked`, the new `upstream_unlinked`). [Sign-in](plugins/signin.md#linked-accounts)
+- **`/healthz` names linked nodes too old for the control plane.** It knows the oldest node version it fully supports
+  (now 0.4.28, raised with each "Upgrading" note that needs it) and lists linked nodes below it under `degraded`, by
+  name and version, so an uptime check goes red when the control plane runs ahead of its nodes into a combination where
+  features break (a control plane ran 11 hours that way, every check green). Nodes merely older than the control plane
+  are `warnings`. The node list says why (`versionProblem`), and the dashboard shows "too old" beside the version
+  (sc-10084).
+- **A node can seal its session names itself (sc-10086).** `names: {sealed: true}` in node.yaml seals that node's
+  session names from its start on, whatever the control plane says, so a plane someone else runs can't keep them
+  readable: the same one-way switch as the control plane's `sealed_names`, set before the node links. The node tells
+  the plane when it links; the plane records it for good and refuses a policy rule that names some of that node's
+  sessions and not others. Other nodes seal addresses to it only when they seal too: set it on every node to keep a
+  whole fleet's names from the plane. With names sealed either way, transcript search hits come back named by
+  session ID, no longer by tab. Docs: envelopes (sealed session names), the skill.
+- **Nothing a sender names gets a message past a usage hold.** A node let a delivery past the hold for a session paused
+  for usage when its subkind started with `usage.`, which senders choose: another node's session, a service token, or
+  an event's kind, so the usage channel's own events also reached a paused session subscribed to them. Now only the
+  control plane's own notices pass, marked as such on the delivery (`usageNotice`), and a message or service send
+  naming a `usage.` subkind is refused. The usage holds model checks it ([Internals](internals.md#messages-held-for-a-paused-session-none-lost-none-twice-in-order)).
+- **A session ID that reads like a reserved name no longer becomes a session's name** (sc-10071). A session whose tab
+  reads like a person, team, role or plugin already acted under its session ID. Now, when that ID itself reads like one
+  (`plugin:x`, from a harness that lets a session choose its ID), the node names it `session-plugin-x`. So it can't
+  subscribe or open tools as `plugin:x@node`. Today's harnesses give UUIDs, so nothing changes for them.
+- **A hosted cell's dashboard signs people in with browser keys** (sc-9507, sc-9994). The provisioner gives each cell's
+  dashboard its own Secret with a `view` token and, when `provisioner.public.dashboard_url` is set, its public address;
+  the control plane takes the token's hash and the address from `cell-secrets` at start (new settings
+  `view_token_at_start` and `dashboard_file`), and the dashboard reads its address from a file (`base_url_file`). The
+  plane's owner pairs each browser from the Fleetlayer app. The admission policy lets a dashboard pod mount only that
+  Secret. [Cells](cells.md), [browser keys](browser-keys.md#the-dashboards-side)
+- **Hosted cells run with session names sealed** too (`sealed_names: true` in the cell's control.yaml, beside
+  `sealed_summaries`), now that sealed names cover every place a plane named a session (sc-9581, sc-9507).
+
+- **Sign in to a view-only dashboard with a paired browser** (sc-9994). `browser_keys: true` in a view-only
+  dashboard's settings adds `/_/browser`: the browser makes a key it can't export and shows it as a QR code to scan in
+  the Fleetlayer app (Settings, Plane root, Browsers, Pair a browser), with a Copy code button and its fingerprint.
+  Once paired, the page signs in by itself as the person the owner chose. Each page rechecks the key with the control
+  plane at least every minute, so unpairing a browser or removing its person signs it out within a minute.
+  `fleetlayer-dashboard demo --browser-keys` shows it with a made-up fleet. [Browser keys](browser-keys.md#the-dashboards-side).
+- **A node can seal its summaries itself** (sc-9686). `summaries: {sealed: true}` in node.yaml seals every summary the
+  node publishes from its start on, whatever the control plane says, so a plane someone else runs can't keep them
+  readable. It's the same one-way switch the control plane's `sealed_summaries` flips. A node that seals summaries, either way,
+  now refuses catch-ups ("since your last message"), whose text the control plane would read.
+- **Browser keys, second part: signing in with them** (sc-9994). A view-only dashboard, with its `view` token only,
+  asks the control plane for a single-use challenge for a browser's key, the browser signs it, and the control plane
+  answers who it is. It also answers the dashboard's rechecks, at least every minute. Only an active key whose person is
+  still a member, used in the last 90 days and paired on the plane's current dashboard, signs anyone in. [Browser keys](browser-keys.md#signing-in).
+
+- **A switch never leaves two sessions in a tab or none, and the new one can always read its note** (sc-9944). A
+  stateright model of `session switch` (fleetlayer-models handoff_switch) found three ways, each a counterexample with
+  its fix off. The control plane deleted the handoff when the start didn't answer in time, though the session could
+  start after that and then not read its note. The switch resumed the old session on any error, a timeout included,
+  next to a new one that had started. A node restart after the close forgot the switch and left the tab empty. Now a
+  handoff is taken back only when its start certainly failed (a session waiting at its startup screen may have
+  started, so its handoff is kept). An unsure switch waits until no start of the tab can still come, then looks in the tab. Switches are kept
+  in `switches.json` and settled after a restart, once the session manager has listed its sessions, and only one switch
+  per session runs at a time; one that can't settle tries again every five minutes and shows as a node problem. A handoff that timed out says the new session may have started. Docs: internals (three generated diagrams), usage, the skill, guides-to-write.
+
+- **Browser keys, first part: adding and revoking them** (sc-9994). The plane's owner adds a browser's own key from the
+  Fleetlayer app with a statement their plane-root admin key signs, for viewing as one person (made on first use).
+  The control plane takes it only from a current root admin, for its own plane, root and dashboard, signed within five
+  minutes, and only once per key. It revokes keys on request, when their person is signed out everywhere, and after 90
+  days unused. The dashboard's sign-in with them comes next. [Browser keys](browser-keys.md).
+- **Pair a browser with your plane from the phone app** (sc-9994). On an admin phone, Settings, then Plane root, then
+  Browsers lists the browsers that open the plane's view-only dashboard, unpairs them, and pairs a new one: scan the QR
+  code its pairing page shows (or paste its code), compare the browser's name, address and key fingerprint, choose the
+  person it signs in as, and sign with your face or fingerprint. The app refuses a code for another plane or from any
+  address but the dashboard the plane publishes. Android scans with CameraX and ZXing; the camera permission is asked
+  for the first time it's used ([Plane root](plane-root.md#in-the-fleetlayer-app), [Browser keys](browser-keys.md)).
+- **Taking over a session's browser tab from your phone, first part: the control plane** (sc-9817). A signed-in
+  device asks `POST /v1/sessions/browser/view` for a session's open browser. It's decided as your own use of that
+  browser and your attach on the session, never through a share, and always asked, for that one view. The control
+  plane relays the view's stream (one a tab, two a person, 15 minutes at most) and ends it when the session's
+  browser connection closes, the device signs out or access control no longer allows it
+  ([protocol](protocol.md#taking-over-a-browser-tab)).
+- **Taking over a session's browser tab: the whole browser is held, and the phone fills sign-in forms** (sc-9817,
+  sc-10108, sc-10110). While a person holds a tab, every tab of the agent's browser takes only what keeps it alive
+  (from another tab on the same site, the agent could otherwise read the held page), scripts in its other tabs are
+  paused, and what the held page logs or requests never reaches the agent's records. The phone's taps no longer let
+  the computer's password manager into the tab. The phone can reload the page (clearing what the agent left in it),
+  and fill a sign-in form from its own username and password fields: the bridge types them in its own isolated world,
+  only into the frame whose origin the phone showed, and what the person types is masked in what the agent's browser
+  sends back. See [protocol](protocol.md#taking-over-a-browser-tab).
+- **Taking over a session's browser tab, second part: the computer's side** (sc-9817). The node serving the browser
+  seals the view with the phone end to end (it accepts only a phone the fleet's sign-in service pins for that
+  person) and shows the agent's tab live: Chrome's screencast to the phone, and the phone's taps, scrolls, typing and
+  a few keys into the tab, with the page's address first and on every navigation. A tap aimed at a picture that's no
+  longer on the screen is dropped. While the person holds the tab, every call of the agent's in it is refused in words
+  saying why (nothing but what keeps the tab alive), and the session is told when the person takes the tab and when
+  they hand it back. The fleet's own pages are never shown. The phone apps' side comes next.
+- **A `view` token scope** for view-only dashboards. It reads as the person the request names, and only as them, and
+  the control plane refuses it every change, whoever it names. Until now a view-only dashboard's token was a delegate
+  token, which could approve. A token scope this release doesn't know (a newer one's, after a rollback) now reads
+  nothing, where it used to read like `read`. See [Access control](access-control.md).
+- **The sync server checks who sent a request before reading it.** A sync client now sends the bytes it signed as
+  they were signed. The server checks the signature over them, the route and time, and for an upload that the signer
+  has an account, all before decoding anything. An upload at the size limit from someone without an account used to
+  cost it the request's decoding (over 30 seconds of a thread when packed with compressed public keys) and about
+  900 MiB of memory; now it costs one pass over the body and the body's own memory. Requests
+  and answers are also read and written off the threads that answer the others, so `/health` keeps answering while a
+  large one is handled, and public keys are read only in the full form Fleetlayer has always written. Clients and
+  servers from before this change can't talk to each other.
+- **The sync server can't be kept busy by an unsigned upload.** It reads a request before checking its signature, and a
+  request packed with public keys in their compressed form, each costing 50 times a full key to read, could hold one of
+  its threads for tens of seconds. Keys are now read only in the full form Fleetlayer has always written, and requests
+  are read off the threads that answer the others, so `/health` keeps answering while a large upload is read.
+
+- **Messages held for a paused session survive a restart, keep their order and are never lost unsaid** (sc-9944). A
+  model of usage holds found three ways they could go wrong. A release now drains the held list on disk, taking each
+  message off only once it's handed over, so a node that restarts mid-release resumes it and delivers none twice. A
+  message sent while the release runs waits behind the held ones. A held message that can't be handed over is
+  reported as `usage.dropped` (reason `failed`) instead of only logged. See
+  [Internals](internals.md#messages-held-for-a-paused-session-none-lost-none-twice-in-order).
+- **A message to a session arrives once, and its sender is told the truth.** A model of local delivery (sc-9944)
+  found six ways a message could go in twice or its sender be misled. Now:
+  - a session's resend of the same text keeps its delivery ID, for up to ten minutes, while the last answer said it
+    may still arrive, and the target's node never hands an ID over twice, a restart included (the IDs are kept in
+    `delivery-ids.json`). After "delivered", the same text is a new message: a second "yes" isn't swallowed;
+  - a resend after a certain "not delivered" goes in, while one after "it may still arrive" doesn't;
+  - each send carries how long its sender still waits, and every hop answers within it, so a send the sender gave up
+    on can't arrive after its resend;
+  - a timeout says the message may still arrive, where before it read as a failure;
+  - a plugin's send gives up after 15 seconds, inside the plugin's own wait, and an event nobody waits on keeps the
+    node's times;
+  - a harness that went quiet after taking a message is "it may have arrived", never "refused", and the node doesn't
+    type it in as well; a started session whose first prompt may not have gone in says so;
+  - a started session's first prompt keeps one ID through its retries, and a message held for a paused session is
+    held once however often it's resent;
+  - Codex's channel doesn't start a turn after a steer that got no answer, and a message sent with `--queue` to a
+    thread Codex is asking a question in waits in the thread's own queue, never typed into the question;
+  - an event the node says may have arrived isn't retried.
+
+  The counterexamples are drawn on [Internals](internals.md#a-message-to-a-session-it-arrives-once-and-the-sender-is-told-the-truth).
+
+- **A smoke test for a control plane you've just deployed**: `scripts/smoke <api-url> [--hooks <url>] [--commit <sha>]`
+  waits for `/healthz` to answer healthy, checks `/version` names the commit you deployed and the webhooks port answers,
+  and fails with the reason. Each release's control image passes it before it's signed
+  ([Run the control plane in a container](guides/control-plane-container.md#restarts-and-upgrades)).
+- **base64 0.23 everywhere.** The sync engine and sync server move up from 0.13, and the tmux, rex and shared folders
+  plugins from 0.22. What's stored and sent reads and writes the same (account keys, public keys, the documents' HMACs
+  in file names and paths), checked against base64 0.13's output; an account key pasted without its trailing `=`
+  still imports.
+- **rand 0.10 and getrandom 0.4 everywhere.** The control plane, cells, push relay, sign-in, Claude Code plugin, sync
+  engine and their tests move to the current rand and getrandom. The sync engine makes account keys itself (32 random
+  bytes until they're a valid key, as libsecp256k1 does) instead of through rand 0.8, and its seeded test generator
+  stays out of every normal build.
+- **A view-only dashboard.** `view_only: true` in the dashboard's settings shows everything and changes nothing: the
+  routes that would change something aren't served (they answer 404), their forms and the New session button aren't
+  shown, and every page says the dashboard is view-only. For a hosted cell's dashboard, and anywhere people should
+  watch without acting. `fleetlayer-dashboard demo --view-only` shows it.
+- **Push handles are sealed at rest on a plane with a signer** (sc-9507). The plane signer keeps a random secret
+  (`storage.key` in its state directory) and gives the control plane a key derived from it for push handles only
+  (`link/plane_storage_key`, asked at each start). The control plane seals each phone's handle under it, bound to the
+  device, and seals the handles stored before at once, so a copy of its database (a hosted cell's replica, a backup)
+  holds none in clear. A signer that loses its state directory loses the key: the handles it sealed are forgotten and
+  each phone turns push on again. Update the signer before or with the control plane: until it has the key, a control
+  plane stores handles as they come and sends to them, but a handle already sealed waits for the key, so while a
+  plane's signer is down after a restart, those phones get no pushes. A key that opens none of the sealed handles
+  (a signer whose `storage.key` was lost) forgets none of them and shows in `/healthz`. An older control plane
+  reads a sealed handle as a handle: rolling back without the database from before the upgrade turns push off on
+  every phone until it's turned on again. Planes without a signer are unchanged.
+- **Each hosted cell runs its own view-only dashboard,** in a pod of its own (the Deployment and Service `dashboard`,
+  port 7690) when the release names a `dashboard` image; the node image now carries `fleetlayer-dashboard`. It reads
+  the cell's control plane and nothing else, and says sign-in isn't set up yet until the plane's devices can sign in.
+  A view-only dashboard may now run with no sign-in and no token for that, and `serve` takes its settings from
+  `FLEETLAYER_DASHBOARD_CONFIG`.
+- **The provisioner gives each cell's dashboard address and public addresses:** `dashboard_address`, and `hooks_url`
+  and `dashboard_url` filled in from the new optional `provisioner.public` patterns (`{cell}` for the cell's name),
+  null when unset, so an account service can show a cell's owner where to send webhooks and open the dashboard.
+- **The provisioner gives each cell's hooks address** (`hooks_address` in `GET /v1/cells/<name>`, port 7601), for
+  the ingress to route a cell's webhook hostname to it.
+- **With sealed names, a privileged agent is still kept from other fleets** (sc-10057). The check of what an agent
+  could read elsewhere found sessions by their tabs, which nodes no longer report while names are sealed, and so
+  found none: it now finds them by session ID.
+- **With sealed names, subscriptions start their session by ID** (sc-10056). A subscription for a session named by
+  its ID finds it running by that ID and resumes it by ID, under the tab its node knows it by; one that can't be
+  resumed starts fresh in a `sub-<id>` tab. A handoff's new session can read its note in the first minutes, before
+  the plane knows its ID. `fleetlayer subscribe` and `events` with a `--target` on another node are refused on the
+  node, before the name is sent (the plane refused them anyway).
+- **With sealed names, session reports carry no names in the clear** (sc-9581). A node sends its sessions' tab, title,
+  folder and workspace only in their sealed directory entries, and leaves out the open link and resume command, which
+  can carry them. A node whose fleet seals names shows no name for a session whose entry doesn't open, never one the
+  plane put in the clear. The plane and the phone show sessions by ID until the phone can open entries. Projects
+  are sealed with the names; senders of a session's last turn are left out; a plane says it seals names in its
+  welcome (`sealedNames`), so a node's first report already goes without them. Self-subscriptions, watches and the
+  parent a node records name sessions by ID, handoffs and switches onto the same node seal their tab, and a handoff
+  from another node's session names it in the new prompt only by its node. Subscription starts by tab, interviews,
+  guest-share warnings and suggested folders don't work with names sealed yet.
+- **A resume needs the right to act on the session** (sc-9581). Resuming makes the caller the session's parent, with
+  close and read of its whole history, so it's now checked as `close` and `read` of the session as well as `start`.
+  A session that may only start sessions on a node can't resume someone else's ended session there; its parent or a
+  rule naming it still can. People and subscriptions resume as before. A runner or a shell on another node that
+  resumes sessions it didn't start needs a rule granting it `close` and `read` of them, where `start` was enough.
+- **`children` rules work with sealed names** (sc-9581). The control plane decides them by session ID, so a policy
+  with a `children` rule no longer stops `sealed_names` from being turned on, nor a sealed start.
+- **With sealed names, the sender is sealed too** (sc-9581). A session sends to another node as its session ID, with its
+  tab and label sealed to the target node beside the address, and the receiving node shows the message as from them.
+  Every other request a session makes of the control plane names it by its session ID as well, so with `sealed_names`
+  on the plane decides and logs callers by `<session id>@<node>` and never reads their tabs.
+- **`children` rules go by the requesting session's own ID** (sc-9581). When two sessions share a tab (after a
+  resume or a handoff), only the one that started a session has `children` rights over it: nodes send the caller's
+  session ID with session actions, transcript reads and terminals (`callerSessionId`), as with messages, starts and
+  tier changes, and the control plane decides by it. Before, neither had them while their tab was shared.
+- **A session's parent is kept by the session ID its node vouches for** (sc-9581), not found from its tab, so a
+  session that takes the parent's tab right after never inherits its `children` rights, and nodes send the caller's
+  ID with their own starts (`link/session_parent`'s `callerSessionId`). A running session with no tab the plane can
+  read counts as running (subscriptions held by it stay its own through a handoff, and events reach it by ID), and a
+  guest's interviewer is the session its start answered with, never one that took the guest's tab name first.
+- **Subscriptions to a subject prefix, and Alertmanager subjects from several labels.** A subscription, watch or
+  `fleetlayer events --subject` to `prefix/*` hears every subject that starts with `prefix/`, and an Alertmanager
+  endpoint's `?subject_label=namespace,alertname` makes subjects such as `visualci/RendersFailing`, so an owner hears
+  every alert of its namespace and can still pick one out (sc-10020).
+- **A lease that runs into its TTL tells its holder, not the node's health.** The holder gets a message saying how
+  long the lease was held and what to do next time, and a `lease.expired` event goes to the kind's `signals` channel
+  (`capacity`). The authority's health turns red only for its own faults (settings, outbox, fleet reads, a stuck
+  queue), so an agent outliving its lease no longer pages whoever runs the machine (sc-10016).
+- **The sync server has an image of its own.** `ghcr.io/fleetlayer/fleetlayer-sync-server` comes with each release
+  for x86-64 and ARM, built, scanned, signed and attested like the other images and listed in `IMAGES`;
+  `fleetlayer-sync-server --version` names its version and commit (sc-9993).
+- **A node image comes with each release.** `ghcr.io/fleetlayer/fleetlayer-node` (`fleetlayer-node`, the plane signer
+  and the dashboard, no entrypoint) is what a hosted cell's `node:` and `dashboard:` name. Until now only Nathan's own
+  builds had one, so a cell on a public release couldn't run its plane signer or dashboard. `IMAGES` lists five images.
+- **The sync server comes with the releases.** `fleetlayer-sync-server` is in every release's tarballs and the
+  installer, and a node's self-update installs it with the rest, so self-hosting it no longer means building from
+  source (sc-9970).
+- **Your passkeys, redesigned.** `/account/passkeys` lists each passkey as a row: its name (a new one is named after
+  its device, never a date), a "This device" badge, one line of when it was added and last used, and Rename and Remove.
+  Renaming is a field in the row and removing asks in the row: the sign-in pages use no browser pop-ups. The last
+  passkey's Remove is off, saying why, Sign out everywhere sits apart below, and Back to your account returns to
+  the account page.
+
 ## v0.4.29 (6 December 2026)
 
 - **RustCrypto's current generation everywhere.** The sync engine (aes-gcm 0.11, hmac 0.13, sha2 0.11), the plane
