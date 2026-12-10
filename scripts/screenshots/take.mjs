@@ -321,14 +321,17 @@ async function composerDraft(page, theme, width) {
   );
   // "Latest", as when the reader has scrolled up and a message arrives: it sits above the box, never over the draft
   // (Nathan, 10 Dec 2026).
-  await page.evaluate(() => { document.querySelector(".chat-jump").hidden = false; });
+  // Scrolled up first: at the bottom the page's own scroll handler hides Latest again.
+  await page.evaluate(() => window.scrollBy(0, -320));
   await quiet(page);
+  await page.evaluate(() => { document.querySelector(".chat-jump").hidden = false; });
   const got = await page.evaluate(() => {
     const box = document.querySelector(".composer-box").getBoundingClientRect();
     const text = document.querySelector(".composer-text").getBoundingClientRect();
     const jump = document.querySelector(".chat-jump").getBoundingClientRect();
-    return { box: box.width, text: text.width, boxTop: box.top, jumpBottom: jump.bottom };
+    return { box: box.width, text: text.width, boxTop: box.top, jumpBottom: jump.bottom, jumpWidth: jump.width };
   });
+  if (!got.jumpWidth) throw new Error(`composer, ${theme} ${width}px: Latest isn't showing`);
   if (got.text < got.box * 0.85) throw new Error(`composer, ${theme} ${width}px: a long draft is ${Math.round(got.text)}px wide in a ${Math.round(got.box)}px box`);
   if (got.jumpBottom > got.boxTop) throw new Error(`composer, ${theme} ${width}px: Latest ends at ${Math.round(got.jumpBottom)}px, over the message box at ${Math.round(got.boxTop)}px`);
   await page.screenshot({ path: `${out}/session-composer-draft-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
