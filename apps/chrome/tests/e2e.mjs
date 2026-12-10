@@ -280,6 +280,76 @@ if (DASHBOARD) {
   await shoot(first, 'panel-chat', false);
   await first.close();
 
+  // While the chat loads, a skeleton of it from the first moment, never a blank pane (Nathan, 10 Dec 2026): the
+  // agent's name, a spinner that turns with Reduce Motion on, the frame hidden until it has loaded.
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const panelRoute = url => url.href.startsWith(`${DASHBOARD}/_/panel/session`);
+  await context.route(panelRoute, async route => {
+    await held;
+    await route.continue();
+  });
+  const loading = await extensionPage(`panel.html?tab=${agentTab.id}`, PANEL);
+  await loading.emulateMedia({ reducedMotion: 'reduce' });
+  await loading.locator('.chat-skeleton').waitFor();
+  check((await loading.locator('.chat-skeleton h1').textContent()) === `${SESSION} on edge`, "the panel shows the agent's name while its chat loads");
+  check(await loading.locator('.chat-frame').evaluate(f => getComputedStyle(f).visibility) === 'hidden', 'the frame stays hidden until it has loaded');
+  const spin = await loading.locator('.chat-skeleton .spinner').evaluate(s => getComputedStyle(s).animationName);
+  check(spin === 'spin', `the spinner turns with Reduce Motion on (${spin})`);
+  await shoot(loading, 'panel-chat-loading', false);
+  const box = sel => loading.locator(sel).first().evaluate(e => {
+    const r = e.getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  });
+  const before = { name: await box('.skeleton-top h1'), top: await box('.skeleton-top'), composer: await box('.skeleton-composer'), details: await box('.skeleton-details') };
+  release();
+  await loading.locator('.chat-loader[data-state="shown"]').waitFor();
+  check(await loading.locator('.chat-skeleton').count() === 0, 'the chat takes its place once it has loaded');
+  // The chat lands on its skeleton: its name, its rule, Details and its message box where the skeleton drew them.
+  const chat = loading.frames().find(f => f.url().includes('/sessions/edge/'));
+  await chat.locator('body.framed').waitFor();
+  const inFrame = sel => chat.locator(sel).first().evaluate(e => {
+    const r = e.getBoundingClientRect();
+    return { x: r.x, y: r.y, w: r.width, h: r.height };
+  });
+  const after = { name: await inFrame('.session-title h1'), top: await inFrame('.session-top'), composer: await inFrame('.composer-box'), details: await inFrame('.session-details > summary') };
+  for (const [part, keys] of [['name', ['x', 'y']], ['top', ['y', 'h']], ['composer', ['x', 'y', 'w', 'h']], ['details', ['y', 'h']]]) {
+    const off = keys.map(k => Math.abs(before[part][k] - after[part][k]));
+    check(Math.max(...off) <= 1.5, `the skeleton's ${part} is where the chat's is (${keys.map((k, i) => `${k} ${off[i].toFixed(1)}`).join(', ')})`);
+  }
+  await context.unroute(panelRoute);
+  await loading.close();
+
+  // A dashboard that can't be reached: said, with Retry, which opens the chat once it's back.
+  const toDashboard = url => url.href.startsWith(DASHBOARD);
+  await context.route(toDashboard, route => route.abort('connectionrefused'));
+  const away = await extensionPage(`panel.html?tab=${agentTab.id}`, PANEL);
+  await away.getByText("The chat didn't load").waitFor();
+  check(true, "a dashboard that can't be reached is said, with Retry");
+  await shoot(away, 'panel-chat-failed', false);
+  check((await away.locator('.skeleton-top h1').textContent()) === `${SESSION} on edge`, 'it says which chat failed');
+  check(await away.getByRole('button', { name: 'Change dashboard' }).isVisible(), 'and offers to change the dashboard');
+  await context.unroute(toDashboard);
+  await away.getByRole('button', { name: 'Retry' }).click();
+  await away.locator('.chat-loader[data-state="shown"]').waitFor();
+  check(true, 'Retry opens the chat once the dashboard answers');
+  await away.close();
+
+  // A slow dashboard: the chat arriving after the 10 s failure still takes its place.
+  let late;
+  const slow = new Promise(resolve => late = resolve);
+  await context.route(panelRoute, async route => {
+    await slow;
+    await route.continue();
+  });
+  const slowPanel = await extensionPage(`panel.html?tab=${agentTab.id}`, PANEL);
+  await slowPanel.getByText("The chat didn't load").waitFor({ timeout: 15_000 });
+  late();
+  await slowPanel.locator('.chat-loader[data-state="shown"]').waitFor();
+  check(await slowPanel.getByText("The chat didn't load").count() === 0, 'a chat that loads after the failure has shown takes its place');
+  await context.unroute(panelRoute);
+  await slowPanel.close();
+
   // A tab that isn't an agent's.
   const other = await extensionPage(`panel.html?tab=${manageTab.id}`, PANEL);
   await other.getByText("Agents can't use this page").waitFor();
