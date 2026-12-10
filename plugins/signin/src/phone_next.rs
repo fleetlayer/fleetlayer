@@ -27,10 +27,13 @@ pub(crate) fn phone_app_next(s: &Settings, reach: Option<&crate::control::Reach>
              has it), and sign in with the passkey you just made.</p></div>"
         );
     };
+    // An address under the hosted relay is the relay's whatever /healthz says: a sign-in service that reaches its
+    // control plane at that address would be asking whoever holds the name.
+    let relayed = matches!(reach, crate::control::Reach::Relay { .. }) || on_hosted_relay(f);
     let pin = match reach {
-        crate::control::Reach::Direct => None,
-        crate::control::Reach::Relay { pin: Some(pin) } if APP_PINS => Some(pin.as_str()),
-        crate::control::Reach::Relay { .. } => return relay_next(s.dashboard.as_deref()),
+        _ if !relayed => None,
+        crate::control::Reach::Relay { pin: Some(pin) } if APP_PINS && is_pin(pin) => Some(pin.as_str()),
+        _ => return relay_next(s.dashboard.as_deref()),
     };
     // The app (0.2.1 on) opens on this fleet from the link, filled in, and waits for Continue (sc-10137). Without the
     // app, or with an older one, the link does nothing, so the address to type stays beside it.
@@ -51,6 +54,20 @@ pub(crate) fn phone_app_next(s: &Settings, reach: Option<&crate::control::Reach>
         esc(&link),
         qr_svg(&link)
     )
+}
+
+/// Fleetlayer's hosted relay's domain (fleetlayer-control's `DEFAULT_RELAY`): its control planes are `<label>.<this>`.
+const HOSTED_RELAY: &str = "fleetlayer.link";
+
+/// Whether `address` (`https://host[:port]`) is a name under the hosted relay.
+fn on_hosted_relay(address: &str) -> bool {
+    let host = address.trim_start_matches("https://").split(['/', ':']).next().unwrap_or("").to_ascii_lowercase();
+    host.trim_end_matches('.').ends_with(&format!(".{HOSTED_RELAY}"))
+}
+
+/// A pin as the app reads it: the SHA-256 of a certificate's public key, 43 characters of unpadded base64url.
+fn is_pin(pin: &str) -> bool {
+    pin.len() == 43 && pin.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// The next step for a fleet reached through the relay, until the app checks the pin: the browser now, and what the
@@ -82,4 +99,24 @@ fn qr_svg(text: &str) -> String {
         .build();
     let svg = svg.find("<svg").map_or(svg.as_str(), |at| &svg[at..]);
     svg.replacen("<svg", r#"<svg class="qr" role="img" aria-label="The link to open the app, as a QR code""#, 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hosted_relay_address_and_a_pin_are_recognised() {
+        assert!(on_hosted_relay("https://k7m2qx4fpa.fleetlayer.link"));
+        assert!(on_hosted_relay("https://K7M2QX4FPA.FLEETLAYER.LINK.:443/x"));
+        assert!(!on_hosted_relay("https://fleetlayer.link.example.com"));
+        assert!(!on_hosted_relay("https://notfleetlayer.link"));
+        assert!(!on_hosted_relay("https://control.example.com"));
+        assert!(is_pin(&"a".repeat(43)) && is_pin(&format!("{}-_", "A".repeat(41))));
+        assert!(
+            !is_pin(&"a".repeat(42))
+                && !is_pin(&format!("{}+", "a".repeat(42)))
+                && !is_pin(&format!("{}=", "a".repeat(42)))
+        );
+    }
 }

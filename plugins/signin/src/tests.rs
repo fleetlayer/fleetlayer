@@ -1040,6 +1040,30 @@ async fn through_the_relay_the_page_offers_no_link_todays_app_cant_check() {
     for gone in ["mobile:/connect", "<svg class=\"qr\"", "class=\"address\"", "control.example.com"] {
         assert!(!r.text.contains(gone), "{gone}: {}", r.text);
     }
+    // An address under the hosted relay is the relay's even when /healthz says otherwise.
+    let s = web::Settings {
+        issuer: ORIGIN.into(),
+        origin: Url::parse(ORIGIN).unwrap(),
+        passkey_domain: "example.com".into(),
+        passkeys_fixed: false,
+        previous_issuers: vec![],
+        forward: None,
+        stepup_return_origins: vec![],
+        dashboard: None,
+        fleet: Some("https://k7m2qx4fpa.fleetlayer.link".into()),
+        trusted_proxies: 0,
+        clients: vec![web::Client {
+            name: "phone".into(),
+            redirect_uris: vec![PHONE_RETURN.into()],
+            secret: None,
+            post_logout_redirect_uris: vec![],
+            backchannel_logout_uri: None,
+            device: true,
+            label: None,
+        }],
+    };
+    let next = crate::phone_next::phone_app_next(&s, Some(&crate::control::Reach::Direct));
+    assert!(next.contains("connecting the fleet with Tailscale") && !next.contains("mobile:/connect"), "{next}");
     // A control plane that doesn't say how phones reach it: no address to type, no link.
     seen.lock().unwrap().healthz_plain = true;
     let r = call(&a, "GET", "/", Some(&cookie), None, "").await;
