@@ -770,7 +770,11 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
     let joined = a.join.is_some() || existing_control.as_deref().is_some_and(|u| !is_local_control(u, a.control_port));
     // A machine already set up runs only what its files name (sc-12042): a node.yaml without a control: section and no
     // control plane's files here is a node on its own, not one waiting for a control plane.
-    let existing_yaml = std::fs::read_to_string(l.node_yaml()).ok();
+    let existing_yaml = match std::fs::read_to_string(l.node_yaml()) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => anyhow::bail!("reading {}: {e}", l.node_yaml().display()),
+    };
     let control_here = !joined && control_plan(existing_yaml.as_deref(), l.control_yaml().exists());
     let control_bin = if control_here { Some(find_bin("fleetlayer-control")?) } else { None };
     let gateway = gateway_plan(existing_yaml.as_deref(), l.gateway_yaml().exists(), a.gateway);
@@ -905,11 +909,16 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
                 if a.alerts_to.is_some() { ", and --alerts-to with it (alerts are the gateway's)" } else { "" }
             ));
         }
-        if !text.lines().any(|l| l.starts_with("control:")) {
+        if !text.lines().any(|l| l.starts_with("control:")) && control_here {
             notes.push(format!(
-                "{} has no control: section, so this node runs on its own. To link it, add:\n  control:\n    url: {control_url}\n    token_file: {}",
+                "{} has no control: section, so this node runs on its own. To link it to the control plane here, add:\n  control:\n    url: {control_url}\n    token_file: {}",
                 node_yaml.display(),
                 token_file.display()
+            ));
+        } else if !text.lines().any(|l| l.starts_with("control:")) {
+            notes.push(format!(
+                "{} has no control: section, so this node runs on its own. To link it to a fleet, add:\n  control:\n    url: <the control plane's link address, wss://…/v1/link>\n    token_file: <the node's token, from `fleetlayer admin node add <name>` there>",
+                node_yaml.display()
             ));
         }
         let (sessions, _) = detect_sessions(a.summaries);
