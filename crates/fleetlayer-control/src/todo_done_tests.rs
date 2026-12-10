@@ -182,3 +182,16 @@ async fn a_machine_reads_only_its_owners_rows_from_its_own_sessions() {
     let asked: DoneQuery = serde_json::from_value(json!({"node": "laptop"})).unwrap();
     assert!(asked.node.is_none(), "a request never chooses the node");
 }
+
+/// A follow-up's key is claimed once: of two retries at once only one goes on, and a key given back goes again.
+#[tokio::test]
+async fn a_follow_up_key_is_claimed_once_and_given_back_on_failure() {
+    let app = app().await;
+    let (a, b) = tokio::join!(claim(&app, "p", "d_1", "k"), claim(&app, "p", "d_1", "k"));
+    assert_eq!([a.unwrap(), b.unwrap()].iter().filter(|x| **x).count(), 1);
+    assert!(!claim(&app, "p", "d_1", "k").await.unwrap());
+    assert!(claim(&app, "p", "d_1", "k2").await.unwrap(), "another key");
+    assert!(claim(&app, "q", "d_1", "k").await.unwrap(), "another person's");
+    unclaim(&app, "p", "d_1", "k").await.unwrap();
+    assert!(claim(&app, "p", "d_1", "k").await.unwrap(), "given back after a failed resume");
+}

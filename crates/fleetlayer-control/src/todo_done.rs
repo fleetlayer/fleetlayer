@@ -409,46 +409,63 @@ pub async fn post_followup(
         out["ok"] = json!(true);
         return Ok(Json(out));
     }
+    // The key is claimed before the resume, so two retries arriving together resume it once; a resume that fails
+    // gives it back for the next try.
     if let Some(k) = &f.key
-        && sent_before(&app, &person, &id, k).await.map_err(internal)?
+        && !claim(&app, &person, &id, k).await.map_err(internal)?
     {
         return Ok(Json(json!({"ok": true, "done": "resumed", "words": "That follow-up was already sent."})));
     }
-    let page = crate::api::Speak::Refused("a page's chat doesn't follow up on Needs you: use the app or the dashboard");
-    let (tenant, who, _) = crate::api::acting_person_by(&app, &headers, "follows up", &to, page).await?;
-    let via = via(&app, &headers).await;
-    let started = crate::route::resume_as_person_with(&app, &tenant, &who, &node, &sid, Some(&words), &via)
-        .await
-        .map_err(crate::api::rpc_status)?;
-    if let Some(k) = &f.key {
-        let _ = sqlx::query(
-            "INSERT OR IGNORE INTO todo_done_followups (tenant, person, done_id, key, at) VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(DEFAULT_TENANT)
-        .bind(&person)
-        .bind(&id)
-        .bind(k)
-        .bind(jiff::Timestamp::now().as_millisecond())
-        .execute(&app.db)
-        .await;
+    let resumed = async {
+        let page =
+            crate::api::Speak::Refused("a page's chat doesn't follow up on Needs you: use the app or the dashboard");
+        let (tenant, who, _) = crate::api::acting_person_by(&app, &headers, "follows up", &to, page).await?;
+        let via = via(&app, &headers).await;
+        crate::route::resume_as_person_with(&app, &tenant, &who, &node, &sid, Some(&words), &via)
+            .await
+            .map_err(crate::api::rpc_status)
     }
+    .await;
+    let started = match resumed {
+        Ok(s) => s,
+        Err(e) => {
+            if let Some(k) = &f.key {
+                let _ = unclaim(&app, &person, &id, k).await;
+            }
+            return Err(e);
+        }
+    };
     let mut out = serde_json::to_value(started).unwrap_or_default();
     out["ok"] = json!(true);
     out["done"] = json!("resumed");
     Ok(Json(out))
 }
 
-async fn sent_before(app: &App, person: &str, id: &str, key: &str) -> anyhow::Result<bool> {
-    let n: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM todo_done_followups WHERE tenant = ? AND person = ? AND done_id = ? AND key = ?",
+/// Claim a follow-up's key: true when this call is the first with it.
+async fn claim(app: &App, person: &str, id: &str, key: &str) -> anyhow::Result<bool> {
+    let r = sqlx::query(
+        "INSERT OR IGNORE INTO todo_done_followups (tenant, person, done_id, key, at) VALUES (?, ?, ?, ?, ?)",
     )
     .bind(DEFAULT_TENANT)
     .bind(person)
     .bind(id)
     .bind(key)
-    .fetch_one(&app.db)
+    .bind(jiff::Timestamp::now().as_millisecond())
+    .execute(&app.db)
     .await?;
-    Ok(n > 0)
+    Ok(r.rows_affected() == 1)
+}
+
+/// Give a key back after its resume failed, so a retry tries again.
+async fn unclaim(app: &App, person: &str, id: &str, key: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM todo_done_followups WHERE tenant = ? AND person = ? AND done_id = ? AND key = ?")
+        .bind(DEFAULT_TENANT)
+        .bind(person)
+        .bind(id)
+        .bind(key)
+        .execute(&app.db)
+        .await?;
+    Ok(())
 }
 
 /// The follow-up as the session reads it: what it's about, when it was answered, then the person's words.
