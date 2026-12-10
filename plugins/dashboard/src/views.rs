@@ -1451,12 +1451,12 @@ pub fn session_status(x: &Session, now: i64) -> String {
         sub.push(format!(r#"<span class="tag is-warn">{}</span>"#, esc(&p)));
     }
     // Its turn ended but work it started goes on: said beside "Finished", so it doesn't read as all done (sc-12024).
-    let bg = x.background_running();
-    if !bg.is_empty() && matches!(x.status(), "idle" | "done") {
+    // The tasks are named under Details.
+    let bg = x.background_running().len();
+    if bg > 0 && matches!(x.status(), "idle" | "done") {
         sub.push(format!(
-            r#"<span title="{}">{} running in the background</span>"#,
-            esc(&bg.join("\n")),
-            if bg.len() == 1 { "1 task".to_string() } else { format!("{} tasks", bg.len()) }
+            r#"<span class="session-bg">{} running in the background</span>"#,
+            if bg == 1 { "1 task".to_string() } else { format!("{bg} tasks") }
         ));
     }
     if let Some(p) = x.share_line() {
@@ -1469,13 +1469,24 @@ pub fn session_status(x: &Session, now: i64) -> String {
     sub.join(" · ")
 }
 
-/// The line at the end of the conversation while the agent works, as the phone's (sc-12024): always the
-/// `#chat-working` element, hidden while it doesn't, so the chat's live updates only show or hide it.
-pub fn working_line(working: bool) -> String {
+/// The line at the end of the conversation while the agent works, as the phone's and the chat reference's
+/// (sc-12024): three squares with light running through them, "Working · 12s" counting from the turn's start, and the
+/// tool running now. Always the `#chat-working` element, hidden while it doesn't work: the chat's live updates set its
+/// parts in place (never redraw it, so the squares never start over) and the page's script ticks the time.
+pub fn working_line(x: &Session, items: &[serde_json::Value], now: i64) -> String {
+    let working = x.status() == "working";
+    let since = x.working_since().unwrap_or_default();
+    let elapsed = iso_ms(since).map(|t| crate::chat::duration_words(((now - t) / 1000).max(0))).unwrap_or_default();
+    let tool = if working { crate::chat::running(items) } else { None };
     format!(
-        r#"<p class="chat-working" id="chat-working" role="status"{}><span class="chat-working-word">{}…</span></p>"#,
+        r#"<p class="chat-working" id="chat-working" role="status" data-since="{}"{}><span class="working-sq" aria-hidden="true"><i></i><i></i><i></i></span><span><b>{}</b><span class="chat-working-time"{}> · {}</span><span class="chat-working-tool"{}> · running <code>{}</code></span></span></p>"#,
+        esc(since),
         if working { "" } else { " hidden" },
-        fleetlayer_protocol::copy::status::WORKING
+        fleetlayer_protocol::copy::status::WORKING,
+        if elapsed.is_empty() { " hidden" } else { "" },
+        esc(&elapsed),
+        if tool.is_none() { " hidden" } else { "" },
+        esc(tool.as_deref().unwrap_or_default()),
     )
 }
 
@@ -1525,6 +1536,14 @@ pub fn session_page(
     let _ = write!(facts, r#"<dl class="facts"><dt>Session</dt><dd class="mono">{}</dd>"#, esc(&x.session_id));
     if let Some(cwd) = &x.cwd {
         let _ = write!(facts, r#"<dt>Folder</dt><dd class="mono">{}</dd>"#, esc(cwd));
+    }
+    let bg = x.background_running();
+    if !bg.is_empty() {
+        let _ = write!(
+            facts,
+            r#"<dt>Running in the background</dt><dd><ul class="session-bg-list">{}</ul></dd>"#,
+            bg.iter().map(|b| format!("<li>{}</li>", esc(b))).collect::<String>()
+        );
     }
     let _ = write!(
         facts,
@@ -1627,7 +1646,7 @@ pub fn session_page(
             }
             if live {
                 o.push_str(waiting);
-                o.push_str(&working_line(x.status() == "working"));
+                o.push_str(&working_line(x, &items, c.now));
             }
             if !live {
                 let _ = write!(

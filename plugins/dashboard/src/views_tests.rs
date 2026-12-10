@@ -1,12 +1,13 @@
 use super::*;
 
-/// A finished turn that left work running says so beside "Finished", and only tasks still running count; the
-/// working line shows only while the agent works (sc-12024).
+/// A finished turn that left work running says so beside "Finished" (the tasks named under Details), and only tasks
+/// still running count; the working line shows only while the agent works, counting from its turn's start and naming
+/// the tool running now (sc-12024).
 #[test]
 fn a_finished_turn_with_work_running_says_so_and_the_working_line_follows_status() {
     let mut x: Session = serde_json::from_value(serde_json::json!({
         "node": "laptop", "sessionId": "s1",
-        "meta": {"status": "done", "background": [
+        "meta": {"status": "done", "turn": {"cause": "message", "at": "2026-12-10T00:00:00Z"}, "background": [
             {"kind": "shell", "id": "b1", "description": "Keep the queue entry <alive>", "status": "running"},
             {"kind": "shell", "id": "b2", "description": "An old build", "status": "completed"}
         ]}
@@ -14,17 +15,30 @@ fn a_finished_turn_with_work_running_says_so_and_the_working_line_follows_status
     .unwrap();
     let st = session_status(&x, 0);
     assert!(
-        st.contains("Finished")
-            && st.contains(r#"title="Keep the queue entry &lt;alive&gt;">1 task running in the background"#),
+        st.contains("Finished") && st.contains(r#"<span class="session-bg">1 task running in the background</span>"#),
         "{st}"
     );
+    assert!(!st.contains("alive"), "named under Details, never only on hover: {st}");
+    let now = iso_ms("2026-12-10T00:01:05Z").unwrap();
+    let call = vec![serde_json::json!({"kind": "tool", "tool": {"name": "Bash", "summary": "cargo test"}})];
+    let idle = working_line(&x, &call, now);
+    assert!(idle.contains(r#"role="status" data-since="" hidden>"#), "{idle}");
     x.meta.status = Some("working".into());
     assert!(!session_status(&x, 0).contains("in the background"), "working says it all");
+    let w = working_line(&x, &call, now);
+    assert!(w.contains(r#"data-since="2026-12-10T00:00:00Z">"#) && w.contains("<i></i><i></i><i></i>"), "{w}");
+    assert!(w.contains(r#"<b>Working</b><span class="chat-working-time"> · 1m 5s</span>"#), "{w}");
+    assert!(w.contains(r#"<span class="chat-working-tool"> · running <code>cargo test</code>"#), "{w}");
+    let answered = vec![
+        serde_json::json!({"kind": "tool", "tool": {"name": "Bash"}}),
+        serde_json::json!({"kind": "result", "text": "ok"}),
+    ];
+    assert!(working_line(&x, &answered, now).contains(r#"<span class="chat-working-tool" hidden>"#));
     x.meta.status = Some("done".into());
     x.meta.background = Some(vec![]);
     assert!(!session_status(&x, 0).contains("in the background"));
-    assert!(working_line(true).contains(r#"id="chat-working" role="status"><span class="chat-working-word">Working…"#));
-    assert!(working_line(false).contains(r#"role="status" hidden>"#));
+    x.meta.background = Some(vec![serde_json::json!({"description": "a"}), serde_json::json!({"description": "b"})]);
+    assert!(session_status(&x, 0).contains("2 tasks running in the background"));
 }
 
 /// A node too old for the control plane shows it beside its version, why in the title, escaped (sc-10084).

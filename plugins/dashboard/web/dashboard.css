@@ -625,7 +625,7 @@ main.wrap:has(> .session-top) {
 .msg-who { font-weight: 550; color: var(--color-ink-2); }
 .msg-attach { margin: var(--space-2xs) 0 0; font-size: var(--text-xs); color: var(--color-ink-2); }
 .msg-done { margin: var(--space-2xs) 0 0; font-size: var(--text-xs); color: var(--color-ink-3); }
-.msg-done::before { content: ""; display: inline-block; width: 0.45rem; height: 0.45rem; margin-right: 0.4rem; border-radius: 50%; background: var(--color-ok); vertical-align: 0.05rem; }
+.msg-done::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 0.4rem; border-radius: 2px; background: var(--color-ok); vertical-align: 0.05rem; }
 .msg-notice { text-align: center; }
 .notice-line { display: inline-flex; gap: var(--space-2xs); margin: 0; padding: var(--space-3xs) var(--space-sm); border-radius: 999px; background: var(--color-surface-2); font-size: var(--text-xs); color: var(--color-ink-2); }
 .notice-line time { color: var(--color-ink-3); }
@@ -893,19 +893,25 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 }
 /* Reduced motion never applies to spinners (Nathan): it turns at its own speed. The blanket rule above would otherwise
    stop it, or spin it 1,000 times a second as he saw on 9 Dec with Reduce Motion on. */
-/* The working line under the conversation (sc-12024), as the phone's: the word, with a light passing across it. */
-.chat-working { margin: var(--space-xs) 0 var(--space-sm); font-size: var(--text-sm); font-weight: 500; color: var(--color-ink-3); }
-.chat-working[hidden] { display: none; }
-.chat-working-word {
-  background: linear-gradient(90deg, var(--color-ink-3) 0%, var(--color-ink-3) 35%, var(--color-ink) 50%, var(--color-ink-3) 65%, var(--color-ink-3) 100%);
-  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
-  animation: working-pass 2.6s linear infinite;
-}
-@keyframes working-pass { from { background-position: 100% 0; } to { background-position: -150% 0; } }
+/* The working line under the conversation (sc-12024), as the chat reference's (sc-12025): three accent squares with
+   light running through them, "Working · 12s", and the tool running now. */
+.chat-working { display: flex; align-items: center; gap: var(--space-xs); margin: var(--space-xs) 0 var(--space-sm); font-size: var(--text-sm); color: var(--color-ink-3); }
+.chat-working[hidden], .chat-working [hidden] { display: none; }
+.chat-working b { font-weight: 550; color: var(--color-ink-2); }
+.chat-working code { font-family: var(--font-mono); font-size: 0.75rem; overflow-wrap: anywhere; }
+.working-sq { display: grid; grid-template-columns: repeat(3, 7px); gap: 3px; flex: none; }
+.working-sq i { width: 7px; height: 7px; border-radius: 2px; background: var(--color-accent); opacity: 0.25; animation: chat-working 1.5s linear infinite; }
+.working-sq i:nth-child(2) { animation-delay: 0.25s; }
+.working-sq i:nth-child(3) { animation-delay: 0.5s; }
+@keyframes chat-working { 0%, 100% { opacity: 0.25; } 25% { opacity: 1; } 55% { opacity: 0.5; } }
+.session-bg { white-space: nowrap; }
+.session-bg-list { margin: 0; padding-left: 1.1rem; }
 @media (prefers-reduced-motion: reduce) {
   .btn.is-busy::after, .box-send.is-busy::after { animation: btn-spin 1.4s linear infinite !important; }
   /* The working line counts as a spinner: it says the agent is alive. */
-  .chat-working-word { animation: working-pass 2.6s linear infinite !important; }
+  .working-sq i { animation: chat-working 1.5s linear infinite !important; }
+  .working-sq i:nth-child(2) { animation-delay: 0.25s !important; }
+  .working-sq i:nth-child(3) { animation-delay: 0.5s !important; }
 }
 /* Needs you (sc-11407): the list, and the selected entry beside it; on a phone, one or the other. */
 .todo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--space-md); align-items: start; }

@@ -104,13 +104,34 @@ pub fn rows(items: &[Value], idle: bool) -> Vec<Row<'_>> {
     out
 }
 
+/// The tool call running now, as the working line names it: the newest item, when it's a call with no result yet.
+/// A shell command by its command, any other tool by its name.
+pub fn running(items: &[Value]) -> Option<String> {
+    let last = items.iter().rev().find(|i| kind(i) != "thought")?;
+    if kind(last) != "tool" {
+        return None;
+    }
+    let t = &last["tool"];
+    let words = if runs_shell(t) { t["summary"].as_str() } else { None }
+        .or_else(|| t["mcp"]["tool"].as_str())
+        .or_else(|| t["name"].as_str())?
+        .trim();
+    let first = words.lines().next().unwrap_or_default();
+    Some(if first.chars().count() > 60 {
+        format!("{}…", first.chars().take(59).collect::<String>())
+    } else {
+        first.to_string()
+    })
+    .filter(|w| !w.is_empty())
+}
+
 /// Whole seconds between two RFC 3339 times, when both parse.
 fn seconds(a: Option<&str>, b: Option<&str>) -> Option<i64> {
     let p = |s: Option<&str>| s.and_then(|s| s.parse::<jiff::Timestamp>().ok());
     Some(p(b)?.duration_since(p(a)?).as_secs().max(0))
 }
 
-fn duration_words(s: i64) -> String {
+pub fn duration_words(s: i64) -> String {
     match s {
         0..60 => format!("{s}s"),
         60..3600 if s % 60 == 0 => format!("{}m", s / 60),
@@ -360,6 +381,21 @@ mod tests {
             json!({"id": "60.0", "kind": "peer", "from": "review@laptop", "text": "Looks good"}),
             json!({"id": "70.0", "kind": "notice", "text": "The conversation was compacted."}),
         ]
+    }
+
+    /// The working line names the call running now: a shell command by its command (its first line, cut short), another
+    /// tool by its name, and nothing once its result is in or the agent writes (sc-12024).
+    #[test]
+    fn the_running_call_is_the_newest_one_without_a_result() {
+        let shell = json!({"kind": "tool", "tool": {"name": "Bash", "summary": "cargo test\n  -p x"}});
+        assert_eq!(running(&[shell.clone()]).as_deref(), Some("cargo test"));
+        assert_eq!(running(&[shell.clone(), json!({"kind": "thought"})]).as_deref(), Some("cargo test"));
+        let mcp = json!({"kind": "tool", "tool": {"name": "mcp__x__y", "mcp": {"server": "x", "tool": "search"}}});
+        assert_eq!(running(&[mcp]).as_deref(), Some("search"));
+        assert_eq!(running(&[shell.clone(), json!({"kind": "result", "text": "ok"})]), None);
+        assert_eq!(running(&[shell, json!({"kind": "assistant", "text": "Done."})]), None);
+        let long = json!({"kind": "tool", "tool": {"kind": "shell", "summary": "x".repeat(80)}});
+        assert_eq!(running(&[long]).unwrap().chars().count(), 60);
     }
 
     #[test]

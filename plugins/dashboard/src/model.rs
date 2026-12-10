@@ -183,6 +183,8 @@ pub struct SessionMeta {
     /// What it left running when its turn ended (`[{kind, id, description, status}]`, Claude Code's background
     /// shells and agents), as of that end.
     pub background: Option<Vec<Value>>,
+    /// Its current or last turn: what started it and when (`{cause, at, from?, detail}`), when its harness says.
+    pub turn: Option<Value>,
 }
 
 impl Session {
@@ -204,6 +206,11 @@ impl Session {
             return "blocked";
         }
         self.meta.status.as_deref().unwrap_or("unknown")
+    }
+
+    /// When its current turn started, while it works: the working line counts from it.
+    pub fn working_since(&self) -> Option<&str> {
+        (self.status() == "working").then(|| self.meta.turn.as_ref()?["at"].as_str()).flatten()
     }
 
     /// What it left running in the background when its last turn ended, by description: a finished turn isn't

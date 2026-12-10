@@ -445,6 +445,7 @@ impl Demo {
         // While it works, a message of the person's waits in its queue (the message box's Send now).
         if sessions[0]["meta"]["status"] == "working" {
             sessions[0]["meta"]["queued"] = json!([{"text": "When the tests pass, open the pull request as a draft.", "at": iso(now - min), "from": "dashboard"}]);
+            sessions[0]["meta"]["turn"] = json!({"cause": "person", "at": iso(now - 40_000), "detail": "typed"});
         } else {
             // Between turns it waits on CI with a watch it left running: its page says so beside Finished (sc-12024).
             sessions[0]["meta"]["background"] = json!([{"kind": "shell", "id": "b7q2", "description": "Wait for CI on the billing branch", "status": "running"}]);

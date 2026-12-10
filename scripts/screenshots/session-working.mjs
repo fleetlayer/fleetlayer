@@ -5,8 +5,9 @@
 //   node scripts/screenshots/session-working.mjs [base URL]
 //
 // 1. A finished turn that left a task running says so beside its status.
-// 2. The chat's live update turns the working line on when the agent works, and it moves (a passing light, at its own
-//    speed with Reduce Motion on: it says the agent is alive, as a spinner does); the status reads Working.
+// 2. The chat's live update turns the working line on when the agent works, as the chat reference draws it: three
+//    squares with light running through them (at their own speed with Reduce Motion on: they say the agent is alive,
+//    as a spinner does), "Working · 12s" counting up each second, and the tool running now; the status reads Working.
 // 3. The turn ends: the line goes, with no reload.
 //
 // Exits non-zero on the first thing that isn't so.
@@ -31,12 +32,15 @@ page.on("pageerror", (e) => fail(`a script error on the page: ${e.message}`));
 
 // The chat's live update, as the session would answer it: working or not.
 let working = false;
+const since = new Date(Date.now() - 12000).toISOString();
 await page.route("**/_/sessions/*/*/chat?*", async (route) => {
   const res = await route.fetch();
   const data = await res.json();
   if (!data.reset) {
     data.working = working;
     data.busy = working;
+    data.since = working ? since : null;
+    data.tool = working ? "cargo test" : null;
     if (working) data.status = '<span class="dot busy" role="img" aria-label="Working" title="Working"></span> Working · Claude Code';
   }
   await route.fulfill({ response: res, json: data });
@@ -56,16 +60,23 @@ working = true;
 await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 await line.waitFor({ state: "visible", timeout: 10000 }).catch(() => fail("the working line didn't show while the agent works"));
 check(/Working/.test(await status()), `the status reads Working: ${await status()}`);
-const motion = await page.locator(".chat-working-word").evaluate((w) => {
-  const s = getComputedStyle(w);
-  return { name: s.animationName, duration: s.animationDuration, count: s.animationIterationCount };
+const squares = page.locator(".working-sq i");
+check(await squares.count() === 3, "three squares");
+const motion = await squares.nth(1).evaluate((i) => {
+  const s = getComputedStyle(i);
+  return { name: s.animationName, duration: s.animationDuration, count: s.animationIterationCount, delay: s.animationDelay };
 });
-check(motion.name === "working-pass" && motion.duration === "2.6s" && motion.count === "infinite",
-  `with Reduce Motion on, the working line still moves at its own speed: ${JSON.stringify(motion)}`);
-const at = () => page.locator(".chat-working-word").evaluate((w) => getComputedStyle(w).backgroundPosition);
-const a = await at();
-await page.waitForTimeout(400);
-check(await at() !== a, "the light passes across the word");
+check(motion.name === "chat-working" && motion.duration === "1.5s" && motion.count === "infinite" && motion.delay === "0.25s",
+  `with Reduce Motion on, the squares still pass light along at their own speed: ${JSON.stringify(motion)}`);
+const glow = () => squares.evaluateAll((all) => all.map((i) => getComputedStyle(i).opacity).join());
+const g = await glow();
+await page.waitForTimeout(300);
+check(await glow() !== g, "the light runs through the squares");
+const text = () => line.innerText();
+check(/^Working · \d+s · running cargo test$/.test((await text()).trim()), `the line reads Working, the time and the tool: ${await text()}`);
+const t1 = (await text()).match(/(\d+)s/)[1];
+await page.waitForTimeout(1200);
+check((await text()).match(/(\d+)s/)[1] !== t1, "the time counts up each second");
 const box = await line.boundingBox();
 check(box && box.x >= 0 && box.x + box.width <= 400, `the line fits the panel: ${JSON.stringify(box)}`);
 

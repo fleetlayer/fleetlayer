@@ -852,11 +852,20 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       if (endPinned && !atBottom()) toBottom();
       const stop = chat.querySelector(".composer-stop");
       if (stop) stop.hidden = !busy;
-      // The working line (sc-12024), at the end of the conversation while the agent works.
+      // The working line (sc-12024), at the end of the conversation while the agent works: its parts set in place, so
+      // the squares' light never starts over.
       const working = document.getElementById("chat-working");
       if (working) {
         const was = working.hidden;
         working.hidden = !data.working;
+        working.dataset.since = data.since || "";
+        const tool = working.querySelector(".chat-working-tool");
+        if (tool) {
+          tool.hidden = !data.tool;
+          const code = tool.querySelector("code");
+          if (code && code.textContent !== (data.tool || "")) code.textContent = data.tool || "";
+        }
+        workingTime();
         if (endPinned && was && !working.hidden && !atBottom()) toBottom();
       }
       if (data.html !== tail) {
@@ -889,6 +898,22 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     if (timer || document.hidden) return;
     timer = setTimeout(tick, busy ? 1500 : 4000);
   };
+  // The working line's time, counted from the turn's start every second, in the words the server uses.
+  function workingTime() {
+    const line = document.getElementById("chat-working");
+    const out = line && line.querySelector(".chat-working-time");
+    if (!out) return;
+    const since = Date.parse(line.dataset.since || "");
+    out.hidden = line.hidden || Number.isNaN(since);
+    if (out.hidden) return;
+    const s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+    const words = s < 60 ? `${s}s`
+      : s < 3600 ? (s % 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s / 60}m`)
+      : (s % 3600 < 60 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);
+    const text = ` · ${words}`;
+    if (out.textContent !== text) out.textContent = text;
+  }
+  setInterval(() => { if (!document.hidden) workingTime(); }, 1000);
   // Back in view: one look now, in place of the wait (never a second chain of looks beside the first).
   document.addEventListener("visibilitychange", () => {
     clearTimeout(timer);

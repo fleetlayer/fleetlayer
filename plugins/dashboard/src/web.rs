@@ -1723,6 +1723,8 @@ async fn session_chat(
             "formsKey": crate::questions::forms_key(x, &forms),
             "busy": busy,
             "working": x.status() == "working",
+            "since": x.working_since(),
+            "tool": crate::chat::running(&items),
         }))
         .into_response(),
     )
