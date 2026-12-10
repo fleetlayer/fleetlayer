@@ -514,20 +514,38 @@ impl Log {
     /// The largest tree of at most `within` rows that at least `cosigned` of the configured witnesses cosigned: (size,
     /// its note with every cosignature stored for it). Cosignatures from witnesses no longer configured don't count.
     pub async fn latest_witnessed(&self, db: &Db, cosigned: u64, within: u64) -> anyhow::Result<Option<(u64, String)>> {
+        self.witnessed(db, cosigned, within, false).await
+    }
+
+    /// The smallest tree of at least `from` rows that at least `cosigned` of the configured witnesses cosigned, as
+    /// [`Log::latest_witnessed`]: the earliest the witnesses held those rows (the key log monitor's transition check,
+    /// sc-11949).
+    pub async fn earliest_witnessed(&self, db: &Db, cosigned: u64, from: u64) -> anyhow::Result<Option<(u64, String)>> {
+        self.witnessed(db, cosigned, from, true).await
+    }
+
+    async fn witnessed(
+        &self,
+        db: &Db,
+        cosigned: u64,
+        bound: u64,
+        earliest: bool,
+    ) -> anyhow::Result<Option<(u64, String)>> {
         if self.witnesses.is_empty() {
             return Ok(None);
         }
         let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
-            "SELECT size FROM {} WHERE size <= ",
-            self.tables.cosignatures
+            "SELECT size FROM {} WHERE size {} ",
+            self.tables.cosignatures,
+            if earliest { ">=" } else { "<=" }
         ));
-        q.push_bind(within.min(i64::MAX as u64) as i64).push(" AND (");
+        q.push_bind(bound.min(i64::MAX as u64) as i64).push(" AND (");
         for (i, w) in self.witnesses.iter().enumerate() {
             q.push(if i == 0 { "(cosigner = " } else { " OR (cosigner = " });
             q.push_bind(w.key.name.clone()).push(" AND key_id = ").push_bind(w.key.id as i64).push(")");
         }
         q.push(") GROUP BY size HAVING COUNT(*) >= ").push_bind(cosigned.clamp(1, 64) as i64);
-        q.push(" ORDER BY size DESC LIMIT 1");
+        q.push(if earliest { " ORDER BY size ASC LIMIT 1" } else { " ORDER BY size DESC LIMIT 1" });
         let size: Option<i64> = q.build_query_scalar().fetch_optional(db).await?;
         match size {
             Some(s) => Ok(self.cosigned_note(db, s as u64).await?.map(|n| (s as u64, n))),

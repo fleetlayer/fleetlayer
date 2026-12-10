@@ -5,8 +5,10 @@
 //!    its tree grows from the one this device kept last (never smaller, the same root at the old size);
 //! 2. every subject's newest record (the fleet key, each tenant's signed policy, each device chain) logged with its
 //!    hash, nothing after it, and no gap before it the plane doesn't explain;
-//! 3. every leaf the plane says it logged late or again (backfilled, rebuilt), on a line of its own, and any such
-//!    explanation that appears for a leaf already checked, changes or disappears;
+//! 3. every leaf the log marks as logged late or again (backfilled, rebuilt), from its marker leaf (sc-11949): just
+//!    before it, or, in a log older than markers, in its one transition block, which a device that never followed the
+//!    log takes only if its witnesses held those leaves before markers existed; any mark that appears for a leaf
+//!    already checked, moves or disappears, and any the audit log disagrees with;
 //! 4. every leaf that matches no record the plane serves.
 //!
 //! It writes nothing to the control plane. Its state, per control plane, is one file in the command line's state
@@ -20,7 +22,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow};
 use fleetlayer_plane::key_log_monitor::Health;
 use fleetlayer_protocol::link as l;
-use fleetlayer_tlog::key_leaf::{Kind, Opaque, tag};
+use fleetlayer_tlog::key_leaf::{Kind, Marked, Opaque, TRANSITION, marker_hash, tag, transition_hash};
 use fleetlayer_tlog::{Checkpoint, Cosigner, Frontier, NoteVerifier};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -40,7 +42,8 @@ pub struct Head {
     pub hash: String,
 }
 
-/// A leaf the plane says it logged late (`backfill`) or again (`rebuild`), from its audit log.
+/// A leaf the plane's audit log says it logged late (`backfill`) or again (`rebuild`): a second record, checked against
+/// the log's own markers, never taken on its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Annotation {
     pub what: String,
@@ -93,7 +96,10 @@ pub struct State {
     pub size: u64,
     #[serde(default)]
     pub root: String,
-    /// Every explanation seen, by `what:kind:subject:seq`, with the leaf it named.
+    /// Every mark this device took from the log (sc-11949), by `what:kind:subject:seq`, with the leaf it names: a
+    /// late one is taken from a transition block only if it's here already (or, on a first check, witnessed before
+    /// markers). A device that checked before markers kept the control plane's explanations here, and its next run
+    /// holds the transition block to them before it keeps the marks in their place.
     #[serde(default)]
     pub annotations: BTreeMap<String, u64>,
 }
@@ -153,9 +159,51 @@ pub fn continuity(leaves: &[Opaque], cp: &Checkpoint, kept: Option<(u64, [u8; 32
     r
 }
 
-/// Match every leaf to a record the plane serves (`root` the fleet key's head, `subjects` the rest) and check each
-/// subject's history ends at its head. `kept` is the explanations seen before and `checked` how many leaves a run
-/// checked before; returns the report and the explanations to keep.
+/// How a monitor that never checked this log before takes a transition block's late markers (sc-11949): they name
+/// leaves the log held before markers, which only the plane can say were late.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstLate {
+    /// Its pinned witnesses cosigned a checkpoint holding every leaf the late markers name, each before
+    /// [`MARKER_CUTOFF`]: whatever they name was logged by a plane older than markers.
+    Witnessed,
+    /// The log has no witnesses: the late markers are the plane's word.
+    NoWitnesses,
+    /// Neither: why not, a finding.
+    Refused(String),
+}
+
+/// Before this time (Unix seconds, 11 December 2026 00:00 UTC), the only control planes were older than markers
+/// (sc-11949): to a device checking a log for the first time, a transition block may name only leaves its witnesses
+/// cosigned before then. It's in the past, so nothing logged since can be named late (hosted audit, #399).
+pub const MARKER_CUTOFF: u64 = 1_796_947_200;
+
+/// A record's leaf found in the log: its seq, its index and its hash.
+#[derive(Debug, Clone)]
+struct Found {
+    seq: u64,
+    index: u64,
+    tag: String,
+    hash: String,
+}
+
+/// What the log says went in late or again, by marker: key `what:kind:subject:seq` to the marked leaf's index, and
+/// whether its marker is in place (just before it) or late (in the transition block).
+#[derive(Debug, Default)]
+struct Marks {
+    rebuilt: HashSet<u64>,
+    backfilled: HashSet<u64>,
+    in_place_backfills: Vec<u64>,
+    /// Where each marker in place sits.
+    in_place: Vec<u64>,
+    late: BTreeMap<String, (u64, u64)>,
+    seen: BTreeMap<String, u64>,
+}
+
+/// Match every leaf to a record the plane serves (`root` the fleet key's head, `subjects` the rest), check each
+/// subject's history ends at its head, and read from the log itself what went in late or again: each such leaf has a
+/// marker leaf just before it, or, in a log older than markers, in its one transition block (sc-11949). `kept` is
+/// the explanations this device took before, `checked` how many leaves it checked before, and `first` how a device
+/// that never checked it takes a transition block. Returns the report and the explanations to keep.
 pub fn analyse(
     root_id: &str,
     root: &Head,
@@ -163,6 +211,7 @@ pub fn analyse(
     leaves: &[Opaque],
     kept: &BTreeMap<String, u64>,
     checked: u64,
+    first: &FirstLate,
 ) -> (Report, BTreeMap<String, u64>) {
     let mut r = Report::default();
     let mut index: HashMap<&str, (u64, &str)> = HashMap::new();
@@ -171,118 +220,247 @@ pub fn analyse(
             r.findings.push(format!("the key log holds one record's tag twice (leaf {i}, tag {})", leaf.tag));
         }
     }
-    // The explanations, by the tag of the leaf each names.
-    let mut explained: HashMap<String, &Annotation> = HashMap::new();
-    let mut seen = BTreeMap::new();
-    for a in &subjects.annotations {
-        let Ok(kind) = Kind::parse(&a.kind) else {
-            r.findings.push(format!("the control plane explains a leaf of an unknown kind {:?}", a.kind));
-            continue;
-        };
-        let Ok(t) = tag(root_id, kind, &a.subject, a.seq) else {
-            r.findings
-                .push(format!("the control plane explains a record no tag can name ({} {:?})", a.kind, a.subject));
-            continue;
-        };
-        let what = format!("{}, {} {} record {}", a.what, a.kind, a.subject, a.seq);
-        if a.what != "backfill" && a.what != "rebuild" {
-            r.findings.push(format!("the control plane explains a leaf in a way the monitor doesn't know ({what})"));
-            continue;
-        }
-        if a.what == "backfill" && kind == Kind::ChainLink {
-            r.findings
-                .push(format!("the control plane says it backfilled {what}, but no device chain is ever backfilled"));
-        }
-        match index.get(t.as_str()) {
-            Some((i, _)) => {
-                r.notes.push(format!("explained by the control plane: {what} (leaf {i})"));
-                seen.insert(a.key(), *i);
-                match kept.get(&a.key()) {
-                    None if *i < checked => r.findings.push(format!(
-                        "the control plane explains leaf {i} only now ({what}), after this device checked it: an \
-                         explanation added after the fact"
-                    )),
-                    Some(k) if k != i => {
-                        r.findings.push(format!("the control plane's explanation {what} moved from leaf {k} to {i}"))
-                    }
-                    _ => {}
-                }
-                explained.insert(t, a);
+    let mut matched: HashSet<String> = HashSet::new();
+    let transition =
+        tag(root_id, Kind::Marker, TRANSITION, 1).ok().and_then(|t| index.get(t.as_str()).map(|(i, _)| (t, *i)));
+    if let Some((t, _)) = &transition {
+        matched.insert(t.clone());
+    }
+    let mut subjects_found: Vec<(Kind, String, Vec<Found>)> = vec![];
+    subjects_found.push((
+        Kind::Root,
+        root.subject.clone(),
+        records(root_id, Kind::Root, root, &index, &mut matched, &mut r),
+    ));
+    for h in &subjects.policies {
+        subjects_found.push((
+            Kind::Policy,
+            h.subject.clone(),
+            records(root_id, Kind::Policy, h, &index, &mut matched, &mut r),
+        ));
+    }
+    for h in &subjects.chains {
+        subjects_found.push((
+            Kind::ChainLink,
+            h.subject.clone(),
+            records(root_id, Kind::ChainLink, h, &index, &mut matched, &mut r),
+        ));
+    }
+    let t_at = transition.as_ref().map(|(_, i)| *i);
+    let mut marks = Marks::default();
+    for (kind, subject, found) in &subjects_found {
+        for (n, f) in found.iter().enumerate() {
+            for what in Marked::ALL {
+                mark(root_id, what, *kind, subject, f, n == 0, t_at, &index, &mut matched, &mut marks, &mut r);
             }
-            None => r.notes.push(format!("the control plane explains {what}, which the key log doesn't hold yet")),
         }
     }
-    // Version 1's leaves are logged again once, before anything else, so rebuilt leaves are the log's first ones; and
-    // once a checkpoint was checked clean the rebuild is long done (sc-11997).
-    let rebuilt: Vec<(&String, &u64)> = seen.iter().filter(|(k, _)| k.starts_with("rebuild:")).collect();
-    // Each at a leaf of its own and every one below their count: exactly the leaves 0 to n-1.
-    let mut at: HashSet<u64> = HashSet::new();
-    for (k, i) in &rebuilt {
-        if !at.insert(**i) {
-            r.findings.push(format!("the control plane names leaf {i} as logged again twice (one is {k})"));
+    for (kind, subject, found) in &subjects_found {
+        gaps(&format!("{} {subject}", kind.name()), *kind, found, &marks, &mut r);
+    }
+    order(&subjects_found, &marks, &mut r);
+    if let Some(t) = t_at {
+        transition_block(leaves, t, &marks, &mut r);
+        let late: Vec<(&String, &(u64, u64))> = marks.late.iter().collect();
+        for (k, (i, _)) in &late {
+            match kept.get(*k) {
+                Some(was) if was == i => {}
+                Some(was) => r
+                    .findings
+                    .push(format!("the key log's late marker {k} names leaf {i}, where this device kept leaf {was}")),
+                None if checked > 0 => r.findings.push(format!(
+                    "the key log's transition block names {k} (leaf {i}) as logged late, which this device never kept: \
+                     a late marker for a leaf it had already checked as taken"
+                )),
+                None => match first {
+                    FirstLate::Witnessed => r.notes.push(format!(
+                        "logged before markers, named late in the transition block: {k} (leaf {i}), witnessed before \
+                         markers existed"
+                    )),
+                    FirstLate::NoWitnesses => r.notes.push(format!(
+                        "logged before markers, named late in the transition block: {k} (leaf {i}), on the control \
+                         plane's word (its log has no witnesses)"
+                    )),
+                    FirstLate::Refused(why) => r
+                        .findings
+                        .push(format!("the key log's transition block names {k} (leaf {i}) as logged late, and {why}")),
+                },
+            }
         }
-        if **i >= rebuilt.len() as u64 {
-            r.findings.push(format!(
-                "the control plane says leaf {i} ({k}) was logged again from the log's first version, but it isn't \
-                 among the log's first {} leaves, where every such leaf is",
-                rebuilt.len()
-            ));
-        }
-        if checked > 0 && !kept.contains_key(*k) {
-            r.findings.push(format!(
-                "the control plane names a new leaf logged again from the log's first version ({k}, leaf {i}), after \
-                 this device checked the log: that happens once, before anything else is logged"
-            ));
+    }
+    for (k, i) in &marks.seen {
+        if !marks.late.contains_key(k) {
+            r.notes.push(format!("marked in the key log: {k} (leaf {i})"));
         }
     }
     for (k, i) in kept {
-        if !seen.contains_key(k) {
-            r.findings.push(format!("the control plane no longer explains leaf {i} ({k}), as it did before"));
+        match marks.seen.get(k) {
+            None => r.findings.push(format!("the key log no longer marks leaf {i} ({k}), as this device kept it")),
+            Some(now) if now != i => r.findings.push(format!("the key log's mark {k} moved from leaf {i} to {now}")),
+            _ => {}
         }
     }
-    let mut matched: HashSet<String> = HashSet::new();
-    let backfills: HashSet<String> =
-        explained.iter().filter(|(_, a)| a.what == "backfill").map(|(t, _)| t.clone()).collect();
-    walk(root_id, Kind::Root, root, &index, &backfills, &mut matched, &mut r);
-    for h in &subjects.policies {
-        walk(root_id, Kind::Policy, h, &index, &backfills, &mut matched, &mut r);
+    // The audit log is a second record of the same: one that disagrees with the log is a finding either way.
+    let audited: HashSet<String> = subjects.annotations.iter().map(Annotation::key).collect();
+    for a in &audited {
+        if !marks.seen.contains_key(a) {
+            r.findings.push(format!("the control plane's audit log says {a}, and the key log has no marker for it"));
+        }
     }
-    for h in &subjects.chains {
-        walk(root_id, Kind::ChainLink, h, &index, &backfills, &mut matched, &mut r);
+    for k in marks.seen.keys() {
+        if !audited.contains(k) {
+            r.findings.push(format!("the key log marks {k}, and the control plane's audit log doesn't say so"));
+        }
     }
     for (i, leaf) in leaves.iter().enumerate() {
         if !matched.contains(&leaf.tag) {
             r.findings.push(format!(
-                "leaf {i} (tag {}) matches no record the control plane serves: a record it logged and doesn't show",
+                "leaf {i} (tag {}) matches no record the control plane serves, and no marker of one: a record it \
+                 logged and doesn't show",
                 leaf.tag
             ));
         }
     }
-    (r, seen)
+    (r, marks.seen)
 }
 
-/// Walk `h`'s records, 1 to one past its head, through `index` (every leaf read, by tag): the head logged with its hash,
-/// nothing after it, and no gap a backfill (`backfills`, the tags of backfilled leaves) doesn't explain. Every leaf it
-/// matches goes in `matched`.
-fn walk(
+/// Look for `what`'s marker of the record leaf `f` (of `kind` `subject`, `first` its subject's first leaf in the log)
+/// and check it: it names `f`'s very bytes, and sits just before it, or in the transition block at `t` naming a leaf
+/// before it. A backfill marks only a fleet key's or tenant's first leaf.
+#[allow(clippy::too_many_arguments, reason = "one marker's whole context, checked in one place")]
+fn mark(
+    root_id: &str,
+    what: Marked,
+    kind: Kind,
+    subject: &str,
+    f: &Found,
+    first: bool,
+    t: Option<u64>,
+    index: &HashMap<&str, (u64, &str)>,
+    matched: &mut HashSet<String>,
+    marks: &mut Marks,
+    r: &mut Report,
+) {
+    let marked = format!("{}:{}:{subject}", what.name(), kind.name());
+    let Ok(mt) = tag(root_id, Kind::Marker, &marked, f.seq) else { return };
+    let Some((j, hash)) = index.get(mt.as_str()) else { return };
+    matched.insert(mt.clone());
+    let key = format!("{marked}:{}", f.seq);
+    if *hash != marker_hash(what, &Opaque { tag: f.tag.clone(), hash: f.hash.clone() }) {
+        r.findings.push(format!("the key log's marker {key} (leaf {j}) doesn't name the bytes of leaf {}", f.index));
+        return;
+    }
+    let late = match t {
+        _ if j + 1 == f.index => false,
+        Some(t) if *j > t && f.index < t => true,
+        _ => {
+            r.findings.push(format!(
+                "the key log's marker {key} (leaf {j}) is neither just before leaf {} nor in the transition block \
+                 naming a leaf before it",
+                f.index
+            ));
+            return;
+        }
+    };
+    if what == Marked::Backfill && (!matches!(kind, Kind::Root | Kind::Policy) || !first) {
+        r.findings.push(format!(
+            "the key log marks {key} (leaf {}) as backfilled, but only a fleet key's or tenant's first leaf ever is",
+            f.index
+        ));
+        return;
+    }
+    match what {
+        Marked::Rebuild => marks.rebuilt.insert(f.index),
+        Marked::Backfill => {
+            if !late {
+                marks.in_place_backfills.push(f.index);
+            }
+            marks.backfilled.insert(f.index)
+        }
+    };
+    if late {
+        marks.late.insert(key.clone(), (f.index, *j));
+    } else {
+        marks.in_place.push(*j);
+    }
+    marks.seen.insert(key, f.index);
+}
+
+/// The transition block at `t`: exactly the late markers, each straight after it in order, with nothing between, and
+/// the transition's hash over them; never a marker in place before it, and never empty.
+fn transition_block(leaves: &[Opaque], t: u64, marks: &Marks, r: &mut Report) {
+    let mut at: Vec<u64> = marks.late.values().map(|(_, j)| *j).collect();
+    at.sort_unstable();
+    if at.is_empty() {
+        r.findings.push(format!(
+            "the key log's transition (leaf {t}) names no late leaf: a transition is written only to name some"
+        ));
+        return;
+    }
+    if at.iter().enumerate().any(|(n, j)| *j != t + 1 + n as u64) {
+        r.findings
+            .push(format!("the key log's transition block (from leaf {t}) has other leaves between its late markers"));
+        return;
+    }
+    let block: Vec<Opaque> = at.iter().map(|j| leaves[*j as usize].clone()).collect();
+    if leaves[t as usize].hash != transition_hash(&block) {
+        r.findings.push(format!(
+            "the key log's transition (leaf {t}) doesn't commit to the {} late markers after it",
+            block.len()
+        ));
+    }
+    if let Some(i) = marks.in_place.iter().filter(|j| **j < t).min() {
+        r.findings.push(format!(
+            "the key log has a marker in place (leaf {i}) before its transition (leaf {t}): a log with markers never \
+             needs one"
+        ));
+    }
+}
+
+/// What went in late comes first: rebuilt leaves before every other record's leaf, and backfills marked in place
+/// before every leaf logged as taken.
+fn order(found: &[(Kind, String, Vec<Found>)], marks: &Marks, r: &mut Report) {
+    let all = || found.iter().flat_map(|(_, _, f)| f.iter().map(|f| f.index));
+    let taken = all().filter(|i| !marks.rebuilt.contains(i) && !marks.backfilled.contains(i)).min();
+    let not_rebuilt = all().filter(|i| !marks.rebuilt.contains(i)).min();
+    if let (Some(last), Some(other)) = (marks.rebuilt.iter().max(), not_rebuilt)
+        && last > &other
+    {
+        r.findings.push(format!(
+            "the key log's leaf {last} is marked as logged again from its first version, after leaf {other}: those \
+             come before everything else"
+        ));
+    }
+    if let (Some(last), Some(other)) = (marks.in_place_backfills.iter().max(), taken)
+        && last > &other
+    {
+        r.findings.push(format!(
+            "the key log backfills leaf {last} after leaf {other}, logged as taken: backfill happens before the log \
+             takes records, never after"
+        ));
+    }
+}
+
+/// The leaves of `h`'s records, 1 to one past its head, through `index` (every leaf read, by tag): the head logged with
+/// its hash and nothing after it. Every leaf it finds goes in `matched`; returns them in order.
+fn records(
     root_id: &str,
     kind: Kind,
     h: &Head,
     index: &HashMap<&str, (u64, &str)>,
-    backfills: &HashSet<String>,
     matched: &mut HashSet<String>,
     r: &mut Report,
-) {
+) -> Vec<Found> {
     let name = format!("{} {}", kind.name(), h.subject);
+    let mut out = vec![];
     if h.seq == 0 || h.seq > MAX_SEQ {
         r.findings.push(format!("the control plane serves {name} at record {}, which no log can hold", h.seq));
-        return;
+        return out;
     }
-    let mut gap: Option<u64> = None;
     for seq in 1..=h.seq + 1 {
         let Ok(t) = tag(root_id, kind, &h.subject, seq) else {
             r.findings.push(format!("the control plane serves {name}, which no tag can name"));
-            return;
+            return out;
         };
         match index.get(t.as_str()) {
             Some((i, hash)) => {
@@ -299,34 +477,41 @@ fn walk(
                          serves"
                     ));
                 }
-                if let Some(from) = gap.take() {
-                    let range = if from == seq - 1 {
-                        format!("record {from}")
-                    } else {
-                        format!("records {from} to {}", seq - 1)
-                    };
-                    // Only a backfill explains a gap: the head of a fleet key or tenant that had no leaf, so
-                    // the records before its first leaf (sc-11997). Any other gap is a finding.
-                    let backfilled = from == 1 && matches!(kind, Kind::Root | Kind::Policy) && backfills.contains(&t);
-                    if backfilled {
-                        r.notes.push(format!("{name}: {range} not logged, explained by its backfill of record {seq}"));
-                    } else {
-                        r.findings
-                            .push(format!("the key log has no leaf for {name} {range}, a gap before record {seq}"));
-                    }
-                }
+                out.push(Found { seq, index: *i, tag: t, hash: (*hash).to_string() });
             }
-            None if seq == h.seq => {
-                r.findings.push(format!(
-                    "the key log has no leaf for {name} record {seq}, the newest the control plane serves"
-                ));
-                gap = None;
-            }
-            None if seq < h.seq => {
-                gap.get_or_insert(seq);
-            }
+            None if seq == h.seq => r
+                .findings
+                .push(format!("the key log has no leaf for {name} record {seq}, the newest the control plane serves")),
             None => {}
         }
+    }
+    out
+}
+
+/// Every gap in a subject's records `found` is a finding, but two: the records before a fleet key's or tenant's first
+/// leaf, when that leaf is marked backfilled; and a gap the log's first version left, between two leaves both marked
+/// as logged again from it.
+fn gaps(name: &str, kind: Kind, found: &[Found], marks: &Marks, r: &mut Report) {
+    let mut prev: Option<&Found> = None;
+    for f in found {
+        let from = prev.map_or(1, |p| p.seq + 1);
+        if f.seq > from {
+            let range =
+                if from == f.seq - 1 { format!("record {from}") } else { format!("records {from} to {}", f.seq - 1) };
+            let backfilled =
+                prev.is_none() && matches!(kind, Kind::Root | Kind::Policy) && marks.backfilled.contains(&f.index);
+            let rebuilt = prev.is_some_and(|p| marks.rebuilt.contains(&p.index)) && marks.rebuilt.contains(&f.index);
+            if backfilled {
+                r.notes.push(format!("{name}: {range} not logged, explained by its backfill of record {}", f.seq));
+            } else if rebuilt {
+                r.notes.push(format!(
+                    "{name}: {range} not logged by the log's first version, kept as it was when logged again"
+                ));
+            } else {
+                r.findings.push(format!("the key log has no leaf for {name} {range}, a gap before record {}", f.seq));
+            }
+        }
+        prev = Some(f);
     }
 }
 
@@ -576,7 +761,14 @@ async fn run_once(
     let continuous = report.findings.is_empty();
     let subjects: Subjects = fetch(client, &format!("{base}/v1/key-log/subjects"), Some(token)).await?;
     let root = Head { subject: s.root.clone(), seq: s.version, hash: s.hash.clone() };
-    let (r, seen) = analyse(&s.root, &root, &subjects, &leaves, &st.annotations, kept_tree.map_or(0, |(n, _)| n));
+    // A device that never followed this log takes a transition block only if its witnesses held what it names
+    // before markers existed (sc-11949).
+    let first = if st.size == 0 {
+        first_late(client, base, &s.root, &leaves, &log, &cosigners, st.quorum).await?
+    } else {
+        FirstLate::Refused("this device followed the log before it".into())
+    };
+    let (r, seen) = analyse(&s.root, &root, &subjects, &leaves, &st.annotations, st.size, &first);
     if continuous {
         report.findings.extend(r.findings);
         report.notes.extend(r.notes);
@@ -602,6 +794,93 @@ async fn run_once(
     st.size = cp.size;
     st.root = hex::encode(cp.root);
     Ok(Outcome::Clean(report))
+}
+
+/// How a device that never checked this log takes its transition block, if it has one: by a checkpoint holding every
+/// leaf the block names that a quorum of its pinned witnesses cosigned before [`MARKER_CUTOFF`], or on the plane's word
+/// when the log has no witnesses.
+async fn first_late(
+    client: &reqwest::Client,
+    base: &str,
+    root_id: &str,
+    leaves: &[Opaque],
+    log: &NoteVerifier,
+    cosigners: &[Cosigner],
+    quorum: usize,
+) -> anyhow::Result<FirstLate> {
+    let t = tag(root_id, Kind::Marker, TRANSITION, 1).map_err(|e| anyhow!(e))?;
+    let Some(at) = leaves.iter().position(|l| l.tag == t) else {
+        return Ok(FirstLate::Refused("the log has no transition".into()));
+    };
+    if quorum == 0 {
+        return Ok(FirstLate::NoWitnesses);
+    }
+    let Some(need) = late_reach(leaves, at) else {
+        return Ok(FirstLate::Refused("its block names no leaf before it".into()));
+    };
+    let url = format!("{base}/v1/key-log/checkpoint?cosigned={quorum}&cosigned_from={need}");
+    let reply: l::KeyCheckpoint = fetch(client, &url, None).await?;
+    let Some(note) = reply.checkpoint else {
+        return Ok(FirstLate::Refused(format!(
+            "its witnesses cosigned no checkpoint holding the {need} leaves its block reaches back over"
+        )));
+    };
+    Ok(witnessed_before(&note, need, leaves, log, cosigners, quorum))
+}
+
+/// How many leaves a checkpoint must hold to hold every leaf the late markers after the transition at `t` name: one
+/// past the furthest, or None when the block names none. Matched by hash, which binds the marked leaf's tag and hash;
+/// anything else wrong with the block is `analyse`'s to find.
+pub fn late_reach(leaves: &[Opaque], t: usize) -> Option<u64> {
+    let mut named: HashMap<String, usize> = HashMap::new();
+    for (i, l) in leaves.iter().enumerate().take(t) {
+        for what in Marked::ALL {
+            named.insert(marker_hash(what, l), i);
+        }
+    }
+    leaves.iter().skip(t + 1).map_while(|m| named.get(&m.hash)).max().map(|i| *i as u64 + 1)
+}
+
+/// Whether `note` is a checkpoint of at least `need` of `leaves`, signed by `log`, giving their root, with `quorum` of
+/// `cosigners` cosigning it before [`MARKER_CUTOFF`].
+pub fn witnessed_before(
+    note: &str,
+    need: u64,
+    leaves: &[Opaque],
+    log: &NoteVerifier,
+    cosigners: &[Cosigner],
+    quorum: usize,
+) -> FirstLate {
+    let Ok((cp, note)) = Checkpoint::open(note, log) else {
+        return FirstLate::Refused("the checkpoint its witnesses held it in isn't signed by the log's key".into());
+    };
+    if cp.size < need || cp.size > leaves.len() as u64 {
+        return FirstLate::Refused(format!(
+            "the checkpoint its witnesses held it in has {} leaves, not {need} to {}",
+            cp.size,
+            leaves.len()
+        ));
+    }
+    let mut f = Frontier::new();
+    for leaf in &leaves[..cp.size as usize] {
+        match leaf.leaf_hash() {
+            Ok(h) => {
+                f.push(h);
+            }
+            Err(e) => return FirstLate::Refused(format!("a leaf before it isn't a key log leaf: {e}")),
+        }
+    }
+    if f.root() != cp.root {
+        return FirstLate::Refused("the checkpoint its witnesses held it in is of another history".into());
+    }
+    let before = cosigners.iter().filter(|c| c.cosigned(&note).is_some_and(|at| at < MARKER_CUTOFF)).count();
+    if before < quorum {
+        return FirstLate::Refused(format!(
+            "only {before} of the {quorum} witnesses needed held the leaves it names before markers existed: it can't \
+             be told from history the control plane hid and named late since"
+        ));
+    }
+    FirstLate::Witnessed
 }
 
 /// Whether a run with findings is taken as checked: only with `--accept`, only for a log that extends the one this
@@ -673,19 +952,29 @@ async fn read_leaves(client: &reqwest::Client, base: &str, size: u64) -> anyhow:
 }
 
 /// Where the fleet key version `head` stands in the log `leaves` (sc-11099): logged with its hash, no newer version
-/// logged, and no gap before it that a backfill this device's monitor checked (`kept`, its explanations) doesn't
-/// explain. Only the monitor's own pinned explanations count here, never the control plane's word now.
+/// logged, and no gap before it unless its first leaf is marked backfilled, by a marker in place just before it in
+/// the log or by a late one this device's monitor took (`kept`, its explanations). A transition block's markers count
+/// only once the monitor has checked them, never on the control plane's word now.
 pub fn root_standing(head: &Head, leaves: &[Opaque], kept: &BTreeMap<String, u64>) -> Report {
     let mut r = Report::default();
     let index: HashMap<&str, (u64, &str)> =
         leaves.iter().enumerate().map(|(i, l)| (l.tag.as_str(), (i as u64, l.hash.as_str()))).collect();
-    let prefix = format!("backfill:root:{}:", head.subject);
-    let backfills: HashSet<String> = kept
-        .keys()
-        .filter_map(|k| k.strip_prefix(&prefix)?.parse::<u64>().ok())
-        .filter_map(|seq| tag(&head.subject, Kind::Root, &head.subject, seq).ok())
-        .collect();
-    walk(&head.subject, Kind::Root, head, &index, &backfills, &mut HashSet::new(), &mut r);
+    let found = records(&head.subject, Kind::Root, head, &index, &mut HashSet::new(), &mut r);
+    let mut marks = Marks::default();
+    if let Some(f) = found.first() {
+        let key = format!("backfill:root:{}:{}", head.subject, f.seq);
+        let in_place = tag(&head.subject, Kind::Marker, &format!("backfill:root:{}", head.subject), f.seq)
+            .ok()
+            .and_then(|t| index.get(t.as_str()).copied())
+            .is_some_and(|(j, hash)| {
+                j + 1 == f.index
+                    && hash == marker_hash(Marked::Backfill, &Opaque { tag: f.tag.clone(), hash: f.hash.clone() })
+            });
+        if in_place || kept.get(&key) == Some(&f.index) {
+            marks.backfilled.insert(f.index);
+        }
+    }
+    gaps(&format!("root {}", head.subject), Kind::Root, &found, &marks, &mut r);
     r
 }
 

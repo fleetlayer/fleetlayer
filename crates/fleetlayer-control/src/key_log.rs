@@ -15,6 +15,7 @@
 
 use std::sync::OnceLock;
 
+use fleetlayer_tlog::key_leaf::Marked;
 use fleetlayer_tlog::{KeyLeaf, NoteSigner, Receipt};
 use sqlx::SqliteConnection;
 
@@ -22,7 +23,8 @@ use crate::db::now_ms;
 use crate::tlog::{Log, Tables};
 
 /// The key log's tables (migration `key_log_v2`; version 1's `key_log` tables are only read, by [`rebuild`]).
-pub const TABLES: Tables = Tables { rows: "key_leaves", hashes: "key_leaf_hashes", cosignatures: "key_leaf_cosignatures" };
+pub const TABLES: Tables =
+    Tables { rows: "key_leaves", hashes: "key_leaf_hashes", cosignatures: "key_leaf_cosignatures" };
 /// Its checkpoints' origin starts with this, then 16 hex digits of its public key's SHA-256.
 pub const ORIGIN_PREFIX: &str = fleetlayer_tlog::key_leaf::ORIGIN_PREFIX;
 /// What the key is derived from when no key file is given: public, so anyone could sign such checkpoints.
@@ -76,7 +78,43 @@ pub async fn append_to(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf) -
              log), so it takes no new record yet"
         );
     }
+    // What goes in late goes in first, each with its marker (sc-11949): a record taken before that would leave a
+    // backfill after an ordinary leaf, which the monitor reports as history logged late.
+    let m = markers(&mut *conn).await?;
+    if m.transition == "pending" || !m.backfill_closed {
+        anyhow::bail!(
+            "the key log is still logging what it logs late, with its markers (or that failed at start: see the \
+             control plane's log), so it takes no new record yet"
+        );
+    }
     put(log, conn, leaf, false).await
+}
+
+/// Where a plane's log stands with markers (`key_log_markers`, sc-11949).
+struct Markers {
+    /// `pending` (a log older than markers, its block not written yet), `written` or `none`.
+    transition: String,
+    /// Backfill can't happen any more: a head with no leaf is refused.
+    backfill_closed: bool,
+}
+
+async fn markers<'e>(db: impl sqlx::SqliteExecutor<'e>) -> sqlx::Result<Markers> {
+    let (transition, closed): (String, Option<i64>) =
+        sqlx::query_as("SELECT transition, backfill_closed_at FROM key_log_markers").fetch_one(db).await?;
+    Ok(Markers { transition, backfill_closed: closed.is_some() })
+}
+
+/// Append `leaf` with its marker saying it went in as `what`, marker first, in `conn`'s transaction: never one
+/// without the other.
+async fn put_marked(
+    conn: &mut SqliteConnection,
+    what: Marked,
+    leaf: &KeyLeaf,
+    rebuilding: bool,
+) -> anyhow::Result<Receipt> {
+    let m = fleetlayer_tlog::key_leaf::marker(what, leaf).map_err(|e| anyhow::anyhow!(e))?;
+    put(log(), conn, &m, rebuilding).await?;
+    put(log(), conn, leaf, rebuilding).await
 }
 
 /// Log one of version 1's rows again ([`rebuild`]): as [`append_to`], but before the log is marked rebuilt, and
@@ -87,12 +125,11 @@ pub(crate) async fn append_rebuilt(conn: &mut SqliteConnection, leaf: &KeyLeaf) 
 
 async fn put(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf, rebuilding: bool) -> anyhow::Result<Receipt> {
     let bytes = leaf.encode().map_err(|e| anyhow::anyhow!(e))?;
-    let last: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(record_seq) FROM key_leaves WHERE kind = ? AND subject = ?")
-            .bind(leaf.kind.name())
-            .bind(&leaf.subject)
-            .fetch_one(&mut *conn)
-            .await?;
+    let last: Option<i64> = sqlx::query_scalar("SELECT MAX(record_seq) FROM key_leaves WHERE kind = ? AND subject = ?")
+        .bind(leaf.kind.name())
+        .bind(&leaf.subject)
+        .fetch_one(&mut *conn)
+        .await?;
     let seq = i64::try_from(leaf.seq).ok();
     if let Some(last) = last
         && (if rebuilding { seq.is_none_or(|s| s <= last) } else { seq != last.checked_add(1) })
@@ -117,21 +154,21 @@ async fn put(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf, rebuilding:
         "INSERT INTO key_leaves (seq, root, kind, subject, record_seq, hash, at, sig) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(size as i64)
-        .bind(&leaf.root)
-        .bind(leaf.kind.name())
-        .bind(&leaf.subject)
-        .bind(leaf.seq as i64)
-        .bind(&leaf.hash)
-        .bind(now_ms())
-        .bind(&appended.sig)
-        .execute(&mut *conn)
-        .await
-        .map_err(|e| match e.as_database_error() {
-            Some(d) if d.is_unique_violation() => {
-                anyhow::anyhow!("the key log has {} {} {} already", leaf.kind.name(), leaf.subject, leaf.seq)
-            }
-            _ => e.into(),
-        })?;
+    .bind(&leaf.root)
+    .bind(leaf.kind.name())
+    .bind(&leaf.subject)
+    .bind(leaf.seq as i64)
+    .bind(&leaf.hash)
+    .bind(now_ms())
+    .bind(&appended.sig)
+    .execute(&mut *conn)
+    .await
+    .map_err(|e| match e.as_database_error() {
+        Some(d) if d.is_unique_violation() => {
+            anyhow::anyhow!("the key log has {} {} {} already", leaf.kind.name(), leaf.subject, leaf.seq)
+        }
+        _ => e.into(),
+    })?;
     let root = log.stored_root(conn, size).await?;
     let note = log.checkpoint_of(size, root).note(&log.verifier(), &appended.sig);
     anyhow::ensure!(note.verified_by(&log.verifier()), "the key log's new checkpoint doesn't verify");
@@ -141,7 +178,12 @@ async fn put(log: &Log, conn: &mut SqliteConnection, leaf: &KeyLeaf, rebuilding:
 }
 
 /// Whether `kind`'s `subject` has a leaf: any, or the one for record `seq`.
-async fn has_leaf<'e>(db: impl sqlx::SqliteExecutor<'e>, kind: &str, subject: &str, seq: Option<i64>) -> sqlx::Result<bool> {
+async fn has_leaf<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    kind: &str,
+    subject: &str,
+    seq: Option<i64>,
+) -> sqlx::Result<bool> {
     let found: Option<i64> = sqlx::query_scalar(
         "SELECT seq FROM key_leaves WHERE kind = ? AND subject = ? AND (? IS NULL OR record_seq = ?) LIMIT 1",
     )
@@ -177,22 +219,44 @@ async fn audited(db: &crate::db::Db, verb: &str, target: &str) -> sqlx::Result<b
 /// is named in the audit log (`key_log.backfill`), so the owner's monitor reports it as backfilled, not as taken.
 pub async fn backfill(app: &crate::App) -> anyhow::Result<Vec<KeyLeaf>> {
     use fleetlayer_tlog::key_leaf::Kind;
+    let closed = markers(&app.db).await?.backfill_closed;
     let mut heads = vec![];
     if let Some(s) = crate::plane_root::state(&app.db).await.map_err(|e| anyhow::anyhow!(e))? {
-        heads.push(KeyLeaf { root: s.root.clone(), kind: Kind::Root, subject: s.root.clone(), seq: s.version, hash: s.hash.clone() });
+        heads.push(KeyLeaf {
+            root: s.root.clone(),
+            kind: Kind::Root,
+            subject: s.root.clone(),
+            seq: s.version,
+            hash: s.hash.clone(),
+        });
     }
-    let tenants: Vec<String> = sqlx::query_scalar("SELECT DISTINCT tenant FROM signed_policies ORDER BY tenant")
-        .fetch_all(&app.db)
-        .await?;
+    let tenants: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT tenant FROM signed_policies ORDER BY tenant").fetch_all(&app.db).await?;
     for t in tenants {
         if let Some(p) = crate::signed_policy::newest(&app.db, &t).await? {
-            heads.push(KeyLeaf { root: p.root.clone(), kind: Kind::Policy, subject: t, seq: p.version, hash: p.hash() });
+            heads.push(KeyLeaf {
+                root: p.root.clone(),
+                kind: Kind::Policy,
+                subject: t,
+                seq: p.version,
+                hash: p.hash(),
+            });
         }
     }
     let mut done = vec![];
     for leaf in heads {
         if has_leaf(&app.db, leaf.kind.name(), &leaf.subject, None).await? {
             continue;
+        }
+        // Once backfill is closed, a head with no leaf wasn't taken before the log: it's a record the log never got,
+        // or one hidden, so it isn't logged as late (sc-11949).
+        if closed {
+            anyhow::bail!(
+                "{} {} has no leaf in the key log, and backfill closed once this plane logged its first record as \
+                 taken: it's left out rather than logged as one taken before the log",
+                leaf.kind.name(),
+                leaf.subject
+            );
         }
         // The audit entry first, and the leaf only once it's written: an entry whose leaf a crash kept out is seen as
         // such, whereas a backfilled leaf without its entry would pass for one logged as it was taken.
@@ -204,16 +268,15 @@ pub async fn backfill(app: &crate::App) -> anyhow::Result<Vec<KeyLeaf>> {
             reason: format!("logged at start, taken before the key log existed (hash {})", leaf.hash),
         };
         if !audited(&app.db, &entry.verb, &entry.target).await? {
-            app.audit
-                .record(&app.db, crate::db::DEFAULT_TENANT, entry)
-                .await
-                .map_err(|e| anyhow::anyhow!("key log backfill: the audit entry wasn't written, so nothing was backfilled: {e}"))?;
+            app.audit.record(&app.db, crate::db::DEFAULT_TENANT, entry).await.map_err(|e| {
+                anyhow::anyhow!("key log backfill: the audit entry wasn't written, so nothing was backfilled: {e}")
+            })?;
         }
         let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
         if has_leaf(&mut *tx, leaf.kind.name(), &leaf.subject, None).await? {
             continue;
         }
-        append(&mut tx, &leaf).await?;
+        put_marked(&mut tx, Marked::Backfill, &leaf, false).await?;
         tx.commit().await?;
         tracing::warn!(kind = leaf.kind.name(), subject = %leaf.subject, seq = leaf.seq, "key log: backfilled a head taken before the log existed");
         done.push(leaf);
@@ -235,12 +298,16 @@ pub async fn rebuild(app: &crate::App) -> anyhow::Result<u64> {
         return Ok(0);
     }
     let rows: Vec<(i64, String, String, i64, String)> =
-        sqlx::query_as("SELECT seq, kind, subject, record_seq, hash FROM key_log ORDER BY seq").fetch_all(&app.db).await?;
+        sqlx::query_as("SELECT seq, kind, subject, record_seq, hash FROM key_log ORDER BY seq")
+            .fetch_all(&app.db)
+            .await?;
     let root = crate::plane_root::state(&app.db).await.map_err(|e| anyhow::anyhow!(e))?.map(|s| s.root);
     let Some(root) = root.or_else(|| rows.is_empty().then(String::new)) else {
         tracing::info!("key log: version 1's leaves wait for the fleet key before they're logged again");
         return Ok(0);
     };
+    // A log older than markers is rebuilt as it began, and its transition names every rebuilt leaf.
+    let marked = markers(&app.db).await?.transition != "pending";
     let mut logged = 0;
     for (old, kind, subject, seq, hash) in &rows {
         let leaf = KeyLeaf {
@@ -270,7 +337,11 @@ pub async fn rebuild(app: &crate::App) -> anyhow::Result<u64> {
         if has_leaf(&mut *tx, kind, subject, Some(*seq)).await? {
             continue;
         }
-        append_rebuilt(&mut tx, &leaf).await?;
+        if marked {
+            put_marked(&mut tx, Marked::Rebuild, &leaf, true).await?;
+        } else {
+            append_rebuilt(&mut tx, &leaf).await?;
+        }
         tx.commit().await?;
         logged += 1;
     }
@@ -280,9 +351,90 @@ pub async fn rebuild(app: &crate::App) -> anyhow::Result<u64> {
         .execute(&app.db)
         .await?;
     if !rows.is_empty() {
-        tracing::warn!(rows = rows.len(), logged, "key log: version 1's leaves logged again, with their subjects hidden");
+        tracing::warn!(
+            rows = rows.len(),
+            logged,
+            "key log: version 1's leaves logged again, with their subjects hidden"
+        );
     }
     Ok(logged)
+}
+
+/// Give a log older than markers its one transition block (sc-11949), once: a [`fleetlayer_tlog::key_leaf::transition`]
+/// leaf, then a late marker for every leaf the audit log says went in late (`key_log.backfill`) or again
+/// (`key_log.rebuild`), in the log's order, all in one transaction so nothing comes between them. A log with nothing
+/// to name gets none. Returns how many it named.
+pub async fn transition(app: &crate::App) -> anyhow::Result<usize> {
+    let mut tx = app.db.begin_with("BEGIN IMMEDIATE").await?;
+    if markers(&mut *tx).await?.transition != "pending" {
+        return Ok(0);
+    }
+    let entries: Vec<(String, String)> = sqlx::query_as(
+        "SELECT verb, target FROM audit_log WHERE verb IN ('key_log.backfill', 'key_log.rebuild') ORDER BY seq",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut late: Vec<(i64, KeyLeaf)> = vec![];
+    for (verb, target) in entries {
+        let what = if verb == "key_log.backfill" { Marked::Backfill } else { Marked::Rebuild };
+        // `kind:subject:seq`: no kind holds a `:`, and the seq is the last part.
+        let Some((kind, rest)) = target.split_once(':') else { continue };
+        let Some((subject, seq)) = rest.rsplit_once(':') else { continue };
+        let Ok(seq) = seq.parse::<i64>() else { continue };
+        // An entry whose leaf a crash kept out has nothing to mark.
+        let row: Option<(i64, String, String)> =
+            sqlx::query_as("SELECT seq, root, hash FROM key_leaves WHERE kind = ? AND subject = ? AND record_seq = ?")
+                .bind(kind)
+                .bind(subject)
+                .bind(seq)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((index, root, hash)) = row else { continue };
+        let leaf = KeyLeaf {
+            root,
+            kind: fleetlayer_tlog::key_leaf::Kind::parse(kind).map_err(|e| anyhow::anyhow!(e))?,
+            subject: subject.to_string(),
+            seq: u64::try_from(seq)?,
+            hash,
+        };
+        let m = fleetlayer_tlog::key_leaf::marker(what, &leaf).map_err(|e| anyhow::anyhow!(e))?;
+        if !late.iter().any(|(_, l)| *l == m) {
+            late.push((index, m));
+        }
+    }
+    late.sort_by_key(|(index, _)| *index);
+    let named = late.len();
+    let state = if late.is_empty() { "none" } else { "written" };
+    if !late.is_empty() {
+        let opaque: Vec<_> =
+            late.iter().map(|(_, m)| m.opaque()).collect::<Result<_, _>>().map_err(|e| anyhow::anyhow!(e))?;
+        let root = late[0].1.root.clone();
+        put(log(), &mut tx, &fleetlayer_tlog::key_leaf::transition(&root, &opaque), false).await?;
+        for (_, m) in &late {
+            put(log(), &mut tx, m, false).await?;
+        }
+    }
+    sqlx::query("UPDATE key_log_markers SET transition = ?").bind(state).execute(&mut *tx).await?;
+    tx.commit().await?;
+    if named > 0 {
+        tracing::warn!(
+            named,
+            "key log: named the leaves it logged late or again before markers, in one transition block"
+        );
+    }
+    Ok(named)
+}
+
+/// Close backfill for good once version 1's leaves are logged again and the heads taken before the log are (run
+/// after [`backfill`] at start): from then on, a head with no leaf is refused, and the log takes new records.
+pub async fn close_backfill(app: &crate::App) -> anyhow::Result<()> {
+    if rebuilt(&app.db).await? {
+        sqlx::query("UPDATE key_log_markers SET backfill_closed_at = ? WHERE backfill_closed_at IS NULL")
+            .bind(now_ms())
+            .execute(&app.db)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Said at start and on health when the control plane has no `key_log_key_file`.

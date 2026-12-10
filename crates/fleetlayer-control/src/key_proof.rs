@@ -167,15 +167,31 @@ fn log_key() -> String {
 
 /// A checkpoint of `log`: the one at `size`, else the latest at least `cosigned` of its witnesses cosigned, else the
 /// latest it signed; with its key and the admins' bindings of it.
-pub async fn checkpoint_on(log: &Log, db: &Db, cosigned: Option<u64>, size: Option<u64>) -> Result<l::KeyCheckpoint, Refusal> {
+pub async fn checkpoint_on(
+    log: &Log,
+    db: &Db,
+    cosigned: Option<u64>,
+    size: Option<u64>,
+) -> Result<l::KeyCheckpoint, Refusal> {
     let signed = log.signed_size(db).await.map_err(internal)?.unwrap_or(0);
     let checkpoint = match (size, cosigned.filter(|c| *c > 0)) {
-        (Some(n), _) if n == 0 || n > signed => return Err(bad(format!("the key log has a checkpoint at sizes 1 to {signed}"))),
+        (Some(n), _) if n == 0 || n > signed => {
+            return Err(bad(format!("the key log has a checkpoint at sizes 1 to {signed}")));
+        }
         (Some(n), _) => log.checkpoint(db, n).await.map_err(internal)?,
         (None, Some(c)) => log.latest_witnessed(db, c, signed).await.map_err(internal)?.map(|(_, note)| note),
         (None, None) if signed > 0 => log.checkpoint(db, signed).await.map_err(internal)?,
         (None, None) => None,
     };
+    let key = log.verifier().to_string();
+    Ok(l::KeyCheckpoint { checkpoint, bindings: bindings_of(db, &key).await.map_err(internal)?, log_key: key })
+}
+
+/// The earliest checkpoint of at least `from` leaves that `cosigned` of `log`'s witnesses cosigned, with every
+/// cosignature stored for it: when a monitor first seeing a transition block checks its witnesses held the leaves
+/// before it before markers existed (sc-11949).
+pub async fn earliest_on(log: &Log, db: &Db, cosigned: u64, from: u64) -> Result<l::KeyCheckpoint, Refusal> {
+    let checkpoint = log.earliest_witnessed(db, cosigned, from).await.map_err(internal)?.map(|(_, note)| note);
     let key = log.verifier().to_string();
     Ok(l::KeyCheckpoint { checkpoint, bindings: bindings_of(db, &key).await.map_err(internal)?, log_key: key })
 }
@@ -206,7 +222,13 @@ pub async fn leaves_on(log: &Log, db: &Db, from: u64, to: u64) -> Result<l::KeyL
         .into_iter()
         .map(|(root, kind, subject, seq, hash)| {
             let kind = fleetlayer_tlog::key_leaf::Kind::parse(&kind)?;
-            let leaf = fleetlayer_tlog::KeyLeaf { root, kind, subject, seq: u64::try_from(seq).map_err(|e| e.to_string())?, hash };
+            let leaf = fleetlayer_tlog::KeyLeaf {
+                root,
+                kind,
+                subject,
+                seq: u64::try_from(seq).map_err(|e| e.to_string())?,
+                hash,
+            };
             let o = leaf.opaque()?;
             Ok(l::KeyLeafWire { tag: o.tag, hash: o.hash })
         })
@@ -221,10 +243,14 @@ pub struct CheckpointQuery {
     cosigned: Option<u64>,
     #[serde(default)]
     size: Option<u64>,
+    /// With `cosigned`: the earliest checkpoint of at least this many leaves that many witnesses cosigned, in place of
+    /// the latest (sc-11949).
+    #[serde(default)]
+    cosigned_from: Option<u64>,
 }
 
-/// `GET /v1/key-log/checkpoint?cosigned=<n>|size=<n>`: [`checkpoint_on`] the plane's key log. Public: checkpoints,
-/// public keys and signatures only.
+/// `GET /v1/key-log/checkpoint?cosigned=<n>|size=<n>`: [`checkpoint_on`] the plane's key log, or with
+/// `cosigned=<n>&cosigned_from=<m>` [`earliest_on`] it. Public: checkpoints, public keys and signatures only.
 pub async fn get_checkpoint(
     State(app): State<Arc<App>>,
     parts: axum::http::request::Parts,
@@ -232,6 +258,9 @@ pub async fn get_checkpoint(
 ) -> Result<Json<l::KeyCheckpoint>, Refusal> {
     if !may_read(&crate::node_tokens::source(&parts), crate::db::now_ms()) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "too many key log reads from here: wait a minute".into()));
+    }
+    if let (Some(from), Some(c)) = (q.cosigned_from, q.cosigned.filter(|c| *c > 0)) {
+        return earliest_on(crate::key_log::log(), &app.db, c, from).await.map(Json);
     }
     checkpoint_on(crate::key_log::log(), &app.db, q.cosigned, q.size).await.map(Json)
 }
@@ -264,8 +293,8 @@ async fn bindings_of(db: &Db, key: &str) -> anyhow::Result<Vec<Value>> {
         sqlx::query_scalar("SELECT body FROM key_log_bindings WHERE log_key = ? ORDER BY signer LIMIT ?")
             .bind(key)
             .bind(l::MAX_KEY_BINDINGS as i64)
-        .fetch_all(db)
-        .await?;
+            .fetch_all(db)
+            .await?;
     rows.iter().map(|b| serde_json::from_str(b).map_err(Into::into)).collect()
 }
 
@@ -324,8 +353,8 @@ pub async fn post(
     if body.len() > MAX_BINDING {
         return Err((StatusCode::PAYLOAD_TOO_LARGE, "a binding is a few kilobytes at most".into()));
     }
-    let b: Binding = serde_json::from_slice(&body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("not a key log binding: {e}")))?;
+    let b: Binding =
+        serde_json::from_slice(&body).map_err(|e| (StatusCode::BAD_REQUEST, format!("not a key log binding: {e}")))?;
     accept(&app.db, &b, jiff::Timestamp::now().as_second()).await?;
     let entry = crate::audit::Entry {
         decision: "changed".into(),

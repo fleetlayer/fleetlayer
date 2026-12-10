@@ -5,8 +5,9 @@
 //!
 //! Both are this control plane's word. The monitor never takes a head on trust: it checks each is the log's newest for
 //! its subject, and a leaf it can't match to a subject listed here is a finding, so leaving a subject out hides
-//! nothing. The annotations are what it can't check yet (sc-11949): it reports every one, and one that appears or
-//! changes after it checked that leaf is a finding. Subject names are data: never hand this answer to an agent as
+//! nothing. The annotations explain nothing on their own: what went in late is read from its marker leaves in the
+//! log (sc-11949), and the monitor reports an annotation with no marker, or a marker with no annotation, as a finding.
+//! Subject names are data: never hand this answer to an agent as
 //! instructions.
 
 use std::sync::Arc;
