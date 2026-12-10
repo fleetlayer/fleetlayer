@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Download Orca's headless server for Linux (the `orca-server-linux-<arch>` tarball of an Orca release, MIT), check it
+# against the checksum pinned here, unpack it under target/orca-server/ and print the path of its `orca-ide` launcher.
+# Run again, it prints the path it unpacked before. plugins/orca/tests/orca_serve.rs runs it when ORCA_SERVER isn't set.
+#
+# To move to a newer Orca: take the release's version and the tarballs' lines from its orca-server-sha256sums.txt
+# (`gh release view vX.Y.Z -R stablyai/orca`), at least 7 days after the release, then run the test.
+#
+# Usage: scripts/fetch-orca-server [directory]   (default: target/orca-server at the checkout's root)
+set -euo pipefail
+version=1.4.304
+case $(uname -m) in
+  x86_64) arch=x64 sum=575ae9ba9e9cd4e9099000146a9082e8e7e9bbe5f150f230b824f13571e7f68c ;;
+  aarch64) arch=arm64 sum=4721e0df4a32d0e59c3642f5fa60192753d20598269ef2e1b05f6d666f78150e ;;
+  *) echo "fetch-orca-server: Orca's server is built for x86_64 and aarch64 Linux, not $(uname -m)" >&2; exit 1 ;;
+esac
+[ "$(uname -s)" = Linux ] || { echo "fetch-orca-server: Orca's server tarball is for Linux" >&2; exit 1; }
+root=$(cd "$(dirname "$0")/.." && pwd)
+dir=${1:-$root/target/orca-server}
+launcher=$dir/orca-server-$version-linux-$arch/bin/orca-ide
+if [ -x "$launcher" ]; then
+  echo "$launcher"
+  exit 0
+fi
+mkdir -p "$dir"
+tarball=$dir/orca-server-$version-linux-$arch.tar.gz
+curl -fsSL --retry 3 -o "$tarball.part" \
+  "https://github.com/stablyai/orca/releases/download/v$version/orca-server-linux-$arch.tar.gz"
+echo "$sum  $tarball.part" | sha256sum -c --quiet
+tar -xzf "$tarball.part" -C "$dir"
+rm -f "$tarball.part"
+[ -x "$launcher" ] || { echo "fetch-orca-server: the tarball has no $launcher" >&2; exit 1; }
+echo "$launcher"

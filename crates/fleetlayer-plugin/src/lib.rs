@@ -22,6 +22,8 @@ pub mod claude;
 pub mod outage;
 pub mod relay;
 pub mod say_seal;
+#[cfg(feature = "testing")]
+pub mod testing;
 
 /// Answers what the other side sends. Each request and notification runs in its own task, so a slow one never holds
 /// up the rest.

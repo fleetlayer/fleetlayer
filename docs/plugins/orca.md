@@ -90,3 +90,14 @@ plugins:
       # user_data: ~/.config/orca   # Orca's profile folder (default: Orca's own, or $ORCA_USER_DATA_PATH)
       # claude_dir: ~/.claude       # where Claude Code keeps its session registry
 ```
+
+## Testing it
+
+`cargo test -p fleetlayer-orca --test orca_serve -- --ignored` runs the plugin against a real Orca: Orca's headless
+server for Linux (`orca serve`, from the release `scripts/fetch-orca-server` pins and checks by its checksum) in a
+throwaway HOME, a git repository added to it, agents that are a stand-in `claude` reporting through the Claude Code hook
+Orca installs and writing Claude Code's session registry, and the plugin driven over JSON-RPC as the node drives it. It
+checks listing an agent the person started with its Claude Code session ID, delivering a message, refusing an address
+that isn't an agent, opening a session with its environment and first prompt, and closing it. It downloads about 70 MB
+the first time, so it's skipped by a plain `cargo test`; CI runs it. Set `ORCA_SERVER` to an `orca-ide` launcher to test
+another Orca.

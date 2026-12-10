@@ -104,6 +104,9 @@ jobs:
       - run: cargo test --locked --workspace --exclude fleetlayer-sync
         env:
           FLEETLAYER_REQUIRE_TMUX: "1"
+      # fleetlayer-orca against Orca's real headless server: the release scripts/fetch-orca-server pins and checks.
+      - name: Orca plugin against orca serve
+        run: cargo test --locked -p fleetlayer-orca --test orca_serve -- --ignored
 
   # The sync engine's tests, beside check rather than inside it. On CI each property test runs until its budget
   # (crates/fleetlayer-sync-testutil/src/prop.rs, 120 s), so this package takes about 8 minutes however fast the rest is.

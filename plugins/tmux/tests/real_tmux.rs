@@ -6,11 +6,11 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Receiver, channel};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use fleetlayer_plugin::testing::{Driver, code, deliver, meta, sid};
 use serde_json::{Value, json};
 
 const FAKE: &str = r#"#!/bin/sh
@@ -155,88 +155,19 @@ impl Drop for Sandbox {
     }
 }
 
-/// The plugin, driven as the node drives it.
-struct Driver {
-    child: Child,
-    stdin: ChildStdin,
-    lines: Receiver<Value>,
-    notes: Vec<Value>,
-    next: u64,
+fn start(sb: &Sandbox) -> Driver {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_fleetlayer-tmux"));
+    sb.env(&mut c);
+    Driver::start(c)
 }
 
-impl Driver {
-    fn start(sb: &Sandbox) -> Driver {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_fleetlayer-tmux"));
-        sb.env(&mut c);
-        c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
-        let mut child = c.spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (tx, rx) = channel();
-        std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(v) = serde_json::from_str::<Value>(&line)
-                    && tx.send(v).is_err()
-                {
-                    break;
-                }
-            }
-        });
-        Driver { child, stdin, lines: rx, notes: vec![], next: 1 }
-    }
+/// Reading a pane's screen, which only this plugin's role offers.
+trait Screens {
+    fn screen(&mut self, sid: &str) -> String;
+    fn wait_screen(&mut self, sid: &str, text: &str) -> String;
+}
 
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, Value> {
-        let id = self.next;
-        self.next += 1;
-        let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-        writeln!(self.stdin, "{msg}").unwrap();
-        let deadline = Instant::now() + Duration::from_secs(90);
-        loop {
-            let v = self.lines.recv_timeout(deadline - Instant::now()).expect("the plugin answers");
-            if v.get("id") == Some(&json!(id)) {
-                return match v.get("error") {
-                    Some(e) => Err(e.clone()),
-                    None => Ok(v["result"].clone()),
-                };
-            }
-            if v.get("method").is_some() && v.get("id").is_none() {
-                self.notes.push(v);
-            }
-        }
-    }
-
-    /// Wait for a notification that `f` accepts, keeping the others.
-    fn wait_note(&mut self, what: &str, f: impl Fn(&Value) -> bool) -> Value {
-        if let Some(i) = self.notes.iter().position(&f) {
-            return self.notes.remove(i);
-        }
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while Instant::now() < deadline {
-            if let Ok(v) = self.lines.recv_timeout(Duration::from_millis(200)) {
-                if f(&v) {
-                    return v;
-                }
-                self.notes.push(v);
-            }
-        }
-        panic!("no {what} within 20 seconds; heard {:?}", self.notes);
-    }
-
-    fn list(&mut self) -> Vec<Value> {
-        self.call("session/list", json!({})).unwrap()["sessions"].as_array().cloned().unwrap()
-    }
-
-    fn session(&mut self, tab: &str) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if let Some(s) = self.list().into_iter().find(|s| meta(s)["tab"] == tab) {
-                return s;
-            }
-            assert!(Instant::now() < deadline, "no session {tab} within 20 seconds");
-            std::thread::sleep(Duration::from_millis(300));
-        }
-    }
-
+impl Screens for Driver {
     fn screen(&mut self, sid: &str) -> String {
         self.call("_fleetlayer.dev/session/screen", json!({"sessionId": sid, "lines": 40})).unwrap()["text"]
             .as_str()
@@ -255,52 +186,13 @@ impl Driver {
             std::thread::sleep(Duration::from_millis(200));
         }
     }
-
-    fn wait_status(&mut self, tab: &str, status: &str) {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            let s = self.session(tab);
-            if meta(&s)["status"] == status {
-                return;
-            }
-            assert!(Instant::now() < deadline, "{tab} never became {status}: {s}");
-            std::thread::sleep(Duration::from_millis(300));
-        }
-    }
-}
-
-impl Drop for Driver {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn meta(s: &Value) -> &Value {
-    &s["_meta"]["fleetlayer.dev/session"]
-}
-
-fn deliver(d: &mut Driver, s: &Value, text: &str) -> Result<Value, Value> {
-    d.call(
-        "_fleetlayer.dev/session/deliver",
-        json!({"sessionId": s["sessionId"], "address": meta(s)["address"], "deliveryId": "d1", "kind": "message",
-               "from": {"label": "test"}, "text": text}),
-    )
-}
-
-fn code(e: &Value) -> i64 {
-    e["code"].as_i64().unwrap()
-}
-
-fn sid(s: &Value) -> String {
-    s["sessionId"].as_str().unwrap().to_string()
 }
 
 #[test]
 fn the_plugin_lists_reaches_and_streams_agents_in_a_real_tmux() {
     let Some(sb) = Sandbox::new() else { return };
     let windows_before = sb.tmux(&["list-windows", "-t", "person", "-F", "#{window_id}"]);
-    let mut d = Driver::start(&sb);
+    let mut d = start(&sb);
     let init = d
         .call(
             "initialize",
