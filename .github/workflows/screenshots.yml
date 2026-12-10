@@ -2,7 +2,7 @@ name: Screenshots
 
 # The dashboard's main pages, the pages site's (a page, its history, the editor, and its chat on an iPhone in WebKit
 # and an Android phone in Chromium), the AI auth hub's, sign-in's and the status page's, light and dark, wide and
-# phone-sized, sent to VisualCI (visualci.yml). A changed screen
+# phone-sized, and fleetlayer.ai's homepage backgrounds (scripts/screenshots/site.mjs), sent to VisualCI (visualci.yml). A changed screen
 # never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change, and main's
 # merge queue requires it, so an unreviewed change never merges.
 #
@@ -51,6 +51,8 @@ jobs:
               - "scripts/screenshots/**"
               - "visualci.yml"
               - ".github/workflows/screenshots.yml"
+              - "site/src/pages/index.astro"
+              - "site/src/styles/front.css"
 
   unchanged:
     needs: changes
@@ -150,6 +152,13 @@ jobs:
           target/debug/fleetlayer-signin demo --listen 127.0.0.1:7699 &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7699/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/signin.mjs http://localhost:7699 screenshots
+      # fleetlayer.ai's homepage backgrounds (the fields of squares), built and served as the site ships them.
+      - name: The homepage's backgrounds
+        run: |
+          (cd site && npm ci && npm run build)
+          (cd site && npx astro preview --host 127.0.0.1 --port 7689 >/dev/null 2>&1 &)
+          for _ in $(seq 1 100); do curl -sf http://127.0.0.1:7689/ >/dev/null && break; sleep 0.2; done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/site.mjs http://127.0.0.1:7689 screenshots
       - name: Send them to VisualCI
         if: always() && env.VISUALCI_TOKEN != ''
         run: |
