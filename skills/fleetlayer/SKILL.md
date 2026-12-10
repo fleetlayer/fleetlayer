@@ -129,7 +129,9 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 
 - It fails at once if that session isn't running; nothing is queued. Do the work yourself, or try later. (A session
   that ended in the last half minute, by its tab's name, is waited for up to 15 seconds: a close and resume, or a
-  restart, goes through. The refusal says how and when one stopped.)
+  restart, goes through. The refusal says how and when one stopped. A node that answered in the last two minutes but
+  isn't linked, restarting itself or reconnecting after the control plane restarted, is waited for up to 15 seconds
+  too; "is reconnecting" means it didn't come back in that time: send again in a minute.)
 - It's refused (exit 75, "blocked") when the session is waiting on its person (a question, a permission prompt): the
   refusal says what it waits on and since when. Send it anyway with `--queue` (MCP `queue: true`) to wait in its queue,
   hear when it frees up with `fleetlayer watch --session <tab>@<node> --status idle,done,working`, or, if the work

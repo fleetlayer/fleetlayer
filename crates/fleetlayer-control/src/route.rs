@@ -100,14 +100,15 @@ pub async fn deliver(app: &App, tenant: &str, target: &str, mut d: DeliverReques
     let (name, node) =
         split_target(target).ok_or_else(|| RpcError::invalid_params(format!("{target} isn't <session>@<node>")))?;
     d.name = name.into();
-    let Some(peer) = app.links.peer(tenant, node).await else {
-        let known: Vec<String> =
-            crate::db::nodes(&app.db, tenant).await.map_err(RpcError::internal)?.into_iter().map(|n| n.name).collect();
-        if known.iter().any(|n| n == node) {
-            return Err(RpcError::not_here(format!("node {node} is offline, so {target} can't be reached now")));
-        }
-        return Err(RpcError::no_such(&format!("no node named '{node}'"), suggest_nodes(&known, node)));
-    };
+    let started = tokio::time::Instant::now();
+    // Only a message someone waits on waits for a reconnecting node, within what they wait (an event never stalls).
+    let wait = d.deadline_ms.map_or(Duration::ZERO, |ms| {
+        Duration::from_millis(ms).saturating_sub(DELIVER_TIMEOUT + HOP_MARGIN).min(RELINK_WAIT)
+    });
+    let peer = node_peer(app, tenant, node, wait, target).await?;
+    if let Some(ms) = d.deadline_ms {
+        d.deadline_ms = Some(ms.saturating_sub(started.elapsed().as_millis() as u64));
+    }
     // A message's target node answers within what its sender still waits (sc-9944): told how long that is, less the
     // way back, so it never hands over a message nobody waits for the answer to. An event or a notice nobody waits on
     // keeps the node's own times (a session coming back in its tab is still waited for).
@@ -153,14 +154,7 @@ pub async fn resolve_sealed(app: &App, tenant: &str, to: &str, address: &Value) 
         .strip_prefix('@')
         .filter(|n| !n.is_empty() && !n.contains('@'))
         .ok_or_else(|| RpcError::invalid_params(format!("a sealed address goes to @<node>, not {to}")))?;
-    let Some(peer) = app.links.peer(tenant, node).await else {
-        let known = crate::db::nodes(&app.db, tenant).await.map_err(RpcError::internal)?;
-        if known.iter().any(|n| n.name == node) {
-            return Err(RpcError::not_here(format!("node {node} is offline, so the session can't be reached now")));
-        }
-        let names: Vec<String> = known.into_iter().map(|n| n.name).collect();
-        return Err(RpcError::no_such(&format!("no node named '{node}'"), suggest_nodes(&names, node)));
-    };
+    let peer = node_peer(app, tenant, node, RELINK_WAIT, "the session").await?;
     let r: Value = peer
         .request_within(l::method::RESOLVE, &l::ResolveRequest { address: address.clone() }, RESOLVE_TIMEOUT)
         .await?;
@@ -1923,27 +1917,18 @@ mod speakers;
 use speakers::*;
 mod person_reads;
 mod private_events;
+mod relink;
 pub use events::*;
 pub use lapses::{RESUMED as SUBSCRIPTION_RESUMED, STOPPED as SUBSCRIPTION_STOPPED};
 pub use person_reads::*;
+use relink::{RELINK_WAIT, node_peer};
 
 #[cfg(test)]
 mod model_tests;
 #[cfg(test)]
+mod relink_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]
-mod refused_summary_tests {
-    #[test]
-    fn a_refusal_reads_in_words() {
-        assert_eq!(
-            super::refused_summary("notes@laptop", "gpu@build", "use_tool"),
-            "Refused: notes on laptop can't use gpu on build"
-        );
-        assert_eq!(
-            super::refused_summary("api@laptop", "web@spare", "message (rate limit)"),
-            "Refused: api on laptop can't message web on spare (rate limit)"
-        );
-        assert_eq!(super::refused_summary("-@x", "-@y", "start"), "Refused: x can't start a session on y");
-    }
-}
+mod refused_summary_tests;
