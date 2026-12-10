@@ -147,23 +147,22 @@ fleetlayer up</code></pre>
           click. It stays open source, and you can move to your own machines whenever you like.
         </p>
         <form class="hp-waitlist__form" method="post" action={waitlistUrl} novalidate>
-          <label for="waitlist-email" class="sr-only">Email</label>
-          <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
-            placeholder="you@example.com" aria-describedby="waitlist-status" />
-          <button type="submit" class="btn btn--quiet">Join the waitlist</button>
-          <fieldset>
-            <legend class="sr-only">Who's it for? (optional)</legend>
-            <label><input type="radio" name="audience" value="own" /> My own agents</label>
-            <label><input type="radio" name="audience" value="team" /> My team's agents</label>
+          <fieldset class="hp-waitlist__for">
+            <legend>Who's it for? <span>Optional</span></legend>
+            <label class="hp-opt"><input type="radio" name="audience" value="own" /><span>Just me</span></label>
+            <label class="hp-opt"><input type="radio" name="audience" value="team" /><span>My team</span></label>
           </fieldset>
+          <div class="hp-waitlist__row">
+            <label for="waitlist-email" class="sr-only">Email</label>
+            <input id="waitlist-email" name="email" type="email" autocomplete="email" required maxlength="254"
+              placeholder="you@example.com" aria-describedby="waitlist-status" />
+            <button type="submit" class="btn btn--quiet">Join the waitlist</button>
+          </div>
           <div class="hp-waitlist__trap" aria-hidden="true">
             <label>Website <input name="website" type="text" tabindex="-1" autocomplete="off" /></label>
           </div>
           <p class="hp-waitlist__status" id="waitlist-status" role="status" aria-live="polite"></p>
-          <p class="hp-waitlist__privacy">
-            We keep your email address and what you tell us, and use them only to tell you about hosted Fleetlayer;
-            every email has a link to leave.
-          </p>
+          <p class="hp-waitlist__privacy">One email to confirm. Only news about hosted Fleetlayer; leave any time.</p>
         </form>
         <div class="hp-waitlist__sent" hidden>
           <p><strong>Check your inbox:</strong> we sent a link to <span class="hp-waitlist__address"></span>.</p>

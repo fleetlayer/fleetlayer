@@ -680,17 +680,96 @@
   outline-offset: 3px;
   border-radius: var(--radius-sm);
 }
+/* The form: an optional choice, then the email and its button at one height (stacked on a phone), then one line of
+   small print. The choice is two outlined options with a circle that fills (Nathan's pick, 10 Dec 2026). */
 .hp-waitlist__form {
-  margin-top: var(--space-md);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
+  --control-h: 2.75rem;
+  max-width: 30rem;
+  margin: var(--space-md) auto 0;
+  display: grid;
+  gap: var(--space-md);
+  text-align: left;
+}
+.hp-waitlist__for {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
   gap: var(--space-xs);
 }
-.hp-waitlist__form input[type="email"] {
-  flex: 1 1 14rem;
-  max-width: 20rem;
-  min-height: 2.75rem;
+.hp-waitlist__for legend {
+  grid-column: 1 / -1;
+  padding: 0;
+  margin-bottom: var(--space-xs);
+  font-weight: 600;
+  color: var(--color-ink);
+}
+.hp-waitlist__for legend span {
+  margin-left: 4px;
+  font-weight: 400;
+  color: var(--color-muted);
+}
+.hp-opt {
+  position: relative;
+  display: grid;
+}
+.hp-opt input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.hp-opt span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-height: var(--control-h);
+  padding: 0 var(--space-md);
+  border: var(--rule-hair) solid var(--color-rule-2);
+  border-radius: var(--radius-sm);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-weight: 500;
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.hp-opt span::before {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-rule-2);
+  background: var(--color-paper);
+}
+.hp-opt:hover span {
+  border-color: var(--color-muted);
+}
+.hp-opt input:active + span {
+  background: var(--color-paper-2);
+}
+.hp-opt input:checked + span {
+  border-color: var(--color-accent);
+  background: color-mix(in oklch, var(--color-accent) 7%, var(--color-paper));
+}
+.hp-opt input:checked + span::before {
+  border-color: var(--color-accent);
+  box-shadow: inset 0 0 0 3.5px var(--color-paper), inset 0 0 0 8px var(--color-accent);
+}
+.hp-opt input:focus-visible + span {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.hp-waitlist__row {
+  display: flex;
+  gap: var(--space-xs);
+}
+.hp-waitlist__row input[type="email"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-h);
   font: inherit;
   color: var(--color-ink);
   background: var(--color-paper);
@@ -698,22 +777,24 @@
   border-radius: var(--radius-sm);
   padding: 0 var(--space-md);
 }
-.hp-waitlist__form input[type="email"]:focus-visible {
+.hp-waitlist__row input[type="email"]:focus-visible {
   outline: 2px solid var(--color-accent);
   outline-offset: 1px;
 }
-.hp-waitlist__form fieldset {
-  flex-basis: 100%;
-  border: 0;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  justify-content: center;
-  gap: var(--space-lg);
-  color: var(--color-muted);
+.hp-waitlist__row .btn {
+  flex: none;
+  height: var(--control-h);
+  min-height: 0;
+  white-space: nowrap;
 }
-.hp-waitlist__form input[type="radio"] {
-  accent-color: var(--color-accent);
+@media (max-width: 30rem) {
+  .hp-waitlist__row {
+    flex-direction: column;
+  }
+  .hp-waitlist__row input[type="email"],
+  .hp-waitlist__row .btn {
+    width: 100%;
+  }
 }
 .hp-waitlist__line {
   max-width: 34rem;
@@ -735,14 +816,11 @@
   display: none;
 }
 .hp-waitlist__status {
-  flex-basis: 100%;
   margin: 0;
   color: var(--color-fail);
 }
 .hp-waitlist__privacy {
-  flex-basis: 100%;
-  max-width: 34rem;
-  margin: var(--space-xs) auto 0;
+  margin: calc(-1 * var(--space-xs)) 0 0;
   color: var(--color-muted);
   font-size: var(--text-xs);
 }
