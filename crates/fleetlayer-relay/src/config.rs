@@ -34,6 +34,10 @@ pub struct Config {
 pub struct Limits {
     /// New names one address may claim a day.
     pub names_per_address_per_day: u32,
+    /// New names the whole relay gives out in any 7 days. Each new name gets its own certificate, and Let's Encrypt
+    /// issues 50 a week under one registered domain, the relay's own certificate among them (renewals don't count).
+    /// Past this, claims are refused until older names leave the 7 days; raise it once Let's Encrypt raises the limit.
+    pub names_per_week: u32,
     /// A name nobody has connected for this many days is released.
     pub idle_days: u32,
     /// Connections open at once through one name: well above one client's share, so it takes many clients to reach.
@@ -61,6 +65,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             names_per_address_per_day: 5,
+            names_per_week: 45,
             idle_days: 90,
             streams_per_name: 1024,
             connections_per_second: 100,

@@ -81,6 +81,8 @@ pub struct Relay {
     /// Clients blocked for abuse, read from the database at start and every minute.
     blocked_clients: std::sync::RwLock<Vec<names::Blocked>>,
     generation: AtomicU64,
+    /// The last claim of a new name was refused for the week's cap (`names_per_week`), shown in `/healthz`.
+    pub(crate) week_full: AtomicBool,
     started: Instant,
 }
 
@@ -252,6 +254,7 @@ pub async fn start(cfg: Config, own_tls: bool) -> anyhow::Result<Running> {
         handshaking: Mutex::default(),
         blocked_clients: std::sync::RwLock::new(blocked_clients),
         generation: AtomicU64::new(0),
+        week_full: AtomicBool::new(false),
         started: Instant::now(),
         cfg,
     });
@@ -376,7 +379,11 @@ impl Relay {
                 // An alert, never a stop: many clients together could otherwise cut the owner off for the month.
                 let over = total >= self.cfg.limits.bytes_per_month;
                 if over && !t.over_cap.swap(true, Ordering::Relaxed) {
-                    tracing::warn!(label, total, "a name passed its monthly bytes: look at who uses it, and block if it's abuse");
+                    tracing::warn!(
+                        label,
+                        total,
+                        "a name passed its monthly bytes: look at who uses it, and block if it's abuse"
+                    );
                 }
             }
             Err(e) => tracing::warn!(label, error = %e, "couldn't count a name's bytes"),
@@ -410,6 +417,7 @@ impl Relay {
                 .filter(|(_, t)| t.over_cap.load(Ordering::Relaxed))
                 .map(|(l, _)| l.clone())
                 .collect::<Vec<_>>(),
+            "newNamesFullThisWeek": self.week_full.load(Ordering::Relaxed),
             "uptimeSeconds": self.started.elapsed().as_secs(),
         })
     }

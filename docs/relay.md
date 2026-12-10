@@ -59,6 +59,7 @@ proxy_protocol: true            # a TCP load balancer in front sends PROXY heade
 acme_directory: https://acme-v02.api.letsencrypt.org/directory   # optional
 limits:                         # optional; these are the defaults
   names_per_address_per_day: 5
+  names_per_week: 45            # new names the whole relay gives out in any 7 days (Let's Encrypt's limit, below)
   idle_days: 90                 # a name nobody connected for this long is released
   streams_per_name: 1024        # connections open at once through one name
   connections_per_second: 100   # new connections a second through one name
@@ -127,4 +128,11 @@ released for being idle. The relay's page names the address abuse reports go to.
 - **An end-to-end check through a control plane.** A control plane that uses the relay serves its own `/healthz` at
   its relay address. An uptime check on that address fails when the relay runs but routes nothing: a broken
   wildcard record, a load balancer that lost its backend, tunnels that stopped opening.
+- **`newNamesFullThisWeek` in `/healthz`** is true once a claim was refused because the relay has given out
+  `names_per_week` new names in the last 7 days, and a warning goes to the log. Each new name gets its own
+  certificate, and Let's Encrypt issues 50 a week under one registered domain, the relay's own certificate among them
+  (renewals don't count), so the default stays under that. A refused control plane is told the day a name frees up,
+  and that Tailscale needs no relay. Alert on it: it means people can't set up their phones through the relay. Ask
+  Let's Encrypt to raise the limit (their rate limit adjustment form) and raise `names_per_week` to match once they
+  have.
 - A container check that only opens a TCP connection to `listen` shows the process is up, not that it routes.

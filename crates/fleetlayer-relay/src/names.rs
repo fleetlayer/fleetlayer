@@ -69,11 +69,25 @@ pub enum Claim {
     Name { label: String, new: bool },
     /// This address has claimed its day's names.
     TooMany,
+    /// The relay has given out its new names for these 7 days ([`Caps::per_week`]); the next one frees up at
+    /// `frees_at` (Unix seconds), when the oldest of them leaves the 7 days.
+    WeekFull { frees_at: i64 },
     /// The key's name is blocked.
     Blocked(String),
 }
 
-pub async fn claim(db: &SqlitePool, key: &[u8], by: &str, now: i64, per_day: u32) -> anyhow::Result<Claim> {
+/// How many new names [`claim`] gives out.
+#[derive(Debug, Clone, Copy)]
+pub struct Caps {
+    /// New names one address may claim in any 24 hours.
+    pub per_day: u32,
+    /// New names the whole relay gives out in any 7 days.
+    pub per_week: u32,
+}
+
+const WEEK: i64 = 7 * 86_400;
+
+pub async fn claim(db: &SqlitePool, key: &[u8], by: &str, now: i64, caps: Caps) -> anyhow::Result<Claim> {
     if let Some((label, blocked)) =
         sqlx::query_as::<_, (String, Option<String>)>("SELECT name, blocked FROM names WHERE key = ?")
             .bind(key)
@@ -90,14 +104,17 @@ pub async fn claim(db: &SqlitePool, key: &[u8], by: &str, now: i64, per_day: u32
         // Counting and inserting in one statement, so claims racing each other can't all pass the count.
         let done = sqlx::query(
             "INSERT INTO names (name, key, created_at, created_by, last_seen) SELECT ?1, ?2, ?3, ?4, ?3 \
-             WHERE (SELECT COUNT(*) FROM names WHERE created_by = ?4 AND created_at > ?5) < ?6 ON CONFLICT DO NOTHING",
+             WHERE (SELECT COUNT(*) FROM names WHERE created_by = ?4 AND created_at > ?5) < ?6 \
+             AND (SELECT COUNT(*) FROM names WHERE created_at > ?7) < ?8 ON CONFLICT DO NOTHING",
         )
         .bind(&label)
         .bind(key)
         .bind(now)
         .bind(by)
         .bind(now - 86_400)
-        .bind(i64::from(per_day))
+        .bind(i64::from(caps.per_day))
+        .bind(now - WEEK)
+        .bind(i64::from(caps.per_week))
         .execute(db)
         .await?;
         if done.rows_affected() == 1 {
@@ -108,8 +125,15 @@ pub async fn claim(db: &SqlitePool, key: &[u8], by: &str, now: i64, per_day: u32
             .bind(now - 86_400)
             .fetch_one(db)
             .await?;
-        if today >= i64::from(per_day) {
+        if today >= i64::from(caps.per_day) {
             return Ok(Claim::TooMany);
+        }
+        if new_this_week(db, now).await? >= i64::from(caps.per_week) {
+            let (oldest,): (Option<i64>,) = sqlx::query_as("SELECT MIN(created_at) FROM names WHERE created_at > ?")
+                .bind(now - WEEK)
+                .fetch_one(db)
+                .await?;
+            return Ok(Claim::WeekFull { frees_at: oldest.unwrap_or(now) + WEEK });
         }
         // The same key claimed in a race: hand back what it got.
         if let Some((label,)) =
@@ -119,6 +143,13 @@ pub async fn claim(db: &SqlitePool, key: &[u8], by: &str, now: i64, per_day: u32
         }
     }
     anyhow::bail!("no free name after 8 tries")
+}
+
+/// New names given out in the 7 days before `now`.
+pub async fn new_this_week(db: &SqlitePool, now: i64) -> anyhow::Result<i64> {
+    let (n,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM names WHERE created_at > ?").bind(now - WEEK).fetch_one(db).await?;
+    Ok(n)
 }
 
 /// The name's key, and why it's blocked if it is.
@@ -262,12 +293,35 @@ pub fn salt(dir: &Path) -> anyhow::Result<Vec<u8>> {
 mod tests {
     use super::*;
 
+    fn day(per_day: u32) -> Caps {
+        Caps { per_day, per_week: 1000 }
+    }
+
+    #[tokio::test]
+    async fn the_relay_gives_out_at_most_its_weeks_names() {
+        let db = memory().await.unwrap();
+        let caps = Caps { per_day: 5, per_week: 3 };
+        // Three addresses, so only the week's cap can stop the fourth.
+        for (i, by) in [(1u8, "a"), (2, "b"), (3, "c")] {
+            assert!(matches!(claim(&db, &[i; 32], by, 1000, caps).await.unwrap(), Claim::Name { new: true, .. }));
+        }
+        assert_eq!(claim(&db, &[4; 32], "d", 1000, caps).await.unwrap(), Claim::WeekFull { frees_at: 1000 + WEEK });
+        // A key that already has a name still gets it back.
+        assert!(matches!(claim(&db, &[1; 32], "a", 1001, caps).await.unwrap(), Claim::Name { new: false, .. }));
+        assert_eq!(new_this_week(&db, 1001).await.unwrap(), 3);
+        // A week after the first three, there's room again.
+        assert!(matches!(claim(&db, &[4; 32], "d", 1000 + WEEK, caps).await.unwrap(), Claim::Name { new: true, .. }));
+    }
+
     #[tokio::test]
     async fn a_key_gets_one_name_and_claiming_again_gives_it_back() {
         let db = memory().await.unwrap();
-        let Claim::Name { label, new: true } = claim(&db, &[1; 32], "a", 1000, 5).await.unwrap() else { panic!() };
+        let Claim::Name { label, new: true } = claim(&db, &[1; 32], "a", 1000, day(5)).await.unwrap() else { panic!() };
         assert!(is_label(&label));
-        assert_eq!(claim(&db, &[1; 32], "b", 1001, 5).await.unwrap(), Claim::Name { label: label.clone(), new: false });
+        assert_eq!(
+            claim(&db, &[1; 32], "b", 1001, day(5)).await.unwrap(),
+            Claim::Name { label: label.clone(), new: false }
+        );
         assert_eq!(key_of(&db, &label).await.unwrap(), Some((vec![1; 32], None)));
         assert_eq!(key_of(&db, "aaaaaaaaaa").await.unwrap(), None);
     }
@@ -276,11 +330,14 @@ mod tests {
     async fn an_address_gets_its_days_names_then_waits() {
         let db = memory().await.unwrap();
         for i in 0..3u8 {
-            assert!(matches!(claim(&db, &[i; 32], "a", 1000, 3).await.unwrap(), Claim::Name { new: true, .. }));
+            assert!(matches!(claim(&db, &[i; 32], "a", 1000, day(3)).await.unwrap(), Claim::Name { new: true, .. }));
         }
-        assert_eq!(claim(&db, &[9; 32], "a", 1000, 3).await.unwrap(), Claim::TooMany);
-        assert!(matches!(claim(&db, &[9; 32], "other", 1000, 3).await.unwrap(), Claim::Name { .. }));
-        assert!(matches!(claim(&db, &[8; 32], "a", 1000 + 86_401, 3).await.unwrap(), Claim::Name { .. }), "a day on");
+        assert_eq!(claim(&db, &[9; 32], "a", 1000, day(3)).await.unwrap(), Claim::TooMany);
+        assert!(matches!(claim(&db, &[9; 32], "other", 1000, day(3)).await.unwrap(), Claim::Name { .. }));
+        assert!(
+            matches!(claim(&db, &[8; 32], "a", 1000 + 86_401, day(3)).await.unwrap(), Claim::Name { .. }),
+            "a day on"
+        );
     }
 
     #[test]
@@ -320,7 +377,7 @@ mod tests {
         let db = open(dir.path()).await.unwrap();
         let tries = (0..20u8).map(|i| {
             let db = db.clone();
-            tokio::spawn(async move { claim(&db, &[i; 32], "a", 1000, 3).await })
+            tokio::spawn(async move { claim(&db, &[i; 32], "a", 1000, day(3)).await })
         });
         let mut new = 0;
         for t in tries {
@@ -334,10 +391,10 @@ mod tests {
     #[tokio::test]
     async fn blocking_sticks_through_claims_and_sweeps() {
         let db = memory().await.unwrap();
-        let Claim::Name { label, .. } = claim(&db, &[1; 32], "a", 1000, 5).await.unwrap() else { panic!() };
+        let Claim::Name { label, .. } = claim(&db, &[1; 32], "a", 1000, day(5)).await.unwrap() else { panic!() };
         assert!(set_blocked(&db, &label, Some("phishing report")).await.unwrap());
         assert!(!set_blocked(&db, "nonesuch12", Some("x")).await.unwrap());
-        assert_eq!(claim(&db, &[1; 32], "a", 1001, 5).await.unwrap(), Claim::Blocked("phishing report".into()));
+        assert_eq!(claim(&db, &[1; 32], "a", 1001, day(5)).await.unwrap(), Claim::Blocked("phishing report".into()));
         assert_eq!(blocked(&db).await.unwrap(), vec![label.clone()]);
         assert_eq!(sweep(&db, i64::MAX).await.unwrap(), 0);
         set_blocked(&db, &label, None).await.unwrap();
@@ -350,7 +407,7 @@ mod tests {
     #[tokio::test]
     async fn bytes_add_up_within_a_month_and_start_again_in_the_next() {
         let db = memory().await.unwrap();
-        let Claim::Name { label, .. } = claim(&db, &[1; 32], "a", 1000, 5).await.unwrap() else { panic!() };
+        let Claim::Name { label, .. } = claim(&db, &[1; 32], "a", 1000, day(5)).await.unwrap() else { panic!() };
         assert_eq!(add_bytes(&db, &label, "2026-12", 10).await.unwrap(), 10);
         assert_eq!(add_bytes(&db, &label, "2026-12", 5).await.unwrap(), 15);
         assert_eq!(month_bytes(&db, &label, "2026-12").await.unwrap(), 15);
