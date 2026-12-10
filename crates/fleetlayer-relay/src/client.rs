@@ -33,7 +33,7 @@ impl Key {
                     let mode = std::fs::metadata(path)?.permissions().mode();
                     anyhow::ensure!(
                         mode & 0o077 == 0,
-                        "{} can be read by others (mode {:o}): chmod 600 it",
+                        "{} can be read by others (mode {:o}): chmod 600 it (on Kubernetes, a pod's fsGroup does this: set fsGroupChangePolicy: OnRootMismatch)",
                         path.display(),
                         mode & 0o777
                     );
