@@ -134,9 +134,11 @@ states (stage 3). A change to the chat starts in the reference. The look is the 
 | A message sent while it works | A dashed bubble, "Queued: it reads this when its turn ends", Edit, Don't send | A separate queue box |
 | A message that hasn't arrived | The bubble, then why and what happens next ("Not delivered yet: server is offline. It goes once it's back."), Don't send | A silent bubble |
 | Sending | The bubble at 70%, a spinner and "Sending…"; the send button turns into the spinner | A disabled button with nothing moving |
-| Writing | The composer: + beside a pill, the round send inside it, "Message billing-bugfix" | A text "Send" button outside the field |
+| Writing | The composer: one box with + on the left and the round send on the right, "Message billing-bugfix". Past one line the text takes the whole width and the buttons go on a row under it; it grows to 15rem, then scrolls | Buttons beside a multi-line draft, squeezing it into a column; a text "Send" button outside the field |
 | Stopping it | While it works and the field is empty, the send button is Stop (a filled square) | A pause icon |
 | Nothing can be sent from here | One line in place of the composer saying why, and the one thing to do (Resume, Sign in) | A greyed composer; the reason in the placeholder |
+| What the session is (folder, model, ID, handoffs) | Details: a sheet attached flush under the header, its full width, the chat dimmed under it (tap the dim or Escape to close). Sessions by tab name ("planning on laptop"), a machine's shell as "a shell on laptop"; IDs only in its mono rows | A floating card with the chat showing round it; `-@laptop`; a raw session ID as a link |
+| Back to the newest | "↓ Latest", centred just above the composer's top edge, rising with it as a draft grows | A button at a fixed offset that ends up over the draft |
 | A notice from Fleetlayer (compacted, model changed) | One centred grey line with its time | A pill |
 | The connection dropping | A bar under the header: "Reconnecting…" with a spinner; after 30 s, amber, "Can't reach your fleet. Trying again every few seconds." with Retry now | Silence; a dot in a sidebar the panel doesn't show |
 | The agent's machine offline | A bar under the header: "server is offline. Messages go once it's back." | |

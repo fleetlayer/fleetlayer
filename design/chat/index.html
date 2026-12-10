@@ -21,6 +21,7 @@
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></symbol>
   <symbol id="i-ok" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l2.7 2.7L16 9.8"/></symbol>
   <symbol id="i-fail" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 5v14M6 13l6 6 6-6"/></symbol>
   <symbol id="i-details" viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h7"/></symbol>
 </svg>
 
@@ -28,7 +29,7 @@
   <h1>Fleetlayer chat: the reference</h1>
   <p>One design for every place you talk to an agent: the dashboard's session page, a page's chat, the Chrome side panel and the phone apps. Each part is shown in every state, light and dark. The look is the phone redesign's. The rules and the tokens are in DESIGN.md, under "Chat". Every name and message here is made up.</p>
   <nav class="ref-nav">
-    <a href="#whole">The whole chat</a><a href="#head">Header and status</a><a href="#messages">Messages</a><a href="#steps">Tool steps</a><a href="#end">The working line</a><a href="#approval">Approvals</a><a href="#question">Questions</a><a href="#on-its-way">Messages on their way</a><a href="#composer">The composer</a><a href="#states">Loading, empty, errors</a><a href="#tokens">Tokens</a>
+    <a href="#whole">The whole chat</a><a href="#head">Header and status</a><a href="#messages">Messages</a><a href="#steps">Tool steps</a><a href="#end">The working line</a><a href="#approval">Approvals</a><a href="#question">Questions</a><a href="#on-its-way">Messages on their way</a><a href="#composer">The composer</a><a href="#details">Details</a><a href="#states">Loading, empty, errors</a><a href="#tokens">Tokens</a>
   </nav>
 </header>
 
@@ -102,8 +103,7 @@
 </template>
 <template id="slot-composer-working">
   <div class="composer__row">
-    <button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button>
-    <div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="stop" aria-label="Stop"><i></i></button></div>
+    <div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="stop" aria-label="Stop"><i></i></button></div>
   </div>
 </template>
 
@@ -288,16 +288,21 @@
 <!-- ═══ The composer ═══ -->
 <section class="ref-sec" id="composer">
   <h2>The composer</h2>
-  <p>A pill with the send button inside it, and + beside it for pictures and files. While the agent works and the field is empty, the send button is Stop. When there's nothing you can send from here, the composer is replaced by one line saying why and the one thing to do.</p>
+  <p>One box: + on the left for pictures and files, send on the right. Once a draft runs past one line, the text takes the box's whole width and the buttons go on a row under it, so they never squeeze what you write; it grows to 15rem, then scrolls. While the agent works and the field is empty, send is Stop; with a draft, both show. When there's nothing you can send from here, the composer is replaced by one line saying why and the one thing to do.</p>
   <div class="ref-row">
     <template data-pair data-frame="frame is-part" data-label="Its states">
       <div class="chat">
-        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
-        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="2">Run the EU tests first, then the parser ones</textarea><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
-        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="stop" aria-label="Stop"><i></i></button></div></div><p class="composer__note">It's working: what you send now waits in its queue.</p></div>
-        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1">Ship it</textarea><button class="send is-busy" aria-label="Sending"><span class="spinner"></span></button></div></div></div>
-        <div class="composer"><div class="composer__chips"><span class="chip"><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Crect width='8' height='8' fill='%23b4c2d8'/%3E%3C/svg%3E">screenshot.png<button aria-label="Remove"><svg><use href="#i-x"/></svg></button></span><span class="chip">invoices.csv · 84 KB<button aria-label="Remove"><svg><use href="#i-x"/></svg></button></span></div><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1">These two</textarea><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
-        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1">2026-12-10T09:14:03Z INFO billing…</textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div><p class="composer__note is-bad"><span class="count">10,412 / 10,000</span>Over the limit: shorten it, or <button class="link">send it as a file</button>.</p></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1">Run the EU tests first</textarea><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field is-multiline"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="7">Before you merge, three things:
+
+1. Run the EU tests again with the cache off, since the rounding change touches both regions.
+2. Keep the old behaviour behind a flag until the March invoices are out.
+3. Add a line to the changelog under Unreleased.</textarea><button class="stop" aria-label="Stop"><i></i></button><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div><p class="composer__note">It's working: what you send now waits in its queue.</p></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="stop" aria-label="Stop"><i></i></button></div></div><p class="composer__note">It's working: what you send now waits in its queue.</p></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1">Ship it</textarea><button class="send is-busy" aria-label="Sending"><span class="spinner"></span></button></div></div></div>
+        <div class="composer"><div class="composer__chips"><span class="chip"><img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Crect width='8' height='8' fill='%23b4c2d8'/%3E%3C/svg%3E">screenshot.png<button aria-label="Remove"><svg><use href="#i-x"/></svg></button></span><span class="chip">invoices.csv · 84 KB<button aria-label="Remove"><svg><use href="#i-x"/></svg></button></span></div><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1">These two</textarea><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1">2026-12-10T09:14:03Z INFO billing…</textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div><p class="composer__note is-bad"><span class="count">10,412 / 10,000</span>Over the limit: shorten it, or <button class="link">send it as a file</button>.</p></div>
       </div>
     </template>
     <template data-pair data-frame="frame is-part" data-label="When you can't send from here">
@@ -306,6 +311,61 @@
         <div class="composer"><div class="composer-off"><p><b>View-only.</b> Sign in with your passkey to write here.</p><button class="btn">Sign in</button></div></div>
         <div class="composer"><div class="composer-off"><p>Messages go to this session from its terminal.</p></div></div>
         <div class="composer"><div class="composer-off"><p><b>Resuming…</b></p><span class="spinner" style="color:var(--color-accent)"></span></div></div>
+      </div>
+    </template>
+  </div>
+</section>
+
+<!-- ═══ Details, and back to the newest ═══ -->
+<section class="ref-sec" id="details">
+  <h2>Details, and back to the newest</h2>
+  <p>Details opens as a sheet attached flush under the header, at its full width, with the conversation dimmed under it. A tap on the dim area or Escape closes it. Sessions are named by their tab, "worker on studio", and a machine's own shell is "a shell on laptop". IDs appear only in Details' mono rows. "Latest" belongs to the conversation: it sits just above the composer's top edge and rises as a draft grows, never over the text.</p>
+  <div class="ref-row">
+    <template data-pair data-frame="frame is-panel is-full" data-label="Details open">
+      <div class="chat">
+        <header class="chat-head">
+          <div class="chat-head__who">
+            <div class="chat-head__name"><span class="sq is-idle"></span>cigen <span class="on">on agents</span></div>
+            <div class="chat-head__status">Idle · Claude · handed off from a shell on laptop</div>
+          </div>
+          <button class="btn is-on" aria-expanded="true"><svg><use href="#i-details"/></svg>Details</button>
+        </header>
+        <div class="chat-sheet-wrap">
+          <div class="chat-log" data-slot="conversation"></div>
+          <div class="chat-scrim"></div>
+          <div class="chat-sheet">
+            <h3>This session</h3>
+            <dl class="facts-list">
+              <dt>Folder</dt><dd class="mono">~/code/cigen</dd>
+              <dt>Model</dt><dd>Opus 5.5</dd>
+              <dt>Session ID</dt><dd class="mono">0f6c2a91-5b7e-4d2a-9c11-7e3b8a40d2f5</dd>
+              <dt>Address</dt><dd class="mono">cigen@agents</dd>
+            </dl>
+            <h3>Handoffs</h3>
+            <div class="sheet-row"><span class="sq sq-sm is-step"></span><span>Handed over from <a class="link" href="#"><b>planning</b> on laptop</a><br><span class="sub">2 h ago · from a shell on laptop</span></span></div>
+          </div>
+          <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1" placeholder="Message cigen"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        </div>
+      </div>
+    </template>
+    <template data-pair data-frame="frame is-panel is-full" data-label="Scrolled up, a tall draft, Latest">
+      <div class="chat">
+        <header class="chat-head">
+          <div class="chat-head__who">
+            <div class="chat-head__name"><span class="sq is-working"></span>billing-bugfix <span class="on">on server</span></div>
+            <div class="chat-head__status"><span class="is-working">Working</span> · Claude · Opus 5.5</div>
+          </div>
+          <button class="btn"><svg><use href="#i-details"/></svg>Details</button>
+        </header>
+        <div class="chat-log" data-slot="conversation"></div>
+        <div class="composer">
+          <button class="chat-jump"><svg><use href="#i-down"/></svg>Latest</button>
+          <div class="composer__row"><div class="composer__field is-multiline"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="6">Before you merge, three things:
+
+1. Run the EU tests again with the cache off, since the rounding change touches both regions.
+2. Keep the old behaviour behind a flag until the March invoices are out.
+3. Add a line to the changelog under Unreleased.</textarea><button class="stop" aria-label="Stop"><i></i></button><button class="send" aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div>
+        </div>
       </div>
     </template>
   </div>
@@ -326,14 +386,14 @@
           <span class="bone is-you" style="width:48%;height:2.4rem"></span>
           <span class="bone" style="width:86%;height:3.4rem"></span>
         </div>
-        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1" placeholder="Message billing-bugfix"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
       </div>
     </template>
     <template data-pair data-frame="frame is-panel is-full" data-label="Empty">
       <div class="chat">
         <header class="chat-head"><div class="chat-head__who"><div class="chat-head__name"><span class="sq is-idle"></span>docs <span class="on">on studio</span></div><div class="chat-head__status">Idle · Codex · started just now</div></div><button class="btn"><svg><use href="#i-details"/></svg>Details</button></header>
         <div class="chat-log"><div class="chat-empty"><p class="chat-empty__line">Nothing said yet.</p></div></div>
-        <div class="composer"><div class="composer__row"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><div class="composer__field"><textarea class="composer__input" rows="1" placeholder="Message docs"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
+        <div class="composer"><div class="composer__row"><div class="composer__field"><button class="composer__plus" aria-label="Add pictures or files"><svg><use href="#i-plus"/></svg></button><textarea class="composer__input" rows="1" placeholder="Message docs"></textarea><button class="send" disabled aria-label="Send"><svg><use href="#i-up"/></svg></button></div></div></div>
       </div>
     </template>
     <template data-pair data-frame="frame is-panel is-full" data-label="Didn't load">
