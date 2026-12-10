@@ -15,8 +15,10 @@ permissions:
   contents: read
   attestations: read
 
+# One run per branch: a newer push to main replaces main's run, and a run started by hand on a branch isn't cancelled
+# by main's.
 concurrency:
-  group: compat
+  group: compat-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
