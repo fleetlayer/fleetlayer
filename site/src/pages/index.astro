@@ -376,7 +376,15 @@ const archLayouts = [
             if (!form || !sent) return;
             // Back from a post without JavaScript, the address isn't known here.
             sent.querySelector("p")!.innerHTML = "<strong>Check your inbox:</strong> we sent you a link.";
-            if (address) sent.querySelector("p")!.lastChild!.textContent = ` we sent a link to ${address}.`;
+            if (address) {
+              // The address stays in one piece: it moves to its own line rather than breaking at a hyphen.
+              const p = sent.querySelector("p")!;
+              p.lastChild!.textContent = " we sent a link to ";
+              const addr = document.createElement("span");
+              addr.className = "wform__addr";
+              addr.textContent = `${address}.`;
+              p.append(addr);
+            }
             form.hidden = true;
             sent.hidden = false;
           };
