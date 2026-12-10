@@ -285,6 +285,30 @@ async function tabBadges(browser) {
   await context.close();
 }
 
+// Needs you with nothing waiting (Nathan, 10 Dec 2026): the demo always has something waiting, so its waiting rows
+// are taken off the page as answering the last one does, and the page's own script turns the list into the empty
+// state (the logo's squares, what the agents are doing, the last answers). Shot at 1440, 1024 and 390.
+async function caughtUp(page, theme, width) {
+  const sizes = width === 1440 ? [[1440, 900], [1024, 768]] : [[width, 844]];
+  for (const [w, h] of sizes) {
+    await page.setViewportSize({ width: w, height: h });
+    await page.goto(base + "/needs-you?where=all", { waitUntil: "networkidle" });
+    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(() => {
+      for (const r of document.querySelectorAll('a.todo-row:not([data-view="done"])')) r.remove();
+      const box = document.querySelector(".todo-find input");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const ok = await page.evaluate(() => {
+      const t = document.querySelector(".todo.is-caught-up .todo-none:not([hidden])");
+      return Boolean(t && t.querySelector(".caught-up-line") && t.querySelector(".caught-up-row"));
+    });
+    if (!ok) throw new Error(`Needs you, ${theme} ${w}px: nothing waiting didn't show the empty state with its lines`);
+    await page.screenshot({ path: `${out}/needs-you-caught-up-${theme}-${w}.png`, animations: "disabled", caret: "hide" });
+  }
+  await page.setViewportSize({ width, height: width === 1440 ? 900 : 844 });
+}
+
 mkdirSync(out, { recursive: true });
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 try {
@@ -323,6 +347,7 @@ try {
       if (!browserKeys && !firstRun) {
         await sessionWindow(page, theme, width);
         await sessionWindow(page, theme, width, "/sessions/workers/44aa", "session-asked-end");
+        await caughtUp(page, theme, width);
         // The Share form on its own: its "For" sits below the fold of the Details panel in session-share (sc-11058).
         await page.goto(base + "/sessions/workers/d1f0?share=1", { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);

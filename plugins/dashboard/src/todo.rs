@@ -261,11 +261,13 @@ pub struct Filter<'q> {
     pub q: &'q str,
     /// The Done list instead of what's waiting (`?view=done`).
     pub done: bool,
+    /// What the agents are doing, for the page with nothing waiting: `(working, sessions)`.
+    pub fleet: Option<(usize, usize)>,
 }
 
 impl Default for Filter<'_> {
     fn default() -> Self {
-        Filter { kind: None, place: Where::All, q: "", done: false }
+        Filter { kind: None, place: Where::All, q: "", done: false, fleet: None }
     }
 }
 
@@ -348,7 +350,11 @@ pub fn page(
 ) -> String {
     let mut o = String::from(r#"<div class="page-head"><h1>Needs you</h1></div>"#);
     if entries.is_empty() && done.is_none_or(<[Done]>::is_empty) {
-        o.push_str(&crate::first_run::quiet(crate::first_run::todo::TITLE));
+        let _ = write!(
+            o,
+            r#"<div class="todo is-caught-up"><div class="todo-list" role="list">{}</div></div>"#,
+            none_state(&[], filter.fleet, true, crate::first_run::todo::TITLE)
+        );
         return o;
     }
     let done = done.unwrap_or_default();
@@ -364,8 +370,9 @@ pub fn page(
     let done_sel = done_chosen.or_else(|| if in_done { done_shown.first().copied() } else { None });
     let _ = write!(
         o,
-        r#"<div class="todo{}"><div class="todo-list" role="list">"#,
-        if chosen.is_some() || done_chosen.is_some() { " has-sel" } else { "" }
+        r#"<div class="todo{}{}"><div class="todo-list" role="list">"#,
+        if chosen.is_some() || done_chosen.is_some() { " has-sel" } else { "" },
+        if entries.is_empty() && !in_done { " is-caught-up" } else { "" }
     );
     for (i, e) in entries.iter().enumerate() {
         let needs = e.needs();
@@ -391,9 +398,13 @@ pub fn page(
     }
     let _ = write!(
         o,
-        r#"<p class="quiet-empty todo-none"{}>{}</p></div><div class="todo-pane"><a class="todo-back" href="/needs-you">{}Needs you</a>"#,
-        if shown.is_empty() && done_shown.is_empty() { "" } else { " hidden" },
-        if entries.is_empty() && !in_done { "All caught up" } else { "Nothing here" },
+        r#"{}</div><div class="todo-pane"><a class="todo-back" href="/needs-you">{}Needs you</a>"#,
+        none_state(
+            done,
+            filter.fleet,
+            shown.is_empty() && done_shown.is_empty(),
+            if entries.is_empty() && !in_done { crate::first_run::todo::TITLE } else { "Nothing here" },
+        ),
         icon("chevron-right"),
     );
     for (i, e) in entries.iter().enumerate() {
@@ -420,6 +431,58 @@ pub fn page(
 
 /// The filter bar: every kind, then where the person is, as links the script follows in the page. Each kind says how
 /// many it has where they are.
+/// The list's empty line. With nothing waiting (`.todo.is-caught-up`, which the page's script keeps in step) it's the
+/// whole empty state: the logo's squares, all done; "All caught up"; what the agents are doing; and the last few
+/// things answered, each opening its card with Follow up (Nathan, 10 Dec 2026; sc-12025). Otherwise only its line
+/// shows ("Nothing here", "Nothing matches").
+fn none_state(done: &[Done], fleet: Option<(usize, usize)>, shown: bool, title: &str) -> String {
+    let mut o = format!(
+        r#"<div class="todo-none"{}><div class="caught-up-mark" aria-hidden="true">{}</div><p class="todo-none-title">{}</p>"#,
+        if shown { "" } else { " hidden" },
+        "<i></i>".repeat(9),
+        esc(title),
+    );
+    // No session at all yet (a first run): the next step, not a count of nothing (the first-run skill).
+    if fleet.is_some_and(|(_, t)| t == 0) {
+        o.push_str(
+            r#"<p class="caught-up-line">Nothing's running yet · <a href="/sessions/new">Start a session</a></p>"#,
+        );
+    }
+    if let Some((working, total)) = fleet.filter(|&(_, t)| t > 0) {
+        let line = match (working, total) {
+            (0, 1) => "Your one session isn't working right now".to_string(),
+            (0, t) => format!("None of your {t} sessions is working right now"),
+            (1, 1) => "Your one session is working".to_string(),
+            (1, t) => format!("1 of your {t} sessions is working"),
+            (w, t) => format!("{w} of your {t} sessions are working"),
+        };
+        let _ = write!(
+            o,
+            r#"<p class="caught-up-line">{}{line} · <a href="/sessions">Sessions</a></p>"#,
+            if working > 0 { r#"<span class="caught-up-sq" aria-hidden="true"></span>"# } else { "" },
+        );
+    }
+    if !done.is_empty() {
+        o.push_str(r#"<div class="caught-up-recent"><p class="caught-up-h">Answered lately</p>"#);
+        for d in done.iter().take(3) {
+            let _ = write!(
+                o,
+                r#"<a class="caught-up-row" href="/needs-you?view=done&amp;item={}"><span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}</span></span><span class="caught-up-follow">Follow up</span></a>"#,
+                esc(&enc(&d.key())),
+                esc(&d.title()),
+                asker_title(&d.who()),
+            );
+        }
+        let _ = write!(
+            o,
+            r#"<a class="caught-up-all" href="/needs-you?view=done">All answered {}</a></div>"#,
+            icon("chevron-right")
+        );
+    }
+    o.push_str("</div>");
+    o
+}
+
 fn filter_bar(entries: &[Entry<'_, '_>], done: Option<&[Done]>, f: Filter<'_>, in_done: bool) -> String {
     let href = |kind: Option<Kind>, place: Where| {
         let mut q = vec![];
