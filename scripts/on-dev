@@ -51,7 +51,8 @@
 # cargo runs under nice with no memory cap or pinning (a Mac has no cgroups: the lease's admission is the guard), and
 # neither the Docker commands (swift-test, android-*, kmp) nor test and coverage run there: the end-to-end tests and CI
 # are Linux, so a Mac checks, lints and builds only. With several hosts, each checkout always
-# uses the same one for each class (picked from its name), so its target/ stays warm there. A line `pool <name>` (or
+# uses the same one for each class (picked from its name), so its target/ stays warm there; without a pool, one that
+# doesn't answer over SSH (a paused box) is passed over for the next, with a warning that a pool line skips them. A line `pool <name>` (or
 # $FLEETLAYER_DEV_POOL) takes the slot from that lease pool instead and builds on the line whose slot name is the member
 # the pool gave (own machines first, a rented box only as overflow: docs/plugins/leases.md).
 set -euo pipefail
@@ -88,6 +89,30 @@ fi
 count=$(printf '%s\n' "$candidates" | wc -l)
 pick=$(( $(printf '%s' "$name" | cksum | cut -d' ' -f1) % count + 1 ))
 line=$(printf '%s\n' "$candidates" | sed -n "${pick}p")
+# Without a pool, nothing skips a build box that's paused or down (sc-12300: a hand-written dev-hosts file with no
+# `pool` line kept picking a box paused as idle, and its builds failed with ssh's "Connection timed out"). Say so, and
+# when the picked host doesn't answer over SSH, take the next one in the list; fail only when none answers. clean and
+# android-fetch stay on the picked host: they act on the copy already there.
+if [ -z "$pool" ] && [ "$count" -gt 1 ]; then
+  echo "on-dev: picking a host without the lease pool: paused boxes won't be skipped (a \`pool <name>\` line in $hosts_from fixes that)." >&2
+  case $cmd in clean | android-fetch) ;; *)
+    tried=() answered=
+    for i in $(seq 0 $((count - 1))); do
+      try=$(printf '%s\n' "$candidates" | sed -n "$(((pick - 1 + i) % count + 1))p")
+      try_host=$(printf '%s\n' "$try" | awk '{print $1}')
+      status=0
+      # Exit 255 is ssh's own: it never reached the host. Anything else means the host answered.
+      err=$(ssh -o ConnectTimeout="${FLEETLAYER_DEV_CONNECT_TIMEOUT:-10}" -o BatchMode=yes "$try_host" true 2>&1 < /dev/null) || status=$?
+      if [ "$status" -ne 255 ]; then answered=$try; break; fi
+      tried+=("$try_host (${err:-no answer})")
+    done
+    [ -n "$answered" ] || die "no build host in $hosts_from answered over SSH: $(printf '%s; ' "${tried[@]}")"
+    [ ${#tried[@]} -eq 0 ] || echo "on-dev: $(printf '%s; ' "${tried[@]}")building on $(printf '%s\n' "$answered" | awk '{print $1}') instead." >&2
+    line=$answered
+    # Inside the build slot this script runs again: there it builds on this host, without asking each one again.
+    export FLEETLAYER_DEV_HOST=$line ;;
+  esac
+fi
 # Inside a slot taken from the pool: the host is the one the pool gave (its light twin has the same host).
 if [ -n "$pool" ] && [ -n "${FLEETLAYER_LEASE_POOL:-}" ] && [ -n "${FLEETLAYER_LEASE_KIND:-}" ]; then
   got=${FLEETLAYER_LEASE_KIND%-light}

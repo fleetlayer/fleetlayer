@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# scripts/on-dev's choice of build host, with ssh and rsync replaced by fakes that answer for the hosts listed in
+# $DOWN as a paused box does (exit 255, "Connection timed out") and log what they're asked of every other host. Runs
+# `on-dev sync` (no build slot, nothing compiled) for each case. scripts/lint shell runs it.
+#
+#   scripts/on-dev-test
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/bin"
+cat > "$work/bin/ssh" << 'EOF'
+#!/usr/bin/env bash
+while [ "${1:-}" = -o ]; do shift 2; done
+host=$1; shift
+case " $DOWN " in *" $host "*) echo "ssh: connect to host $host port 22: Connection timed out" >&2; exit 255 ;; esac
+echo "ssh $host $*" >> "$LOG"
+EOF
+cat > "$work/bin/rsync" << 'EOF'
+#!/usr/bin/env bash
+for a; do case $a in -*) ;; *:*) echo "rsync to ${a%%:*}" >> "$LOG" ;; esac; done
+case " $DOWN " in *" ${a%%:*} "*) exit 255 ;; esac
+EOF
+chmod +x "$work/bin/ssh" "$work/bin/rsync"
+fails=0
+
+# on-dev sync with these hosts ($1, a dev-hosts file's lines) and these down ($2): its exit status, its stderr in
+# $work/err, what reached the hosts in $LOG.
+run() {
+  export LOG=$work/log DOWN=$2
+  : > "$LOG"
+  status=0
+  (cd "$root" && PATH=$work/bin:$PATH FLEETLAYER_DEV_HOST=$1 FLEETLAYER_DEV_POOL='' FLEETLAYER_DEV_SLOT=none scripts/on-dev sync) \
+    > /dev/null 2> "$work/err" || status=$?
+}
+check() {
+  if eval "$2"; then echo "ok: $1"; else
+    echo "FAILED: $1 (exit $status)"; sed 's/^/  stderr: /' "$work/err"; sed 's/^/  log: /' "$LOG"; fails=$((fails + 1))
+  fi
+}
+
+two=$'box-a box-a 12G 6G\nbox-b box-b 12G 6G'
+run "$two" ""
+check "two hosts and no pool line: it warns that paused boxes won't be skipped" \
+  'grep -q "without the lease pool" "$work/err" && [ "$status" = 0 ]'
+check "both answer: no host is passed over" '! grep -q "building on" "$work/err"'
+
+# One of the two is the checkout's pick: with that one paused, it says so and where it builds instead.
+said=
+run "$two" "box-a"
+check "the first is paused: it builds on the other" \
+  '[ "$status" = 0 ] && grep -q "rsync to box-b" "$LOG" && ! grep -q "box-a" "$LOG"'
+grep -q "box-a (ssh: connect to host box-a port 22: Connection timed out); building on box-b instead" "$work/err" && said=1
+run "$two" "box-b"
+check "the second is paused: it builds on the other" \
+  '[ "$status" = 0 ] && grep -q "rsync to box-a" "$LOG" && ! grep -q "box-b" "$LOG"'
+grep -q "box-b (ssh: connect to host box-b port 22: Connection timed out); building on box-a instead" "$work/err" && said=1
+check "the picked host paused: it says which didn't answer and where it builds" "[ -n '$said' ]"
+
+run "$two" "box-a box-b"
+check "none answers: it fails naming each host it tried" \
+  '[ "$status" != 0 ] && grep -q "no build host in FLEETLAYER_DEV_HOST answered over SSH" "$work/err" &&
+   grep -q "box-a (ssh: connect" "$work/err" && grep -q "box-b (ssh: connect" "$work/err" && [ ! -s "$LOG" ]'
+
+run $'pool build\n'"$two" ""
+check "a pool line: no warning, no probe (the pool skips paused boxes)" \
+  '[ "$status" = 0 ] && ! grep -q "lease pool" "$work/err" && ! grep -q " true$" "$LOG"'
+
+run "box-a box-a 12G 6G" ""
+check "one host: no warning, no probe" \
+  '[ "$status" = 0 ] && ! grep -q "lease pool" "$work/err" && ! grep -q "ssh box-a true" "$LOG"'
+
+[ "$fails" = 0 ] || { echo "on-dev-test: $fails failed" >&2; exit 1; }
