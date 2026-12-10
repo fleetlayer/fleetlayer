@@ -1276,13 +1276,18 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
   // A page sent before its conversation (sc-12016): the newest page of it is read here, in place of its outline, then
   // the chat goes on as any other. A read that fails says why, with Try again.
   const readTail = async () => {
-    const res = await fetch(`${url}?tail=1`, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    let res;
+    try {
+      res = await fetch(`${url}?tail=1`, { credentials: "same-origin", headers: { Accept: "application/json" } });
+    } catch {
+      throw { quiet: true };
+    }
     if (signin.out(res)) {
       signin.lost(null);
-      throw new Error("You're signed out.");
+      throw { quiet: false, message: "You're signed out." };
     }
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.message || `The dashboard answered ${res.status}.`);
+    if (!res.ok) throw { quiet: !data.refused, message: data.message || `The dashboard answered ${res.status}.` };
     return data;
   };
   async function start() {
@@ -1292,10 +1297,18 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       try {
         data = await readTail();
       } catch (e) {
+        // A computer that didn't answer is said quietly, in the chat's middle; a refusal in an error box. The message
+        // box below still sends either way.
         const note = document.createElement("div");
-        note.className = "chat-loading-failed";
-        note.innerHTML = `<p class="notice is-bad" role="alert"></p><p><button type="button" class="btn btn-sm">Try again</button></p>`;
-        note.querySelector(".notice").textContent = `Couldn't read the conversation. ${e.message}`;
+        if (e.quiet) {
+          note.className = "chat-unread";
+          note.innerHTML = `<h2>The conversation didn't load</h2><p></p><button type="button" class="btn btn-primary btn-sm">Try again</button>`;
+          note.querySelector("p").textContent = `${chat.dataset.node || "Its computer"} didn't answer.`;
+        } else {
+          note.className = "chat-unread";
+          note.innerHTML = `<p class="notice is-bad" role="alert"></p><button type="button" class="btn btn-sm">Try again</button>`;
+          note.querySelector(".notice").textContent = `Couldn't read the conversation. ${e.message}`;
+        }
         note.querySelector("button").addEventListener("click", () => { note.remove(); outline.hidden = false; start(); });
         outline.hidden = true;
         outline.after(note);

@@ -1689,7 +1689,13 @@ async fn session_chat(
     };
     let t = match read_timeline(&app, &v, &node, &id, &x.name(), read).await {
         Ok(t) => t,
-        Err(why) => return (StatusCode::BAD_GATEWAY, axum::Json(serde_json::json!({"message": why}))).into_response(),
+        Err(why) => {
+            // A refusal (the access policy, the dashboard's setup) is said as one; anything else is a computer that
+            // didn't answer, which the page says quietly.
+            let refused = why.contains("refused") || why.contains("access policy") || why.contains("delegate token");
+            return (StatusCode::BAD_GATEWAY, axum::Json(serde_json::json!({"message": why, "refused": refused})))
+                .into_response();
+        }
     };
     let epoch = t["epoch"].as_str().unwrap_or_default();
     if q.tail.is_none() && q.epoch.as_deref().is_some_and(|e| e != epoch) {
@@ -3246,6 +3252,9 @@ mod tests {
         // The refusal, as the control plane words it, with its rule.
         let page = get_page(&app, "/sessions/laptop/s1?before=300", &sam).await;
         assert!(page.contains("deny[0] (old history)"), "{page}");
+        // In the chat's reads, a refusal is marked as one, for the page to say as an error (sc-12016).
+        let (_, _, body) = get(&app, "/_/sessions/laptop/s1/chat?before=300", Some(&sam)).await;
+        assert!(body.contains(r#""refused":true"#) && body.contains("deny[0] (old history)"), "{body}");
         // Not in Sam's view of the fleet: no page, and nothing asked of the control plane.
         let before = seen.lock().unwrap().len();
         let (status, _, _) = get(&app, "/sessions/billing/s2", Some(&sam)).await;

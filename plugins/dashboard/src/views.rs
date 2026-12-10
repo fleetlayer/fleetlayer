@@ -1556,14 +1556,14 @@ pub fn session_page(
     let w = crate::chat::Where { node: &x.node, id: &x.session_id };
     let here = format!("/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
     match transcript {
-        // Sent before its conversation (sc-12016): the script reads the newest page (`/chat?tail=1`) into the rows, in
-        // place of an outline of them. Without script, a link to the page with it.
+        // Sent before its conversation (sc-12016): the script reads it (`/chat?tail=1`) over an outline; else ?full=1.
         None => {
             let _ = write!(
                 o,
-                r#"<section class="chat" aria-label="Conversation" data-chat="{}/chat" data-epoch="" data-offset="0" data-busy="{}" data-load="tail"><div class="chat-scroll" tabindex="0"><ol class="chat-rows" aria-busy="true"></ol><div class="chat-loading" role="status" aria-label="Reading the conversation"><i class="bone"></i><i class="bone is-you"></i><i class="bone is-long"></i><i class="bone"></i></div><noscript><p class="chat-older"><a class="btn btn-sm" href="{}?full=1">Show the conversation</a></p></noscript>{waiting}</div><button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button><div class="chat-foot">{composer}</div></section>"#,
+                r#"<section class="chat" aria-label="Conversation" data-chat="{}/chat" data-epoch="" data-offset="0" data-busy="{}" data-load="tail" data-node="{}"><div class="chat-scroll" tabindex="0"><ol class="chat-rows" aria-busy="true"></ol><div class="chat-loading" role="status" aria-label="Reading the conversation"><i class="bone"></i><i class="bone is-you"></i><i class="bone is-long"></i><i class="bone"></i></div><noscript><p class="chat-older"><a class="btn btn-sm" href="{}?full=1">Show the conversation</a></p></noscript>{waiting}</div><button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button><div class="chat-foot">{composer}</div></section>"#,
                 esc(&w_base(&w)),
                 session_busy(x),
+                esc(&x.node),
                 esc(&here),
                 icon("arrow-down")
             );
