@@ -608,6 +608,9 @@ main > section {
 .foot__brand p {
   margin-top: var(--space-sm);
 }
+.foot__brand .foot__marks {
+  font-size: var(--text-xs);
+}
 .foot__col {
   display: grid;
   gap: var(--space-xs);
@@ -886,3 +889,25 @@ main > section {
   color: var(--color-accent);
 }
 
+
+/* The store badges (components/StoreBadges.astro): each store's own artwork at one height, never recoloured or
+   reshaped. 44px matches the buttons; the 12px gap is more than a quarter of that, the clear space both stores ask for. */
+.stores {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-sm);
+}
+.stores .stores__badge {
+  display: block;
+  border-radius: 9px;
+  transition: transform var(--dur-fast) var(--ease-out);
+}
+.stores .stores__badge img {
+  display: block;
+  width: auto;
+  height: 2.75rem;
+}
+.stores .stores__badge:active {
+  transform: translateY(1px);
+}

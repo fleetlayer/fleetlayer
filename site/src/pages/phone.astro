@@ -1,13 +1,14 @@
 ---
-// Product page: the phone app. Claims only what's in the App Store build (from the fleetlayer mobile session).
+// Product page: the phone app. Claims only what's in the App Store and Google Play builds (from the fleetlayer mobile
+// session).
 import Marketing from "../layouts/Marketing.astro";
 import Shot from "../components/Shot.astro";
-import { appStore, googlePlay } from "../../site.config.mjs";
+import StoreBadges from "../components/StoreBadges.astro";
 ---
 
 <Marketing
-  title="The Fleetlayer iPhone app"
-  description="Check in on your agents from your iPhone: see which ones need you, read what they did, answer them, and approve their requests with Face ID."
+  title="The Fleetlayer phone app"
+  description="Check in on your agents from your iPhone or Android phone: see which ones need you, read what they did, answer them, and approve their requests with Face ID or your fingerprint."
   path="/phone/">
   <section class="p-hero">
     <h1>Check in on your agents from your phone</h1>
@@ -15,11 +16,8 @@ import { appStore, googlePlay } from "../../site.config.mjs";
       Leave your desk and your agents keep working. The app shows which ones need you and what they did while you were
       away, and you can answer them from anywhere.
     </p>
-    <div class="actions" id="get">
-      <a class="btn btn--primary" href={appStore}>Get it on the App Store</a>
-      <a class="btn btn--quiet" href="/#start">Set up Fleetlayer first</a>
-    </div>
-    <p class="works">Free. It connects to your own Fleetlayer.</p>
+    <StoreBadges class="actions" id="get" />
+    <p class="works">Free. It connects to your own Fleetlayer, so <a href="/#start">set that up first</a>.</p>
   </section>
 
   <section class="rows">
@@ -55,14 +53,14 @@ import { appStore, googlePlay } from "../../site.config.mjs";
 
     <div class="row row--phone">
       <div class="row__copy">
-        <h2>Approve requests with Face ID</h2>
+        <h2>Approve requests with Face ID or a fingerprint</h2>
         <p>
           When an agent needs your yes, for a deploy, a production password or the admin window, the request appears in
-          the app with who's asking and why. Face ID approves exactly the request you see.
+          the app with who's asking and why. Your face or fingerprint approves exactly the request you see.
         </p>
       </div>
       <div class="row__pic row__pic--phone row__pic--whole">
-        <Shot device name="app-approval" width={720} height={1564} alt="An approval request in the app, to approve with Face ID." />
+        <Shot device name="app-approval" width={720} height={1564} alt="An approval request in the app, to approve with Face ID or a fingerprint." />
       </div>
     </div>
 
@@ -87,8 +85,8 @@ import { appStore, googlePlay } from "../../site.config.mjs";
       <div class="row__copy">
         <h2>Your machines and your usage</h2>
         <p>
-          See which machines are online, and how much of each Claude account you've used. You sign in with a passkey, and
-          Face ID keeps the app locked.
+          See which machines are online, and how much of each Claude account you've used. You sign in with a passkey, and Face
+          ID, a fingerprint or your passcode keeps the app locked.
         </p>
       </div>
       <div class="row__pic row__pic--phone">
@@ -102,9 +100,9 @@ import { appStore, googlePlay } from "../../site.config.mjs";
     <div class="p-cta__inner">
       <div>
         <h2>Try the app</h2>
-        <p>Free on the App Store and <a href={googlePlay}>Google Play</a>. Notifications are coming next.</p>
+        <p>Free for iPhone and Android. Notifications are coming next.</p>
       </div>
-      <a class="btn btn--primary" href={appStore}>Get the app</a>
+      <StoreBadges />
     </div>
   </section>
 </Marketing>

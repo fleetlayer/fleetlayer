@@ -1,0 +1,22 @@
+---
+// The App Store and Google Play badges side by side, as both stores' rules ask: their own artwork, unchanged, at the
+// same height, with a quarter of that height clear around each. The files are in public/img/stores/: Apple's black
+// badge (developer.apple.com) and Google's (play.google.com, its transparent margin trimmed). The footer of
+// layouts/Marketing.astro carries the trademark lines.
+import { appStore, googlePlay } from "../../site.config.mjs";
+
+interface Props {
+  class?: string;
+  id?: string;
+}
+const { class: className, id } = Astro.props;
+---
+
+<div class:list={["stores", className]} id={id}>
+  <a class="stores__badge" href={appStore}>
+    <img src="/img/stores/app-store.svg" width="120" height="40" alt="Download on the App Store" />
+  </a>
+  <a class="stores__badge" href={googlePlay}>
+    <img src="/img/stores/google-play.png" width="134" height="40" alt="Get it on Google Play" />
+  </a>
+</div>
