@@ -316,7 +316,10 @@ the pipeline into it. CircleCI's webhooks don't mark a setup workflow, so Fleetl
 `setup` with `workflow`, `wf`, `config` or `dynamic` (`setup-workflow`, `setup_config`, `dynamic-setup`). When a setup
 workflow succeeds, the commit's subscriptions keep waiting their whole `--within` (45 minutes unless you say) for the
 workflows it continued into, however long the first of them takes, and the summary names them all. If none reports in
-that time, the session is told what it still waited for and checks CircleCI itself, once. A setup workflow with
+that time, the session is told what it still waited for and checks CircleCI itself, once. CircleCI sends nothing while
+a workflow waits for an approval job (a hold before a deploy, say), not even when every job before it has passed, so
+when only CircleCI's workflows are left and nothing failed, that message says so: nothing failed, and the workflow is
+most likely on hold for an approval. A pipeline that always ends at a hold settles sooner with a shorter `--within`. A setup workflow with
 another name is taken for an ordinary workflow, so the summary would come 15 minutes after it: rename it to one of
 those. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with
 the events **Workflow completed** and **Job completed**.

@@ -113,6 +113,28 @@ pub async fn commit_state(
     Ok((pending, done))
 }
 
+/// Whether every run of the commit still pending is a CircleCI workflow's (their run IDs are negative, from the
+/// workflow's or pipeline's UUID), and at least one is.
+pub async fn pending_only_circleci(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    repo: &str,
+    sha: &str,
+) -> anyhow::Result<bool> {
+    let (pending, circleci): (i64, i64) = sqlx::query_as(
+        "SELECT COUNT(*), COALESCE(SUM(run_id < 0), 0) FROM commit_runs
+         WHERE tenant = ? AND channel = ? AND repo = ? AND sha = ? AND status != 'completed'",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(repo)
+    .bind(sha)
+    .fetch_one(db)
+    .await?;
+    Ok(pending > 0 && pending == circleci)
+}
+
 /// End the subscriptions to a commit whose runs all completed: each is removed, except those of `keep` (targets its
 /// last result didn't reach), which get the deadline `retry_at` instead. Answers the targets removed.
 pub async fn end_commit_subscriptions(

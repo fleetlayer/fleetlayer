@@ -941,6 +941,17 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
         if target.starts_with("plugin:") {
             continue;
         }
+        // CircleCI sends nothing while a workflow waits on an approval job (sc-11901): only CircleCI's workflows left,
+        // and nothing failed, most likely means a hold, said as such.
+        let held = if db::pending_only_circleci(&app.db, &tenant, &channel, repo, sha).await? {
+            let (list, _) = crate::commit_summary::summary(app, &tenant, &channel, repo, sha, &done).await?;
+            list.iter()
+                .all(|o| o.conclusion == "success")
+                .then(|| held_text(&channel, repo, sha, &pending, &list, within))
+        } else {
+            None
+        };
+        let text = held.unwrap_or_else(|| deadline_text(&channel, repo, sha, &pending, within));
         let d = fleetlayer_protocol::link::DeliverRequest {
             name: String::new(),
             delivery_id: format!("commit-deadline-{channel}-{subject}-{target}-{now}"),
@@ -949,7 +960,7 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
             subkind: Some("subscription.expired".into()),
             untrusted: false,
             from: fleetlayer_protocol::ext::From { label: "subscriptions".into(), ..Default::default() },
-            text: deadline_text(&channel, repo, sha, &pending, within),
+            text,
             outside_data: false,
             untrusted_sender: false,
             queue: true,
@@ -966,6 +977,33 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
         }
     }
     Ok(told)
+}
+
+/// What a session hears when only CircleCI workflows are left and nothing reported failed: CircleCI sends no event
+/// while a workflow waits on an approval job, nor for one on hold, so that's what it most likely is (sc-11901).
+fn held_text(
+    channel: &str,
+    repo: &str,
+    sha: &str,
+    pending: &[String],
+    passed: &[crate::commit_summary::Outcome],
+    within: i64,
+) -> String {
+    let short = &sha[..7];
+    let mins = (within / 60).max(1);
+    let passed = if passed.is_empty() {
+        String::new()
+    } else {
+        let names: Vec<&str> = passed.iter().map(|o| o.workflow.as_str()).collect();
+        format!(" ({} passed)", names.join(", "))
+    };
+    format!(
+        "{channel} for {repo}@{short}: nothing failed{passed}, and {} hadn't finished within {mins} minutes. \
+         CircleCI sends nothing while a workflow waits for an approval job, so it's most likely on hold for an approval \
+         (or a job is still running): check it once on CircleCI's page. This subscription has ended; subscribe again \
+         (fleetlayer subscribe {channel} --commit {short}) to keep waiting.",
+        pending.join(", ")
+    )
 }
 
 /// What a session hears when its commit subscription ends with results missing.
