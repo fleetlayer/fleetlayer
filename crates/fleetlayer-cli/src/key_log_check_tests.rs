@@ -270,7 +270,7 @@ fn the_state_file_is_the_health_the_node_reads() {
 fn ask(witnesses: &[&str], no_witnesses: bool, rewitness: bool) -> Ask {
     Ask {
         url: "https://plane.test".into(),
-        admin_token_file: "t".into(),
+        admin_token_file: Some("t".into()),
         witnesses: witnesses.iter().map(|w| w.to_string()).collect(),
         quorum: None,
         rewitness,
@@ -287,7 +287,7 @@ fn no_witnesses_are_pinned_only_when_the_person_says_so() {
     // A first run that names none is refused with the command to run, address included.
     let mut st = State::default();
     let why = pin_witnesses(&mut st, &ask(&[], false, false), base).unwrap_err();
-    assert!(why.contains("--url https://plane.test --admin-token-file <file> --witness"), "{why}");
+    assert!(why.contains("--url https://plane.test --witness"), "{why}");
     assert!(why.contains("--no-witnesses"), "{why}");
     assert!(pin_witnesses(&mut st, &ask(&["w"], true, false), base).unwrap_err().contains("opposite"));
     let mut q = ask(&["a", "b"], false, false);

@@ -527,7 +527,7 @@ pub fn pin_witnesses(st: &mut State, ask: &Ask, base: &str) -> Result<Vec<String
         if ask.witnesses.is_empty() && !ask.no_witnesses {
             return Err(format!(
                 "this device hasn't pinned the key log's witnesses for {base} yet. Name them: `fleetlayer plane root \
-                 key-log check --url {base} --admin-token-file <file> --witness <name>+<id>+<key>` (repeat --witness \
+                 key-log check --url {base} --witness <name>+<id>+<key>` (repeat --witness \
                  for each, --quorum for how many must cosign), or, for a control plane whose log has no witnesses, \
                  the same with --no-witnesses in place of --witness"
             ));
@@ -567,7 +567,8 @@ pub fn pin_witnesses(st: &mut State, ask: &Ask, base: &str) -> Result<Vec<String
 /// What the person asked for.
 pub struct Ask {
     pub url: String,
-    pub admin_token_file: PathBuf,
+    /// The control plane's admin token; without it, the subjects are read with proofs from this device's key.
+    pub admin_token_file: Option<PathBuf>,
     pub witnesses: Vec<String>,
     pub quorum: Option<usize>,
     pub rewitness: bool,
@@ -575,6 +576,23 @@ pub struct Ask {
     pub accept: bool,
     pub checkpoint: Option<PathBuf>,
     pub every: i64,
+}
+
+/// How a run reads the subjects, which only the fleet key's admins may list: with the control plane's admin token, or
+/// with a proof signed by this device's admin key for each request (sc-12342).
+pub enum Reader {
+    Token(zeroize::Zeroizing<String>),
+    Device(Box<dyn FnMut() -> anyhow::Result<String> + Send>),
+}
+
+impl Reader {
+    /// The header that authorises one request.
+    fn header(&mut self) -> anyhow::Result<(&'static str, String)> {
+        match self {
+            Reader::Token(t) => Ok(("authorization", format!("Bearer {}", t.trim()))),
+            Reader::Device(proof) => Ok((fleetlayer_plane::policy_read::HTTP_HEADER, proof()?)),
+        }
+    }
 }
 
 /// How a run ended.
@@ -614,11 +632,11 @@ pub(crate) fn write_state(path: &Path, s: &State) -> anyhow::Result<()> {
 async fn fetch<T: serde::de::DeserializeOwned>(
     client: &reqwest::Client,
     url: &str,
-    bearer: Option<&str>,
+    auth: Option<(&str, &str)>,
 ) -> anyhow::Result<T> {
     let mut req = client.get(url);
-    if let Some(b) = bearer {
-        req = req.bearer_auth(b);
+    if let Some((name, value)) = auth {
+        req = req.header(name, value);
     }
     let r = req.send().await.with_context(|| url.to_string())?;
     let status = r.status();
@@ -644,14 +662,18 @@ pub async fn check(config_dir: &Path, state_dir: &Path, ask: &Ask, now: i64) -> 
              every leaf of its key log: run this on an admin's device"
         );
     }
-    let token =
-        std::fs::read_to_string(&ask.admin_token_file).with_context(|| ask.admin_token_file.display().to_string())?;
+    let mut reader = match &ask.admin_token_file {
+        Some(f) => {
+            Reader::Token(zeroize::Zeroizing::new(std::fs::read_to_string(f).with_context(|| f.display().to_string())?))
+        }
+        None => Reader::Device(Box::new(crate::plane_root::key_log_reader(config_dir, &id, &s.root, &s.plane))),
+    };
     let path = fleetlayer_plane::key_log_monitor::path(state_dir, &id);
     let mut st = read_state(&path)?.unwrap_or_default();
     st.health.plane = id.clone();
     st.health.url = base.clone();
     st.health.every = ask.every;
-    let outcome = run_once(&client, &base, token.trim(), &s, ask, (&mut st, &path), now).await;
+    let outcome = run_once(&client, &base, &mut reader, &s, ask, (&mut st, &path), now).await;
     // The plane served a log: kept beside its pin too, so deleting this state can't reopen `--unlogged-root`.
     if st.log_key.is_some() && !pin.is_some_and(|p| p.served_key_log) {
         let mut pins = crate::plane_root::read_pins(config_dir)?;
@@ -683,7 +705,7 @@ pub async fn check(config_dir: &Path, state_dir: &Path, ask: &Ask, now: i64) -> 
 async fn run_once(
     client: &reqwest::Client,
     base: &str,
-    token: &str,
+    reader: &mut Reader,
     s: &fleetlayer_plane::root::State,
     ask: &Ask,
     (st, path): (&mut State, &Path),
@@ -759,7 +781,9 @@ async fn run_once(
     };
     let mut report = continuity(&leaves, &cp, kept_tree);
     let continuous = report.findings.is_empty();
-    let subjects: Subjects = fetch(client, &format!("{base}/v1/key-log/subjects"), Some(token)).await?;
+    // Read last, and only here: a run that can't read them never pins the log `sign-policy` checks against.
+    let (name, value) = reader.header().context("reading the key log's subjects as this device's admin key")?;
+    let subjects: Subjects = fetch(client, &format!("{base}/v1/key-log/subjects"), Some((name, &value))).await?;
     let root = Head { subject: s.root.clone(), seq: s.version, hash: s.hash.clone() };
     // A device that never followed this log takes a transition block only if its witnesses held what it names
     // before markers existed (sc-11949).
@@ -982,7 +1006,7 @@ pub fn root_standing(head: &Head, leaves: &[Opaque], kept: &BTreeMap<String, u64
 fn monitor_first(base: &str, why: &str) -> anyhow::Error {
     anyhow!(
         "{why}, so this device can't check that the fleet key version it was shown is the newest. Run the key log \
-         monitor first: `fleetlayer plane root key-log check --url {base} --admin-token-file <file> --witness \
+         monitor first: `fleetlayer plane root key-log check --url {base} --witness \
          <name>+<id>+<key>` (repeat --witness for each, --quorum for how many must cosign; --no-witnesses in place of \
          --witness only for a control plane whose log has none), then sign again"
     )
@@ -1078,7 +1102,7 @@ pub async fn check_root(
         anyhow::bail!(
             "the key log doesn't show fleet key version {} as the newest, so the control plane may be hiding a newer \
              one (in which an admin may have been removed). Not signing. {}. Run `fleetlayer plane root key-log check \
-             --url {base} --admin-token-file <file>` for the whole log",
+             --url {base}` for the whole log",
             s.version,
             r.findings.join("; ")
         );

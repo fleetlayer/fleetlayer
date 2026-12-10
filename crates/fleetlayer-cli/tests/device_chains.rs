@@ -62,14 +62,26 @@ fn walk(kit: bool) {
     // it signs the policy that asks before every run.
     let (signed, shown) = f.sign(&[]);
     assert!(!signed, "signed without the monitor:\n{shown}");
-    assert!(shown.contains(&format!("key-log check --url {url} --admin-token-file <file> --witness")), "{shown}");
+    assert!(shown.contains(&format!("key-log check --url {url} --witness")), "{shown}");
     assert!(!shown.contains("--unlogged-root"), "{shown}");
     let (signed, shown) = f.sign(&["--unlogged-root"]);
     assert!(!signed && shown.contains("only for a control plane that serves no key log"), "{shown}");
-    let check = f.check(&f.a);
-    let checked = text(&check);
-    assert!(check.status.success(), "key-log check: {checked}");
-    assert!(checked.contains("without witnesses"), "{checked}");
+    if kit {
+        // A hosted owner holds no admin token: the monitor reads the subjects as a fleet key admin's device (sc-12342).
+        // A run that couldn't, its key unopened, leaves sign-policy refusing as before any check.
+        let (clean, checked) = f.check_as_device(&f.a, "not the passphrase");
+        assert!(!clean && checked.contains("couldn't check"), "{checked}");
+        let (signed, shown) = f.sign(&[]);
+        assert!(!signed && shown.contains("monitor hasn't checked"), "signed after an unchecked run:\n{shown}");
+        let (clean, checked) = f.check_as_device(&f.a, PASS);
+        assert!(clean, "key-log check as the device: {checked}");
+        assert!(checked.contains("without witnesses"), "{checked}");
+    } else {
+        let check = f.check(&f.a);
+        let checked = text(&check);
+        assert!(check.status.success(), "key-log check: {checked}");
+        assert!(checked.contains("without witnesses"), "{checked}");
+    }
     let (signed, shown) = f.sign(&[]);
     assert!(signed, "sign-policy after the monitor's check:\n{shown}");
     assert!(shown.contains("is its newest"), "{shown}");

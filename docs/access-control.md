@@ -1277,9 +1277,16 @@ Nodes check the records they're given. The log's owner checks the whole log, wit
 device, run on a schedule (cron, a launchd or systemd timer):
 
 ```sh
-fleetlayer plane root key-log check --url https://plane.example --admin-token-file ~/plane-admin-token \
+fleetlayer plane root key-log check --url https://plane.example \
   --witness <name>+<id>+<key> --quorum 1 --every 24
 ```
+
+The list of subjects it checks the log against isn't public, so it reads it as the fleet key's admin: it asks for the
+device's passphrase and signs a fresh proof for each request, good for that one read of that one route, on that
+control plane, for a minute. That's how the owner of a hosted control plane, who never holds its admin token, checks
+it. A run with no one to type the passphrase couldn't check, and says so: until a run has checked the whole log,
+`sign-policy` keeps refusing. Where the control plane's admin token is on hand, `--admin-token-file <file>` reads with
+it instead, which suits an unattended schedule.
 
 It reads every leaf, writes nothing to the control plane, and exits 0 when the log is clean, 1 when it found something,
 and 2 when it couldn't check (no answer, too few witness cosignatures, no admin vouching for the log's key). It checks:
@@ -1303,7 +1310,7 @@ and 2 when it couldn't check (no answer, too few witness cosignatures, no admin 
   only the records before a fleet key's or tenant's first leaf, never a device chain's, and comes before every leaf
   logged as taken; leaves logged again come before everything else, and a gap between two of them is the one the
   log's first version left. Any other gap is a finding. The control plane's audit log, read through
-  `GET /v1/key-log/subjects` (admin token, read only; it also lists each subject's newest record), is a second record:
+  `GET /v1/key-log/subjects` (the admin token or a fleet key admin's proof, read only; it also lists each subject's newest record), is a second record:
   an entry with no marker, or a marker with no entry, is a finding. It keeps every mark it has seen, so one that moves
   or disappears is a finding.
 - **A transition block is taken once.** In a log older than markers, the late markers come straight after its
