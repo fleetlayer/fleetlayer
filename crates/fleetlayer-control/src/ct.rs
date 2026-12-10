@@ -37,6 +37,9 @@ pub struct State {
     foreign: Vec<Foreign>,
     /// The last check that got an answer.
     last_ok: Option<i64>,
+    /// The floor, kept from the first start: a move gives the relay key a new file time, which mustn't raise it.
+    #[serde(default)]
+    floor: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -73,8 +76,24 @@ impl Watch {
     /// The watch for `name`, its state in `dir`, from `floor` on (when the name was claimed).
     pub fn new(name: &str, api: &str, dir: &Path, floor: i64, now: i64) -> Watch {
         let file = dir.join("ct-watch.json");
-        let state = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Watch { name: name.to_owned(), api: api.trim_end_matches('/').to_owned(), file, floor, started: now, state }
+        let mut state: State =
+            std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        // Only ever lowered: the earliest floor seen is the safest.
+        let floor = state.floor.map_or(floor, |kept| kept.min(floor));
+        state.floor = Some(floor);
+        let watch = Watch {
+            name: name.to_owned(),
+            api: api.trim_end_matches('/').to_owned(),
+            file,
+            floor,
+            started: now,
+            state,
+        };
+        // Kept at once, before any check, so a move straight after starting carries it.
+        if let Err(e) = watch.save() {
+            tracing::warn!(error = %e, "ct: couldn't save the watch's state");
+        }
+        watch
     }
 
     /// Reads every issuance since the cursor, judges each against `pins`, and saves the cursor and what it found.
@@ -100,6 +119,10 @@ impl Watch {
         }
         self.state.foreign.retain(|f| f.not_after > now);
         self.state.last_ok = Some(now);
+        self.save()
+    }
+
+    fn save(&self) -> anyhow::Result<()> {
         let tmp = self.file.with_extension("json.tmp");
         std::fs::write(&tmp, serde_json::to_vec(&self.state)?)?;
         std::fs::rename(&tmp, &self.file)?;
