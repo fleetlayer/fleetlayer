@@ -153,7 +153,9 @@ pub async fn post(State(app): State<Arc<App>>, body: axum::body::Bytes) -> Resul
     let p: PostLink =
         serde_json::from_slice(&body).map_err(|e| refuse(StatusCode::BAD_REQUEST, format!("not a link: {e}")))?;
     let s = take(&app, &p, now()).await?;
-    Ok(Json(summary(&s)))
+    let mut out = summary(&s);
+    crate::attestation::add_confirmations(&mut out, &links(&app.db, &s.chain).await?, &s);
+    Ok(Json(out))
 }
 
 pub(crate) fn summary(s: &chain::State) -> Value {
@@ -469,8 +471,15 @@ pub async fn get(
     served(&app.db, &id, &owner).await
 }
 
+/// The chain's links, and the plane's view of which devices are confirmed when apps are pinned here
+/// (`confirmations`; each device works it out again for itself).
 async fn served(db: &Db, id: &str, owner: &str) -> Result<Json<Value>, Refusal> {
-    Ok(Json(json!({"chain": id, "owner": owner, "links": links(db, id).await?})))
+    let links = links(db, id).await?;
+    let mut out = json!({"chain": id, "owner": owner, "links": links});
+    if let Some(s) = state(db, id).await? {
+        crate::attestation::add_confirmations(&mut out, &links, &s);
+    }
+    Ok(Json(out))
 }
 
 // ---------------------------------------------------------------- signing in

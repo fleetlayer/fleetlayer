@@ -144,6 +144,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Every member sets up their own phone or Mac to approve their agents' requests](approvals.md#approving-with-touch-id-or-face-id)
 - [Approve from a device on your own chain (the command line, and the phone app from its next build); on a hosted control plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
 - [Add a device to your chain by comparing a short code on both, so the control plane can't slip in a key of its own](device-chains.md#add-a-device)
+- [See which phones and Macs on a chain are confirmed by Apple's or Google's attestation, worked out by every device, never taken from the control plane's word](device-chains.md#confirmed-phones-and-macs)
 - [An access policy signed version by version by your own devices, each naming the one before it](access-control.md#signed-policy)
 - [A key transparency log: every change to who holds admin keys, in a witnessed log the control plane can't quietly rewrite, and nodes that take a fleet key or policy only once it's the log's newest](access-control.md#the-key-transparency-log)
 - [A monitor for that log, run by its owner on a schedule: it reads every leaf and reports a rewritten history, a hidden newest record, a gap or a leaf nobody can explain, and the device's health warns if it stops running](access-control.md#the-key-logs-monitor)

@@ -45,6 +45,11 @@
 //! chain_approvals: true                  # optional, for good once on: only a device on the deciding person's chain
 //!                                        # approves; tokens and this command line only refuse (needs device_chains)
 //! trouble_fallback: lead@laptop          # optional: where trouble nobody subscribes to goes (docs/events.md)
+//! attestation:                           # optional: the apps whose platform attestations confirm phones and Macs on
+//!                                        # people's device chains (`crate::attestation`; needs device_chains)
+//!   apple_apps: [{ kind: phone, appId: <team ID>.<bundle ID> }]   # App Attest, release App IDs only
+//!   android_apps: [{ package: ai.example.app, digests: [<signing certificate SHA-256, hex>] }]
+//!   status_url: https://android.googleapis.com/attestation/status   # optional: Google's revocation list
 //! tls: { names: [fleet.example.com], listen: 0.0.0.0:7443 }   # optional: serve HTTPS itself (`crate::tls`)
 //! support:                               # optional, off: support access windows on a hosted plane (`crate::support`)
 //!   windows: true
@@ -125,6 +130,7 @@ struct File {
     view_token_at_start: Option<ViewTokenFile>,
     #[serde(default)]
     support: SupportFile,
+    attestation: Option<crate::attestation::SettingsFile>,
     tls: Option<crate::tls::TlsFile>,
 }
 
@@ -302,6 +308,9 @@ pub struct Settings {
     /// `support`: support access windows (`crate::support`), off unless `windows` is set. The relay token's hash is
     /// read from its file at start.
     pub support: crate::support::Settings,
+    /// `attestation`: the apps whose attestations confirm phones and Macs, and where Google's revocation list is
+    /// fetched from (`crate::attestation`). None: no device is confirmed here.
+    pub attestation: Option<crate::attestation::Settings>,
     /// `tls`: HTTPS served by the control plane itself, with a certificate of its own (`crate::tls`).
     pub tls: Option<crate::tls::TlsSettings>,
 }
@@ -514,6 +523,13 @@ impl Settings {
                 f.dashboard_file.as_deref().map(expand)
             },
             support: support_settings(&f.support, &expand)?,
+            attestation: {
+                anyhow::ensure!(
+                    f.attestation.is_none() || f.device_chains,
+                    "attestation needs device_chains: true: it confirms devices on people's chains"
+                );
+                f.attestation.map(crate::attestation::SettingsFile::checked).transpose()?
+            },
             view_token_at_start: f
                 .view_token_at_start
                 .map(|v| {
