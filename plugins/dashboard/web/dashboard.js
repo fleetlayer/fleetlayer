@@ -487,13 +487,22 @@ function qWithdrawn(card, kept = false) {
   }
   // Nothing to answer any more, so nothing about answering (an ended session's "answering resumes it").
   card.querySelectorAll(".q-ended").forEach((n) => n.remove());
+  // His choices can't be sent any more: shown as made, not as live; his words stay his to tidy before sending them.
+  card.querySelectorAll('input[type="radio"], input[type="checkbox"]').forEach((i) => { i.disabled = true; });
   const asker = card.dataset.asker || "The session";
+  // The notice under the title, the first thing he reads (as the phone shows it).
+  let note = card.querySelector(".q-withdrawn-note");
+  if (!note) {
+    note = document.createElement("div");
+    note.className = "notice is-warn q-withdrawn-note";
+    note.setAttribute("role", "status");
+    note.innerHTML = '<p class="notice-text"></p>';
+    (card.querySelector(".prompt-head") || card.firstElementChild)?.after(note);
+  }
+  note.hidden = false;
+  note.querySelector(".notice-text").textContent = `${asker} withdrew this question. Your answer is still here.`;
   const bar = document.createElement("div");
   bar.className = "q-withdrawn";
-  const note = document.createElement("p");
-  note.className = "q-withdrawn-note";
-  note.setAttribute("role", "status");
-  note.textContent = `${asker} withdrew this question. Your answer is still here.`;
   const actions = document.createElement("div");
   actions.className = "q-withdrawn-actions";
   const button = (cls, attr, words) => {
@@ -512,7 +521,7 @@ function qWithdrawn(card, kept = false) {
   const said = document.createElement("p");
   said.className = "q-withdrawn-said";
   said.setAttribute("aria-live", "polite");
-  bar.append(note, actions, said);
+  bar.append(actions, said);
   card.append(bar);
 }
 
@@ -1699,7 +1708,9 @@ document.addEventListener("submit", (e) => {
         qClearDraft(card);
         card.querySelector("form")?.remove();
         card.querySelector(".q-withdrawn-actions")?.remove();
-        card.querySelector(".q-withdrawn-note").textContent = `Sent to ${card.dataset.asker || "the session"} as a message.`;
+        const note = card.querySelector(".q-withdrawn-note");
+        note.classList.replace("is-warn", "is-ok");
+        note.querySelector(".notice-text").textContent = `Sent to ${card.dataset.asker || "the session"} as a message.`;
         delete card.dataset.dirty;
         setTimeout(() => card.remove(), 6000);
       } else {
