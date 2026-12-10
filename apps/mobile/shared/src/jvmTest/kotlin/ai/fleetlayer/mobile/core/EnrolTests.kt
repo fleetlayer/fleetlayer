@@ -188,6 +188,8 @@ class EnrolTests {
             val ended = assertFailsWith<EnrolEnded>(bad.toString()) { EnrolNew.startWith(bad, newDevice, sas("new"), txn, crypto) }
             assertEquals("fleetlayer.bad_link", ended.code)
         }
+        // A plane set up from its owner's kit (fk_, every hosted one) is a plane a chain can name too (sc-12187).
+        EnrolNew.startWith(target.copy(plane = "fk_" + target.plane.drop(3)), newDevice, sas("new"), txn, crypto)
         val start = EnrolNew.startWith(target, newDevice, sas("new"), txn, crypto).second as EnrolMessage.Start
         val ended = assertFailsWith<EnrolEnded> { EnrolExisting.startedWith("Lee", existingKey, start, sas("existing"), crypto) }
         assertEquals("that isn't a person a chain can name", ended.reason)
