@@ -489,7 +489,7 @@ GET /v1/events?after=4182&channel=alerts,ci&wait=30
   sessions and nodes Sam may read, as his phone shows them), `/v1/events`, and summaries, handoffs, readings and
   catch-ups filtered the same way ([Access control](access-control.md#approving-from-a-deck-or-an-inbox)); every other
   route refuses it.
-- Events are kept 30 days (`event_days:` in `control.yaml`), `session.status` seven at most. A cursor older than
+- Events are kept 30 days (`event_days:` in `control.yaml`); `session.status` and GitHub's per-check updates (`github.check_run`, `github.check_suite`, `github.status`) seven at most, while a run's result (`github.workflow_run`) keeps the full time. A cursor older than
   that just starts at the oldest event still kept. A `dedupeKey` is remembered as long as its event is kept: a
   source that repeats an event after that publishes it again.
 - Only the control plane publishes on `session.status`, `access` and `usage`: an event there from a node, a plugin or a

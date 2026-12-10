@@ -37,10 +37,15 @@ struct State {
     /// The WAL's length in pages after the last checkpoint, and how many of them it couldn't copy yet.
     wal: i64,
     behind: i64,
+    /// The database's size in bytes (its pages, free ones included, not the WAL), read after each checkpoint.
+    bytes: i64,
+    /// The database's page size, which the WAL's pages share.
+    page: i64,
     error: Option<String>,
 }
 
-static STATE: Mutex<State> = Mutex::new(State { started: None, done: None, wal: 0, behind: 0, error: None });
+static STATE: Mutex<State> =
+    Mutex::new(State { started: None, done: None, wal: 0, behind: 0, bytes: 0, page: 0, error: None });
 
 fn state() -> std::sync::MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|e| e.into_inner())
@@ -106,6 +111,9 @@ pub async fn once(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<(i64, i64
     let (_, wal, copied): (i64, i64, i64) =
         sqlx::query_as("PRAGMA wal_checkpoint(PASSIVE)").fetch_one(&mut *conn).await?;
     let took = start.elapsed();
+    // Two counters SQLite keeps in the file's header: no table is read.
+    let pages: i64 = sqlx::query_scalar("PRAGMA page_count").fetch_one(&mut *conn).await?;
+    let page: i64 = sqlx::query_scalar("PRAGMA page_size").fetch_one(&mut *conn).await?;
     if took >= SLOW {
         tracing::info!(
             took_ms = took.as_millis() as u64,
@@ -118,8 +126,20 @@ pub async fn once(conn: &mut sqlx::SqliteConnection) -> anyhow::Result<(i64, i64
     s.done = Some(Instant::now());
     s.wal = wal.max(0);
     s.behind = (wal - copied).max(0);
+    s.bytes = pages * page;
+    s.page = page;
     s.error = None;
     Ok((s.wal, s.behind))
+}
+
+/// `/healthz`'s `database`: `{bytes, walBytes}` as the last checkpoint left them (null before the first), so an uptime
+/// check can alert on growth (sc-12069).
+pub fn database() -> serde_json::Value {
+    let s = state();
+    if s.done.is_none() {
+        return serde_json::Value::Null;
+    }
+    serde_json::json!({"bytes": s.bytes, "walBytes": s.wal * s.page})
 }
 
 /// `/healthz`'s view: degraded when checkpoints stopped finishing or the WAL keeps growing.
@@ -177,8 +197,15 @@ mod tests {
     #[test]
     fn stale_and_long_wals_are_degraded() {
         let old = Instant::now() - STALE - Duration::from_secs(1);
-        let s =
-            State { started: Some(old), done: None, wal: WAL_WARN, behind: 7, error: Some("disk I/O error".into()) };
+        let s = State {
+            started: Some(old),
+            done: None,
+            wal: WAL_WARN,
+            behind: 7,
+            bytes: 0,
+            page: 0,
+            error: Some("disk I/O error".into()),
+        };
         let p = judge(&s);
         assert!(p[0].contains("no database checkpoint") && p[0].contains("disk I/O error"), "{p:?}");
         assert!(p[1].contains("7 of them"), "{p:?}");

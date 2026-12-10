@@ -17,7 +17,7 @@ pub const DEFAULT_TENANT: &str = "default";
 /// How long a statement waits for another connection's write lock before failing with "database is locked".
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 /// The pause between batches of a prune, for the writes waiting behind it.
-const PRUNE_PAUSE: Duration = Duration::from_millis(200);
+pub(crate) const PRUNE_PAUSE: Duration = Duration::from_millis(200);
 
 /// Open the database for the server and commands that change it: created if missing, migrated.
 pub async fn open(path: &Path) -> anyhow::Result<Db> {
@@ -2088,7 +2088,12 @@ pub async fn missed_events(
     Ok(out)
 }
 
-/// Forget events older than `keep_ms`, and those on `short` older than `short_ms`, a few thousand at a time with a
+/// Kinds of event kept no longer than `session.status`'s (sc-12069): GitHub's per-check updates, two thirds of
+/// production's events, matter only while a run is going; its `workflow_run`, the run's result, keeps the full time.
+pub const SHORT_KINDS: [&str; 3] = ["github.check_run", "github.check_suite", "github.status"];
+
+/// Forget events older than `keep_ms`, and those on `short` or of a [`SHORT_KINDS`] kind older than `short_ms`, a few
+/// thousand at a time with a
 /// pause between, so the first prune after an upgrade (a table that was never pruned) doesn't hold the database for
 /// long, nor take the write lock back before others waiting for it get a turn.
 pub async fn prune_events(db: &Db, keep_ms: i64, short: &str, short_ms: i64) -> anyhow::Result<u64> {
@@ -2096,10 +2101,14 @@ pub async fn prune_events(db: &Db, keep_ms: i64, short: &str, short_ms: i64) -> 
     let mut total = 0;
     loop {
         let r = sqlx::query(
-            "DELETE FROM events WHERE id IN (SELECT id FROM events WHERE at < ? OR (channel = ? AND at < ?) LIMIT 5000)",
+            "DELETE FROM events WHERE id IN (SELECT id FROM events WHERE at < ?
+             OR ((channel = ? OR kind IN (?, ?, ?)) AND at < ?) LIMIT 5000)",
         )
         .bind(now - keep_ms)
         .bind(short)
+        .bind(SHORT_KINDS[0])
+        .bind(SHORT_KINDS[1])
+        .bind(SHORT_KINDS[2])
         .bind(now - short_ms)
         .execute(db)
         .await?;

@@ -763,6 +763,29 @@ pub async fn run_recheck(app: Arc<App>) {
 }
 
 /// What `/healthz` reports degraded: the open streams haven't been decided again for three rounds, so a revoked one,
+/// How long a closed tool connection's row is kept: `fleetlayer acl suggest` looks back 7 days by default (sc-12069).
+pub const KEEP_CLOSED: std::time::Duration = std::time::Duration::from_secs(30 * 24 * 3600);
+
+/// Forget tool connections closed longer than [`KEEP_CLOSED`] ago, a few thousand at a time. Open ones stay.
+pub async fn prune(db: &crate::db::Db) -> anyhow::Result<u64> {
+    let before = crate::db::now_ms() - KEEP_CLOSED.as_millis() as i64;
+    let mut total = 0;
+    loop {
+        let r = sqlx::query(
+            "DELETE FROM tool_connections WHERE stream_id IN
+             (SELECT stream_id FROM tool_connections WHERE closed_at IS NOT NULL AND closed_at < ? LIMIT 5000)",
+        )
+        .bind(before)
+        .execute(db)
+        .await?;
+        total += r.rows_affected();
+        if r.rows_affected() < 5000 {
+            return Ok(total);
+        }
+        tokio::time::sleep(crate::db::PRUNE_PAUSE).await;
+    }
+}
+
 /// or a signed-out device's browser view, may still be open.
 pub fn problems() -> Vec<String> {
     recheck_problem(LAST_RECHECK.load(Ordering::Relaxed), now_ms())
@@ -911,6 +934,41 @@ mod join_tests {
         let woken = crate::devices::GONE.notified();
         assert_eq!(crate::devices::delete(&db, "default", &["dev1".to_string()]).await.unwrap(), 1);
         tokio::time::timeout(Duration::from_secs(1), woken).await.expect("woken");
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+
+    /// Closed tool connections past [`KEEP_CLOSED`] are forgotten; newer ones and open ones stay (sc-12069).
+    #[tokio::test]
+    async fn closed_connections_are_forgotten_after_a_month() {
+        let db = crate::db::open_memory().await.unwrap();
+        let day = 24 * 3600 * 1000;
+        let now = crate::db::now_ms();
+        for (id, opened, closed) in [
+            ("old", now - 40 * day, Some(now - 40 * day)),
+            ("new", now - day, Some(now - day)),
+            ("open", now - 40 * day, None),
+        ] {
+            sqlx::query(
+                "INSERT INTO tool_connections (tenant, stream_id, tool, server_node, caller, opened_at, closed_at)
+                 VALUES ('default', ?, 't', 'n', 'c@n', ?, ?)",
+            )
+            .bind(id)
+            .bind(opened)
+            .bind(closed)
+            .execute(&db)
+            .await
+            .unwrap();
+        }
+        assert_eq!(prune(&db).await.unwrap(), 1);
+        let left: Vec<String> = sqlx::query_scalar("SELECT stream_id FROM tool_connections ORDER BY stream_id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(left, ["new", "open"]);
     }
 }
 
