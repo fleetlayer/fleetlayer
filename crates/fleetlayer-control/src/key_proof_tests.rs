@@ -608,13 +608,27 @@ async fn a_fleet_key_admin_device_reads_the_subjects_once_per_proof() {
 fn a_proof_is_taken_once_and_a_full_store_forgets_none() {
     use axum::http::StatusCode;
     let mut seen = crate::key_subjects::Seen::new(2);
-    assert!(seen.take("a", 1_000, 1_000).is_ok());
-    assert_eq!(seen.take("a", 1_000, 1_001).unwrap_err().0, StatusCode::CONFLICT);
-    assert!(seen.take("b", 1_000, 1_001).is_ok());
+    assert!(seen.take(b"a", 1_000, 1_000).is_ok());
+    assert_eq!(seen.take(b"a", 1_000, 1_001).unwrap_err().0, StatusCode::CONFLICT);
+    assert!(seen.take(b"b", 1_000, 1_001).is_ok());
     // Full of proofs still in their window: a new one waits, rather than an old one being forgotten.
-    assert_eq!(seen.take("c", 1_000, 1_002).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(seen.take("a", 1_000, 1_002).unwrap_err().0, StatusCode::CONFLICT);
+    assert_eq!(seen.take(b"c", 1_000, 1_002).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(seen.take(b"a", 1_000, 1_002).unwrap_err().0, StatusCode::CONFLICT);
     // Once their window has passed, they're no use to a replay and make room.
     let past = 1_000 + fleetlayer_plane::key_log_read::SKEW_S + fleetlayer_plane::key_log_read::AHEAD_S + 1;
-    assert!(seen.take("c", past, past).is_ok());
+    assert!(seen.take(b"c", past, past).is_ok());
+}
+
+/// An ES256 signature re-encoded (`(r, s)` as `(r, n - s)` verifies too) is the same proof: the store keys on the
+/// signed bytes, so the replay is refused whatever its signature's encoding.
+#[test]
+fn a_re_encoded_signature_is_the_same_proof() {
+    use fleetlayer_plane::key_log_read::{METHOD, ReadProof, SUBJECTS, bytes};
+    let admin = EdSigner::new(ed(1).0);
+    let p = ReadProof::make("fr_x", "fp_x", (METHOD, SUBJECTS), &admin, 1_000).unwrap();
+    let mut again = p.clone();
+    again.sig = "another encoding of the same signature".into();
+    let mut seen = crate::key_subjects::Seen::new(8);
+    assert!(seen.take(&bytes(&p), p.at, 1_000).is_ok());
+    assert_eq!(seen.take(&bytes(&again), again.at, 1_001).unwrap_err().0, axum::http::StatusCode::CONFLICT);
 }

@@ -39,7 +39,9 @@ fn internal(e: impl std::fmt::Display) -> Refusal {
 /// How many proofs [`SEEN`] holds at most: far more than any owner's monitor sends in a window.
 const SEEN_MAX: usize = 4_096;
 
-/// The proofs taken, by the hash of their signature, until their window ends: each is good for one request.
+/// The proofs taken, by the hash of the bytes they sign, until their window ends: each is good for one request. Never
+/// by their signature, which an ES256 admin's proof would let a replay re-encode (an ECDSA signature `(r, s)` also
+/// verifies as `(r, n - s)`); the nonce and moment make the signed bytes unique to the proof.
 pub(crate) struct Seen {
     until: HashMap<[u8; 32], i64>,
     max: usize,
@@ -52,12 +54,13 @@ impl Seen {
         Seen { until: HashMap::new(), max }
     }
 
-    /// Take the proof signed `sig` at `at`, seen at `now`: called only once it has passed every other check, so only a
+    /// Take the proof whose signed bytes are `signed`, signed at `at`, seen at `now`: called only once it has passed
+    /// every other check, so only a
     /// fleet key admin can fill this. A proof taken before is refused, and so is a new one while every slot holds one
     /// still in its window, rather than forgetting one that could then be replayed.
-    pub(crate) fn take(&mut self, sig: &str, at: i64, now: i64) -> Result<(), Refusal> {
+    pub(crate) fn take(&mut self, signed: &[u8], at: i64, now: i64) -> Result<(), Refusal> {
         self.until.retain(|_, until| *until >= now);
-        let key: [u8; 32] = Sha256::digest(sig.as_bytes()).into();
+        let key: [u8; 32] = Sha256::digest(signed).into();
         if self.until.contains_key(&key) {
             return Err((StatusCode::CONFLICT, "that proof was used before: sign one for each request".into()));
         }
@@ -104,7 +107,11 @@ pub async fn get(
             let req = Request { plane: &plane, method: method.as_str(), path: uri.path(), query: uri.query() };
             let now = jiff::Timestamp::now().as_second();
             p.check(&req, &s, now).map_err(|e| (StatusCode::FORBIDDEN, e))?;
-            SEEN.lock().unwrap_or_else(|e| e.into_inner()).take(&p.sig, p.at, now)?;
+            SEEN.lock().unwrap_or_else(|e| e.into_inner()).take(
+                &fleetlayer_plane::key_log_read::bytes(&p),
+                p.at,
+                now,
+            )?;
         }
     }
     Ok(Json(subjects(&app.db).await.map_err(internal)?))
