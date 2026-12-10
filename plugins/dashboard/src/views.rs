@@ -108,16 +108,17 @@ pub fn now_ms() -> i64 {
     FROZEN.get().copied().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
 }
 
-/// "just now", "4 min ago", "3 h ago", "2 days ago".
+/// "just now", "4 min ago", "3 h ago", "2 days ago", each held together by no-break spaces.
 pub fn ago(ms: i64, now: i64) -> String {
     let s = (now - ms).max(0) / 1000;
+    // Its words held together (no-break spaces), so a wrapped line never leaves "ago" alone (craftsman, 10 Dec).
     match s {
-        0..=44 => "just now".into(),
-        45..=3599 => format!("{} min ago", (s + 30) / 60),
-        3600..=86_399 => format!("{} h ago", s / 3600),
+        0..=44 => "just\u{a0}now".into(),
+        45..=3599 => format!("{}\u{a0}min\u{a0}ago", (s + 30) / 60),
+        3600..=86_399 => format!("{}\u{a0}h\u{a0}ago", s / 3600),
         _ => {
             let d = s / 86_400;
-            format!("{d} day{} ago", if d == 1 { "" } else { "s" })
+            format!("{d}\u{a0}day{}\u{a0}ago", if d == 1 { "" } else { "s" })
         }
     }
 }

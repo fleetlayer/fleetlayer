@@ -225,7 +225,7 @@ fn the_sync_page_shows_folders_and_their_targets() {
         o.contains(r#"<p class="row-title">skills <span class="row-meta">from <span class="nm">laptop</span>"#),
         "{o}"
     );
-    assert!(o.contains("41 files · version 18, sent 2 h ago") && o.contains("4 targets"), "{o}");
+    assert!(o.contains("41 files · version 18, sent 2\u{a0}h\u{a0}ago") && o.contains("4 targets"), "{o}");
     assert!(o.contains("Offline: version 18 goes when it&#39;s back"), "{o}");
     assert!(
         o.contains(
@@ -296,9 +296,9 @@ fn an_empty_fleet_says_what_to_do() {
 #[test]
 fn times_read_naturally() {
     let now = 10 * 86_400_000;
-    assert_eq!(ago(now - 10_000, now), "just now");
-    assert_eq!(ago(now - 4 * 60_000, now), "4 min ago");
-    assert_eq!(ago(now - 3 * 3_600_000, now), "3 h ago");
-    assert_eq!(ago(now - 86_400_000, now), "1 day ago");
+    assert_eq!(ago(now - 10_000, now), "just\u{a0}now");
+    assert_eq!(ago(now - 4 * 60_000, now), "4\u{a0}min\u{a0}ago");
+    assert_eq!(ago(now - 3 * 3_600_000, now), "3\u{a0}h\u{a0}ago");
+    assert_eq!(ago(now - 86_400_000, now), "1\u{a0}day\u{a0}ago");
     assert_eq!(until(now + 38 * 60_000, now), "in 38 min");
 }

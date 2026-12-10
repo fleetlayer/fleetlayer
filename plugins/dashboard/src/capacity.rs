@@ -593,7 +593,7 @@ mod tests {
         let fold =
             o.find(r#"<details class="cap-offline"><summary>Offline for over a day: 2</summary>"#).expect("folded");
         let (above, below) = o.split_at(fold);
-        assert!(above.contains("<h3>desk-mac</h3>") && above.contains("No figures since 3 h ago"), "{above}");
+        assert!(above.contains("<h3>desk-mac</h3>") && above.contains("No figures since 3\u{a0}h\u{a0}ago"), "{above}");
         assert!(below.find("<h3>rented-2</h3>").unwrap() < below.find("<h3>pi</h3>").unwrap(), "{below}");
         assert!(!below.contains("<h3>desk-mac</h3>"));
         // Only machines and queues: accounts and spend are on the Usage page.
@@ -615,7 +615,7 @@ mod tests {
             data: serde_json::json!({"state": "critical", "reasons": ["memory 99% used"], "memTotal": 1000, "memAvailable": 10}),
         });
         let o = page(&s, &ctx(now));
-        assert!(o.contains("No figures since 10 min ago"), "{o}");
+        assert!(o.contains("No figures since 10\u{a0}min\u{a0}ago"), "{o}");
         assert!(!o.contains("Memory 99% used"));
     }
 
