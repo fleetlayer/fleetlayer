@@ -52,6 +52,8 @@ done
 "#;
 
 struct Sandbox {
+    /// A fresh folder only this user can open (0700), removed after the processes in it are stopped.
+    _tmp: tempfile::TempDir,
     dir: PathBuf,
     home: PathBuf,
     repo: PathBuf,
@@ -67,11 +69,14 @@ impl Sandbox {
                 let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fetch-orca-server");
                 let out = Command::new(script).stderr(Stdio::inherit()).output().expect("fetch-orca-server runs");
                 assert!(out.status.success(), "fetch-orca-server failed");
-                PathBuf::from(String::from_utf8(out.stdout).unwrap().trim())
+                PathBuf::from(
+                    String::from_utf8(out.stdout).unwrap().lines().last().expect("fetch-orca-server prints a path"),
+                )
             }
         };
-        let dir = std::env::temp_dir().join(format!("fleetlayer-orca-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        // Never a guessable path in the shared temp folder: another user could make it first and swap the scripts.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
         let (home, repo) = (dir.join("home"), dir.join("repo"));
         for d in [dir.join("bin"), home.join(".config"), repo.clone()] {
             std::fs::create_dir_all(d).unwrap();
@@ -96,7 +101,8 @@ impl Sandbox {
         c.args(["serve", "--port", &port, "--bind", "127.0.0.1", "--no-pairing"]);
         let log = std::fs::File::create(dir.join("serve.log")).unwrap();
         c.stdout(log.try_clone().unwrap()).stderr(log);
-        let mut sb = Sandbox { server: Sandbox::env_of(&home, &mut c).spawn().unwrap(), dir, home, repo, orca };
+        let mut sb =
+            Sandbox { server: Sandbox::env_of(&home, &mut c).spawn().unwrap(), _tmp: tmp, dir, home, repo, orca };
         sb.wait_ready();
         sb.cli(&["repo", "add", "--path", &sb.repo.display().to_string()]);
         sb
@@ -174,7 +180,7 @@ impl Drop for Sandbox {
                 let _ = Command::new("kill").arg("-KILL").arg(pid.to_string()).status();
             }
         }
-        let _ = std::fs::remove_dir_all(&self.dir);
+        // `_tmp` removes the folder after this.
     }
 }
 

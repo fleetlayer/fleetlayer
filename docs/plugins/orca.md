@@ -100,4 +100,5 @@ Orca installs and writing Claude Code's session registry, and the plugin driven 
 checks listing an agent the person started with its Claude Code session ID, delivering a message, refusing an address
 that isn't an agent, opening a session with its environment and first prompt, and closing it. It downloads about 70 MB
 the first time, so it's skipped by a plain `cargo test`; CI runs it. Set `ORCA_SERVER` to an `orca-ide` launcher to test
-another Orca.
+another Orca. While it runs, its Orca server listens on 127.0.0.1 with pairing off, so anything on the machine can
+drive its terminals: run it on a machine you don't share with other people (CI's runners are single-user).

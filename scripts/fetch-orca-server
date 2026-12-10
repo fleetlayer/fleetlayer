@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Download Orca's headless server for Linux (the `orca-server-linux-<arch>` tarball of an Orca release, MIT), check it
 # against the checksum pinned here, unpack it under target/orca-server/ and print the path of its `orca-ide` launcher.
-# Run again, it prints the path it unpacked before. plugins/orca/tests/orca_serve.rs runs it when ORCA_SERVER isn't set.
+# Run again, it checks the kept tarball and unpacks it again, downloading only when the tarball is missing or wrong.
+# plugins/orca/tests/orca_serve.rs runs it when ORCA_SERVER isn't set.
 #
 # To move to a newer Orca: take the release's version and the tarballs' lines from its orca-server-sha256sums.txt
 # (`gh release view vX.Y.Z -R stablyai/orca`), at least 7 days after the release, then run the test.
@@ -18,16 +19,17 @@ esac
 root=$(cd "$(dirname "$0")/.." && pwd)
 dir=${1:-$root/target/orca-server}
 launcher=$dir/orca-server-$version-linux-$arch/bin/orca-ide
-if [ -x "$launcher" ]; then
-  echo "$launcher"
-  exit 0
-fi
-mkdir -p "$dir"
 tarball=$dir/orca-server-$version-linux-$arch.tar.gz
-curl -fsSL --retry 3 -o "$tarball.part" \
-  "https://github.com/stablyai/orca/releases/download/v$version/orca-server-linux-$arch.tar.gz"
-echo "$sum  $tarball.part" | sha256sum -c --quiet
-tar -xzf "$tarball.part" -C "$dir"
-rm -f "$tarball.part"
+mkdir -p "$dir"
+# The tarball is kept and checked on every run, and unpacked afresh from it: a folder left in target/ is never trusted.
+# (sha256sum reports a missing file on stdout: keep it off ours, which is only the path.)
+if ! echo "$sum  $tarball" | sha256sum -c --quiet > /dev/null 2>&1; then
+  curl -fsSL --retry 3 -o "$tarball.part" \
+    "https://github.com/stablyai/orca/releases/download/v$version/orca-server-linux-$arch.tar.gz"
+  echo "$sum  $tarball.part" | sha256sum -c --quiet
+  mv -f "$tarball.part" "$tarball"
+fi
+rm -rf "${dir:?}/orca-server-$version-linux-$arch"
+tar -xzf "$tarball" -C "$dir"
 [ -x "$launcher" ] || { echo "fetch-orca-server: the tarball has no $launcher" >&2; exit 1; }
 echo "$launcher"
