@@ -228,6 +228,8 @@ impl Builder<'_> {
             return out;
         }
         let mut evs: Vec<Event> = vec![];
+        // Each open list item: whether it's a task, whose row it closes.
+        let mut items: Vec<bool> = vec![];
         let mut i = 0;
         while i < events.len() {
             match &events[i] {
@@ -250,10 +252,26 @@ impl Builder<'_> {
                         id: id.clone(),
                     }));
                 }
+                Event::Start(Tag::Item) => {
+                    items.push(false);
+                    evs.push(events[i].clone());
+                }
+                Event::End(TagEnd::Item) => {
+                    // A task's row closes before its item does.
+                    if items.pop() == Some(true) {
+                        evs.push(Event::InlineHtml(CowStr::from(TASK_END)));
+                    }
+                    evs.push(events[i].clone());
+                }
                 Event::TaskListMarker(done) => {
-                    let (mark, color) = if *done { ("&#10003;", OK) } else { ("&#9675;", INK_3) };
+                    // A row of two cells, the mark and the text, so a wrapped line starts under the text in every
+                    // mail app (a negative text-indent doesn't hold in Outlook).
+                    if let Some(task) = items.last_mut() {
+                        *task = true;
+                    }
+                    let (mark, color) = if *done { ("&#10003;", OK) } else { ("&#9744;", INK_3) };
                     evs.push(Event::InlineHtml(CowStr::from(format!(
-                        r#"<span data-task style="color:{color};font-weight:600">{mark}</span>&nbsp;"#
+                        r#"<table data-task role="presentation" cellpadding="0" cellspacing="0"><tr><td width="20" valign="top" style="width:20px;font:600 15px/24px {SANS};color:{color}">{mark}</td><td valign="top" class="t" style="font:15px/24px {SANS};color:{INK}">"#
                     ))));
                 }
                 e => evs.push(e.clone()),
@@ -269,6 +287,9 @@ impl Builder<'_> {
         styled(&html)
     }
 }
+
+/// Where a task's row closes, until the data tables' wrappers are closed (`styled`).
+const TASK_END: &str = "\u{1}task-end\u{1}";
 
 /// pulldown-cmark's plain tags with the email's styles written on them.
 fn styled(html: &str) -> String {
@@ -347,8 +368,8 @@ fn styled(html: &str) -> String {
     };
     // A task's mark stands in for the bullet.
     out = out.replace(
-        "<li style=\"margin:0 0 4px\"><span data-task",
-        "<li style=\"margin:0 0 4px;list-style:none;margin-left:-18px\"><span data-task",
+        "<li style=\"margin:0 0 4px\"><table data-task",
+        "<li style=\"margin:0 0 4px;list-style:none;margin-left:-18px\"><table data-task",
     );
     // A list item that holds paragraphs keeps them tight.
     out = out.replace(
@@ -360,6 +381,8 @@ fn styled(html: &str) -> String {
         r#"<div style="overflow-x:auto;margin:0 0 16px"><table role="table" cellpadding="0" cellspacing="0" style="border-collapse:collapse;width:100%">"#,
     );
     out = out.replace("</table>", "</table></div>");
+    // A task's row isn't a data table: no wrapper to close.
+    out = out.replace(TASK_END, "</td></tr></table>");
     for (tag, weight) in [("th", 600), ("td", 400)] {
         let style = cell(weight);
         out = out.replace(&format!("<{tag}>"), &format!(r#"<{tag} class="rule t" style="{style}">"#));
@@ -627,6 +650,8 @@ mod tests {
         assert!(e.html.contains(">Note</p>") && e.html.contains("Sent by qa on build-server"));
         assert!(e.html.contains("Stop page emails"));
         assert_eq!(e.html.matches("list-style:none").count(), 3, "the three tasks have marks, not bullets");
+        assert_eq!(e.html.matches("</td></tr></table></li>").count(), 3, "each task's row closes in its item");
+        assert!(e.html.contains("&#9744;</td>"), "an open task is an empty box");
         assert!(e.html.contains(r#"<div class="t" style="margin:0 0 20px;font:15px/24px Inter"#), "{}", e.html);
         assert!(!e.html.contains("<p>") && !e.html.contains("<td>"), "every tag styled: {}", e.html);
         for tag in e.html.split('<') {
