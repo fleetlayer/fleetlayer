@@ -53,6 +53,7 @@ mod node_tokens;
 mod notifications;
 mod notify;
 mod pages;
+mod pair_asks;
 mod pairing;
 mod parents;
 mod pausing;

@@ -587,6 +587,10 @@ The control plane checks every message, tool use, start and sync against the per
   use it; 10 minutes for start and attach). Don't retry in a loop. Never approve a request yourself: `fleetlayer plane
   chain approve` is the person's, typed at their terminal, and on a control plane whose approvals come from people's chains
   (a hosted control plane) a token approves nothing, so don't look for one.
+- **A message to a session on another machine waiting for approval**: on a fleet with Fleetlayer's default rules,
+  the first message from your machine to another one asks the person once, and their Allow covers every session on
+  your machine messaging that one. Nothing of the message is kept meanwhile: send it again once they've approved.
+  Replies and a word to the session that started you never ask.
 - **"… the person refused request <id>"**: they said no. It stands for an hour. Don't ask again in other words.
 - **"… may not <verb> <target> (access control: <rule>). If this stops you doing your job, report it to your
   person"**: a rule forbids it. Tell your person which rule stopped which task. Never work around it (another route,

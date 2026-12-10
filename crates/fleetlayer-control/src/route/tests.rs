@@ -3089,6 +3089,8 @@ pub(super) mod start {
             repeat_key: None,
             address: None,
         };
+        // Not asking about laptop's first message to home (sc-11020): this test is about how it arrives.
+        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
         send(&app, "default", "laptop", msg("ci")).await.unwrap();
         let got = deliveries(&home).await;
         assert_eq!(got.len(), 1);

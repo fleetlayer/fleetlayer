@@ -239,7 +239,8 @@ fn ask(verb: &str, to: &str) -> Vec<Part> {
             }
         }
         "use_tool" => fill(a::USE_TOOL, &[("what", t)]),
-        "message" => fill(a::MESSAGE, &[("whom", t)]),
+        // A message asked once per pair of machines names its pair's key after a `#` (sc-11020): not for the person.
+        "message" => fill(a::MESSAGE, &[("whom", principal_parts(to.split('#').next().unwrap_or(to)))]),
         "start" => match to.rsplit_once('@') {
             Some(("-" | "*" | "", node)) => fill(a::START_ON, &[("machine", machine(node))]),
             Some((tab, node)) => fill(a::START_NAMED, &[("name", quoted_name(tab)), ("machine", machine(node))]),
@@ -601,6 +602,11 @@ mod tests {
                 Part::Text("'s ".into()),
                 Part::Name("browser".into()),
             ]
+        );
+        // A message asked once per pair of machines (sc-11020): the pair's key isn't for the person.
+        assert_eq!(
+            plain_text(&ask_parts("*@laptop", "message", "*@server#0a1b2c3d4e5f6a7b")),
+            "Every session on laptop wants to message every session on server"
         );
         assert_eq!(
             plain_text(&ask_predicate_parts("use_tool", "tool:browser@laptop")),

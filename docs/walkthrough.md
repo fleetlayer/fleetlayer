@@ -91,8 +91,11 @@ In the laptop's `docs` session, ask Claude:
 
 > Send a message to api@server asking which port its dev server uses.
 
-It runs `fleetlayer msg send --to api@server "…"`. The message arrives in the server's session through Claude Code's
-own messaging channel, labelled with who sent it, and Claude there answers with `fleetlayer msg send --to docs@laptop`.
+It runs `fleetlayer msg send --to api@server "…"`. This first message from the laptop to the server asks you once:
+your phone and the dashboard show "docs on laptop wants to message api on server". Allow it, and Claude sends it again;
+from then on every session on the laptop may message every session on the server. The message arrives in the server's
+session through Claude Code's own messaging channel, labelled with who sent it, and Claude there answers with
+`fleetlayer msg send --to docs@laptop`: an answer never asks.
 You can send one yourself from any shell too:
 
 ```sh

@@ -239,6 +239,24 @@ pub fn parse_duration_ms(s: &str) -> anyhow::Result<i64> {
     })
 }
 
+/// A `to:` term for a session on another node than the caller's, as the link says which node each is on (sc-11020).
+/// Two nodes on one computer (two Unix users) are two nodes: the node is the trust boundary.
+pub const ANOTHER_MACHINE: &str = "another-machine";
+
+/// The node a `<name>@<node>` subject is on; None for a person, anything else without one, and a session on a connected
+/// fleet (`<tab>@<node>@<fleet>`), whose messages go only through pairs an admin set up (`peer_msgs`), asked there.
+fn node_of(subject: &str) -> Option<&str> {
+    match subject.split('@').collect::<Vec<_>>()[..] {
+        [_, node] if !node.is_empty() => Some(node),
+        _ => None,
+    }
+}
+
+/// Whether `target` is on another node than `who`; false unless both are on one.
+pub fn on_another_node(who: &str, target: &str) -> bool {
+    matches!((node_of(who), node_of(target)), (Some(a), Some(b)) if a != b)
+}
+
 /// Fleetlayer's default `ask:` when a policy leaves it out: on by default, the safe start for a fleet you don't know
 /// yet. A fleet of autonomous agents writes `ask: []`.
 pub fn default_ask() -> Vec<AskRule> {
@@ -262,6 +280,9 @@ pub fn default_ask() -> Vec<AskRule> {
         rule(&["run"], "once"),
         // Each page an agent opens to a person, with the page and the person in front of the person asked.
         rule(&["share"], "once"),
+        // A message to a session on another node (sc-11020): asked once for each pair of nodes, in each direction, and
+        // held while it's used; replies and a child's word to its parent never ask (`authz::decide_in`).
+        AskRule { to: Some(OneOrMany::One(ANOTHER_MACHINE.into())), ..rule(&["message"], "30d") },
         // Each read of a person's signed-in browser for cookies is its own approval (the cookies plugin asks before
         // it reads; the shortest hold of the rules that match wins).
         AskRule { to: Some(OneOrMany::One("sync:cookies-from-browser/*".into())), ..rule(&["sync"], "once") },
@@ -655,6 +676,10 @@ fn term(var: &str, t: &str, groups: &BTreeMap<String, Vec<String>>) -> anyhow::R
     if t == "children" {
         anyhow::ensure!(!subject, "`children` names targets: use it in `to`, not `who`");
         return Ok("context.child".into());
+    }
+    if t == ANOTHER_MACHINE {
+        anyhow::ensure!(!subject, "`another-machine` names targets: use it in `to`, not `who`");
+        return Ok("context.another_machine".into());
     }
     if t == "machine-owner" {
         // Who owns the machine a provisioner call names (sc-9206), on either side of a rule.
@@ -1583,6 +1608,7 @@ impl Compiled {
                 side == Side::To && !mine.is_empty() && mine == self.owner_of(scope, name)
             }
             "children" => side == Side::To && !other.is_empty() && scope.is_some_and(|s| s.child),
+            ANOTHER_MACHINE => side == Side::To && on_another_node(other, name),
             "*" if side == Side::To => true,
             _ => subject_glob(t, name),
         }
@@ -1629,6 +1655,25 @@ impl Compiled {
             .filter(|r| self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target)))
             .filter_map(|r| parse_duration_ms(&r.hold).ok())
             .min()
+    }
+
+    /// Whether the `ask:` rule that asks about `who` messaging `target` asks once per pair of nodes: one naming
+    /// [`ANOTHER_MACHINE`] in its `to` (sc-11020). Its approval is then keyed by the two nodes, not the two sessions.
+    pub fn asks_per_pair(&self, scope: Option<Scope>, who: &str, verb: &str, target: &str) -> bool {
+        let defaults;
+        let rules = match &self.file.ask {
+            Some(r) => r,
+            None => {
+                defaults = default_ask();
+                &defaults
+            }
+        };
+        verb == "message"
+            && on_another_node(who, target)
+            && rules.iter().any(|r| {
+                r.to.as_ref().is_some_and(|t| t.items().iter().any(|i| i == ANOTHER_MACHINE))
+                    && self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target))
+            })
     }
 
     /// Who decides a request for `who` doing `verb` to `target` (sc-10116): `person:<handle>` or `team:<name>`, or
@@ -1885,6 +1930,7 @@ impl Compiled {
             ("same_owner".to_string(), RestrictedExpression::new_bool(same_owner)),
             ("machine_owner".to_string(), RestrictedExpression::new_bool(self.machine_owner(scope, who, target))),
             ("child".to_string(), RestrictedExpression::new_bool(child)),
+            ("another_machine".to_string(), RestrictedExpression::new_bool(on_another_node(who, target))),
             ("team_owns".to_string(), RestrictedExpression::new_bool(team_owns)),
             ("reach".to_string(), RestrictedExpression::new_bool(reach)),
             ("member_of_team".to_string(), RestrictedExpression::new_bool(member_of_team)),
@@ -2288,7 +2334,12 @@ audit:
         assert_eq!(p.ask_for("a@x", "start", "b@y"), Some(600_000));
         assert_eq!(p.ask_for("a@x", "use_tool", "tool:browser@y"), Some(30 * 86_400_000));
         assert_eq!(p.ask_for("a@x", "run", "command:deploy@y"), Some(ONCE), "each run of a shared command");
-        assert_eq!(p.ask_for("a@x", "message", "b@y"), None);
+        // A message to another node asks, once per pair (sc-11020); one on the same node never does.
+        assert_eq!(p.ask_for("a@x", "message", "b@y"), Some(30 * 86_400_000));
+        assert_eq!(p.ask_for("a@x", "message", "b@x"), None);
+        assert_eq!(p.ask_for("person:ada", "message", "b@y"), None, "a person's own words");
+        assert_eq!(p.ask_for("a@x", "message", "b@y@alpha"), None, "a connected fleet's: its pairs decide");
+        assert!(p.asks_per_pair(None, "a@x", "message", "b@y"));
         let off = Compiled::parse(&format!("{base}ask: []\n")).unwrap();
         assert_eq!(off.ask_for("a@x", "start", "b@y"), None);
         let some =
