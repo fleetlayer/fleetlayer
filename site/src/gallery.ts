@@ -6,9 +6,12 @@
 // A shot's name says how it pairs: `<screen>-<light|dark>[-<width>]`, under a group's folder (`ios/`, `mac/`) or at the
 // top (the dashboard's, from scripts/screenshots/take.mjs, the pages site's, `pages-…`, from pages.mjs, the AI auth
 // hub's, `hub-…`, from hub.mjs, the status page's, `status-…`, from status.mjs, and sign-in's, `signin-…`, from
-// signin.mjs). Light and dark, desktop and phone, are separate shots; a screen with only one theme fails the build.
+// signin.mjs). Light and dark, desktop and phone, are separate shots. A screen missing one of them (one theme approved,
+// the other still waiting for review) is left off the page rather than failing the whole site's build: `complete`
+// below drops it, and the Site run warns and lists it (sc-12001).
 
-import type { LoadOptions } from "visualci-gallery/render";
+import { writeFileSync } from "node:fs";
+import { buildModel, parseShot, type LoadOptions } from "visualci-gallery/render";
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
@@ -91,6 +94,8 @@ const GROUPS = ["Web", "Architecture", "iPhone", "Android", "Mac approver", "Pag
  * names: desktop-sized, shown whole and centred in their cards rather than cropped. */
 export const gallery: LoadOptions = {
   manifest: MANIFEST,
+  // The manifest, less the screens it can't show whole (see `complete`).
+  fetch: (url, init) => completeFetch(url, init),
   title: null,
   screens: Object.fromEntries(Object.entries(KNOWN).map(([key, [title, caption]]) => [key, { title, caption }])),
   order: Object.keys(KNOWN),
@@ -101,3 +106,51 @@ export const gallery: LoadOptions = {
   // A "New" badge on recently changed screens: off on our own galleries (Nathan, sc-9560).
   newBadges: false,
 };
+
+/** The gallery's shape of a manifest: groups of named shots. */
+type Manifest = Parameters<typeof buildModel>[0];
+
+/** Where the build lists the screens it left out, for the Site run's last step to report (site.yml). */
+export const SKIPPED_FILE = "gallery-skipped.txt";
+
+/**
+ * `manifest` without the screens the gallery can't show whole, and a line for each one left out: a screen whose dark
+ * shot is approved and whose light one is still waiting for review, say. The gallery's own rules decide what's
+ * missing: each refusal names one screen, which is dropped from its group before trying again. Any other refusal (a
+ * manifest that isn't one, nothing to show) still fails the build.
+ */
+export function complete(manifest: Manifest, options: LoadOptions = gallery): { manifest: Manifest; skipped: string[] } {
+  const skipped: string[] = [];
+  let m: Manifest = structuredClone(manifest);
+  for (;;) {
+    try {
+      buildModel(m, options);
+      return { manifest: m, skipped };
+    } catch (e) {
+      const why = e instanceof Error ? e.message : String(e);
+      const hit = /^gallery screen (.+) in group (.+) has no (.+) screenshot$/.exec(why);
+      if (!hit) throw e;
+      const [, screen, group, what] = hit;
+      const before = m.groups.find((g) => g.name === group)?.items.length;
+      m = {
+        ...m,
+        groups: m.groups.map((g) =>
+          g.name !== group ? g : { ...g, items: g.items.filter((item) => parseShot(item.name).key !== screen) },
+        ),
+      };
+      // A refusal that dropping can't fix would loop forever: let it fail the build.
+      if (m.groups.find((g) => g.name === group)?.items.length === before) throw e;
+      skipped.push(`${group}: ${screen} (no ${what} screenshot)`);
+    }
+  }
+}
+
+/** Fetches the manifest and answers with `complete`'s, after warning about each screen left out. */
+async function completeFetch(url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
+  const res = await fetch(url, init);
+  if (!res.ok) return res;
+  const { manifest, skipped } = complete((await res.json()) as Manifest);
+  for (const line of skipped) console.warn(`The screenshots page leaves out ${line}.`);
+  writeFileSync(SKIPPED_FILE, skipped.map((line) => `${line}\n`).join(""));
+  return new Response(JSON.stringify(manifest), { status: 200, headers: { "content-type": "application/json" } });
+}
