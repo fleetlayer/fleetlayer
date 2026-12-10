@@ -13,6 +13,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
+// Modified by Fleetlayer (2026): a tab the extension lets go of is detached as `released`.
 
 
 import { OwnedTab, detachDebuggersOfPreviousServiceWorker } from './ownedTab';
@@ -92,7 +93,7 @@ export class TabRegistry {
     if (!tab)
       return;
     this._tabs.delete(tabId);
-    tab.session.tabDetached(tabId);
+    tab.session.tabDetached(tabId, 'released');
     await tab.dispose();
   }
 

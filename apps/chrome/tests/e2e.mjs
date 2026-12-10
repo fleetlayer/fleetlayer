@@ -23,6 +23,18 @@ const DASHBOARD = process.env.DASHBOARD_URL;
 const PROFILE = '/tmp/chrome-profile';
 mkdirSync(SHOTS, { recursive: true });
 
+// Another extension with a page other sites may frame, as a password manager's: its frame in an agent's tab makes
+// Chrome take the tab's debugger away until the frame goes.
+const OTHER = '/tmp/other-extension';
+mkdirSync(OTHER, { recursive: true });
+writeFileSync(`${OTHER}/manifest.json`, JSON.stringify({
+  manifest_version: 3, name: 'Other', version: '1',
+  background: { service_worker: 'sw.js' },
+  web_accessible_resources: [{ resources: ['frame.html'], matches: ['<all_urls>'] }],
+}));
+writeFileSync(`${OTHER}/sw.js`, '');
+writeFileSync(`${OTHER}/frame.html`, '<!doctype html><p>Fill</p>');
+
 function check(ok, what) {
   if (!ok)
     throw new Error(`FAILED: ${what}`);
@@ -41,7 +53,7 @@ if [ "$last" -gt 0 ] && [[ "\${args[$last-1]}" == chrome-extension://*connect.ht
 fi
 exec "${chromium.executablePath()}" --user-data-dir=${PROFILE} --no-first-run --no-default-browser-check \\
   --no-sandbox --disable-gpu --remote-debugging-port=9222 \\
-  --disable-extensions-except=${EXT} --load-extension=${EXT} "\${args[@]}"
+  --disable-extensions-except=${EXT},${OTHER} --load-extension=${EXT},${OTHER} "\${args[@]}"
 `);
 chmodSync(opener, 0o755);
 
@@ -368,6 +380,71 @@ const [newTab] = await manage.evaluate(() => chrome.tabs.query({ url: 'http://12
 check(newTab?.groupId >= 0, 'its new tab is in its group');
 check((await blankTabs()) === blanksBefore, `nor in Chrome (${blanksBefore} blank before, ${await blankTabs()} after)`);
 opener_.proc.kill();
+
+// A tab Chrome takes away for a moment stays the client's (sc-11973). The node's browser bridge, played here by a
+// version 2 client. Chrome takes the tab while it shows another extension's page (in a person's Chrome, a password
+// manager's frame does the same; this Chromium doesn't for a frame): attaching again fails with Chrome's error while
+// it's there, and the client has the same tab, and its page, once it has gone.
+{
+  const { WebSocketServer } = require('ws');
+  const relay = new WebSocketServer({ host: '127.0.0.1', port: 8124 });
+  const socket = new Promise(resolve => relay.on('connection', resolve));
+  const connectPage = await context.newPage();
+  await connectPage.goto(`chrome-extension://${ID}/connect.html?mcpRelayUrl=${encodeURIComponent('ws://127.0.0.1:8124/x')}` +
+    `&client=${encodeURIComponent(JSON.stringify({ name: 'bridge' }))}&protocolVersion=2&token=${token}` +
+    `&tabGroupTitle=reattach&fleetlayerSession=${encodeURIComponent('reattach@edge')}`);
+  const ws = await socket;
+  const events = [];
+  const answers = new Map();
+  ws.on('message', data => {
+    const message = JSON.parse(String(data));
+    if (message.id !== undefined)
+      answers.get(message.id)?.(message);
+    else
+      events.push(message);
+  });
+  let lastId = 0;
+  const call = (method, params) => new Promise(resolve => {
+    const id = ++lastId;
+    answers.set(id, resolve);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+  const until = async (what, test) => {
+    for (let i = 0; i < 100; i++) {
+      const found = test();
+      if (found)
+        return found;
+      await sleep(100);
+    }
+    throw new Error(`FAILED: waiting for ${what}`);
+  };
+  const created = await until('the client\'s tab', () => events.find(e => e.method === 'chrome.tabs.onCreated'));
+  const tabId = created.params[0].id;
+  check(!(await call('chrome.debugger.attach', [{ tabId }, '1.3'])).error, 'the client attaches its tab');
+  await call('chrome.debugger.sendCommand', [{ tabId }, 'Page.navigate', { url: 'http://127.0.0.1:8123/shop/fill' }]);
+  const shop = await until('the page', () => context.pages().find(p => p.url().endsWith('/shop/fill')));
+  await shop.waitForLoadState();
+  // Chromium's own extensions have workers too: the other extension's is its sw.js.
+  const worker = await until('the other extension', () => context.serviceWorkers().find(w => w.url().endsWith('/sw.js')));
+  const other = new URL(worker.url()).host;
+  await shop.goto(`chrome-extension://${other}/frame.html`);
+  const detached = await until('the detach', () => events.find(e => e.method === 'chrome.debugger.onDetach'));
+  check(detached.params[1] !== 'released', `Chrome takes the tab away while it shows another extension's page (${detached.params[1]})`);
+  const taken = await call('chrome.debugger.attach', [{ tabId }, '1.3']);
+  check(!!taken.error && !/not owned/.test(taken.error), `attaching again fails with Chrome's error while it's there (${taken.error})`);
+  await shop.goto('http://127.0.0.1:8123/shop/fill', { waitUntil: 'commit' });
+  let back;
+  for (let i = 0; i < 30 && (!back || back.error); i++) {
+    back = await call('chrome.debugger.attach', [{ tabId }, '1.3']);
+    if (back.error)
+      await sleep(200);
+  }
+  check(!back.error, `once it has gone, the client attaches the same tab (${back.error ?? 'ok'})`);
+  const read = await call('chrome.debugger.sendCommand', [{ tabId }, 'Runtime.evaluate', { expression: 'location.pathname', returnByValue: true }]);
+  check(read.result?.result?.value === '/shop/fill', `and reads its page (${JSON.stringify(read.result ?? read.error)})`);
+  ws.close();
+  relay.close();
+}
 
 await browser.close().catch(() => {});
 try { process.kill(-browserProcess.pid); } catch {}
