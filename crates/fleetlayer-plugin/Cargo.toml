@@ -16,5 +16,9 @@ tracing.workspace = true
 jiff.workspace = true
 async-trait = "0.1.92"
 
+[features]
+# A plugin driven over stdio as the node drives it, for tests that run a plugin's binary (testing.rs).
+testing = []
+
 [lints]
 workspace = true

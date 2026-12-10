@@ -20,5 +20,8 @@ anyhow.workspace = true
 async-trait = "0.1.92"
 base64 = "0.23.1"
 
+[dev-dependencies]
+fleetlayer-plugin = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

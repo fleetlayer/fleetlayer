@@ -659,7 +659,8 @@ pub fn sent(r: &Value) -> Result<(), Failure> {
             Some("permission" | "approval-unseen") => "it's waiting on a person (a permission prompt)".to_string(),
             Some("no-agent") => "no agent is running in that terminal".to_string(),
             Some(other) => other.to_string(),
-            None => "Orca didn't accept the text".to_string(),
+            // Orca gave no reason: its answer is the only clue to what held the text back.
+            None => format!("Orca didn't accept the text and gave no reason: {r}"),
         };
         return Err(Failure::Other(why));
     }
@@ -1004,6 +1005,9 @@ mod tests {
         assert!(matches!(held, Err(Failure::Pasted(ref m)) if m.contains("agent-approval-prompt")), "{held:?}");
         let refused = sent(&json!({"send": {"accepted": false, "refusedReason": "permission"}}));
         assert!(refused.unwrap_err().message().contains("waiting on a person"));
+        // With no reason, Orca's answer is shown: it's the only clue.
+        let bare = sent(&json!({"send": {"handle": "h", "accepted": false, "bytesWritten": 0}}));
+        assert!(bare.unwrap_err().message().contains("\"bytesWritten\":0"));
         // Orca wraps the answer: a bare one, as the first version of this plugin expected, isn't taken as sent.
         assert!(matches!(sent(&json!({"accepted": true})), Err(Failure::Other(_))));
         assert!(waited(&json!({"satisfied": true}), Duration::from_secs(1)).is_err());
