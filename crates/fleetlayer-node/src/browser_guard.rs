@@ -23,6 +23,10 @@
 //!   `Fetch.fulfillRequest` (or the older `Network.continueInterceptedRequest`) whose answer points at one, is refused
 //!   before Chrome sees it: a rewritten request isn't intercepted again.
 //!
+//! - **Their cookies and storage stay theirs** (sc-12034). On any tab, a cookie read's answer (`Network.getAllCookies`,
+//!   `Network.getCookies`, `Storage.getCookies`) loses every cookie sent to a refused host, so Playwright's own cookie
+//!   reads go on working; setting or deleting one of those, clearing every cookie, and any storage call naming a refused
+//!   origin are refused.
 //! - **Nothing but web pages** (sc-12017). A tab on a page that isn't on the web (an extension's own page, Chrome's
 //!   `chrome://` pages, DevTools, `view-source:`, a local file) is refused the same way, and going or opening there is
 //!   refused at once: on Fleetlayer for Chrome's own page a script runs with the extension's privileges (the debugger on
@@ -120,6 +124,24 @@ pub fn frame_off_web(url: &str) -> bool {
         None => true,
     }
 }
+
+/// CDP calls that answer with cookies (`result.cookies`): the fleet's are taken out of the answer (sc-12034).
+const COOKIE_READS: &[&str] = &["Network.getAllCookies", "Network.getCookies", "Storage.getCookies", "Page.getCookies"];
+
+/// CDP calls that set or delete cookies: refused when they name one of the fleet's hosts (planting a cookie there signs
+/// the person in as someone else; deleting one signs them out), and the ones that clear every cookie always (sc-12034).
+const COOKIE_WRITES: &[&str] =
+    &["Network.setCookie", "Network.setCookies", "Storage.setCookies", "Network.deleteCookies"];
+const COOKIE_WIPES: &[&str] = &[
+    "Network.clearBrowserCookies",
+    "Storage.clearCookies",
+    "Storage.clearDataForOrigin",
+    "Storage.clearDataForStorageKey",
+];
+
+/// Domains whose storage an agent mustn't read or change by its origin: any call there naming one of the fleet's
+/// origins is refused (sc-12034).
+const STORAGE_DOMAINS: &[&str] = &["Storage.", "DOMStorage.", "IndexedDB.", "CacheStorage."];
 
 /// Whether `url` is somewhere an agent never goes: anything but a web page (`http`, `https`), `about:blank` and
 /// `about:srcdoc`, `data:`, and a `blob:` made by a web page. An extension's pages (`chrome-extension:`), Chrome's own
@@ -306,6 +328,9 @@ pub struct Guard {
     blocked_tabs: BTreeSet<i64>,
     /// Of those, the tabs on a page that isn't on the web ([`off_web`]).
     off_web_tabs: BTreeSet<i64>,
+    /// Cookie reads sent on (their ids, as the relay wrote them): their answers lose the fleet's cookies
+    /// ([`Guard::on_answer`]).
+    cookie_reads: BTreeSet<String>,
     /// Of those, the tabs refused only because where they are couldn't be learned: looked at again when a command
     /// comes for them ([`Guard::unknown_tab`]).
     unknown_tabs: BTreeSet<i64>,
@@ -377,6 +402,78 @@ impl Guard {
 
     pub fn origins(&self) -> &[String] {
         &self.origins
+    }
+
+    /// Whether a cookie for `domain` (as a cookie names it: `dash.example`, or `.example` for every name under it) is
+    /// sent to one of the refused hosts.
+    pub fn cookie_refused(&self, domain: &str) -> bool {
+        let d = domain.trim().trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+        let d = d.trim_start_matches('[').trim_end_matches(']');
+        !d.is_empty()
+            && self.origins.iter().any(|h| {
+                let h = h.trim_start_matches('[').trim_end_matches(']');
+                h == d || h.strip_suffix(d).is_some_and(|rest| rest.ends_with('.'))
+            })
+    }
+
+    /// Whether a cookie (as CDP writes one: `domain`, or a `url` it's for) is the fleet's.
+    fn fleet_cookie(&self, c: &Value) -> bool {
+        c["domain"].as_str().is_some_and(|d| self.cookie_refused(d))
+            || c["url"].as_str().is_some_and(|u| self.refuses(u))
+    }
+
+    /// Any string in `v` that names one of the fleet's origins (an origin, a URL, a storage key: `https://dash.example/`).
+    fn names_fleet(&self, v: &Value) -> bool {
+        match v {
+            Value::String(t) => self.refuses(t),
+            Value::Array(a) => a.iter().any(|x| self.names_fleet(x)),
+            Value::Object(o) => o.values().any(|x| self.names_fleet(x)),
+            _ => false,
+        }
+    }
+
+    /// A cookie or storage call the guard refuses (sc-12034), with why. Reads are let through, their answers filtered.
+    fn storage_refusal(&self, method: &str, params: &Value) -> Option<String> {
+        if COOKIE_WIPES.contains(&method) {
+            return Some(format!("{method} would clear the fleet's own sign-ins too"));
+        }
+        if COOKIE_WRITES.contains(&method) {
+            let cookies: Vec<&Value> = match params["cookies"].as_array() {
+                Some(list) => list.iter().collect(),
+                None => vec![params],
+            };
+            // One naming no domain or address at all can't be told apart from one for the fleet's.
+            let named = |c: &&Value| c["domain"].is_string() || c["url"].is_string();
+            if cookies.iter().any(|c| !named(c) || self.fleet_cookie(c)) {
+                return Some(format!("{method} for one of the fleet's own pages"));
+            }
+            return None;
+        }
+        if STORAGE_DOMAINS.iter().any(|d| method.starts_with(d))
+            && !COOKIE_READS.contains(&method)
+            && self.names_fleet(params)
+        {
+            return Some(format!("{method} on one of the fleet's own pages"));
+        }
+        None
+    }
+
+    /// Whether the guard needs to read this answer from the extension: one to a cookie read it let through.
+    pub fn reads_answer(&self) -> bool {
+        !self.cookie_reads.is_empty()
+    }
+
+    /// An answer from the extension: a cookie read's, without the fleet's cookies (sc-12034); None when it's any other.
+    pub fn on_answer(&mut self, v: &Value) -> Option<String> {
+        let key = v.get("id")?.to_string();
+        if !self.cookie_reads.remove(&key) {
+            return None;
+        }
+        let mut v = v.clone();
+        if let Some(cookies) = v["result"]["cookies"].as_array_mut() {
+            cookies.retain(|c| !self.fleet_cookie(c));
+        }
+        Some(v.to_string())
     }
 
     /// Whether `url` is on a refused host, whatever its scheme or port.
@@ -503,7 +600,11 @@ impl Guard {
         text.contains("chrome.tabs.create")
             || text.contains("Page.navigate")
             || text.contains("Target.createTarget")
-            || (self.active() && (text.contains("Fetch.") || text.contains("Network.continueInterceptedRequest")))
+            || (self.active()
+                && (text.contains("Fetch.")
+                    || text.contains("Network.continueInterceptedRequest")
+                    || text.contains("Cookie")
+                    || STORAGE_DOMAINS.iter().any(|d| text.contains(d))))
             || (!self.blocked_tabs.is_empty() && text.contains("chrome.debugger.sendCommand"))
             // A name written with JSON escapes is read too: what isn't picked here passes unread (sc-10114).
             || text.contains("\\u")
@@ -564,9 +665,15 @@ impl Guard {
                 if self.blocked_tabs.contains(&d.0) && REFUSED_ON_TAB.iter().any(|m| method.starts_with(m)) {
                     return Self::refusal(id, &format!("{method} in a tab on one of the fleet's own pages"));
                 }
-                // With no hosts to refuse, the guard's interception isn't there to merge with.
+                // With no hosts to refuse, nothing below applies.
                 if !self.active() {
                     return FromRelay::Pass(text);
+                }
+                if let Some(why) = self.storage_refusal(method, params) {
+                    return Self::refusal(id, &why);
+                }
+                if COOKIE_READS.contains(&method) {
+                    self.cookie_reads.insert(id.to_string());
                 }
                 match method {
                     // Playwright's own interception: merged with the guard's, never in place of it.
@@ -967,6 +1074,86 @@ mod tests {
             .map(|n| char::from(b'a' + n))
             .collect();
         assert_eq!(id, EXTENSION_ID);
+    }
+
+    /// The fleet's sign-in cookies never reach an agent through CDP's cookie calls on any tab, and an agent can't plant,
+    /// delete or wipe them, or reach the fleet's storage by its origin (sc-12034). Everyone else's cookies still come
+    /// back, so Playwright's `context.cookies()` works.
+    #[test]
+    fn the_fleets_cookies_and_storage_are_out_of_reach_on_every_tab() {
+        let mut g = guard();
+        let cookies = json!([
+            {"name": "session", "domain": "dash.example", "httpOnly": true},
+            {"name": "sso", "domain": ".signin.example", "httpOnly": true},
+            {"name": "wide", "domain": ".example", "httpOnly": true},
+            {"name": "cp", "domain": "cp.example"},
+            {"name": "mine", "domain": ".example.com"},
+            {"name": "theirs", "domain": "notdash.example.org"},
+        ]);
+        for (id, method, params) in [
+            (10, "Network.getAllCookies", json!({})),
+            (11, "Storage.getCookies", json!({})),
+            (12, "Network.getCookies", json!({"urls": ["https://dash.example/", "https://example.com/"]})),
+            (13, "Network.getCookies", json!({})),
+        ] {
+            let c = command(id, 7, method, params);
+            assert!(g.reads_relay(&c.to_string()), "{method}");
+            assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Pass(_)), "{method}");
+            assert!(g.reads_answer());
+            let answer = json!({"id": id, "result": {"cookies": cookies}});
+            let filtered: Value = serde_json::from_str(&g.on_answer(&answer).unwrap()).unwrap();
+            let names: Vec<&str> =
+                filtered["result"]["cookies"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+            assert_eq!(names, ["mine", "theirs"], "{method}");
+        }
+        assert!(!g.reads_answer(), "each read's answer once");
+        // Another answer is left alone.
+        assert_eq!(g.on_answer(&json!({"id": 99, "result": {"cookies": cookies}})), None);
+
+        for (method, params) in [
+            ("Network.setCookie", json!({"name": "s", "value": "x", "domain": "dash.example"})),
+            ("Network.setCookie", json!({"name": "s", "value": "x", "url": "https://signin.example:8443/"})),
+            ("Network.setCookie", json!({"name": "s", "value": "x", "domain": ".example"})),
+            ("Network.setCookie", json!({"name": "s", "value": "x"})),
+            (
+                "Network.setCookies",
+                json!({"cookies": [{"name": "a", "domain": "example.com"}, {"name": "s", "domain": "cp.example"}]}),
+            ),
+            ("Storage.setCookies", json!({"cookies": [{"name": "s", "domain": "dash.example"}]})),
+            ("Network.deleteCookies", json!({"name": "session", "domain": "dash.example"})),
+            ("Network.deleteCookies", json!({"name": "session"})),
+            ("Network.clearBrowserCookies", json!({})),
+            ("Storage.clearCookies", json!({})),
+            ("Storage.clearDataForOrigin", json!({"origin": "https://example.com", "storageTypes": "all"})),
+            (
+                "DOMStorage.getDOMStorageItems",
+                json!({"storageId": {"securityOrigin": "https://dash.example", "isLocalStorage": true}}),
+            ),
+            (
+                "DOMStorage.setDOMStorageItem",
+                json!({"storageId": {"storageKey": "https://cp.example/", "isLocalStorage": true}, "key": "k", "value": "v"}),
+            ),
+            ("IndexedDB.requestDatabaseNames", json!({"securityOrigin": "https://dash.example"})),
+            ("CacheStorage.requestCacheNames", json!({"storageKey": "https://signin.example:8443/"})),
+            ("Storage.getUsageAndQuota", json!({"origin": "https://dash.example"})),
+        ] {
+            let c = command(20, 7, method, params.clone());
+            assert!(g.reads_relay(&c.to_string()), "{method}");
+            let FromRelay::Refuse(answer) = g.on_relay(&c, c.to_string()) else { panic!("{method} {params} passed") };
+            assert!(answer.contains("fleet's own"), "{answer}");
+        }
+        for (method, params) in [
+            ("Network.setCookie", json!({"name": "a", "value": "x", "domain": "example.com"})),
+            ("Network.deleteCookies", json!({"name": "a", "url": "https://example.com/"})),
+            (
+                "DOMStorage.getDOMStorageItems",
+                json!({"storageId": {"securityOrigin": "https://example.com", "isLocalStorage": true}}),
+            ),
+            ("IndexedDB.requestDatabaseNames", json!({"securityOrigin": "https://example.com"})),
+        ] {
+            let c = command(21, 7, method, params);
+            assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Pass(_)), "{method}");
+        }
     }
 
     #[test]

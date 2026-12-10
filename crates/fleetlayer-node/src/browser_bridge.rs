@@ -1136,7 +1136,15 @@ impl Bridge {
     /// A message from the extension, on its way to Playwright's relay.
     pub fn on_extension(&mut self, text: String) -> Out {
         let mut out = Out::default();
-        let Some(text) = self.view_scrub(text) else { return out };
+        let Some(mut text) = self.view_scrub(text) else { return out };
+        // A cookie read's answer, without the fleet's own cookies (sc-12034).
+        if self.guard.reads_answer()
+            && let Ok(v) = serde_json::from_str::<Value>(&text)
+            && v.get("method").is_none()
+            && let Some(filtered) = self.guard.on_answer(&v)
+        {
+            text = filtered;
+        }
         if self.guard.reads_extension(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
         {

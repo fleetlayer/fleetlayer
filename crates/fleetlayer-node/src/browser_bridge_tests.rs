@@ -310,6 +310,21 @@ fn guarded_7() -> Bridge {
     b
 }
 
+/// A cookie read's answer reaches Playwright without the fleet's own cookies (sc-12034).
+#[test]
+fn a_cookie_read_comes_back_without_the_fleets_cookies() {
+    let mut b = guarded_7();
+    let read = command(30, 7, "Network.getAllCookies", json!({}));
+    assert_eq!(b.on_relay(read.clone()).extension, vec![read]);
+    let cookies = json!({"id": 30, "result": {"cookies": [
+        {"name": "session", "domain": "dash.example", "httpOnly": true},
+        {"name": "mine", "domain": "example.com"},
+    ]}});
+    let out = b.on_extension(cookies.to_string());
+    let answer: Value = serde_json::from_str(&out.relay[0]).unwrap();
+    assert_eq!(answer["result"]["cookies"], json!([{"name": "mine", "domain": "example.com"}]));
+}
+
 /// Seen on Nathan's Mac (2 Dec 2026, 21:05 and 21:57 UTC): Chrome let the bridge attach the tab again and answered
 /// the probe, then failed everything after it (focus emulation, interception, the guard's look at the page) with
 /// 1Password's frame still in the tab. The guard called the page unknown and refused every command "for one of the
