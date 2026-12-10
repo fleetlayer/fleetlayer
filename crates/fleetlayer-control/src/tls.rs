@@ -219,6 +219,7 @@ pub fn health() -> (Vec<String>, Vec<String>, Option<fleetlayer_tls::Status>) {
     let status = tls.status();
     let now = jiff::Timestamp::now().as_second();
     let (mut degraded, mut warnings) = judge(&status, &stopped, now.max(0) as u64);
+    degraded.extend(tls.problems());
     let (relay_degraded, relay_warnings) = crate::relay::health(now);
     degraded.extend(relay_degraded);
     warnings.extend(relay_warnings);

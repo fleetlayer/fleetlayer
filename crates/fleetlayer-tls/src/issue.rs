@@ -17,7 +17,7 @@ use serde::Serialize;
 use tokio::sync::watch;
 
 use crate::resolver::{ACME_TLS_ALPN, Resolver};
-use crate::store::{Store, read_private, write_private};
+use crate::store::{Store, loose, read_private, refuse_if_not_a_file, write_private};
 
 /// Never sleep longer than this without looking again (the CA may move the renewal window, say after an incident).
 const MAX_SLEEP: Duration = Duration::from_secs(6 * 3600);
@@ -88,7 +88,7 @@ impl Tls {
     pub fn new(settings: Settings, store: Arc<dyn Store>) -> anyhow::Result<Arc<Self>> {
         let names = crate::names::normalise_all(&settings.names)?;
         ensure!(settings.directory.starts_with("https://"), "tls: the ACME directory must be an https:// URL");
-        Ok(Arc::new(Self {
+        let tls = Arc::new(Self {
             resolver: Arc::new(Resolver::new(names.clone())),
             names,
             directory: settings.directory,
@@ -97,7 +97,39 @@ impl Tls {
             eab: settings.eab,
             store,
             status: watch::Sender::new(Status::Waiting { since: now(), last_error: None, next_try: None }),
-        }))
+        });
+        // A link where a key should be: refuse to start rather than order a new certificate over it.
+        for (_, path) in tls.private_files() {
+            refuse_if_not_a_file(&path)?;
+        }
+        Ok(tls)
+    }
+
+    /// What `/healthz` should report as degraded: a key or account file others can read (fsGroup's default policy on
+    /// Kubernetes loosens every file at each mount). It's still used, so the certificate keeps the pin paired phones
+    /// check; it clears once the file is private again.
+    pub fn problems(&self) -> Vec<String> {
+        self.private_files()
+            .into_iter()
+            .filter_map(|(what, path)| {
+                let mode = loose(&path)?;
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                Some(format!(
+                    "tls: {what} ({file}) can be read by others (mode {mode:o}). It's still used, so the certificate \
+                     keeps its pin: set it to 600 (on Kubernetes, set the pod's fsGroupChangePolicy: OnRootMismatch)"
+                ))
+            })
+            .collect()
+    }
+
+    /// The files kept only on this machine, each with what it is.
+    fn private_files(&self) -> [(&'static str, PathBuf); 3] {
+        let (account_key, account_creds) = self.account_paths();
+        [
+            ("the certificate's key", self.key_path()),
+            ("the ACME account's key", account_key),
+            ("the ACME account's credentials", account_creds),
+        ]
     }
 
     /// The names served, normalised.
@@ -503,6 +535,50 @@ mod tests {
         // A damaged key file: a new key rather than no certificate.
         write_private(&tls.key_path(), b"not a key").await.unwrap();
         assert_ne!(tls.certificate_key().await.unwrap().serialize_pem(), first.serialize_pem());
+    }
+
+    /// fsGroup's default policy loosens every file at each mount (fleetlayer.link, 10 Dec 2026): the stored
+    /// certificate is still served with its key, so the pin stays, and `/healthz` reports it until it's private again.
+    /// A link where a key belongs stops the start instead of being written over.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_loosened_key_is_still_served_and_reported_and_a_link_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let settings = || Settings {
+            names: vec!["k7m2qx4fpa.example.com".to_owned()],
+            directory: "https://acme.invalid/directory".to_owned(),
+            dir: dir.path().join("tls"),
+            acme_root: None,
+            eab: None,
+        };
+        let store = Arc::new(crate::store::DirStore::new(dir.path().join("store")));
+        let tls = Tls::new(settings(), store.clone()).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["k7m2qx4fpa.example.com".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        store.put(&tls.chain_key(), &cert.pem()).await.unwrap();
+        write_private(&tls.key_path(), key.serialize_pem().as_bytes()).await.unwrap();
+        assert!(tls.problems().is_empty());
+
+        std::fs::set_permissions(tls.key_path(), std::fs::Permissions::from_mode(0o640)).unwrap();
+        let found = tls.load().await.unwrap().expect("the stored certificate");
+        let served = found.usable.expect("still served with the loosened key");
+        assert_eq!(pin(&served.cert[0]).unwrap(), pin(cert.der()).unwrap(), "the same pin");
+        assert_eq!(tls.certificate_key().await.unwrap().serialize_pem(), key.serialize_pem(), "renewals keep it");
+        let problems = tls.problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("the certificate's key") && problems[0].contains("mode 640"), "{problems:?}");
+        assert!(problems[0].contains("OnRootMismatch"), "names the fix: {problems:?}");
+        std::fs::set_permissions(tls.key_path(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(tls.problems().is_empty(), "clears once private again");
+
+        let (account_key, _) = tls.account_paths();
+        std::os::unix::fs::symlink(tls.key_path(), &account_key).unwrap();
+        let refused = Tls::new(settings(), store).err().expect("a link refuses the start").to_string();
+        assert!(refused.contains("is a link or not a plain file"), "{refused}");
     }
 
     #[test]

@@ -354,6 +354,9 @@ fn dashboard_pod_spec(image: &str) -> Value {
         "terminationGracePeriodSeconds": 10,
         "securityContext": {
             "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532,
+            // Kubelet's default ("Always") makes every file on the volume group-readable at each mount, and the keys
+            // there must stay 600: a loosened TLS key gets reported, a loosened relay key stops the start (sc-12349).
+            "fsGroupChangePolicy": "OnRootMismatch",
             "seccompProfile": { "type": "RuntimeDefault" }
         },
         "containers": [{
@@ -415,6 +418,9 @@ fn signer_pod_spec(release: &Release, node_image: &str) -> Value {
         "terminationGracePeriodSeconds": 30,
         "securityContext": {
             "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532,
+            // Kubelet's default ("Always") makes every file on the volume group-readable at each mount, and the keys
+            // there must stay 600: a loosened TLS key gets reported, a loosened relay key stops the start (sc-12349).
+            "fsGroupChangePolicy": "OnRootMismatch",
             "seccompProfile": { "type": "RuntimeDefault" }
         },
         "initContainers": [{
@@ -542,6 +548,9 @@ fn pod_spec(release: &Release, generation: u64, volume: u64, node_selector: Valu
         "terminationGracePeriodSeconds": 60,
         "securityContext": {
             "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532, "fsGroup": 65532,
+            // Kubelet's default ("Always") makes every file on the volume group-readable at each mount, and the keys
+            // there must stay 600: a loosened TLS key gets reported, a loosened relay key stops the start (sc-12349).
+            "fsGroupChangePolicy": "OnRootMismatch",
             "seccompProfile": { "type": "RuntimeDefault" }
         },
         "initContainers": [
@@ -835,6 +844,26 @@ mod tests {
         assert_eq!(vols[1].config_map.as_ref().unwrap().name, "cell-g3");
     }
 
+    /// Every pod with a volume of its own keeps its files' modes across mounts: kubelet's default re-chown makes them
+    /// group-readable, and the TLS and relay keys must stay 600 (sc-12349).
+    #[test]
+    fn every_pod_keeps_its_files_private_across_mounts() {
+        let mut c = sample();
+        c.releases[0].dashboard = Some(format!("registry.example/fleetlayer/node@sha256:{}", "6".repeat(64)));
+        c.releases[0].node = Some(format!("registry.example/fleetlayer/node@sha256:{}", "5".repeat(64)));
+        let r = render("acme", &status(1, None), None, 1, &c).unwrap();
+        let pods = [
+            r.deployment.spec.unwrap().template.spec.unwrap(),
+            r.signer.expect("a signer").deployment.spec.unwrap().template.spec.unwrap(),
+            r.dashboard.expect("a dashboard").deployment.spec.unwrap().template.spec.unwrap(),
+        ];
+        for pod in pods {
+            let sc = pod.security_context.expect("a pod security context");
+            assert_eq!(sc.fs_group, Some(65532));
+            assert_eq!(sc.fs_group_change_policy.as_deref(), Some("OnRootMismatch"));
+        }
+    }
+
     #[test]
     fn a_namespace_is_labelled_as_a_cell_at_the_restricted_level() {
         let ns = namespace_object("acme").unwrap();
@@ -1012,7 +1041,9 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .filter(|r| r["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "kube-system")
+                .filter(|r| {
+                    r["from"][0]["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"] == "kube-system"
+                })
                 .flat_map(|r| r["ports"].as_array().unwrap().iter().map(|p| p["port"].as_i64().unwrap()))
                 .collect()
         };

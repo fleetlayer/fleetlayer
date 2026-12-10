@@ -712,7 +712,8 @@ fn provisioner_objects(config: &Config, image: &str) -> Vec<Value> {
                     "spec": {
                         "serviceAccountName": PROVISIONER,
                         "securityContext": { "runAsNonRoot": true, "runAsUser": 65532, "runAsGroup": 65532,
-                            "fsGroup": 65532, "seccompProfile": { "type": "RuntimeDefault" } },
+                            "fsGroup": 65532, "fsGroupChangePolicy": "OnRootMismatch",
+                            "seccompProfile": { "type": "RuntimeDefault" } },
                         "containers": [{
                             "name": PROVISIONER,
                             "image": image,
