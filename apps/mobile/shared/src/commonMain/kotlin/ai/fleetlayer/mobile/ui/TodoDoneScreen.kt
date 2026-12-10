@@ -66,7 +66,8 @@ internal fun LazyListScope.doneRows(items: List<DoneItem>, open: (DoneItem) -> U
                 verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false)),
             ) {
                 Txt(item.heading, Measure.name(false), maxLines = 2)
-                Txt(item.who, Measure.detail(false), colours.secondary, maxLines = 1)
+                // History: when it was answered, as the dashboard's Done rows say it.
+                Txt("${item.who} · ${shortly(Instant.fromEpochMilliseconds(item.doneAt))}", Measure.detail(false), colours.secondary, maxLines = 1)
             }
             Spacer(Modifier.width(12.dp))
             Chevron()
@@ -249,8 +250,14 @@ fun DoneItemScreen(id: String, back: () -> Unit, openSession: (String) -> Unit) 
                     for (exchange in item.exchange) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (exchange.question.isNotEmpty() && exchange.question != item.heading) AgentWords(exchange.question, Type.body, selectable = true)
-                            if (exchange.picked.isNotEmpty()) Txt(exchange.picked.joinToString(", "), Type.body.weight(FontWeight.SemiBold))
-                            exchange.words?.let { Txt(it, Type.body) }
+                            // The person's own words under the agent's: labelled, so they don't read as the agent's.
+                            if (exchange.picked.isNotEmpty() || exchange.words != null) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Txt("Your answer", Type.footnote, colours.secondary)
+                                    if (exchange.picked.isNotEmpty()) Txt(exchange.picked.joinToString(", "), Type.body.weight(FontWeight.SemiBold))
+                                    exchange.words?.let { Txt(it, Type.body) }
+                                }
+                            }
                         }
                     }
                 }
