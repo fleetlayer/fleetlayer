@@ -9,6 +9,7 @@ use std::path::Path;
 
 use anyhow::{Context, anyhow, bail};
 use clap::Subcommand;
+use fleetlayer_plane::attestation::Confirmation;
 use fleetlayer_plane::chain::{self, By, Device, Draft, Kind, Link, Op, Owner};
 use fleetlayer_plane::chain_invite as ci;
 use fleetlayer_plane::root::{self, Admin, Alg, Version};
@@ -469,7 +470,18 @@ pub(crate) async fn run_in(
                 );
             }
             write_chain_pins(dir, &all)?;
-            print_chain(&s, json_out);
+            // Which phones and Macs are confirmed, worked out here with this machine's own pins and list.
+            let (confirmations, note) = match attest::trusted(dir)? {
+                Some(pins) => {
+                    let (list, note) = attest::revocations(dir, &pins, attest::GOOGLE, now()).await;
+                    (Some(attest::confirmations(&links, &s, &pins, list.as_ref(), now())), note)
+                }
+                None => (None, None),
+            };
+            print_chain(&s, confirmations.as_deref(), json_out);
+            if let Some(n) = note {
+                eprintln!("{n}");
+            }
         }
         ChainCommand::Revoke { url, kid, own } => {
             let c = context(dir, &client, &url, passphrase).await?;
@@ -626,9 +638,15 @@ fn own_chain(pins: &ChainPins, plane: &str) -> anyhow::Result<(String, String)> 
     }
 }
 
-fn print_chain(s: &chain::State, json_out: bool) {
+/// A chain as `show` prints it. Phones and Macs say whether they're confirmed: by `confirmations`, worked out on this
+/// machine, or, with no trusted apps here, that this machine can't tell.
+fn print_chain(s: &chain::State, confirmations: Option<&[Confirmation]>, json_out: bool) {
     if json_out {
-        println!("{}", serde_json::to_string_pretty(s).unwrap_or_default());
+        let mut v = serde_json::to_value(s).unwrap_or_default();
+        if let Some(c) = confirmations {
+            v["confirmations"] = json!(c);
+        }
+        println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
         return;
     }
     let owner = match &s.owner {
@@ -638,8 +656,20 @@ fn print_chain(s: &chain::State, json_out: bool) {
     println!("Chain:   {}\nOwner:   {owner}\nLinks:   {}", s.chain, s.seq);
     println!("Devices:");
     for d in &s.devices {
-        let mark = if d.by_admin { "  (added by an admin)" } else { "" };
-        println!("  {} {:<6} {}{mark}", d.device.key.kid, d.device.kind.name(), d.device.label);
+        let mut notes = vec![];
+        if d.by_admin {
+            notes.push("added by an admin".to_string());
+        }
+        if matches!(d.device.kind, Kind::Phone | Kind::Mac) {
+            notes.push(match confirmations.and_then(|c| c.iter().find(|c| c.kid == d.device.key.kid)) {
+                Some(c) => attest::shown(c),
+                None => {
+                    format!("not confirmed: this machine trusts no apps yet ({} in its config folder)", attest::FILE)
+                }
+            });
+        }
+        let notes = if notes.is_empty() { String::new() } else { format!("  ({})", notes.join("; ")) };
+        println!("  {} {:<6} {}{notes}", d.device.key.kid, d.device.kind.name(), d.device.label);
     }
     if !s.nodes.is_empty() {
         println!("Nodes:");
@@ -649,6 +679,9 @@ fn print_chain(s: &chain::State, json_out: bool) {
         }
     }
 }
+
+#[path = "plane_attest.rs"]
+mod attest;
 
 #[path = "plane_enrol.rs"]
 mod enrol;
