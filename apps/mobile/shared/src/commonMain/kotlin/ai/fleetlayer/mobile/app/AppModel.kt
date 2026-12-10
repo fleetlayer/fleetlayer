@@ -359,8 +359,17 @@ class AppModel(
         return null
     }
 
-    /** Every pin the phone keeps for the fleets at `address` ([Account.pins]): none when none of them is pinned. */
-    fun pinsAt(address: String): List<String> = accounts.filter { it.address.equals(address, ignoreCase = true) }.flatMap { it.pins }.distinct()
+    /**
+     * Every pin the phone keeps for the fleets at `address`'s host ([Account.pins]): none when none of them is pinned.
+     * By host, whatever the scheme or port, so `http://` or another port for a pinned host still goes over the pinned
+     * client, which refuses anything but https ([Network.pinned]).
+     */
+    fun pinsAt(address: String): List<String> {
+        val host = hostOf(address) ?: return emptyList()
+        return accounts.filter { hostOf(it.address) == host }.flatMap { it.pins }.distinct()
+    }
+
+    private fun hostOf(address: String): String? = runCatching { io.ktor.http.Url(address).host.lowercase() }.getOrNull()?.ifEmpty { null }
 
     /** An address as typed, as the fleet's URL (`https://` when it has none, no trailing slash); null when it isn't one. */
     private fun fleetURL(address: String): String? {

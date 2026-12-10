@@ -377,7 +377,7 @@ class SignInTests {
         form.prefill(Invite("https://fleet.example.com", code, pin))
         assertFalse(form.pairingNewKey, "the same key: asked as before")
         form.prefill(Invite("https://fleet.example.com", code))
-        assertTrue(form.pairingNewKey, "no pin for a pinned fleet")
+        assertFalse(form.pairingNewKey, "no pin can't change the pins, so nothing to warn about")
         form.prefill(Invite("https://fleet.example.com", code, other))
         assertTrue(form.pairingNewKey, "another key")
         form.pair()
@@ -387,6 +387,28 @@ class SignInTests {
         runCurrent()
         assertEquals(listOf(other), model.accounts.single().pins)
         assertEquals(listOf(other), model.current?.pins)
+    }
+
+    @Test
+    fun aCodeWithNoPinForAPinnedFleetPairsOverTheOldPinAndKeepsIt() = runTest {
+        val signIn = PairingSignIn(listOf(Result.success("fld_paired"), Result.success("fld_again")))
+        val model = pinned(signIn)
+        val form = ConnectForm(model)
+        // A link without a pin (or one made to look like it) for the pinned fleet: it can't unpin it.
+        form.prefill(Invite("https://fleet.example.com", code))
+        form.pair()
+        runCurrent()
+        assertEquals(listOf(listOf(pin), listOf(pin)), signIn.pinned, "the code goes over the pin the phone has")
+        assertEquals(listOf(pin), model.accounts.single().pins)
+        assertEquals(listOf(pin), model.current?.pins)
+    }
+
+    @Test
+    fun anHttpAddressForAPinnedHostStillGoesOverThePins() = runTest {
+        val model = pinned(PairingSignIn(listOf(Result.success("fld_paired"))))
+        assertEquals(listOf(pin), model.pinsAt("http://fleet.example.com"))
+        assertEquals(listOf(pin), model.pinsAt("https://FLEET.example.com:8443"))
+        assertEquals(emptyList(), model.pinsAt("https://other.example.com"))
     }
 
     @Test

@@ -134,6 +134,28 @@ class PinsTests {
     }
 
     @Test
+    fun aPinnedFleetsClientSendsNothingButHttps() = runBlocking {
+        // A plain-http server at a pinned host: the pinners only run in a TLS handshake, so the client itself refuses.
+        val plain = com.sun.net.httpserver.HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0).apply {
+            createContext("/") { exchange ->
+                hits.incrementAndGet()
+                exchange.sendResponseHeaders(200, -1)
+                exchange.close()
+            }
+            start()
+        }
+        try {
+            val at = "http://127.0.0.1:${plain.address.port}"
+            val http = Network.pinned(at, listOf(Pins.of(ec.der)!!))
+            assertFailsWith<PinMismatch> { Fetch(http, pinned = true).postJson("$at/v1/devices/pair", """{"code":"flp_x"}""") }
+            assertFailsWith<PinMismatch> { HttpTransport(http, Endpoint(at, "fld_test", listOf(Pins.of(ec.der)!!))).send(APIRequest(path = "v1/me")) }
+            assertEquals(0, hits.get(), "nothing went over http")
+        } finally {
+            plain.stop(0)
+        }
+    }
+
+    @Test
     fun aPinnedClientGoesToNoOtherHostAndFollowsNoRedirect() = runBlocking {
         val pin = Pins.of(ec.der)!!
         // Pinned for another name: refused, though the key would match.

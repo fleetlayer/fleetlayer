@@ -279,19 +279,21 @@ class ConnectForm(private val model: AppModel) {
 
     /**
      * Whether the link is for a fleet the phone has pinned to another key (sc-11359): its pin isn't one of the phone's
-     * for that address, or it has none. Then the screen warns instead of asking, with Cancel first: a computer moved or
+     * for that address. A link with no pin can't change the pins (see [pair]), so it doesn't warn. Then the screen warns instead of asking, with Cancel first: a computer moved or
      * rebuilt has a new key, and so does someone in the middle. The pins the phone has stay until pairing succeeds.
      */
-    val pairingNewKey: Boolean get() = pairing?.let { invite -> model.pinsAt(invite.fleet).let { pins -> pins.isNotEmpty() && invite.pin !in pins } } ?: false
+    val pairingNewKey: Boolean get() = pairing?.let { invite -> invite.pin != null && model.pinsAt(invite.fleet).let { pins -> pins.isNotEmpty() && invite.pin !in pins } } ?: false
 
     /**
      * The person said yes: trade the code for a device token and keep it as `device add`'s would be kept, with the
-     * link's pin as the fleet's pins from now on.
+     * link's pin, when it has one, as the fleet's pins from now on.
      */
     suspend fun pair() = act {
         val invite = pairing ?: return@act null
         val code = invite.pair ?: return@act null
-        val pins = listOfNotNull(invite.pin)
+        // Only a link that carries a pin changes the fleet's pins. One without keeps the pins the phone has for that
+        // address, so pairing goes over them, works when it's the same computer, and can't unpin the fleet.
+        val pins = invite.pin?.let(::listOf) ?: model.pinsAt(invite.fleet)
         try {
             val token = model.signIn.pair(invite.fleet, code, pins)
             pairing = null

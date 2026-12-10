@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.core.TransportResponse
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.header
@@ -19,6 +20,7 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.URLProtocol
 import io.ktor.http.Url
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.parameters
@@ -61,7 +63,14 @@ object Network {
     fun pinned(address: String, pins: List<String>): HttpClient {
         val host = Url(address).host.lowercase()
         val key = host + " " + pins.sorted().joinToString(",")
-        return networkLocked { pinnedClients.getOrPut(key) { pinnedHttpClient(host, pins) { configure() } } }
+        return networkLocked {
+            pinnedClients.getOrPut(key) {
+                pinnedHttpClient(host, pins) {
+                    configure()
+                    install(HttpsOnly)
+                }
+            }
+        }
     }
 
     /** What every client of the app's has, whatever its engine (a test's `MockEngine` too). */
@@ -72,6 +81,16 @@ object Network {
             connectTimeoutMillis = timeoutMillis
             socketTimeoutMillis = timeoutMillis
         }
+    }
+}
+
+/**
+ * A pinned client sends nothing but https: the pinners only run in a TLS handshake, so a request to `http://` would carry
+ * the pairing code or the device token with no check at all. It's refused as a [PinMismatch] before anything goes.
+ */
+private val HttpsOnly = createClientPlugin("HttpsOnly") {
+    onRequest { request, _ ->
+        if (request.url.protocol != URLProtocol.HTTPS) throw PinMismatch()
     }
 }
 
