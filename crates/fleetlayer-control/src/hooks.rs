@@ -945,8 +945,8 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
         // and nothing failed, most likely means a hold, said as such.
         let held = if db::pending_only_circleci(&app.db, &tenant, &channel, repo, sha).await? {
             let (list, _) = crate::commit_summary::summary(app, &tenant, &channel, repo, sha, &done).await?;
-            list.iter()
-                .all(|o| o.conclusion == "success")
+            // At least one result heard: with none, a webhook that's down looks the same, and isn't "nothing failed".
+            (!list.is_empty() && list.iter().all(|o| o.conclusion == "success"))
                 .then(|| held_text(&channel, repo, sha, &pending, &list, within))
         } else {
             None

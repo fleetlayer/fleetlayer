@@ -111,6 +111,31 @@ async fn a_continuation_that_never_reports_is_told_at_the_deadline() {
     assert!(t.contains("most likely on hold for an approval") && !t.contains("gh api"), "{t}");
 }
 
+/// A CircleCI run pending with no result heard at all could be a webhook that's down: the usual "no result" ending,
+/// never "nothing failed".
+#[tokio::test]
+async fn a_pending_circleci_run_with_nothing_heard_ends_as_no_result() {
+    let (app, inbox, _ep) = fleet().await;
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{SHA}"), "pusher@laptop"), Some(600))
+        .await
+        .unwrap();
+    let run = db::CommitRun {
+        repo: "example-org/app".into(),
+        sha: SHA.into(),
+        run_id: circleci_run_id("7b1e3c52-0d9a-4f6b-9c3e-2a8f5d4b6e10").unwrap(),
+        workflow: "main".into(),
+        attempt: 1,
+        status: "in_progress".into(),
+    };
+    db::seed_run(&app.db, "default", "ci", &run).await.unwrap();
+    assert!(db::pending_only_circleci(&app.db, "default", "ci", "example-org/app", SHA).await.unwrap());
+    let past = db::now_ms() + 601 * 1000;
+    assert_eq!(expire_commit_subscriptions(&app, past).await.unwrap(), 1);
+    let got = taken(&inbox).await;
+    let t = &got[0].1;
+    assert!(t.contains("(main still pending as far as Fleetlayer heard)") && !t.contains("approval"), "{t}");
+}
+
 /// With a CircleCI workflow of the commit that failed, a pending one is no hold to report: the usual "no result" ending.
 #[tokio::test]
 async fn a_pending_continuation_beside_a_failure_ends_as_no_result() {
