@@ -123,6 +123,10 @@ or passkey)", and an earlier ordinary approval doesn't count.
 - **Only web pages.** Other pages that aren't on the web (another extension's `chrome-extension://` pages,
   `chrome://`, DevTools, `view-source:`, `file://`) are refused the same way: "Fleetlayer refused this: it isn't a web
   page…". Work in web pages; ask your person for anything in Chrome's settings or an extension.
+- **Chrome keeps every extension off the Chrome Web Store** (`chromewebstore.google.com`, `chrome.google.com/webstore`,
+  the developer dashboard included): navigating there fails with `Page.navigate: Not allowed`. That's Chrome's own rule,
+  so no browser tool driven by an extension gets past it. The person does the steps there: send them in one
+  `fleetlayer ask --done`, every field written out.
 - **Your person can take your tab from their phone.** When you're stuck (a captcha, a sign-in you can't do), they
   can see your current tab live from their phone and tap and type in it. You're told when they take it and when they
   hand it back. Until then, every call in that browser fails, in all its tabs, with "the person is using a tab of this
