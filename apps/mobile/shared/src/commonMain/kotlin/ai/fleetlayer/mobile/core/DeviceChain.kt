@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.core
 
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /*
@@ -302,23 +303,43 @@ data class ChainDraft(
 }
 
 /** A signed link, as the plane stores and serves it. */
-data class ChainLink(val link: ChainDraft, val sig: String, val proof: String? = null, val loginProof: String? = null) {
+/**
+ * A signed link. [attestation] is the phone's or Mac's attestation beside a link that adds or rotates in a device
+ * (docs/device-chains.md, "Confirmed phones and Macs"): outside the signed bytes and the hash, kept as served until the
+ * apps check it themselves.
+ */
+data class ChainLink(
+    val link: ChainDraft,
+    val sig: String,
+    val proof: String? = null,
+    val loginProof: String? = null,
+    val attestation: JsonObject? = null,
+) {
     /** The link's hash, hex: what the next link names as `prev`. */
     val hash: String get() = DeviceChain.hash(link.bytes)
 
-    fun toJson(): JsonElement = jsonObjectOf("link" to link.toJson(), "sig" to sig.json, "proof" to proof?.json, "login_proof" to loginProof?.json)
+    fun toJson(): JsonElement = jsonObjectOf(
+        "link" to link.toJson(), "sig" to sig.json, "proof" to proof?.json, "login_proof" to loginProof?.json,
+        "attestation" to attestation,
+    )
 
     companion object {
         /** A link as served: every field the Rust side has and none it doesn't. Anything else is malformed. */
         fun fromJson(json: JsonElement): ChainLink = try {
-            val o = json.asObject().only("link", "sig", "proof", "login_proof")
+            val o = json.asObject().only("link", "sig", "proof", "login_proof", "attestation")
             val d = o.required("link") { it.asObject().only("plane", "root", "owner", "chain", "seq", "prev", "at", "op", "by") }
-            ChainLink(
+            val link = ChainLink(
                 ChainDraft.fromObject(d),
                 sig = o.required("sig") { it.asString() },
                 proof = o.optional("proof") { it.asString() },
                 loginProof = o.optional("login_proof") { it.asString() },
+                attestation = o.optional("attestation") { it.asObject() },
             )
+            // As the Rust check: only a link that brings in a device carries one.
+            if (link.attestation != null && link.link.op !is ChainOp.Add && link.link.op !is ChainOp.Rotate) {
+                refuse(ChainErrorKind.KIND, "only a link that adds or rotates in a device carries an attestation")
+            }
+            link
         } catch (e: JsonShapeException) {
             refuse(ChainErrorKind.MALFORMED, e.message ?: "a link isn't shaped as the format says")
         }

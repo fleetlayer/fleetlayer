@@ -116,6 +116,22 @@ class DeviceChainTests {
     }
 
     @Test
+    fun anAttestationBesideALinkThatBringsInADeviceIsKeptOutsideTheHash() {
+        val all = vectors.getValue("valid").jsonArray.flatMap { it.jsonObject.getValue("links").jsonArray }.map { it.jsonObject }
+        val attestation = JsonObject(mapOf("kind" to JsonPrimitive("apple"), "object" to JsonPrimitive("bytes")))
+        // A link that adds a device takes one, keeps it as served, and hashes as it did without it.
+        val add = all.first { ChainLink.fromJson(it).link.op is ChainOp.Add }
+        val attested = ChainLink.fromJson(JsonObject(add + ("attestation" to attestation)))
+        assertEquals(attestation, attested.attestation)
+        assertEquals(ChainLink.fromJson(add).hash, attested.hash)
+        assertEquals(JsonObject(add + ("attestation" to attestation)), attested.toJson())
+        // Any other link carrying one is refused, as the Rust check refuses it; so is one that isn't an object.
+        val other = all.first { val op = ChainLink.fromJson(it).link.op; op !is ChainOp.Add && op !is ChainOp.Rotate }
+        assertEquals("kind", refusal { ChainLink.fromJson(JsonObject(other + ("attestation" to attestation))) })
+        assertEquals("malformed", refusal { ChainLink.fromJson(JsonObject(add + ("attestation" to JsonPrimitive("x")))) })
+    }
+
+    @Test
     fun aNodesAgeKeysAreReadAsAgeWritesThem() {
         val node = vectors.getValue("valid").jsonArray.flatMap { links(it) }.mapNotNull { (it.link.op as? ChainOp.Node)?.node }.first()
         assertTrue(AgeRecipient.isX25519(node.x25519))
