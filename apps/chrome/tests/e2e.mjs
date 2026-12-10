@@ -268,13 +268,20 @@ if (DASHBOARD) {
   check(true, "the agent's step to do is in the panel, with its Done");
   check(await frame.locator('.side').isHidden(), 'the framed page has no sidebar');
   // The session page is the panel's height: only the conversation scrolls, the message box sits at the bottom.
-  const fit = await frame.evaluate(() => {
+  // Measured until it holds (at most 5 seconds): the conversation and the working line's time are drawn after the
+  // step appears, and the chat follows them down a frame later (main's run 48563994363 measured in between).
+  const measure = () => frame.evaluate(() => {
     const page = document.scrollingElement;
     const box = document.querySelector('.composer-box').getBoundingClientRect();
     const chat = document.querySelector('.chat-scroll');
     return { pageScrolls: page.scrollHeight > page.clientHeight + 1, gap: Math.round(innerHeight - box.bottom),
       chatScrolls: chat.scrollHeight > chat.clientHeight, atNewest: chat.scrollTop + chat.clientHeight >= chat.scrollHeight - 2 };
   });
+  let fit = await measure();
+  for (let i = 0; i < 50 && !(!fit.pageScrolls && fit.chatScrolls && fit.atNewest && fit.gap <= 16); i++) {
+    await sleep(100);
+    fit = await measure();
+  }
   check(!fit.pageScrolls && fit.chatScrolls && fit.atNewest && fit.gap <= 16,
       `only the conversation scrolls, at its newest message, the message box at the bottom (${JSON.stringify(fit)})`);
   await shoot(first, 'panel-chat', false);
