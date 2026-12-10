@@ -173,7 +173,7 @@ From a terminal, `fleetlayer todo done [-q words]` lists your answers to that ma
 own: every agent there can run it, so it shows nothing from elsewhere.
 
 On a fleet that seals what sessions say (`sealed_summaries` or `sealed_names`), the control plane keeps no question or
-answer in the clear: such a row has `sealed: true` and only its kind, session and times, and a follow-up still works.
+answer in the clear: such a row has `sealed: true` and only its kind, its session's ID (no name) and times, and a follow-up still works.
 Sealing its words to your devices, so the apps can show them, is still to come.
 
 These rules are checked by a model (`fleetlayer-models`, `questions`: one answer, taken stays taken, the right

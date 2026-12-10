@@ -4,9 +4,11 @@
 //! A row is written where the person acts, once the act is taken: a form's answer or dismissal (`forms::answer_as`,
 //! Needs you's Done included, and an answer typed in a session's terminal), a prompt's answer (`POST
 //! /v1/sessions/answer`) and an approval they decide (`POST /v1/approvals/<id>`). It holds what was asked and what they
-//! answered, as they saw it. On a plane that seals (`sealed_summaries` or `sealed_names`) neither is kept here: the
-//! row says only what kind of thing it was, where and when, with `sealed: true` (the node sealing them to the person's
-//! devices is to come).
+//! answered, as they saw it. On a plane that seals (`sealed_summaries` or `sealed_names`, both plane-wide and set
+//! before it serves) neither is kept here, nor the session's tab: the row says only what kind of thing it was, its
+//! node and session ID, and when, with `sealed: true` (the node sealing them to the person's devices is to come). Row
+//! IDs are random; item IDs are Needs you's own (`form:<node>:<session>:<form>`, `prompt:<node>:<session>`, `ap_…`),
+//! never taken from what was asked or answered.
 //!
 //! - `GET /v1/todo/done?limit=&before=&q=`: the person's own rows, newest first.
 //! - `POST /v1/todo/done/<id>/note` `{text, key}`: a follow-up in their own words to the session, which is resumed with
@@ -87,7 +89,8 @@ async fn record_sealed(app: &App, tenant: &str, d: Done, sealed: bool) {
     .bind(&d.item)
     .bind(&d.node)
     .bind(&d.session_id)
-    .bind(&d.session_name)
+    // A tab is a name: on a plane that seals names, only the session's ID is kept.
+    .bind(clear(d.session_name.clone()))
     .bind(clear(Some(d.title.clone())))
     .bind(clear(Some(d.asked.to_string())))
     .bind(clear(Some(d.answer.to_string())))

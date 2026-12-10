@@ -93,6 +93,8 @@ async fn the_history_is_each_persons_own_searchable_and_sealed_where_the_plane_s
     assert_eq!(all[0]["sealed"], true, "newest first");
     assert_eq!((&all[0]["title"], &all[0]["asked"], &all[0]["answerText"]), (&Value::Null, &Value::Null, &Value::Null));
     assert_eq!((&all[0]["kind"], &all[0]["via"]), (&json!("question"), &json!("phone")));
+    assert_eq!(all[0]["session"]["name"], Value::Null, "a tab is a name: not kept where names are sealed");
+    assert_eq!(all[0]["session"]["sessionId"], "9be4");
     assert_eq!(all[1]["title"], "Ship the release?");
     assert!(all[1].get("sealed").is_none());
     assert_eq!(all[2]["answer"], json!([{"chosen": [1]}]));
@@ -103,7 +105,7 @@ async fn the_history_is_each_persons_own_searchable_and_sealed_where_the_plane_s
     let found = read(bearer(&device), q("sqlite which")).await;
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["title"], "Which database?");
-    assert_eq!(read(bearer(&device), q("deploy")).await.len(), 3, "the session's name matches, sealed rows too");
+    assert_eq!(read(bearer(&device), q("deploy")).await.len(), 2, "the session's name matches");
     assert!(read(bearer(&device), q("100%")).await.is_empty(), "a % is a character, not a pattern");
     let before = all[1]["doneAt"].as_i64().unwrap();
     let older = read(bearer(&device), DoneQuery { before: Some(before), ..Default::default() }).await;
