@@ -156,7 +156,6 @@ data class DemoOptions(
                 AnswerDraft.Asked(
                     "Should the release notes lead with the new Usage screen?",
                     listOf(AnswerDraft.Asked.Option(0, "Lead with Usage"), AnswerDraft.Asked.Option(1, "Lead with the fixes")),
-                    picks = setOf(0),
                     typed = "Lead with Usage, but put the sync fix right under it: three people asked about that bug this week, " +
                         "and they'll look for it first.",
                 ),

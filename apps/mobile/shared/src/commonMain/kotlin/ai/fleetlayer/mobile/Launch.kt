@@ -1,7 +1,7 @@
 package ai.fleetlayer.mobile
 
 import ai.fleetlayer.mobile.app.memoryStores
-import ai.fleetlayer.mobile.app.Chats
+import ai.fleetlayer.mobile.app.ANSWER_DRAFTS_FILE
 import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.app.Account
 import ai.fleetlayer.mobile.app.Chains
@@ -292,8 +292,8 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
         stores = memoryStores().let { make ->
             { account ->
                 make(account).also { store ->
-                    if (options.withdrawn && account.id.isEmpty() && store.read(Chats.ANSWER_DRAFTS) == null) {
-                        store.write(Chats.ANSWER_DRAFTS, AnswerDraft.mapToJson(mapOf(DemoOptions.WITHDRAWN_ID to DemoOptions.WITHDRAWN.copy(at = options.launched.toEpochMilliseconds()))).toString())
+                    if (options.withdrawn && account.id.isEmpty() && store.read(ANSWER_DRAFTS_FILE) == null) {
+                        store.write(ANSWER_DRAFTS_FILE, AnswerDraft.mapToJson(mapOf(DemoOptions.WITHDRAWN_ID to DemoOptions.WITHDRAWN.copy(at = options.launched.toEpochMilliseconds()))).toString())
                     }
                 }
             }

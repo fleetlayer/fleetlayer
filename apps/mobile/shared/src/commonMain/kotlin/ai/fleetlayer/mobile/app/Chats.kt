@@ -121,6 +121,9 @@ data class ChatEntry(val id: String, val kind: Kind) {
 }
 
 /** What a question shows while its answer waits for the control plane: it goes again by itself. */
+/** Where a fleet's question drafts are kept ([Chats.answerDrafts]). */
+internal const val ANSWER_DRAFTS_FILE = "answer-drafts"
+
 const val ANSWER_UNREACHED = "Not sent: your fleet couldn't be reached. Trying again."
 
 /**
@@ -1171,7 +1174,7 @@ class Chats(
         const val OUTBOX = "outbox"
         const val SENT = "sent"
         const val DRAFTS = "drafts"
-        const val ANSWER_DRAFTS = "answer-drafts"
+        const val ANSWER_DRAFTS = ANSWER_DRAFTS_FILE
 
         /** How long a question's draft is kept without being typed in: two weeks. */
         const val ANSWER_DRAFT_KEPT_MS = 14L * 24 * 60 * 60 * 1000
