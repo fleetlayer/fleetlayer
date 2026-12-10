@@ -862,7 +862,8 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       if (working) {
         const was = working.hidden;
         working.hidden = !data.working;
-        working.dataset.since = data.since || "";
+        working.dataset.elapsed = data.elapsed ?? "";
+        working.dataset.at = String(Date.now());
         const tool = working.querySelector(".chat-working-tool");
         if (tool) {
           tool.hidden = !data.tool;
@@ -903,14 +904,17 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
     timer = setTimeout(tick, busy ? 1500 : 4000);
   };
   // The working line's time, counted from the turn's start every second, in the words the server uses.
+  // The turn's time: the dashboard's count when it last said (data-elapsed), on by this page's clock since then, so a
+  // browser whose clock differs from the agent's machine still shows the right time. A frozen demo's stays still.
   function workingTime() {
     const line = document.getElementById("chat-working");
     const out = line && line.querySelector(".chat-working-time");
     if (!out) return;
-    const since = Date.parse(line.dataset.since || "");
-    out.hidden = line.hidden || Number.isNaN(since);
+    const base = line.dataset.elapsed === "" ? NaN : Number(line.dataset.elapsed);
+    out.hidden = line.hidden || Number.isNaN(base);
     if (out.hidden) return;
-    const s = Math.max(0, Math.floor((Date.now() - since) / 1000));
+    const at = Number(line.dataset.at || 0) || (line.dataset.at = String(Date.now()), Date.now());
+    const s = base + ("still" in line.dataset ? 0 : Math.max(0, Math.floor((Date.now() - at) / 1000)));
     const words = s < 60 ? `${s}s`
       : s < 3600 ? (s % 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s / 60}m`)
       : (s % 3600 < 60 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m`);

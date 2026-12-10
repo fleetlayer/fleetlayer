@@ -642,7 +642,7 @@ mod tests {
             json!({"version": 3, "hash": "ab", "at": at, "by": {"kid": "gr2q7gf5lh6pzfdn", "alg": "EdDSA"}});
         let o = rules(&signed);
         assert!(
-            o.contains("Version 3 of this policy") && o.contains("gr2q7gf5lh6pzfdn") && o.contains("2 h ago"),
+            o.contains("Version 3 of this policy") && o.contains("gr2q7gf5lh6pzfdn") && o.contains("2\u{a0}h\u{a0}ago"),
             "{o}"
         );
         assert!(o.contains("sign-policy") && !o.contains("acl apply"), "{o}");

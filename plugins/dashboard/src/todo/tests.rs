@@ -228,7 +228,7 @@ fn done_shows_what_was_asked_and_answered() {
         ),
         "{o}"
     );
-    assert!(o.contains("Answered from your phone 1 min ago"), "{o}");
+    assert!(o.contains("Answered from your phone 1\u{a0}min\u{a0}ago"), "{o}");
     assert!(o.contains(r#"action="/_/todo/done/d_1/note""#), "{o}");
     assert!(o.contains(r#"data-find="which region first? api@w which region first? eu us us. us, quietly""#), "{o}");
     assert!(o.contains(r#"aria-label="Where you are" hidden>"#), "{o}");

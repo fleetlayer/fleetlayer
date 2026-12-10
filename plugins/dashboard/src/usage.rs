@@ -475,7 +475,7 @@ mod tests {
         assert_eq!(a[0].five.map(|w| w.0), Some(12.0));
         assert_eq!(a[0].models.get("Fable").map(|w| w.0), Some(80.0));
         let o = page(&s, &ctx(now), None);
-        assert!(o.contains("Fable week") && o.contains("resets in 5 h") && o.contains("1 min ago"), "{o}");
+        assert!(o.contains("Fable week") && o.contains("resets in 5 h") && o.contains("1\u{a0}min\u{a0}ago"), "{o}");
     }
 
     #[test]

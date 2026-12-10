@@ -139,6 +139,7 @@ async function sessionWindow(page, theme, width, path = "/sessions/workers/d1f0"
     if (at === "end" && last && last.bottom > got.footTop + 1) broken.push(`the last card ends at ${last.bottom}px, under the message box at ${got.footTop}px`);
     if (broken.length) throw new Error(`session page, ${theme} ${width}px, scrolled to the ${at}: ${broken.join("; ")}`);
   }
+  await stillSquares(page);
   await page.screenshot({ path: `${out}/${name}-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
 }
 
@@ -185,8 +186,24 @@ async function quiet(page) {
 /** Back to the top and two frames for the scroll to land, after the page has gone quiet: a full-page shot taken while
  * the page is scrolled puts the sticky nav and session header in the middle of the content (the craftsman, build
  * 2568's session-question-light-390, scrolled 110px). */
+// The working line's squares, still at one moment of their light passing (the second lit, the first fading, the third
+// coming up), the same every run: animations "disabled" would put them back at their first frame, all three faint, which
+// reads as switched off (the craftsman, 10 Dec). Set through the CSSOM: the policy refuses an inline style sheet.
+async function stillSquares(page) {
+  await page.evaluate(() => {
+    for (const sq of document.querySelectorAll(".working-sq")) {
+      [0.7, 1, 0.5].forEach((o, i) => {
+        const dot = sq.children[i];
+        // Important, as the Reduce Motion rule restates the squares' animation with !important.
+        if (dot) { dot.style.setProperty("animation", "none", "important"); dot.style.setProperty("opacity", String(o), "important"); }
+      });
+    }
+  });
+}
+
 async function atTop(page) {
   await quiet(page);
+  await stillSquares(page);
   await page.evaluate(() => window.scrollTo(0, 0));
   await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 }

@@ -522,6 +522,14 @@ impl Demo {
                     {"header": "Copy", "kind": "text",
                         "question": "What should the welcome screen's heading say?"}]}]);
         }
+        // Every working session's turn started when its status last changed, so its page's working line shows how long
+        // (the craftsman, 10 Dec: "Working" alone in the screenshots, without the time the spec has).
+        for x in sessions.iter_mut().filter(|x| x["meta"]["status"] == "working" && x["meta"]["turn"].is_null()) {
+            let at = x["meta"]["statusChangedAt"].as_str().or(x["updatedAt"].as_str()).map(str::to_string);
+            if let Some(at) = at {
+                x["meta"]["turn"] = json!({"cause": "person", "at": at, "detail": "typed"});
+            }
+        }
         // A step only the person can do (sc-10984): one click on Done, or a note; never a Yes/No.
         if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "f4e2") {
             x["meta"]["forms"] = json!([{"id": "q_dk3p", "version": 1, "plugin": "questions",

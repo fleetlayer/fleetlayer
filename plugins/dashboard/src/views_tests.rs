@@ -16,18 +16,18 @@ fn a_finished_turn_with_work_running_says_so_and_the_working_line_follows_status
     let st = session_status(&x, 0);
     assert!(
         st.contains("Finished")
-            && st.ends_with(r#" · <span class="session-bg">1 task running in the background</span>"#),
+            && st.ends_with(r#" ·&nbsp;<span class="session-bg">1 task running in the background</span>"#),
         "last, so a phone's second line never cuts off how long ago: {st}"
     );
     assert!(!st.contains("alive"), "named under Details, never only on hover: {st}");
     let now = iso_ms("2026-12-10T00:01:05Z").unwrap();
     let call = vec![serde_json::json!({"kind": "tool", "tool": {"name": "Bash", "summary": "cargo test"}})];
     let idle = working_line(&x, &call, now);
-    assert!(idle.contains(r#"role="status" data-since="" hidden>"#), "{idle}");
+    assert!(idle.contains(r#"role="status" data-elapsed="" hidden>"#), "{idle}");
     x.meta.status = Some("working".into());
     assert!(!session_status(&x, 0).contains("in the background"), "working says it all");
     let w = working_line(&x, &call, now);
-    assert!(w.contains(r#"data-since="2026-12-10T00:00:00Z">"#) && w.contains("<i></i><i></i><i></i>"), "{w}");
+    assert!(w.contains(r#"data-elapsed="65">"#) && w.contains("<i></i><i></i><i></i>"), "{w}");
     assert!(w.contains(r#"<b>Working</b><span class="chat-working-time"> · 1m 5s</span>"#), "{w}");
     assert!(w.contains(r#"<span class="chat-working-tool"> · running <code>cargo test</code>"#), "{w}");
     let answered = vec![
@@ -225,7 +225,7 @@ fn the_sync_page_shows_folders_and_their_targets() {
         o.contains(r#"<p class="row-title">skills <span class="row-meta">from <span class="nm">laptop</span>"#),
         "{o}"
     );
-    assert!(o.contains("41 files · version 18, sent 2 h ago") && o.contains("4 targets"), "{o}");
+    assert!(o.contains("41 files · version 18, sent 2\u{a0}h\u{a0}ago") && o.contains("4 targets"), "{o}");
     assert!(o.contains("Offline: version 18 goes when it&#39;s back"), "{o}");
     assert!(
         o.contains(
@@ -296,9 +296,9 @@ fn an_empty_fleet_says_what_to_do() {
 #[test]
 fn times_read_naturally() {
     let now = 10 * 86_400_000;
-    assert_eq!(ago(now - 10_000, now), "just now");
-    assert_eq!(ago(now - 4 * 60_000, now), "4 min ago");
-    assert_eq!(ago(now - 3 * 3_600_000, now), "3 h ago");
-    assert_eq!(ago(now - 86_400_000, now), "1 day ago");
+    assert_eq!(ago(now - 10_000, now), "just\u{a0}now");
+    assert_eq!(ago(now - 4 * 60_000, now), "4\u{a0}min\u{a0}ago");
+    assert_eq!(ago(now - 3 * 3_600_000, now), "3\u{a0}h\u{a0}ago");
+    assert_eq!(ago(now - 86_400_000, now), "1\u{a0}day\u{a0}ago");
     assert_eq!(until(now + 38 * 60_000, now), "in 38 min");
 }

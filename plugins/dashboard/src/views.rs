@@ -108,16 +108,17 @@ pub fn now_ms() -> i64 {
     FROZEN.get().copied().unwrap_or_else(|| jiff::Timestamp::now().as_millisecond())
 }
 
-/// "just now", "4 min ago", "3 h ago", "2 days ago".
+/// "just now", "4 min ago", "3 h ago", "2 days ago", each held together by no-break spaces.
 pub fn ago(ms: i64, now: i64) -> String {
     let s = (now - ms).max(0) / 1000;
+    // Its words held together (no-break spaces), so a wrapped line never leaves "ago" alone (craftsman, 10 Dec).
     match s {
-        0..=44 => "just now".into(),
-        45..=3599 => format!("{} min ago", (s + 30) / 60),
-        3600..=86_399 => format!("{} h ago", s / 3600),
+        0..=44 => "just\u{a0}now".into(),
+        45..=3599 => format!("{}\u{a0}min\u{a0}ago", (s + 30) / 60),
+        3600..=86_399 => format!("{}\u{a0}h\u{a0}ago", s / 3600),
         _ => {
             let d = s / 86_400;
-            format!("{d} day{} ago", if d == 1 { "" } else { "s" })
+            format!("{d}\u{a0}day{}\u{a0}ago", if d == 1 { "" } else { "s" })
         }
     }
 }
@@ -1466,7 +1467,8 @@ pub fn session_status(x: &Session, now: i64) -> String {
             if bg == 1 { "1 task".to_string() } else { format!("{bg} tasks") }
         ));
     }
-    sub.join(" · ")
+    // Each dot stays with the item after it, so a wrapped line never ends on one (the craftsman, 10 Dec).
+    sub.join(" ·&nbsp;")
 }
 
 /// The line at the end of the conversation while the agent works, as the phone's and the chat reference's
@@ -1475,19 +1477,26 @@ pub fn session_status(x: &Session, now: i64) -> String {
 /// parts in place (never redraw it, so the squares never start over) and the page's script ticks the time.
 pub fn working_line(x: &Session, items: &[serde_json::Value], now: i64) -> String {
     let working = x.status() == "working";
-    let since = x.working_since().unwrap_or_default();
-    let elapsed = iso_ms(since).map(|t| crate::chat::duration_words(((now - t) / 1000).max(0))).unwrap_or_default();
+    let secs = working_secs(x, now);
     let tool = if working { crate::chat::running(items) } else { None };
     format!(
-        r#"<p class="chat-working" id="chat-working" role="status" data-since="{}"{}><span class="working-sq" aria-hidden="true"><i></i><i></i><i></i></span><span><b>{}</b><span class="chat-working-time"{}> · {}</span><span class="chat-working-tool"{}> · running <code>{}</code></span></span></p>"#,
-        esc(since),
+        r#"<p class="chat-working" id="chat-working" role="status" data-elapsed="{}"{}{}><span class="working-sq" aria-hidden="true"><i></i><i></i><i></i></span><span><b>{}</b><span class="chat-working-time"{}> · {}</span><span class="chat-working-tool"{}> · running <code>{}</code></span></span></p>"#,
+        secs.map(|s| s.to_string()).unwrap_or_default(),
+        // A frozen demo's clock doesn't move, so neither does the time (its screenshots stay the same run after run).
+        if frozen() { r#" data-still="""# } else { "" },
         if working { "" } else { " hidden" },
         fleetlayer_protocol::copy::status::WORKING,
-        if elapsed.is_empty() { " hidden" } else { "" },
-        esc(&elapsed),
+        if secs.is_none() { " hidden" } else { "" },
+        secs.map(crate::chat::duration_words).unwrap_or_default(),
         if tool.is_none() { " hidden" } else { "" },
         esc(tool.as_deref().unwrap_or_default()),
     )
+}
+
+/// How long the turn has run, by the dashboard's clock (the page counts on from it with its own, so a browser whose
+/// clock differs still shows the right time), or none when the agent isn't working or nobody said when it started.
+pub fn working_secs(x: &Session, now: i64) -> Option<i64> {
+    x.working_since().and_then(iso_ms).map(|t| ((now - t) / 1000).max(0))
 }
 
 /// Whether the chat should look again soon: the session is working (or its status is unknown).
