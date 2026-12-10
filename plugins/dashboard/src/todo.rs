@@ -442,6 +442,12 @@ fn none_state(done: &[Done], fleet: Option<(usize, usize)>, shown: bool, title: 
         "<i></i>".repeat(9),
         esc(title),
     );
+    // No session at all yet (a first run): the next step, not a count of nothing (the first-run skill).
+    if fleet.is_some_and(|(_, t)| t == 0) {
+        o.push_str(
+            r#"<p class="caught-up-line">Nothing's running yet · <a href="/sessions/new">Start a session</a></p>"#,
+        );
+    }
     if let Some((working, total)) = fleet.filter(|&(_, t)| t > 0) {
         let line = match (working, total) {
             (0, 1) => "Your one session isn't working right now".to_string(),

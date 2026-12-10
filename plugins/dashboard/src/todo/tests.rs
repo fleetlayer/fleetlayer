@@ -230,3 +230,12 @@ fn done_shows_what_was_asked_and_answered() {
     let o = page(&[], Some(&[]), None, Filter::default(), Ok(()), &c);
     assert!(!o.contains("data-view"), "{o}");
 }
+
+#[test]
+fn with_no_sessions_yet_the_empty_state_offers_to_start_one() {
+    let none = |_: &str| None;
+    let c = Ctx { can_act: true, csrf: "tok", now: 3, stepup: &none, here: "/needs-you" };
+    let f = Filter { fleet: Some((0, 0)), ..Filter::default() };
+    let o = page(&[], None, None, f, Ok(()), &c);
+    assert!(o.contains(r#"Nothing's running yet · <a href="/sessions/new">Start a session</a>"#), "{o}");
+}
