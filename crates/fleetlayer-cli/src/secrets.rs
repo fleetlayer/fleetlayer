@@ -554,6 +554,19 @@ pub enum Revealed {
     Waiting(String),
 }
 
+/// This process's waiter nonce (sc-12208), sent with every ask it makes: a `secrets run` (or a secretspec provider)
+/// asks again every few seconds while it waits, each time on a new tool stream, and only it spends what the person
+/// approves for it. Its requests are withdrawn two minutes after it stops asking.
+fn waiter() -> anyhow::Result<&'static str> {
+    static WAITER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(w) = WAITER.get() {
+        return Ok(w);
+    }
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).map_err(|e| anyhow::anyhow!("no randomness for this run's approval: {e}"))?;
+    Ok(WAITER.get_or_init(|| base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, b)))
+}
+
 /// Ask a 1Password source once for 'ask each time' references (one approval for the set). The person's answer comes
 /// back sealed to this node's key and is opened here; nothing is kept.
 pub async fn reveal_once(
@@ -575,7 +588,7 @@ pub async fn reveal_once(
         &target,
         Some(why),
         "tools/call",
-        json!({"name": "reveal", "arguments": args}),
+        json!({"name": "reveal", "arguments": args, "_meta": {"fleetlayer.dev/waiter": waiter()?}}),
         std::time::Duration::from_secs(180),
     )
     .await?;
@@ -688,6 +701,7 @@ async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyho
     };
     let cwd = std::env::current_dir().ok().map(|d| d.display().to_string());
     let started = std::time::Instant::now();
+
     let mut out = BTreeMap::new();
     for (source, refs) in by_source {
         let mut told = false;
@@ -699,7 +713,10 @@ async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyho
                 }
                 Revealed::Waiting(id) => {
                     if started.elapsed() >= ask.wait {
-                        anyhow::bail!("1password@{source}: your person hasn't answered request {id} yet");
+                        anyhow::bail!(
+                            "1password@{source}: your person didn't answer request {id} while this run waited, so it \
+                             was withdrawn: run it again when they're there to approve it"
+                        );
                     }
                     if !told {
                         eprintln!(

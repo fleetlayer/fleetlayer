@@ -1152,6 +1152,16 @@ pub struct ToolCall {
     /// a `deny:` rule still refuses it, and an `ask:` rule's hold still applies; without one it's approved once.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub always_ask: bool,
+    /// The waiting call's own nonce (sc-12208), made from the OS's random source by whoever waits (one per run, per
+    /// gate decision, per `secrets run`) and sent with every ask and peek of that wait: an approval `for: once` is
+    /// spent only by a call carrying the nonce its request was filed with. Never logged or shown. A node that sends
+    /// none can't redeem an approval `for: once`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiter: Option<String>,
+    /// The waiter stopped waiting (its wait ran out, or its caller went away): every request filed with its nonce is
+    /// withdrawn, so a later approval grants nothing. Decides nothing else.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdraw: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

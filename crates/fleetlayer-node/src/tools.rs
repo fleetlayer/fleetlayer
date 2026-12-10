@@ -223,7 +223,10 @@ impl ToolConfig {
                     }
                     _ => return Err(format!("url {u}: only https (or http to this machine)")),
                 }
-                if !self.args.is_empty() || !self.env.is_empty() || !self.env_files.is_empty() || self.token_file.is_some()
+                if !self.args.is_empty()
+                    || !self.env.is_empty()
+                    || !self.env_files.is_empty()
+                    || self.token_file.is_some()
                 {
                     return Err("args, env, env_files and token_file are for a program, not a url".into());
                 }
@@ -402,7 +405,9 @@ async fn release(
 ) -> Result<zeroize::Zeroizing<String>, String> {
     // The source seals the nonce with the value: an answer kept from an earlier approval doesn't open a new fill.
     let args = serde_json::json!({"ref": secret, "for": caller, "origin": origin, "why": why, "nonce": nonce});
-    let params = serde_json::json!({"name": "fill", "arguments": args});
+    // One waiter for the whole fill, across its asks (sc-12208): only this fill spends what the person approves for it.
+    let waiter = crate::gate::new_waiter();
+    let params = serde_json::json!({"name": "fill", "arguments": args, "_meta": {(crate::gate::WAITER_META): waiter}});
     let deadline = tokio::time::Instant::now() + wait;
     let still_waiting = |request: &str| {
         format!(
@@ -2161,8 +2166,12 @@ async fn mcp_pipe<R, W, S>(
                                     peek: None,
                                     audit: None,
                                     always_ask: config.always_ask.contains(&n),
+                                    // This call's own, or the caller's when it keeps waiting across calls
+                                    // (`secrets run`): only it spends an approval `for: once` (sc-12208).
+                                    waiter: Some(g.waiter.clone().unwrap_or_else(crate::gate::new_waiter)),
+                                    withdraw: false,
                                 };
-                                crate::gate::decide(&node, &stream_id, &call, config.wait()).await
+                                crate::gate::decide(&node, &stream_id, &call, config.wait(), g.waiter.is_none()).await
                             }
                         };
                         match verdict {

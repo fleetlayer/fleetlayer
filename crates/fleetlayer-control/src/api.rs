@@ -1465,6 +1465,10 @@ pub async fn post_approval(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(body): Json<ApprovalBody>,
 ) -> ApiResult {
+    // A request whose caller stopped waiting grants nothing, whoever decides it and however (sc-12208).
+    if let Some(why) = crate::approvals::withdrawn(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)? {
+        return Err((StatusCode::GONE, why));
+    }
     // Whose it is to decide: who it goes to, and a sensitive tool's owner (sc-9039, sc-10116).
     let route = crate::stepup::route_of_request(&app.db, DEFAULT_TENANT, &id).await.map_err(internal)?;
     let owner = route.owner.clone();

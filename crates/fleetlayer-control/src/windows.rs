@@ -160,6 +160,7 @@ pub async fn request(
                  `fleetlayer role list` shows it"
             ),
         },
+        crate::approvals::Status::Refused(why) => return Err(refused(why)),
         crate::approvals::Status::Denied(id) => {
             return Err(refused(format!(
                 "the person refused {role}'s window (request {id}) within the last hour: ask again later, or ask them"

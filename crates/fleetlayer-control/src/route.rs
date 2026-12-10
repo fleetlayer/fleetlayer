@@ -747,6 +747,7 @@ async fn check_start(
         always_ask: false,
         once: false,
         owner: None,
+        waiter: crate::approvals::Waiter::None,
     };
     let mut to_spend = vec![];
     // A resume is decided as a start of the session it resumes, under that session's own names, as well as of the tab
@@ -1623,6 +1624,7 @@ async fn check_bound_with(
         once: always_ask,
         // What a person always asks for themselves (a takeover) they approve themselves (sc-10109).
         owner: always_ask.then_some(caller),
+        waiter: crate::approvals::Waiter::None,
     };
     let out = crate::authz::check_call(app, tenant, caller, verb, canonical, call, why).await?;
     if let Some(e) = out.refusal {

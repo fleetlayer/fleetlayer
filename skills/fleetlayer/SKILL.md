@@ -497,9 +497,10 @@ it. Use it as you would the server itself, and never look for its token or anoth
 around the gate is going around your person. What its answers mean:
 
 - **A call that takes a while, then works:** it waited for the person to approve it. Nothing to do.
-- **"This call needs your person's approval (request <id>), and they haven't answered yet …"**: tell your person what
-  you're trying to do and the request ID. Once they've approved it, make the same call again with exactly the same
-  arguments: an approval often holds for that one call only, so a changed argument asks again. Don't retry in a loop.
+- **"This call needs your person's approval, and they didn't answer request <id> while it waited, so it was withdrawn
+  …"**: an approval for one call goes only to the call that waited for it, so approving it now would do nothing. Tell
+  your person what you're trying to do, then make the call again when they're there to approve it (it waits for them
+  again). Don't retry in a loop.
 - **"… may not call tool:<tool>/<what>@<node> (access control: <rule>) …"**: a rule forbids that call. Tell your person
   which call it stopped. With Executor, `execute` (a program) is often refused while `call` works: do the same work as
   a few `call`s, each checked.
@@ -532,9 +533,9 @@ fleetlayer run rack-gateway-run@laptop --rack staging --app web-app --script fix
   `--json`, the stream's JSON lines instead.
 - **Each run often asks your person first** ("waiting for your person to approve request <id>"). They see the exact
   program and arguments, and your files whole: a run with a binary file, or files over 6000 bytes in all, can't be
-  put to them, so it's refused when it needs approval. It waits a few minutes; if they haven't answered by then, it's refused: tell them what
-  you're running and why and the request ID, then run it again with exactly the same arguments once they've approved
-  it. Changed arguments ask again. Don't retry in a loop.
+  put to them, so it's refused when it needs approval. It waits a few minutes; if they haven't answered by then, it's refused and its request
+  withdrawn (an approval for one run goes only to the run that waited for it): tell them what you're running and why,
+  then run it again when they're there to approve it. Changed arguments ask again. Don't retry in a loop.
 - **"couldn't record the run in the audit log"** (or "couldn't record this in the audit log", for a secret, a typed
   password or a handoff) means the machine wouldn't go ahead because the control plane's audit log didn't take its
   signed record of it, or answered with one that doesn't check out. Running it again won't

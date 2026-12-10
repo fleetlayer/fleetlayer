@@ -37,7 +37,13 @@ pub struct Gated {
     pub targets: Result<Vec<String>, String>,
     pub args: Value,
     pub id: Value,
+    /// The caller's own waiter nonce (`_meta` [`WAITER_META`]), for a caller that keeps waiting for one approval
+    /// across several calls (`secrets run`); None, and the gate makes one per call, otherwise.
+    pub waiter: Option<String>,
 }
+
+/// The `_meta` key of a `tools/call` naming its caller's waiter nonce (sc-12208): 22 to 128 URL-safe characters.
+pub const WAITER_META: &str = "fleetlayer.dev/waiter";
 
 /// Whether a message needs checking, and as what. None for replies to the server, notifications and the methods in
 /// [`UNCHECKED`].
@@ -51,14 +57,20 @@ pub fn gated(text: &str, rules: &BTreeMap<String, Vec<String>>, prefixes: &BTree
     if method == "tools/call" {
         let name = v["params"]["name"].as_str().unwrap_or_default().to_string();
         let args = v["params"]["arguments"].clone();
-        return Some(Gated { targets: targets_with(&name, &args, rules, prefixes), label: name, args, id });
+        let waiter = v["params"]["_meta"][WAITER_META]
+            .as_str()
+            .filter(|w| {
+                (22..=128).contains(&w.len()) && w.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            .map(str::to_string);
+        return Some(Gated { targets: targets_with(&name, &args, rules, prefixes), label: name, args, id, waiter });
     }
     let label = format!("rpc/{method}");
     let targets = match clean(method, VALUE_CHARS) {
         Some(_) => Ok(vec![label.clone()]),
         None => Err(format!("the method name {method:?} can't be checked")),
     };
-    Some(Gated { label, targets, args: v["params"].clone(), id })
+    Some(Gated { label, targets, args: v["params"].clone(), id, waiter: None })
 }
 
 /// The line to pass on: the message as the gate parsed it. A duplicate key then means the same to the server as it did
@@ -220,9 +232,35 @@ pub enum Verdict {
     Refused(String),
 }
 
+/// A new waiter nonce (sc-12208): 128 bits from the OS's random source, URL-safe. Sent with every ask and peek of one
+/// wait, so only that wait spends the approval `for: once` it waited for. Never logged.
+pub fn new_waiter() -> String {
+    let mut b = [0u8; 16];
+    getrandom::fill(&mut b).expect("the OS's random source");
+    base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, b)
+}
+
+/// Tell the control plane a wait is over (it ran out, or its caller went away): every request filed with `call`'s
+/// waiter is withdrawn, so an approval given now grants nothing. Best effort, for ten seconds at most: a waiter that
+/// can't say so goes quiet, and the control plane withdraws its requests after two minutes.
+pub async fn withdraw(node: &Node, method: &str, call: &ToolCall) {
+    if call.waiter.is_none() {
+        return;
+    }
+    let w = ToolCall { withdraw: true, peek: None, ..call.clone() };
+    let asked = node.link.ask_through_restart::<_, ToolCallDecision>(method, &w, Duration::from_secs(5), true);
+    match tokio::time::timeout(Duration::from_secs(10), asked).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::info!("withdrawing a wait's approval requests: {}", e.message),
+        Err(_) => tracing::info!("withdrawing a wait's approval requests: no answer within ten seconds"),
+    }
+}
+
 /// Ask the control plane about a call on stream `stream_id`; while it waits for the person, ask again every few
 /// seconds until `wait` is up. Fails closed: no answer is a refusal.
-pub async fn decide(node: &Node, stream_id: &str, call: &ToolCall, wait: Duration) -> Verdict {
+/// `owns_wait`: this decision is the whole wait, so its request is withdrawn when it gives up; false when the caller
+/// brought its own waiter and keeps waiting across calls (it goes quiet when it stops).
+pub async fn decide(node: &Node, stream_id: &str, call: &ToolCall, wait: Duration, owns_wait: bool) -> Verdict {
     let started = tokio::time::Instant::now();
     let unreachable = |e: String| {
         Verdict::Refused(format!(
@@ -257,11 +295,20 @@ pub async fn decide(node: &Node, stream_id: &str, call: &ToolCall, wait: Duratio
                 };
             }
             "pending" => {
+                // This wait is over: its request is withdrawn, and the next call asks afresh (sc-12208).
                 let id = d.approval.unwrap_or_default();
+                if !owns_wait {
+                    // The caller waits on, asking again with its waiter (`secrets run` reads this line).
+                    return Verdict::Refused(format!(
+                        "This call needs your person's approval (request {id}), and they haven't answered yet. ({})",
+                        d.reason
+                    ));
+                }
+                withdraw(node, l::method::TOOL_CALL, call).await;
                 return Verdict::Refused(format!(
-                    "This call needs your person's approval (request {id}), and they haven't answered yet. Tell them \
-                     what you're trying to do and that request {id} is waiting, then make the same call again with \
-                     the same arguments once they've approved it. ({})",
+                    "This call needs your person's approval, and they didn't answer request {id} while it waited, so \
+                     it was withdrawn. Tell them what you're trying to do, then make the same call again when \
+                     they're there to approve it. ({})",
                     d.reason
                 ));
             }

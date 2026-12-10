@@ -530,6 +530,9 @@ pub struct CallContext<'a> {
     /// The person who decides a request this call files (`person:<handle>`): they approve it themselves, and the
     /// tenant's admins may only refuse it (a browser takeover, sc-10109). None: the tenant's admins decide it.
     pub owner: Option<&'a str>,
+    /// Who waits for a request this call files (sc-12208): a run's or a tool call's nonce, or none for a call that
+    /// doesn't wait.
+    pub waiter: crate::approvals::Waiter<'a>,
 }
 
 /// Whether `who` may `verb` `target`, publishing refusals and audit matches. Err is the refusal to send back.
@@ -1254,13 +1257,16 @@ async fn decide_in(
                             owner: Some(&h.owner),
                             agent_detail: detail,
                             goes_to: goes_to.as_deref(),
+                            waiter: call.map_or_else(Default::default, |c| c.waiter),
                         },
                     ),
                     None => {
                         // A browser takeover's owner is the person taking over, who alone decides it (sc-10109).
                         let owner = call.and_then(|c| c.owner);
                         let goes_to = owner.or(goes_to.as_deref());
-                        let filing = crate::approvals::Filing { strong: forced, owner, goes_to, ..Default::default() };
+                        let waiter = call.map_or_else(Default::default, |c| c.waiter);
+                        let filing =
+                            crate::approvals::Filing { strong: forced, owner, goes_to, waiter, ..Default::default() };
                         (detail.map(str::to_string), filing)
                     }
                 };
@@ -1289,6 +1295,9 @@ async fn decide_in(
                 }
                 crate::approvals::Status::Denied(id) => {
                     waiting.push((s.tenant.clone(), format!("the person refused request {id}")))
+                }
+                crate::approvals::Status::Refused(why) => {
+                    no_reason.get_or_insert(why);
                 }
             }
         }
@@ -2238,6 +2247,7 @@ mod tests {
 
     mod pair;
     mod peek;
+    mod waiters;
 
     async fn app() -> App {
         App {
@@ -2777,6 +2787,8 @@ mod tests {
             audit: None,
             peek: None,
             always_ask: false,
+            waiter: Some("test-waiter-0123456789ab".into()),
+            withdraw: false,
         };
         let ask = |c: ToolCall| crate::link::tool_call(&app, "default", "laptop", c);
         assert_eq!(ask(call(&["search"], "h0")).await.unwrap().decision, "allowed");
@@ -2876,6 +2888,8 @@ mod tests {
             audit: None,
             peek: None,
             always_ask: false,
+            waiter: Some("test-waiter-0123456789ab".into()),
+            withdraw: false,
         };
         let ask = |c: ToolCall| crate::link::tool_call(&app, "default", "laptop", c);
         let id = ask(call(&["send"])).await.unwrap().approval.unwrap();
@@ -2906,6 +2920,8 @@ mod tests {
             audit: None,
             peek: None,
             always_ask,
+            waiter: Some("test-waiter-0123456789ab".into()),
+            withdraw: false,
         };
         let ask = |c: ToolCall| crate::link::tool_call(&app, "default", "laptop", c);
         assert_eq!(ask(call("h0", false)).await.unwrap().decision, "allowed", "the policy allows it");
@@ -2976,6 +2992,8 @@ mod tests {
             audit: Some("rack-gateway deploy --app web --script fix.rb (7 bytes, sha256 ab)".into()),
             peek: None,
             always_ask: false,
+            waiter: Some("test-waiter-0123456789ab".into()),
+            withdraw: false,
         };
         let ask = |c: ToolCall| crate::link::command_call(&app, "default", "laptop", c);
         // No policy: the built-in default asks before every run, once.

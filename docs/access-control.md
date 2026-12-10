@@ -1379,10 +1379,13 @@ ask:
   its arguments scrubbed of delivered secrets, with characters that hide themselves, such as bidirectional overrides
   and zero-width spaces, written out as `<U+202E>`), and the node holds the call for up to
   `approval_wait` seconds (120 by default) while it looks at the request every five seconds without writing to the
-  audit log. Approved in time, the call goes through and the agent never noticed; otherwise the agent is told the
-  request ID and makes the same call again once it's approved. An approval `for: once` holds only for those arguments
-  and is spent by one call: identical calls arriving together get one approval between them, and a call refused for
-  another of its targets spends nothing. A call too long to show the person whole (about 8,000 characters) isn't put
+  audit log. Approved in time, the call goes through and the agent never noticed; otherwise the request is withdrawn
+  and the agent is told to make the call again when you're there to approve it. An approval `for: once` holds only for
+  those arguments and goes only to the call that waited for it: that call carries a nonce of its own, and no other call,
+  however identical, spends it. A call that stops waiting withdraws its request, and so does one that goes quiet for two
+  minutes (its node died), so approving it then says it's no longer waiting and grants nothing. A call refused for
+  another of its targets spends nothing. Approvals held for a while (`for: 10m`) are anyone's for that while, as
+  before. A call too long to show the person whole (about 8,000 characters) isn't put
   to them at all: it's refused, and the agent is told to make smaller calls.
 - **Calls that always ask.** A tool can name MCP tools whose every call goes to the person, whatever the policy
   allows: `always_ask: [reveal]` (the 1Password plugin's 'ask each time' items). A `deny:` rule still refuses such a
