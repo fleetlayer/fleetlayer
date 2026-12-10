@@ -21,7 +21,7 @@ mod names;
 mod resolver;
 mod store;
 
-pub use issue::{Settings, Status, Tls};
+pub use issue::{Settings, Status, Tls, pin};
 pub use listener::{TlsAddr, TlsListener, plain_connect_info};
 pub use names::normalise;
 pub use resolver::ACME_TLS_ALPN;

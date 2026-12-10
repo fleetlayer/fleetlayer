@@ -14,8 +14,9 @@ use crate::up;
 pub enum Reach {
     /// Served on the tailnet at this address; and whether a phone is on the tailnet already.
     Tailnet(String, bool),
-    /// Served at this address through the relay.
-    Relay(String),
+    /// Served at this address through the relay, with the pin of the control plane's certificate key
+    /// (`fleetlayer_tls::pin`), which the link carries so the phone talks only to this machine.
+    Relay(String, Option<String>),
     /// Not reachable from a phone yet: what to do, in the reader's words.
     Not(String),
 }
@@ -146,7 +147,7 @@ pub async fn wait_for_relay(control_port: u16, addr: &str) -> Reach {
             && v["relay"]["connected"] == true
             && v["tls"]["state"] == "ready"
         {
-            return Reach::Relay(addr.to_owned());
+            return Reach::Relay(addr.to_owned(), v["tls"]["pin"].as_str().map(str::to_owned));
         }
         tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
@@ -179,18 +180,23 @@ pub fn owner_handle(user: &str) -> String {
 
 /// The link in the QR code. An https link, so a phone without the app lands on a page with the App Store, and the
 /// code rides in the fragment, which never reaches fleetlayer.ai's server.
-pub fn connect_link(address: &str, code: &str) -> String {
+/// With the control plane's own certificate (the relay's way), the link pins its key: the app then refuses a server
+/// that answers for the name with any other key, so whoever runs the relay can't sit in the middle (sc-11359).
+pub fn connect_link(address: &str, code: &str, pin: Option<&str>) -> String {
     let host = address.trim_start_matches("https://").trim_end_matches('/');
-    format!("https://fleetlayer.ai/connect#fleet={host}&pair={code}")
+    match pin {
+        Some(pin) => format!("https://fleetlayer.ai/connect#fleet={host}&pair={code}&pin={pin}"),
+        None => format!("https://fleetlayer.ai/connect#fleet={host}&pair={code}"),
+    }
 }
 
 /// The last thing `up` and `phone` print: the machine, its address, the QR code and what to do with it.
 pub fn print(machine: &str, reach: &Reach, code: Option<&str>) -> anyhow::Result<()> {
     println!("Fleetlayer is running on {machine}.");
     match (reach, code) {
-        (Reach::Tailnet(addr, _) | Reach::Relay(addr), Some(code)) => {
+        (Reach::Tailnet(addr, _) | Reach::Relay(addr, _), Some(code)) => {
             println!("{addr}");
-            if let Reach::Relay(_) = reach {
+            if let Reach::Relay(..) = reach {
                 println!("(through Fleetlayer's relay: fleetlayer.ai/docs/relay)");
             }
             println!();
@@ -198,14 +204,18 @@ pub fn print(machine: &str, reach: &Reach, code: Option<&str>) -> anyhow::Result
                 println!("First, install Tailscale on your phone and sign in with the same account.");
             }
             let tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
-            for line in crate::qr::render(&connect_link(addr, code))? {
+            let pin = match reach {
+                Reach::Relay(_, pin) => pin.as_deref(),
+                _ => None,
+            };
+            for line in crate::qr::render(&connect_link(addr, code, pin))? {
                 println!("  {}", if tty { crate::qr::colour(&line) } else { line });
             }
             println!();
             println!("Scan this with your phone's camera to connect your phone.");
             println!("The code works once, for 10 minutes. `fleetlayer phone` makes a new one.");
         }
-        (Reach::Tailnet(addr, _) | Reach::Relay(addr), None) => println!("{addr}"),
+        (Reach::Tailnet(addr, _) | Reach::Relay(addr, _), None) => println!("{addr}"),
         (Reach::Not(what), _) => {
             println!();
             println!("{what}");
@@ -228,14 +238,15 @@ pub fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
     let control_port = control_port.unwrap_or(default_port);
     let yaml = std::fs::read_to_string(up::config_dir().join("control.yaml")).unwrap_or_default();
     let reach = match relay_address(&yaml) {
-        Some(addr) => Reach::Relay(addr),
+        // Waiting for the tunnel and the certificate, as `up` does: the link needs the certificate's pin.
+        Some(addr) => tokio::runtime::Runtime::new()?.block_on(wait_for_relay(control_port, &addr)),
         None => reach(control_port, false),
     };
     if token {
         return print_token(&reach, &control_bin, &db);
     }
     let code = match &reach {
-        Reach::Tailnet(..) | Reach::Relay(_) => Some(pair_code(&control_bin, &db)?),
+        Reach::Tailnet(..) | Reach::Relay(..) => Some(pair_code(&control_bin, &db)?),
         Reach::Not(_) => None,
     };
     print(&machine_name(), &reach, code.as_deref())
@@ -245,7 +256,7 @@ pub fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
 /// first screen, then "Device token"). Goes once the app that pairs by code is out (sc-11310).
 fn print_token(reach: &Reach, control_bin: &Path, db: &Path) -> anyhow::Result<()> {
     let addr = match reach {
-        Reach::Tailnet(addr, _) | Reach::Relay(addr) => addr,
+        Reach::Tailnet(addr, _) | Reach::Relay(addr, _) => addr,
         Reach::Not(what) => {
             println!("{what}");
             return Ok(());
@@ -321,7 +332,8 @@ mod tests {
     #[ignore = "prints output for review"]
     fn show_the_end() {
         let code = "flp_abcdefghijklmnopqrstuvwxyz234567";
-        print("studio", &Reach::Relay("https://k7m2qx4fpa.fleetlayer.link".into()), Some(code)).unwrap();
+        print("studio", &Reach::Relay("https://k7m2qx4fpa.fleetlayer.link".into(), Some("p".repeat(43))), Some(code))
+            .unwrap();
         println!("----");
         print("studio", &Reach::Tailnet("https://studio.tail1234.ts.net".into(), false), Some(code)).unwrap();
     }
@@ -338,12 +350,17 @@ mod tests {
     #[test]
     fn the_link_carries_the_address_and_code_in_its_fragment() {
         assert_eq!(
-            connect_link("https://laptop.tail1234.ts.net:8443", "flp_abc"),
+            connect_link("https://laptop.tail1234.ts.net:8443", "flp_abc", None),
             "https://fleetlayer.ai/connect#fleet=laptop.tail1234.ts.net:8443&pair=flp_abc"
         );
         assert_eq!(
-            connect_link("https://laptop.tail1234.ts.net", "flp_abc"),
+            connect_link("https://laptop.tail1234.ts.net", "flp_abc", None),
             "https://fleetlayer.ai/connect#fleet=laptop.tail1234.ts.net&pair=flp_abc"
+        );
+        let pin = "AbCd".repeat(10) + "e-_";
+        assert_eq!(
+            connect_link("https://k7m2qx4fpa.fleetlayer.link", "flp_abc", Some(&pin)),
+            format!("https://fleetlayer.ai/connect#fleet=k7m2qx4fpa.fleetlayer.link&pair=flp_abc&pin={pin}")
         );
     }
 }
