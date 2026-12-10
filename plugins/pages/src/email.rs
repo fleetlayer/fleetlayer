@@ -282,7 +282,7 @@ fn styled(html: &str) -> String {
         (
             format!("<blockquote class=\"markdown-alert-{kind}\">"),
             format!(
-                r#"<blockquote style="margin:0 0 16px;padding:12px 16px 0;border-left:3px solid {color};background:{SURFACE_2};border-radius:0 8px 8px 0" class="code"><p class="t" style="margin:0 0 4px;font:600 13px/18px {SANS};color:{INK}">{label}</p>"#
+                r#"<blockquote style="margin:0 0 16px;padding:12px 16px 1px;border-left:3px solid {color};background:{SURFACE_2};border-radius:0 8px 8px 0" class="code"><p class="t" style="margin:0 0 4px;font:600 13px/18px {SANS};color:{INK}">{label}</p>"#
             ),
         )
     };
