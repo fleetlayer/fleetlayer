@@ -1736,6 +1736,18 @@ document.addEventListener("submit", (e) => {
       b.classList.remove("is-busy");
     }
   });
+  // Typing an answer tells the asking session's plugin, at most every 20 seconds and with no words, so its agent
+  // can't withdraw or replace the question under the person without --force (sc-12196).
+  const typedAt = new Map();
+  document.addEventListener("input", (e) => {
+    const f = e.target.closest?.("form.q-answer");
+    if (!f || !e.target.matches("textarea")) return;
+    const now = Date.now();
+    if (now - (typedAt.get(f.action) || 0) < 20000) return;
+    typedAt.set(f.action, now);
+    const csrf = f.querySelector('input[name="csrf"]')?.value || "";
+    fetch(f.action + "/typing", { method: "POST", body: new URLSearchParams({ csrf }) }).catch(() => {});
+  });
   // Enter sends the answer being typed and Shift+Enter starts a new line, as in the session's message box (Nathan,
   // 12 Dec; it was Cmd+Enter before). Cmd+Enter and Ctrl+Enter still send.
   document.addEventListener("keydown", (e) => {
