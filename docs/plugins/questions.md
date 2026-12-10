@@ -76,14 +76,17 @@ the node's plugin named `questions`, about a session that node has, named as the
   everything else waiting on you, in the order it was asked ([Needs you](#needs-you)). The open item shows beside the
   list: its options (the recommended one chosen to start with) and a box for your own words, sent with Send, never on a
   click. Sessions stopped on a harness prompt are there too, answered as on the session's page. A question you answer
-  leaves the list, and the next one opens. The dashboard answers with its delegate token, as you
-  ([The dashboard](../dashboard.md)).
+  leaves the list, and the next one opens. A filter box narrows the list to what has every word you type, Done beside
+  Waiting lists what you've answered ([What you answered](#what-you-answered)), and with nothing waiting the page says
+  "All caught up"; the phone's Needs you has the same Waiting | Done and "All caught up". The dashboard answers with
+  its delegate token, as you ([The dashboard](../dashboard.md)).
 - **The first answer wins.** Several devices may show the same question; the first answer taken is the answer, and
   every other device is told who answered and from where.
 - **A changed question.** The agent can replace a question it asked (`--replaces q_3`). An answer to the old version
   is refused, and the device shows the new one.
 - **Withdrawn.** The agent can withdraw a question it no longer needs (`fleetlayer ask cancel q_3`); it leaves the
-  person's screens.
+  person's screens. One withdrawn while they're typing an answer stays, with their words, and offers to send them to
+  the session as a message, copy them or discard them.
 - **Never a stray word.** `fleetlayer ask` refuses a question that's one word with no question mark, which is
   almost always a mistyped subcommand (`fleetlayer ask ls`), and names the real ones instead of asking it. `fleetlayer
   ask list` is the same as `fleetlayer ask status`.
@@ -175,9 +178,9 @@ that session as a follow-up in your own words ("A follow-up on your question q_7
 From a terminal, `fleetlayer todo done [-q words]` lists your answers to that machine's own sessions, on a machine you
 own: every agent there can run it, so it shows nothing from elsewhere.
 
-On a fleet that seals what sessions say (`sealed_summaries` or `sealed_names`), the control plane keeps no question or
+On a fleet that encrypts what sessions say end to end (`sealed_summaries` or `sealed_names`), the control plane keeps no question or
 answer in the clear: such a row has `sealed: true` and only its kind, its session's ID (no name) and times, and a follow-up still works.
-Sealing its words to your devices, so the apps can show them, is still to come.
+Encrypting its words to your devices, so the apps can show them, is still to come.
 
 These rules are checked by a model (`fleetlayer-models`, `questions`: one answer, taken stays taken, the right
 version, delivered once, ended unanswered only by the agent or a person, and an answer taken never dropped, even when

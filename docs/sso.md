@@ -465,6 +465,7 @@ plugins:
       control_plane: https://control.example
       token_file: ~/.config/fleetlayer/signin-token   # the sign-in token
       listen: 127.0.0.1:7650                    # behind a private HTTPS proxy
+      trusted_proxies: 1                        # that proxy adds X-Forwarded-For (default 0: nothing in front)
       clients:
         - name: hub
           redirect_uris: [https://hub.example/_/auth/callback]

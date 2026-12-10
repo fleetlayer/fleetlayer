@@ -186,5 +186,6 @@ The gate is a node like any other: its state is the node's directory and the tok
   was revoked or expired). Make a new one (step 2).
 - **"this call is too long to show them whole"**: a call that needs your approval but wouldn't fit on the approval
   (about 8,000 characters) isn't put to you; the agent makes smaller calls.
-- **A call you approved asks again**: an approval `for: once` holds for one call with the same arguments. An agent
-  that changed one argument made a different call.
+- **A call you approved asks again**: an approval `for: once` goes only to the call that waited for it, with the
+  arguments you saw. An agent that changed one argument made a different call, and a call that stopped waiting (or
+  went quiet for two minutes) was withdrawn, so approving it granted nothing and its next try asks again.

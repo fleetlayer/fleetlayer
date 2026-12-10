@@ -196,7 +196,9 @@ ask:
 
 An approval, held or not, covers exactly the call you saw: the same session, references, command, folder and reason.
 A call that differs in any of them is a request of its own, even while the first one waits. A hold (`for: 10m`) only
-saves you approving the identical run twice, such as a script that retries.
+saves you approving the identical run twice, such as a script that retries. A `once` approval goes only to the call
+that waited for it: a run that stops waiting (it timed out, or you pressed Ctrl-C) withdraws its request, approving it
+then grants nothing, and the next run asks again ([Approvals](../approvals.md)).
 
 ### A whole run's 1Password access
 

@@ -110,7 +110,9 @@ sends it again.
 fleet key they pin, never from the control plane. Run `fleetlayer plane root key-log --url …` when that fails, when
 the control plane's key log key changes, or when the admin who vouched for it leaves the fleet key: their binding
 stops counting then. It refuses a control plane with no `key_log_key_file`, whose key is derived from a public value:
-give it a key file first.
+give it a key file first. Run `fleetlayer plane root key-log check` on a schedule on an admin device too: it reads the
+whole log and reports anything the control plane logged late, left out or changed ([the key log's
+monitor](access-control.md#the-key-logs-monitor)).
 
 ## Check it
 
@@ -173,6 +175,11 @@ policy](access-control.md#signed-policy)):
 ```sh
 fleetlayer plane root sign-policy --url https://fleet.example.com --policy policy.yaml   # --tenant <id> on a control plane with several
 ```
+
+Before signing, it checks that the fleet key the control plane serves is the newest version in the [key
+log](access-control.md#the-key-transparency-log), against the log this device's [monitor](access-control.md#the-key-logs-monitor)
+checked (`fleetlayer plane root key-log check`, which it asks you to run once first). A control plane that serves no key log
+needs `--unlogged-root`, for one run.
 
 It signs the file as the tenant's next version on top of the version this device signed last there. When another admin
 signed since, or this device never has, it stops and names the control plane's newest version: check it with whoever signed it

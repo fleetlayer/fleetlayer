@@ -304,9 +304,9 @@ plugins:
 > refuses a token file others can read. Chat needs sign-in through Fleetlayer (`signin:`), so `fleetlayer up`'s laptop
 > setup, which uses the login key, has none.
 
-**Sealing what people say.** With `say.seal` in its grants and the policy naming it in `act_for_people`
-(`plugin:pages@<node>`), the service's node seals each message, its pictures and its files to the session's node before
-it goes to the control plane, which passes it on unread ([People's messages](../envelopes.md#peoples-messages)). The
+**Encrypting what people say end to end.** With `say.seal` in its grants and the policy naming it in `act_for_people`
+(`plugin:pages@<node>`), the service's node encrypts each message, its pictures and its files to the session's node
+and signs it before it goes to the control plane, which passes it on unread ([People's messages](../envelopes.md#peoples-messages)). The
 session's node takes it only from a node anchored at the sign-in service that may speak for that person. Without the
 grant, or when the session's ID isn't known yet, messages go in the clear as before.
 
@@ -601,7 +601,9 @@ and the state is tied to the browser that started the sign-in by a cookie. The I
 
 Each space's folder holds a `.fleetlayer-space` file, made when the space is set up. A share that has dropped looks
 like an empty folder, so the marker is what tells the two apart. `GET /healthz` answers 200 while every space's
-folder and marker can be read and the disk that keeps pages' history isn't nearly full, else 503 with what's wrong. The heartbeat is pushed every minute,
+folder and marker can be read and the disk that keeps pages' history isn't nearly full, else 503 with what's wrong.
+With page chats on, it also fails once reads of the fleet from the control plane have failed for 90 seconds (longer
+than a control plane restart takes), and at once when the control plane refuses the service's token. The heartbeat is pushed every minute,
 `success=false` with the reasons in the same case. With sharing on, the public listener's `GET /healthz` answers the
 same way without the reasons; check it from outside, through the tunnel, so a tunnel that's down alerts too.
 

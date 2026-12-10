@@ -51,6 +51,7 @@ plugins:
       control_plane: https://control.example.com    # http://127.0.0.1:<port> on the same machine
       token_file: ~/.config/fleetlayer/signin-token
       listen: 127.0.0.1:7650
+      trusted_proxies: 1                            # the reverse proxy in front adds X-Forwarded-For
       clients: []                                   # step 4
       heartbeat:
         url: https://status.example.com/api/v1/endpoints/signin/external

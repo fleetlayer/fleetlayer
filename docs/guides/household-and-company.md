@@ -58,6 +58,8 @@ fleetlayer admin --tenant home invite add --handle alex --role member --team fam
 
 They open the link on their phone, type their name and make a passkey. The page then tells them to install the
 Fleetlayer app and open it on your fleet (a button, a QR code, or the address to type), and sign in with the same passkey.
+Through Fleetlayer's relay, the page points to the dashboard and to Tailscale instead, until the app can check the
+control plane's key.
 
 **Their machines become theirs when they join:** each `--node` the invite names. Until then, every machine you
 enrolled is yours, theirs included. A machine you enrol later is given to them with
@@ -95,6 +97,11 @@ it on once her phone is a reader (Settings, Approve from this phone, Read sealed
 shows that machine's conversations as encrypted to her devices. The dashboard shows them as encrypted too, unless its
 own node has the same owner as the machine and the policy names its plugin in `act_for_people` ([encrypted
 transcripts](../envelopes.md#sealed-transcripts)).
+
+What she types into her sessions from the dashboard or a page's chat can be encrypted end to end as well: give the
+plugin the `say.seal` grant and name it in `act_for_people`, and its own node encrypts each message to the session's
+machine ([people's messages](../envelopes.md#peoples-messages)). The phone app doesn't encrypt her messages yet, so
+leave `says: {sealed: true}` off her machines until it does, or what she sends from her phone is refused.
 
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are

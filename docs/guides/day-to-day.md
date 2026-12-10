@@ -178,7 +178,11 @@ the migration is done, rebase on main
 ```
 
 Nothing is queued. If the session isn't running, the command fails at once and says so (how and when it stopped),
-and you can try later or do the work another way.
+and you can try later or do the work another way. A message to a machine that's reconnecting (it answered in the
+last two minutes, say while the control plane restarts) waits up to 15 seconds for it, then says it's reconnecting.
+
+On a fleet with Fleetlayer's default rules, the first message from a session on one machine to a session on another
+waits for your yes, once for each pair of machines ([When an agent asks first](laptop.md#when-an-agent-asks-first)).
 
 **From inside an agent session**, the same command names the sender, `<tab> (<node>)`, which is the address to
 answer (`fleetlayer msg send --to 'infra@server' "…"`, as the Fleetlayer skill tells every agent):
@@ -227,7 +231,9 @@ The question shows on its session and under Needs you in the dashboard, in the p
 ([Questions in Claude Code's terminal](../plugins/claude-code-terminal.md)). Your phone is notified with the session's
 name, never the words. The first answer from any device is
 taken and comes back to the session as a message. A question outlives its session: answering one whose session has
-ended resumes it, with your answer as its first message, and Dismiss ends one you won't answer. Claude Code's own question tool, by contrast, stops the session until
+ended resumes it, with your answer as its first message, and Dismiss ends one you won't answer. What you've answered
+stays under Done on Needs you, beside Waiting, with a box to follow it up with the session (`fleetlayer todo done`
+lists your answers to that machine's sessions). Claude Code's own question tool, by contrast, stops the session until
 you answer, and meanwhile it hears no messages or CI results. The [questions plugin](../plugins/questions.md) has to
 run on the agent's node; with `ask: true` in the Claude Code plugin, Claude Code's own questions are turned into
 `fleetlayer ask` too.
@@ -273,7 +279,8 @@ says "No conversation found with session ID"), the tab it opened closes again an
 own last line.
 
 **What it won't do.** It refuses a tab name a running session already has, a session that's already running, and the
-home folder. In herdr it also refuses a tab name that's open at all, even with only a shell left in it, and says which
+home folder. A tab's name is up to 64 characters, with no `@`, backtick or control characters, and can't be `*` or
+`-` (an approval would read those as code or as every session). In herdr it also refuses a tab name that's open at all, even with only a shell left in it, and says which
 tab: herdr can start the agent that ran there again by itself, and a resume beside it would make two copies of one
 session writing one transcript. Close that tab (`herdr tab close <id>`) and resume again. A program can act on the
 refusal without reading its text: its `data` is `{tab, contents, agentStatus, panes}`, where `contents` is `shell` (one
