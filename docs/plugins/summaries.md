@@ -220,7 +220,8 @@ A session that ends its turn with a question, a draft for your yes or a PR to ap
 `fleetlayer ask`, waits where you won't see it: you read Needs you, not every session's replies. When the summary
 model reads such a turn (the newest one, from the last few hours), the plugin waits `nudge_after_seconds` (120) and,
 if the session is still idle with no question open and no prompt showing, sends it one message: "You seem to be
-waiting on Sam (their yes to PR 12), but haven't asked them …", so it asks properly or carries on. Once per idle
+waiting on Sam, but haven't asked them …", so it asks properly or carries on. The message is a fixed sentence with
+only `user_name` in it: nothing the model wrote or a session read goes into it, and it goes only to that session. Once per idle
 stretch; never to a session that asked. It needs the `message.send` grant (above); without it, the node refuses the
 message and the plugin says so once in its log. Turn it off with `nudge_unasked: false`.
 

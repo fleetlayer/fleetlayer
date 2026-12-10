@@ -215,8 +215,11 @@ async fn start(plugin: Arc<Plugin>, peer: Peer) {
     tokio::spawn(async move {
         let (settings, peer, plugin) = out;
         while let Some(event) = ev_rx.recv().await {
-            if let (SummaryEvent::Waiting { session_id, reason }, Some((after, person))) = (&event, &settings.nudge) {
-                nudge_later(plugin.clone(), peer.clone(), session_id.clone(), nudge::text(person, reason), *after);
+            if let SummaryEvent::Waiting { session_id, reason } = &event {
+                tracing::info!("summaries: {session_id}'s newest turn seems to wait on its person: {reason}");
+                if let Some((after, person)) = &settings.nudge {
+                    nudge_later(plugin.clone(), peer.clone(), session_id.clone(), nudge::text(person), *after);
+                }
                 continue;
             }
             if let SummaryEvent::Summary(r) = &event

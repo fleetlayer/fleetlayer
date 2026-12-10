@@ -108,8 +108,8 @@ pub enum SummaryEvent {
     Activity { session_id: String, last_activity: Timestamp },
     /// A catch-up finished writing.
     Catchup(Catchup),
-    /// The session's newest turn ends waiting on its person, who wasn't asked (sc-12096): what it waits for, in a
-    /// line. For the plugin's own nudge, on the node; never published.
+    /// The session's newest turn ends waiting on its person, who wasn't asked (sc-12096): what it waits for, in the
+    /// model's line, for the node's log. For the plugin's own nudge, whose text never includes it; never published.
     Waiting { session_id: String, reason: String },
 }
 

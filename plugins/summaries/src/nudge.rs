@@ -67,13 +67,14 @@ impl Nudges {
     }
 }
 
-/// The nudge, in the session's own terms.
-pub fn text(person: &str, reason: &str) -> String {
+/// The nudge: a fixed sentence with only the configured name in it. Nothing the model wrote or read in a transcript
+/// goes into it, so it can't carry words from what a session read (an email, a page) back as the plugin's own.
+pub fn text(person: &str) -> String {
     let person = if person.is_empty() { "your person" } else { person };
     format!(
-        "You seem to be waiting on {person} ({reason}), but haven't asked them. They read Needs you, not every \
-         session's replies: ask with `fleetlayer ask` so it reaches them, or carry on if you're not waiting. (Once \
-         per idle stretch, from the summaries plugin.)"
+        "You seem to be waiting on {person}, but haven't asked them. They read Needs you, not every session's \
+         replies: ask with `fleetlayer ask` so it reaches them, or carry on if you're not waiting. (Once per idle \
+         stretch, from the summaries plugin.)"
     )
 }
 
@@ -117,9 +118,12 @@ mod tests {
     }
 
     #[test]
-    fn the_nudge_names_the_person_and_what_it_waits_for() {
-        let t = text("Nathan", "his yes to PR 12");
-        assert!(t.starts_with("You seem to be waiting on Nathan (his yes to PR 12)") && t.contains("`fleetlayer ask`"));
-        assert!(text("", "a decision").starts_with("You seem to be waiting on your person"));
+    fn the_nudge_is_a_fixed_sentence_naming_only_the_person() {
+        let t = text("Nathan");
+        assert!(
+            t.starts_with("You seem to be waiting on Nathan, but haven't asked them.")
+                && t.contains("`fleetlayer ask`")
+        );
+        assert!(text("").starts_with("You seem to be waiting on your person"));
     }
 }
