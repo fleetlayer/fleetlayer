@@ -114,3 +114,17 @@ fn an_ending_is_told_in_this_devices_words() {
     assert_eq!(ending("m.user", &"x".repeat(301)), "the other device ended the enrolment (m.user): start again");
     assert_eq!(ending("M U", "x"), "the other device ended the enrolment (?): x");
 }
+
+#[test]
+fn adding_a_device_and_approving_never_take_the_passphrase_from_the_environment() {
+    let url = "https://plane.example".to_string();
+    let start = ChainCommand::Start { url: url.clone(), person: None, handle: None, name: None, label: "cli".into() };
+    assert!(!env_passphrase_unlocks(&start), "starting a chain puts a key that decides on it");
+    assert!(!env_passphrase_unlocks(&ChainCommand::AddDevice { url: url.clone() }));
+    assert!(!env_passphrase_unlocks(&ChainCommand::Approve { url: url.clone(), id: "ap_1".into() }));
+    assert!(
+        env_passphrase_unlocks(&ChainCommand::Deny { url: url.clone(), id: "ap_1".into() }),
+        "refusing only narrows"
+    );
+    assert!(env_passphrase_unlocks(&ChainCommand::Show { url, person: None, plane: false }));
+}

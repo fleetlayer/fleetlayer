@@ -1363,3 +1363,31 @@ async fn sign_policy_replays_what_this_device_didnt_sign() {
     assert!(err.contains("doesn't check out"), "{err}");
     assert_eq!(count().0, 5);
 }
+
+#[test]
+fn the_device_passphrase_variable_is_honoured_only_with_the_test_marker() {
+    assert_eq!(passphrase_from(None, Some("1")), (None, None));
+    let (p, w) = passphrase_from(Some("pw".into()), Some("1"));
+    assert_eq!(p.as_deref(), Some("pw"));
+    assert!(w.unwrap().contains("Never set it where agents run"));
+    for marker in [None, Some("0"), Some("yes")] {
+        let (p, w) = passphrase_from(Some("pw".into()), marker);
+        assert_eq!(p, None, "{marker:?}");
+        assert!(w.unwrap().contains("Ignoring FLEETLAYER_DEVICE_PASSPHRASE"));
+    }
+}
+
+#[test]
+fn signing_the_policy_never_takes_the_passphrase_from_the_environment() {
+    let url = "https://plane.example".to_string();
+    let sign = RootCommand::SignPolicy {
+        url: url.clone(),
+        policy: "policy.yaml".into(),
+        tenant: "default".into(),
+        on: None,
+        out: None,
+        accept_removed_signers: false,
+    };
+    assert!(!env_passphrase_unlocks(&sign), "signing the policy widens what agents may do");
+    assert!(env_passphrase_unlocks(&RootCommand::Show { url, root: None, repin: false }));
+}

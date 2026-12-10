@@ -12,6 +12,9 @@ Most releases need only the installer or a node's own update. These need more, o
   (`fleetlayer-keys-v2/…`), its old leaves logged again at start. Register the new origin and key
   (`GET /.well-known/fleetlayer-key-log`) with each witness, and have an admin sign the key's binding again
   (`fleetlayer plane root key-log`). Nodes read the new log from the start by themselves.
+- **Unreleased, for scripts that set `FLEETLAYER_DEVICE_PASSPHRASE`:** add `FLEETLAYER_TEST_INSECURE_PASSPHRASE=1`
+  beside it, in tests only; without it the variable is ignored. `fleetlayer plane chain start`, `add-device` and `approve`,
+  and `fleetlayer plane root sign-policy`, ask at the terminal whatever is set.
 - **Unreleased, on a plane whose policy has rules for single sessions with names sealed:** those rules now come only
   from a signed policy. Until an admin signs it with `fleetlayer plane root sign-policy`, they grant nothing and refuse
   whatever they might, and `/healthz` reports the tenant as degraded. Nodes start a new `policy.json` and forget their

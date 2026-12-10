@@ -670,7 +670,8 @@ person. Never run it with `--repin`: re-pinning is the person's call, made at th
 too: they're the person's to run, like `init`, and so is `fleetlayer plane root sign-policy`,
 which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`, `add-node`, `add-device`, `join`, `approve`, `deny`: a person's
 [device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key with its passphrase: suggest the
-command, and let the person run it. `invite-node` needs no passphrase, and its output is a join token: put it
+command, and let the person run it. `add-device` and `approve` ask at the terminal and never read
+`FLEETLAYER_DEVICE_PASSPHRASE`, so don't try to drive them for the person. `invite-node` needs no passphrase, and its output is a join token: put it
 only in the node's token file. Once a tenant's policy is signed, `acl apply` is refused for it, and while names are
 sealed a policy with rules for single sessions has to be signed: a change is the person signing the new file on their
 device. Give them the command it names; if

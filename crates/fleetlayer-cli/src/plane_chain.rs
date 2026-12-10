@@ -391,8 +391,16 @@ async fn fetch_links(client: &reqwest::Client, base: &str, token: &str, query: &
 }
 
 pub async fn run(command: ChainCommand, json_out: bool) -> anyhow::Result<()> {
-    let passphrase = std::env::var("FLEETLAYER_DEVICE_PASSPHRASE").ok();
+    let passphrase = crate::plane_root::env_passphrase().filter(|_| env_passphrase_unlocks(&command));
     run_in(&config_dir(), command, json_out, passphrase.as_deref()).await
+}
+
+/// Whether `command` may unlock this device's key with the test-only passphrase from the environment
+/// ([`crate::plane_root::env_passphrase`]). What puts a key that decides on a chain (`start`, `add-device`) or approves
+/// never does: it asks at the terminal (`approve` checks this again for itself). The rest only read or narrow, or add a
+/// node, which never decides.
+fn env_passphrase_unlocks(command: &ChainCommand) -> bool {
+    !matches!(command, ChainCommand::Start { .. } | ChainCommand::AddDevice { .. } | ChainCommand::Approve { .. })
 }
 
 pub(crate) async fn run_in(

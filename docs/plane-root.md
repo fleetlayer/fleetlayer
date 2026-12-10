@@ -52,7 +52,8 @@ checks it for you). Then it asks for the setup code (typed, so it stays out of y
 list) and a passphrase of at least 10 characters to encrypt this device's key with, writes the recovery kit, and sends
 version 1. If the control plane refuses it, nothing is kept. If its answer is lost, the kit and the key are kept and `init`
 says how to check whether the fleet key was made.
-For a script setting up a test fleet, `FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` answer the two
+For a script setting up a test fleet, `FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` (honoured only beside
+`FLEETLAYER_TEST_INSECURE_PASSPHRASE=1`) answer the two
 questions.
 
 **A control plane that waits for its owner** (a [hosted cell](cells.md), whose card answers `{"state": "waiting"}`): `init`
@@ -74,7 +75,8 @@ the control plane's cell to report its ID there. Another ID stops it before anyt
 No answer in time stops it too; run it again (the set-up is kept), or pass `--plane` with the ID the page shows by
 then. The account service is Fleetlayer's hosted one (`https://api.fleetlayer.ai`) unless `--account-url` or
 `FLEETLAYER_ACCOUNT_URL` names another. For a control plane you set up this way, nothing in `init` needs a terminal: with
-`FLEETLAYER_SETUP_CODE` and `FLEETLAYER_DEVICE_PASSPHRASE` set, it runs in a script. **A self-hosted control plane that waits
+`FLEETLAYER_SETUP_CODE`, `FLEETLAYER_DEVICE_PASSPHRASE` and `FLEETLAYER_TEST_INSECURE_PASSPHRASE=1` set, it runs in a
+test script. **A self-hosted control plane that waits
 for its owner** has no account service behind its setup code: `--self-hosted` skips the check, for a control plane you run at an
 address you typed yourself. Neither `--self-hosted` nor another account service is taken for an address under
 `fleetlayer.cloud`, and `--self-hosted` isn't taken for a code from Fleetlayer's account page (they start `frs_h_`):
