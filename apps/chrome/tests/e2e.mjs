@@ -88,6 +88,10 @@ async function shoot(page, name, fullPage = true) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.evaluate(() => document.fonts.ready);
     await sleep(300);
+    // The token is new on every run: a made-up one of its length takes its place in a shot.
+    await page.evaluate(() => document.querySelectorAll('.auth-token-code').forEach(code => {
+      code.textContent = 'example-token-'.padEnd(43, '0');
+    }));
     await page.screenshot({ path: `${SHOTS}/${name}-${scheme}.png`, fullPage });
   }
 }
@@ -117,10 +121,10 @@ check((await setup.getByLabel('Browser tool token').textContent()) === token, 'a
 await setup.evaluate(() => {
   navigator.clipboard.writeText = async text => { window.copied = text; };
 });
+await shoot(setup, 'panel-setup', false);
 await setup.getByRole('button', { name: 'Copy' }).click();
 await setup.getByRole('button', { name: 'Copied' }).waitFor();
 check((await setup.evaluate(() => window.copied)) === token, 'Copy copies exactly what the token file holds');
-await shoot(setup, 'panel-setup', false);
 check(!/playwright/i.test(await setup.locator('body').innerText()), "the panel doesn't say Playwright");
 await setup.close();
 
