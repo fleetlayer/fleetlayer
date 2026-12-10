@@ -1198,6 +1198,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
                 place: q.place.as_deref().and_then(crate::todo::Where::of).unwrap_or(crate::todo::Where::All),
                 q: q.q.as_deref().unwrap_or(""),
                 done: q.view.as_deref() == Some("done"),
+                fleet: Some((snap.sessions.iter().filter(|x| views::session_busy(x)).count(), snap.sessions.len())),
             };
             crate::todo::page(
                 &crate::todo::entries(&waiting, &pending, &snap.sessions),

@@ -236,7 +236,11 @@ const todoApply = () => {
   if (none) {
     none.hidden = shown.length > 0;
     const waiting = rows.some((r) => r.dataset.view !== "done" && !todoGoing.has(todoKeyOf(r)));
-    none.textContent = f.q.length ? "Nothing matches" : f.view === "waiting" && !waiting ? "All caught up" : "Nothing here";
+    const caughtUp = !f.q.length && f.view === "waiting" && !waiting;
+    // The whole empty state with nothing waiting; only its line otherwise (Nathan, 10 Dec 2026).
+    box.classList.toggle("is-caught-up", caughtUp);
+    const title = none.querySelector(".todo-none-title") || none;
+    title.textContent = f.q.length ? "Nothing matches" : caughtUp ? "All caught up" : "Nothing here";
   }
   document.querySelectorAll(".todo-filters [data-kind]").forEach((a) => {
     const kind = a.dataset.kind;

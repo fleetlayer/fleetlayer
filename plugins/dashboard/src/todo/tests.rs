@@ -66,8 +66,8 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
     let o = page(&all, None, Some("gone"), Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"class="todo""#), "one that's gone falls back to the first: {o}");
     assert!(
-        page(&[], None, None, Filter::default(), Ok(()), &c).contains("quiet-empty"),
-        "a quiet line with nothing waiting"
+        page(&[], None, None, Filter::default(), Ok(()), &c).contains(r#"<div class="todo is-caught-up">"#),
+        "the empty state with nothing waiting"
     );
 }
 
@@ -162,7 +162,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
     );
     // A kind with nothing in it says so.
     let o = page(&all, None, None, Filter { kind: Some(Kind::Approvals), ..Filter::default() }, Ok(()), &c);
-    assert!(o.contains(r#"<p class="quiet-empty todo-none">Nothing here</p>"#), "{o}");
+    assert!(o.contains(r#"<p class="todo-none-title">Nothing here</p>"#) && !o.contains("is-caught-up"), "{o}");
     // The filter box (Nathan, 10 Dec): every row carries the words it's found by, its questions and options too, and
     // the box shows what the address asked for; the script does the narrowing.
     let o = page(&all, None, None, Filter { q: "Region <eu>", ..Filter::default() }, Ok(()), &c);
@@ -193,7 +193,22 @@ fn done_shows_what_was_asked_and_answered() {
     let o = page(&[], Some(&done), None, Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"<a href="/needs-you" data-view="waiting" aria-current="page">Waiting<span class="seg-count">0</span></a>"#), "{o}");
     assert!(o.contains(r#"data-view="done" hidden>"#), "{o}");
-    assert!(o.contains(r#"<p class="quiet-empty todo-none">All caught up</p>"#), "{o}");
+    // Nothing waiting: the list's place is the empty state, with the last answers opening their cards.
+    assert!(
+        o.contains(r#"<div class="todo is-caught-up">"#)
+            && o.contains(r#"<p class="todo-none-title">All caught up</p>"#),
+        "{o}"
+    );
+    assert!(
+        o.contains(r#"<a class="caught-up-row" href="/needs-you?view=done&amp;item="#)
+            && o.contains("Follow up</span>"),
+        "{o}"
+    );
+    assert!(o.contains(r#"href="/needs-you?view=done">All answered"#), "{o}");
+    let o = page(&[], Some(&done), None, Filter { fleet: Some((2, 9)), ..Filter::default() }, Ok(()), &c);
+    assert!(o.contains("2 of your 9 sessions are working · "), "{o}");
+    let o = page(&[], None, None, Filter { fleet: Some((0, 1)), ..Filter::default() }, Ok(()), &c);
+    assert!(o.contains("Your one session isn't working right now") && !o.contains("caught-up-recent"), "{o}");
     // Done: the newest open, its card sealed; the other's card has the question, his choice, his words and when.
     let o = page(&[], Some(&done), None, Filter { done: true, ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"data-view="done" aria-current="true">"#), "{o}");

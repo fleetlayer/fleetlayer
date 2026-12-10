@@ -88,7 +88,7 @@ impl Done {
         }
     }
 
-    fn who(&self) -> String {
+    pub(super) fn who(&self) -> String {
         format!("{}@{}", self.session_name, self.node)
     }
 
@@ -102,7 +102,7 @@ impl Done {
     }
 
     /// Its row's title: the one kept, else what an approval asked, else the kind and who asked.
-    fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         self.title
             .clone()
             .filter(|t| !t.trim().is_empty())
