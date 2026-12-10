@@ -17,6 +17,7 @@ use std::time::Duration;
 use fleetlayer_protocol::ext::Status;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 /// How long one call may take. Orca answers list and send calls in milliseconds; a wait passes its own timeout.
@@ -107,9 +108,28 @@ impl Orca {
     }
 
     pub async fn call_within(&self, method: &str, params: Value, within: Duration) -> Result<Value, Failure> {
+        self.request(method, params, None, within).await
+    }
+
+    /// Call one method with an `orchestrationRequestId` beside its params: Orca keys a change by it, so one sent
+    /// twice happens once.
+    pub async fn call_keyed(&self, method: &str, params: Value, request_id: &str) -> Result<Value, Failure> {
+        self.request(method, params, Some(request_id), CALL_TIMEOUT).await
+    }
+
+    async fn request(
+        &self,
+        method: &str,
+        params: Value,
+        request_id: Option<&str>,
+        within: Duration,
+    ) -> Result<Value, Failure> {
         let (socket, token) = self.runtime().await?;
         let id = format!("fleetlayer-{}", next_id());
-        let request = json!({"id": id, "authToken": token, "method": method, "params": params});
+        let mut request = json!({"id": id, "authToken": token, "method": method, "params": params});
+        if let Some(key) = request_id {
+            request["orchestrationRequestId"] = json!(key);
+        }
         let run = async {
             let stream = tokio::net::UnixStream::connect(&socket).await.map_err(|e| match e.kind() {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused => {
@@ -200,7 +220,16 @@ pub struct AgentRow {
     pub agent_type: Option<String>,
     #[serde(default)]
     pub state_started_at: Option<f64>,
+    /// A chat's conversation, which keeps its ID through `/clear`: chats only.
+    #[serde(default)]
+    pub orca_session_id: Option<String>,
+    /// A chat's title, as Orca shows it.
+    #[serde(default)]
+    pub conversation_name: Option<String>,
 }
+
+/// Where a chat's rows point: `orca_session_id:<the chat's session>`.
+pub const CHAT: &str = "orca_session_id:";
 
 /// A terminal from `terminal.list` (`RuntimeTerminalSummary`).
 #[derive(Debug, Clone, Deserialize)]
@@ -233,11 +262,13 @@ pub struct HostScope {
     pub omitted_host_ids: Vec<String>,
 }
 
-/// One agent running in an Orca terminal, in the plugin's terms.
+/// One agent in Orca, in a terminal or in Orca's chat panel, in the plugin's terms.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Agent {
-    /// Its terminal handle, the session's address.
+    /// The session's address: its terminal handle, or `orca_session_id:<conversation>` for a chat.
     pub handle: String,
+    /// A chat's own session (Orca's, not the harness's), which `/clear` replaces. None for a terminal.
+    pub chat: Option<String>,
     pub pane_key: String,
     /// The worktree's name as Orca's sidebar shows it.
     pub worktree: String,
@@ -297,6 +328,18 @@ pub fn clean_title(title: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
+/// What a chat is called: its worktree's name, as for a terminal; with several agents in the worktree,
+/// `<worktree>/<the chat's title>`, or its conversation's first characters before it has one.
+pub fn chat_name(worktree: &str, title: Option<&str>, conversation: &str, several: bool) -> String {
+    let id: String = conversation.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
+    let base = if worktree.trim().is_empty() { format!("chat-{id}") } else { worktree.trim().to_string() };
+    if !several {
+        return base;
+    }
+    let chat = title.and_then(clean_title).unwrap_or_else(|| format!("chat-{id}"));
+    format!("{base}/{chat}")
+}
+
 fn short(handle: &str) -> String {
     let id = handle.strip_prefix("term_").unwrap_or(handle);
     let id: String = id.chars().filter(|c| *c != '-').take(8).collect();
@@ -319,11 +362,34 @@ pub fn agents(worktrees: &[Worktree], terminals: &[Terminal]) -> Vec<Agent> {
                 t.connected.then_some((a, *t))
             })
             .collect();
-        let several = rows.len() > 1;
+        let chats: Vec<&AgentRow> =
+            w.agents.iter().filter(|a| a.address.as_deref().is_some_and(|h| h.starts_with(CHAT))).collect();
+        let several = rows.len() + chats.len() > 1;
+        let worktree = if w.display_name.is_empty() { &w.branch } else { &w.display_name };
+        for a in chats {
+            let Some(harness) = harness(a.agent_type.as_deref(), None) else { continue };
+            let session = a.address.as_deref().unwrap_or_default().trim_start_matches(CHAT).to_string();
+            let conversation = a.orca_session_id.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| session.clone());
+            out.push(Agent {
+                handle: format!("{CHAT}{conversation}"),
+                chat: Some(session),
+                pane_key: a.pane_key.clone(),
+                worktree: worktree.clone(),
+                repo: w.repo.clone(),
+                cwd: w.path.clone(),
+                tab: chat_name(worktree, a.conversation_name.as_deref(), &conversation, several),
+                harness,
+                status: status(&a.state),
+                status_since_ms: a.state_started_at.map(|ms| ms as i64),
+                session_id: None,
+                host: None,
+            });
+        }
         for (a, t) in rows {
             let Some(harness) = harness(a.agent_type.as_deref(), t.agent_identity.as_deref()) else { continue };
             out.push(Agent {
                 handle: t.handle.clone(),
+                chat: None,
                 pane_key: a.pane_key.clone(),
                 worktree: if w.display_name.is_empty() { w.branch.clone() } else { w.display_name.clone() },
                 repo: w.repo.clone(),
@@ -407,6 +473,34 @@ impl Orca {
 
     pub async fn close(&self, handle: &str) -> Result<(), Failure> {
         self.call("terminal.close", json!({"terminal": handle})).await.map(|_| ())
+    }
+
+    /// Give an agent a message: typed into its terminal, or sent to its chat, where Orca queues it behind a turn
+    /// that's running.
+    pub async fn message(&self, a: &Agent, text: &str) -> Result<(), Failure> {
+        if a.chat.is_none() {
+            return self.type_message(&a.handle, text).await;
+        }
+        let r = self.call_keyed("agent.send", json!({"id": a.handle, "text": text}), &uuid()).await?;
+        chat_sent(&r)
+    }
+
+    /// Stop an agent's turn: Esc in a terminal, Orca's Stop in a chat.
+    pub async fn stop(&self, a: &Agent) -> Result<(), Failure> {
+        let Some(chat) = &a.chat else { return self.interrupt(&a.handle).await };
+        let r = self.call("agentSession.cancel", json!({"envelope": cancel_envelope(chat, now_ms())})).await?;
+        if r.get("ok").and_then(Value::as_bool) == Some(false) {
+            return Err(Failure::Other(format!("Orca didn't stop the chat's turn: {}", r["refusal"])));
+        }
+        Ok(())
+    }
+
+    /// Close an agent's terminal, or its chat (Orca keeps the conversation, which the person can open again).
+    pub async fn close_agent(&self, a: &Agent) -> Result<(), Failure> {
+        match &a.chat {
+            None => self.close(&a.handle).await,
+            Some(chat) => self.call("agentSession.close", json!({"sessionId": chat})).await.map(|_| ()),
+        }
     }
 
     /// Open a terminal in the Orca worktree that holds `cwd`, in the background (it doesn't take the person's focus),
@@ -513,6 +607,48 @@ fn shell_word(w: &str) -> String {
     format!("'{}'", w.replace('\'', "'\\''"))
 }
 
+/// Whether an `agent.send` answer says the chat took the message.
+pub fn chat_sent(r: &Value) -> Result<(), Failure> {
+    match r.get("status").and_then(Value::as_str) {
+        Some("accepted") => Ok(()),
+        Some("refused") => Err(Failure::Other(format!(
+            "Orca refused the message: {}",
+            r.get("message").and_then(Value::as_str).unwrap_or("no reason given")
+        ))),
+        _ => Err(Failure::Other(format!("Orca's answer to agent.send isn't what this plugin expects: {r}"))),
+    }
+}
+
+/// The envelope Orca's Stop takes for a chat: an operation ID (`<ms, 13 digits>-<32 hex>`) and a fingerprint of the
+/// call, the SHA-256 of its fields as sorted JSON. A Stop doesn't check the fence, which must still be positive.
+pub fn cancel_envelope(session: &str, now_ms: u128) -> Value {
+    let payload = json!({"fields": {}, "method": "agentSession.cancel", "sessionId": session});
+    json!({
+        "sessionId": session,
+        "clientOperationId": format!("{now_ms:013}-{}", uuid().replace('-', "")),
+        "expectedRuntimeFence": 1,
+        "payloadFingerprint": hex::encode(Sha256::digest(payload.to_string().as_bytes())),
+    })
+}
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or_default()
+}
+
+/// A random UUID (version 4), from the standard library's own random seed and the clock.
+pub fn uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos());
+    h.write_u64(next_id());
+    let seed = format!("{}-{}-{}", h.finish(), std::process::id(), next_id());
+    let mut b: [u8; 16] = Sha256::digest(seed.as_bytes())[..16].try_into().unwrap_or_default();
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    let x = hex::encode(b);
+    format!("{}-{}-{}-{}-{}", &x[0..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
+}
+
 /// Whether a `terminal.send` answer (`{"send": {...}}`) says the text went in.
 pub fn sent(r: &Value) -> Result<(), Failure> {
     let Some(r) = r.get("send") else {
@@ -547,6 +683,8 @@ pub use fleetlayer_plugin::claude::{Registration, registrations as claude_regist
 pub struct Place {
     pub pane_key: Option<String>,
     pub handle: Option<String>,
+    /// A chat's session (`ORCA_AGENT_SESSION_ID`): Orca's chat panel runs its agent with that and no terminal.
+    pub chat: Option<String>,
 }
 
 pub fn place_in(environ: &[u8]) -> Place {
@@ -557,6 +695,8 @@ pub fn place_in(environ: &[u8]) -> Place {
             p.pane_key = Some(v.to_string());
         } else if let Some(v) = var.strip_prefix("ORCA_TERMINAL_HANDLE=") {
             p.handle = Some(v.to_string());
+        } else if let Some(v) = var.strip_prefix("ORCA_AGENT_SESSION_ID=") {
+            p.chat = Some(v.to_string());
         }
     }
     p
@@ -580,10 +720,12 @@ pub fn place_of(pid: u32) -> Option<Place> {
     Some(place_in(text.as_bytes()))
 }
 
-/// Claude Code's session in an agent's terminal: the registration whose process runs in that pane.
+/// Claude Code's session in an agent's terminal or chat: the registration whose process runs in that pane, or for
+/// that chat.
 pub fn claude_session(a: &Agent, placed: &[(Registration, Place)], known: &[String]) -> Option<String> {
-    let (r, _) = placed.iter().find(|(_, p)| {
-        p.pane_key.as_deref() == Some(a.pane_key.as_str()) || p.handle.as_deref() == Some(a.handle.as_str())
+    let (r, _) = placed.iter().find(|(_, p)| match &a.chat {
+        Some(chat) => p.chat.as_deref().is_some_and(|c| c == chat || a.handle.strip_prefix(CHAT) == Some(c)),
+        None => p.pane_key.as_deref() == Some(a.pane_key.as_str()) || p.handle.as_deref() == Some(a.handle.as_str()),
     })?;
     Some(
         fleetlayer_plugin::claude::shown_session(
@@ -742,6 +884,100 @@ mod tests {
     }
 
     #[test]
+    fn chats_in_orcas_chat_panel_are_sessions_too() {
+        let ps = json!({"worktrees": [{
+        "worktreeId": "wt1", "repo": "app", "path": "/src/app", "branch": "fix-login", "displayName": "fix-login",
+        "agents": [
+            {"paneKey": "structured-agent-session-c-now:9f", "address": "orca_session_id:c-now",
+             "orcaSessionId": "c-root", "state": "blocked", "agentType": "claude", "conversationName": "Fix login",
+             "stateStartedAt": 1765190000000.0, "structuredHostOwned": true},
+        ]}, {
+        "worktreeId": "wt2", "repo": "app", "path": "/src/app2", "branch": "docs", "displayName": "",
+        "agents": [
+            {"paneKey": "structured-agent-session-d:1", "address": "orca_session_id:d", "state": "working",
+             "agentType": "claude"},
+            {"paneKey": "tab1:leaf1", "address": "term_a", "state": "done", "agentType": "codex"},
+        ]}]});
+        let list = json!({"terminals": [{"handle": "term_a", "worktreePath": "/src/app2", "tabId": "tab1",
+            "leafId": "leaf1", "title": "codex", "connected": true}]});
+        let (worktrees, _) = parse_ps(&ps).unwrap();
+        let found = agents(&worktrees, &parse_terminals(&list).unwrap());
+        assert_eq!(found.len(), 3, "{found:?}");
+        let c = &found[0];
+        assert_eq!(c.handle, "orca_session_id:c-root", "addressed by its conversation, which outlives a /clear");
+        assert_eq!(c.chat.as_deref(), Some("c-now"));
+        assert_eq!((c.tab.as_str(), c.cwd.as_str(), c.harness.as_str()), ("fix-login", "/src/app", "claude"));
+        assert_eq!(c.status, Status::Blocked);
+        assert_eq!(c.status_since_ms, Some(1_765_190_000_000));
+        // Two agents in one worktree: each named after it, the untitled chat by its ID.
+        assert_eq!(found[1].handle, "orca_session_id:d");
+        assert_eq!(found[1].tab, "docs/chat-d");
+        assert_eq!(found[2].handle, "term_a");
+        assert_eq!(found[2].tab, "docs/codex");
+    }
+
+    #[test]
+    fn a_chat_takes_a_message_orca_accepted() {
+        assert_eq!(chat_sent(&json!({"status": "accepted", "receipt": {"delivery": "admitted_queued"}})), Ok(()));
+        let refused = chat_sent(&json!({"status": "refused", "code": "agent_remote", "message": "on another host"}));
+        assert_eq!(refused, Err(Failure::Other("Orca refused the message: on another host".into())));
+        assert!(chat_sent(&json!({"send": {"accepted": true}})).is_err());
+    }
+
+    #[test]
+    fn a_chats_stop_carries_orcas_fingerprint() {
+        let e = cancel_envelope("c-now", 1_765_190_000_000);
+        assert_eq!(e["sessionId"], "c-now");
+        let op = e["clientOperationId"].as_str().unwrap();
+        assert!(op.starts_with("1765190000000-") && op.len() == 14 + 32, "{op}");
+        // sha256('{"fields":{},"method":"agentSession.cancel","sessionId":"c-now"}'), as Orca canonicalises it.
+        let canonical = r#"{"fields":{},"method":"agentSession.cancel","sessionId":"c-now"}"#;
+        assert_eq!(e["payloadFingerprint"], hex::encode(Sha256::digest(canonical.as_bytes())));
+        assert_eq!(e["expectedRuntimeFence"], 1);
+        let id = uuid();
+        assert_eq!((id.len(), &id[14..15]), (36, "4"), "{id}");
+        assert_ne!(uuid(), id);
+    }
+
+    #[tokio::test]
+    async fn a_chat_is_messaged_stopped_and_closed_through_orcas_chat_methods() {
+        let send = json!({"status": "accepted", "receipt": {"delivery": "admitted_submitted"}});
+        let (_dir, orca, mut seen) = fake_orca(vec![
+            ("agent.send", send),
+            ("agentSession.cancel", json!({"ok": true, "value": {"cancelled": true}})),
+            ("agentSession.close", json!({"ok": true})),
+        ])
+        .await;
+        let chat = Agent {
+            handle: format!("{CHAT}c-root"),
+            chat: Some("c-now".into()),
+            pane_key: String::new(),
+            worktree: "x".into(),
+            repo: String::new(),
+            cwd: "/".into(),
+            tab: "x".into(),
+            harness: "claude".into(),
+            status: Status::Working,
+            status_since_ms: None,
+            session_id: None,
+            host: None,
+        };
+        orca.message(&chat, "hello").await.unwrap();
+        orca.stop(&chat).await.unwrap();
+        orca.close_agent(&chat).await.unwrap();
+        let mut calls = vec![];
+        while let Ok(c) = seen.try_recv() {
+            calls.push(c);
+        }
+        let seen = calls;
+        assert_eq!(seen[0]["method"], "agent.send");
+        assert_eq!(seen[0]["params"], json!({"id": "orca_session_id:c-root", "text": "hello"}));
+        assert_eq!(seen[0]["orchestrationRequestId"].as_str().map(str::len), Some(36), "keyed, as Orca requires");
+        assert_eq!(seen[1]["params"]["envelope"]["sessionId"], "c-now");
+        assert_eq!(seen[2]["params"], json!({"sessionId": "c-now"}));
+    }
+
+    #[test]
     fn a_closed_terminal_is_no_session() {
         let ps = json!({"worktrees": [{"worktreeId": "wt1", "displayName": "x", "agents": [
             {"paneKey": "t:l", "address": "term_a", "state": "done", "agentType": "claude"}]}]});
@@ -778,7 +1014,12 @@ mod tests {
     #[test]
     fn a_process_knows_its_terminal_from_its_environment() {
         let env = b"HOME=/h\0ORCA_PANE_KEY=tab1:leaf1\0ORCA_TERMINAL_HANDLE=term_a\0PATH=/bin\0";
-        assert_eq!(place_in(env), Place { pane_key: Some("tab1:leaf1".into()), handle: Some("term_a".into()) });
+        assert_eq!(
+            place_in(env),
+            Place { pane_key: Some("tab1:leaf1".into()), handle: Some("term_a".into()), chat: None }
+        );
+        let chat = b"ORCA_STRUCTURED_SESSION=1\0ORCA_AGENT_SESSION_ID=s-2\0";
+        assert_eq!(place_in(chat), Place { chat: Some("s-2".into()), ..Place::default() });
         assert_eq!(place_in(b"HOME=/h\0"), Place::default());
         // Our own process on Linux: no Orca variables (unless the tests run inside Orca).
         if cfg!(target_os = "linux") && std::env::var_os("ORCA_TERMINAL_HANDLE").is_none() {
@@ -790,6 +1031,7 @@ mod tests {
     fn claude_codes_session_is_found_by_its_pane() {
         let a = Agent {
             handle: "term_new".into(),
+            chat: None,
             pane_key: "tab1:leaf1".into(),
             worktree: "x".into(),
             repo: String::new(),
@@ -802,13 +1044,22 @@ mod tests {
             host: None,
         };
         let reg = |pid, id: &str| Registration { pid, session_id: id.into(), parked_job_id: None };
-        let at = |pane: &str, handle: &str| Place { pane_key: Some(pane.into()), handle: Some(handle.into()) };
+        let at =
+            |pane: &str, handle: &str| Place { pane_key: Some(pane.into()), handle: Some(handle.into()), chat: None };
         let known = vec!["s1".to_string(), "s2".to_string()];
         let placed = vec![(reg(1, "s1"), at("tab9:leaf9", "term_other")), (reg(2, "s2"), at("tab1:leaf1", "term_old"))];
         assert_eq!(claude_session(&a, &placed, &known), Some("s2".into()), "its pane, though its handle was re-minted");
-        let by_handle = vec![(reg(3, "s3"), Place { pane_key: None, handle: Some("term_new".into()) })];
+        let by_handle = vec![(reg(3, "s3"), Place { handle: Some("term_new".into()), ..Place::default() })];
         assert_eq!(claude_session(&a, &by_handle, &known), Some("s3".into()));
         assert_eq!(claude_session(&a, &placed[..1], &known), None, "no process in that pane");
+
+        // A chat's agent is found by the chat's session, now or as it began (before a /clear).
+        let chat = Agent { handle: format!("{CHAT}c-root"), chat: Some("c-now".into()), ..a };
+        let in_chat = |id: &str| Place { chat: Some(id.into()), ..Place::default() };
+        let placed = vec![(reg(4, "s4"), in_chat("c-other")), (reg(5, "s5"), in_chat("c-now"))];
+        assert_eq!(claude_session(&chat, &placed, &known), Some("s5".into()));
+        assert_eq!(claude_session(&chat, &[(reg(6, "s6"), in_chat("c-root"))], &known), Some("s6".into()));
+        assert_eq!(claude_session(&chat, &placed[..1], &known), None);
     }
 
     #[test]
