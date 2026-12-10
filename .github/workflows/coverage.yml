@@ -29,9 +29,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: ./.github/actions/rust
         with:
-          toolchain: "1.99.1"
           components: llvm-tools
       # No build cache: instrumented builds share nothing with CI's, and a cache of their own would crowd the repo's
       # 10 GB (ci.yml).

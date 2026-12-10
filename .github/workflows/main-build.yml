@@ -117,9 +117,8 @@ jobs:
         with:
           ref: ${{ needs.gate.outputs.commit }}
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+      - uses: ./.github/actions/rust
         with:
-          toolchain: "1.99.1"
           targets: ${{ matrix.target }}
       # release.yml's lists, from this commit's release.yml.
       - name: Read the release's binaries and packages
