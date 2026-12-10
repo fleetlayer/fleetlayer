@@ -288,12 +288,13 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
             if (options.root && account.address == DemoOptions.ADDRESS) DemoPlane.roots(client, account.address, rootless = options.page == "planeroot.new") { options.launched.epochSeconds } else null
         },
         secretSenderFor = { _, _ -> DemoSecretSender() },
-        // A question typed into and withdrawn: its draft on the phone before the fleet is first read.
+        // A question typed into and withdrawn: its draft on the phone before the fleet is first read, stamped by the real
+        // clock, which drafts are let go by (a week), not the frozen one.
         stores = memoryStores().let { make ->
             { account ->
                 make(account).also { store ->
                     if (options.withdrawn && account.id.isEmpty() && store.read(ANSWER_DRAFTS_FILE) == null) {
-                        store.write(ANSWER_DRAFTS_FILE, AnswerDraft.mapToJson(mapOf(DemoOptions.WITHDRAWN_ID to DemoOptions.WITHDRAWN.copy(at = options.launched.toEpochMilliseconds()))).toString())
+                        store.write(ANSWER_DRAFTS_FILE, AnswerDraft.mapToJson(mapOf(DemoOptions.WITHDRAWN_ID to DemoOptions.WITHDRAWN.copy(at = kotlin.time.Clock.System.now().toEpochMilliseconds()))).toString())
                     }
                 }
             }
