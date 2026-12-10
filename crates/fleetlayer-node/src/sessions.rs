@@ -371,18 +371,7 @@ fn only_pane(
     if panes.next().is_some() {
         return None;
     }
-    let address = pane.meta.address.clone()?;
-    // A session another manager already runs (a herdr tab listed under the harness's own ID) isn't this pane's, even
-    // when it's the only one in the folder: Orca's chat in a folder where herdr runs Claude Code took that tab's
-    // name and its messages (sc-12206).
-    let unnamed = format!("@{address}");
-    if sessions
-        .get(&info.session_id)
-        .is_some_and(|s| s.manager.is_some() && s.manager_id.as_deref() != Some(unnamed.as_str()))
-    {
-        return None;
-    }
-    Some(address)
+    pane.meta.address.clone()
 }
 
 /// A prompt's tool with its kind and what it acts on, from the same table as the timeline's
@@ -591,10 +580,14 @@ impl Registry {
             let harness = meta.harness.as_deref();
             let other_agent =
                 |s: &Session| s.meta.harness.as_deref().is_some_and(|h| harness.is_some_and(|mine| mine != h));
+            // Nor a session another manager already runs (a herdr tab listed under the harness's own ID), whether the
+            // pane came from the harness's address or the folder: Orca's chat in a folder where herdr ran Claude Code
+            // took that tab's name and its messages (sc-12206). One joined to this same pane before stays joined.
+            let other_manager = |s: &Session| s.manager.is_some() && s.manager_id.as_deref() != Some(unnamed.as_str());
             if sessions.get(&unnamed).is_some_and(other_agent)
-                || sessions
-                    .get(&info.session_id)
-                    .is_some_and(|s| other_agent(s) || s.harness_plugin.as_deref().is_some_and(|p| p != plugin))
+                || sessions.get(&info.session_id).is_some_and(|s| {
+                    other_agent(s) || other_manager(s) || s.harness_plugin.as_deref().is_some_and(|p| p != plugin)
+                })
             {
                 continue;
             }
@@ -2083,6 +2076,15 @@ mod tests {
         let s1 = r.get("s1").await.unwrap();
         assert_eq!((s1.manager.as_deref(), s1.tab()), (Some("herdr"), Some("mobile")), "still herdr's tab");
         assert!(r.get("@orca_session_id:c1").await.is_some(), "the chat stays apart");
+        // The same when the harness names the pane itself (an agent that inherited another manager's pane variable).
+        let claude = at(
+            info("s1", "", json!({"harness": "claude", "address": "orca_session_id:c1", "deliverable": true})),
+            "/w",
+        );
+        r.replace("claude", Role::Harness, vec![claude]).await;
+        let s1 = r.get("s1").await.unwrap();
+        assert_eq!((s1.manager.as_deref(), s1.tab()), (Some("herdr"), Some("mobile")), "still herdr's tab");
+        assert!(r.get("@orca_session_id:c1").await.is_some());
     }
 
     #[tokio::test]
