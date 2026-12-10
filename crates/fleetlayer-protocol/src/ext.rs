@@ -130,6 +130,10 @@ pub mod method {
     /// hands a secret back in an answer instead of a bundle (the 1Password plugin's `reveal`). `SyncSeal` →
     /// `{sealed}` (grant `sync.publish`).
     pub const SYNC_SEAL: &str = "_fleetlayer.dev/sync/seal";
+    /// Plugin → node: a person's words, signed by this node and sealed to the node of the session they're for, for a
+    /// plugin that sends them as that person (the dashboard, a page's chat; sc-10486). `SaySeal` → `{sealed}`, which
+    /// the plugin sends as `sealed` in its say. Grant `say.seal`, and the policy's `act_for_people` naming the plugin.
+    pub const SAY_SEAL: &str = "_fleetlayer.dev/say/seal";
     pub const SYNC_APPLY: &str = "_fleetlayer.dev/sync/apply";
     /// Node to a `sync_target` plugin: remove everything you wrote from every bundle (a role's window ended).
     pub const SYNC_FORGET: &str = "_fleetlayer.dev/sync/forget";
@@ -1839,6 +1843,8 @@ pub struct SyncSeal {
     pub target: String,
     pub items: Vec<SyncItem>,
 }
+
+pub use crate::sealed_say::SaySeal;
 
 /// `_fleetlayer.dev/sync/publish`
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

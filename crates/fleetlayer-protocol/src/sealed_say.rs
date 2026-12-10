@@ -101,3 +101,26 @@ impl std::fmt::Debug for SayPlain {
             .finish_non_exhaustive()
     }
 }
+
+/// `_fleetlayer.dev/say/seal`: what a person says to one session, by its node and ID, for this node to sign and seal.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaySeal {
+    /// The session's node.
+    pub node: String,
+    /// The session's ID.
+    pub session: String,
+    /// Who says it: the signed-in person's ID (`p_…`).
+    pub for_person: String,
+    /// The say's message ID, as the plugin sends it (`messageId`).
+    pub id: String,
+    /// Where they said it, shown after their name (`dashboard`, a page's address).
+    #[serde(default)]
+    pub via: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub images: Vec<SayImage>,
+    #[serde(default)]
+    pub files: Vec<SayFile>,
+}

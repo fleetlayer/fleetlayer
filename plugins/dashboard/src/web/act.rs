@@ -144,6 +144,13 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
         Act::Command(command) => ("/v1/sessions/command", serde_json::json!({"command": command})),
     };
     body["to"] = Value::String(format!("{id}@{node}"));
+    // A signed-in person's words sealed to the session's node by the dashboard's own, where it's set up to (sc-10486):
+    // only the envelope and the message ID go to the control plane.
+    if let (Act::Say(..), Source::Control(_), Some(peer), Some(p)) = (&act, &app.source, &app.node, &v.person)
+        && let Some(sealed) = fleetlayer_plugin::say_seal::seal_say(peer, &node, &id, &p.sub, "dashboard", &body).await
+    {
+        fleetlayer_plugin::say_seal::put_sealed(&mut body, sealed);
+    }
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(
             serde_json::json!({"done": match &act { Act::Say(..) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered", Act::Restart(_) => "restarted", Act::Model(_) => "model_set", Act::Command(_) => "typed" },

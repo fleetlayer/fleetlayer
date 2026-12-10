@@ -6,8 +6,10 @@
 //! - sealed within [`SayPlain::MAX_AGE`], and taken once: its body's hash is claimed in `delivery-ids.json` like a
 //!   sealed address (`deliver::Deliveries`), so a copy the plane kept can't be typed again;
 //! - signed by the person's device, its approver key as the sign-in service pins it now (asked each time, so a removed
-//!   device fails at delivery, not only when it sent); a say a node vouches for (the dashboard's or pages') isn't
-//!   taken yet (sc-10486 stage 2).
+//!   device fails at delivery, not only when it sent); or vouched for by a node (the dashboard's or a page's, which seal
+//!   for the person signed in there: [`seal`]) whose sign key its anchor at the sign-in service names, and that may
+//!   speak for that person here: the person's own node, or a node owned as this one is (on a person's node, only for
+//!   her), as summaries are sealed to the dashboard's node.
 //!
 //! Then this node writes the line naming the speaker itself, `From <name> (<via>): `, unless the person is this node's
 //! owner as the sign-in service says (`openbao::owner_of`): never on the plane's word. A node with `says: sealed: true`
@@ -54,8 +56,8 @@ pub struct Opened {
     pub images: Vec<l::SayImage>,
     pub files: Vec<l::SayFile>,
     pub speaker: Option<SaySpeaker>,
-    /// Signed by the person's own device (not only vouched for by a node).
-    pub by_device: bool,
+    /// Signed by the person's device or vouched for by a node this one checked, never the plane's word alone.
+    pub signed: bool,
 }
 
 /// How many sealed says a minute this node looks up a device's key for: each costs a request to the sign-in service.
@@ -71,6 +73,23 @@ fn device_ask_allowed(now_ms: i64) -> bool {
     }
     m.1 += 1;
     m.1 <= DEVICE_ASKS_PER_MINUTE
+}
+
+/// How many sealed says a minute one person's are checked here: one person's flood (or a plane replaying theirs) can't
+/// use up [`DEVICE_ASKS_PER_MINUTE`] for everyone.
+const PERSON_SAYS_PER_MINUTE: u32 = 30;
+
+static PERSON_SAYS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, (i64, u32)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+fn person_say_allowed(person: &str, now_ms: i64) -> bool {
+    let mut m = PERSON_SAYS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let minute = now_ms / 60_000;
+    m.retain(|_, (at, _)| *at == minute);
+    let (at, n) = m.entry(person.to_string()).or_insert((minute, 0));
+    *at = minute;
+    *n += 1;
+    *n <= PERSON_SAYS_PER_MINUTE
 }
 
 fn now_ms() -> i64 {
@@ -93,13 +112,15 @@ pub async fn open(
     drop(opened);
     let plain: SayPlain = serde_json::from_str(&signed.body).map_err(|_| refused("not a person's message".into()))?;
     check_plain(&plain, &node.name, session_id, id, now_ms()).map_err(refused)?;
-    let by_device = signed.device.is_some();
     match (&signed.device, &signed.node) {
         (Some(device), None) => device_check(node, device, &plain, &signed).await.map_err(refused)?,
-        (None, Some(_)) => {
-            return Err(refused("a message a node vouches for isn't taken yet: send it from the app".into()));
-        }
+        (None, Some(signer)) => node_check(node, signer, &plain, &signed).await.map_err(refused)?,
         _ => return Err(refused("it's signed by a device or a node, one of them".into())),
+    }
+    // Counted only once its signature and signer check out: anyone with this node's public key can seal a message
+    // naming a person, and mustn't use up their minute. Before it's taken, so a message refused here can be tried again.
+    if !person_say_allowed(&plain.person, now_ms()) {
+        return Err(refused("too many sealed messages from this person this minute: try again shortly".into()));
     }
     // Taken once: the plane can't hand the same sealed copy over again.
     let hash = hex::encode(sha2::Sha256::digest(signed.body.as_bytes()));
@@ -112,7 +133,7 @@ pub async fn open(
         Some(s) => with_line(&line(s), plain.text),
         None => plain.text,
     };
-    Ok(Opened { text, images: plain.images, files: plain.files, speaker, by_device })
+    Ok(Opened { text, images: plain.images, files: plain.files, speaker, signed: true })
 }
 
 /// The checks of what's inside that need nothing fetched: what it is, for this node, this session and this message,
@@ -170,6 +191,120 @@ async fn device_check(
     )
 }
 
+/// A node's word that `plain.person` said it (the dashboard's, a page's): its signature under the say domain, with the
+/// key its anchor at the sign-in service names (never a key pinned on first use, nor the plane's list alone), from a node
+/// that may speak for that person here ([`may_vouch`]).
+async fn node_check(node: &Node, signer: &str, plain: &SayPlain, signed: &SignedSay) -> Result<(), String> {
+    let key = if signer == node.name {
+        fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node))?.public_bytes()
+    } else {
+        let anchor = crate::sealed::anchored(node)
+            .await
+            .into_iter()
+            .find(|(n, _)| n == signer)
+            .and_then(|(_, p)| p.anchored)
+            .ok_or_else(|| {
+                format!("{signer} isn't anchored at the sign-in service, so this node takes no message it vouches for")
+            })?;
+        let (_, raw) = crate::secret_put::listed_sign_key(node, signer).await?;
+        if fleetlayer_secrets::workload::fingerprint(&raw) != anchor.key {
+            return Err(format!("{signer}'s sign key isn't the one its anchor at the sign-in service names"));
+        }
+        raw
+    };
+    fleetlayer_secrets::workload::verify_say(signed.body.as_bytes(), &signed.sig, &key)?;
+    let mine = crate::openbao::owner_of(node, &node.name, 60).await;
+    let theirs = if signer == node.name { mine.clone() } else { crate::openbao::owner_of(node, signer, 60).await };
+    may_vouch(signer, &plain.person, mine, theirs)
+}
+
+/// Whether a node owned by `theirs` may speak for `person` on this one, owned by `mine` (both as the sign-in service
+/// says): the person's own node; or a node owned alike (a team's, the tenant's, nobody's), where on a person's node
+/// only for her. The rule summaries are sealed to the dashboard's node by.
+fn may_vouch(
+    signer: &str,
+    person: &str,
+    mine: Result<Option<String>, String>,
+    theirs: Result<Option<String>, String>,
+) -> Result<(), String> {
+    let (mine, theirs) = match (mine, theirs) {
+        (Ok(m), Ok(t)) => (m, t),
+        (Err(e), _) | (_, Err(e)) => return Err(format!("whose nodes these are can't be checked now: {e}")),
+    };
+    if theirs.as_deref() == Some(person) {
+        return Ok(());
+    }
+    let personal = |o: &Option<String>| o.as_deref().is_some_and(|o| o.starts_with("p_"));
+    if mine == theirs && (!personal(&mine) || mine.as_deref() == Some(person)) {
+        return Ok(());
+    }
+    Err(format!("{signer} may not speak for {person} on this node: it's neither theirs nor owned as this one is"))
+}
+
+/// Seal what a person says, for a plugin of this node that sends it as them (`_fleetlayer.dev/say/seal`, sc-10486): the
+/// control plane must let the plugin act for them (`act_for_people`), and the session's node must have proven its keys
+/// to this one. Signed with this node's key, recorded in its audit log (who, where and which message, never the words),
+/// and sealed to the session's node only.
+pub async fn seal(
+    node: &Node,
+    plugin: &str,
+    s: fleetlayer_protocol::ext::SaySeal,
+) -> Result<serde_json::Value, RpcError> {
+    let bad = |what: &str| RpcError::invalid_params(format!("a say to seal needs {what}"));
+    if s.node.is_empty() || s.node.contains(['@', ' ']) {
+        return Err(bad("its session's node"));
+    }
+    if s.session.is_empty() || s.session.len() > 128 || s.session.contains(['@', ' ', '/']) {
+        return Err(bad("its session's ID"));
+    }
+    if s.id.is_empty() || s.id.len() > 64 || s.id.contains('/') {
+        return Err(bad("its message ID (at most 64 characters, no /)"));
+    }
+    let caller = format!("plugin:{plugin}");
+    crate::sealed::acting_for(node, &caller, &s.for_person).await?;
+    let peer =
+        node.link.peer().await.ok_or_else(|| RpcError::not_here("this node isn't linked to a control plane now"))?;
+    let offered = crate::sync::offered_keys(&peer).await?;
+    let mut results = vec![];
+    let targets = [s.node.clone()];
+    let plans = crate::sync::plan(node, &targets, &offered, &mut results).await?;
+    let now = now_ms();
+    let plans = crate::sync::prove(node, &peer, &format!("{plugin}/say"), now as u64, plans, &mut results).await?;
+    let Some((target, plan)) = plans.into_iter().next() else {
+        let why = results.first().and_then(|r| r["error"].as_str()).unwrap_or("refused").to_string();
+        return Err(RpcError::refused(why));
+    };
+    let detail = serde_json::json!({"person": s.for_person, "message": s.id, "plugin": plugin}).to_string();
+    if let Err(why) = crate::audit::record(node, "seal", &format!("say:{}@{}", s.session, s.node), &detail).await {
+        return Err(RpcError::refused(format!("{} couldn't record this in the audit log: {why}", node.name)));
+    }
+    let plain = SayPlain {
+        kind: SayPlain::KIND.into(),
+        node: target.clone(),
+        session: s.session,
+        id: s.id,
+        person: s.for_person,
+        via: s.via,
+        at: now,
+        text: s.text,
+        images: s.images,
+        files: s.files,
+    };
+    let body = serde_json::to_string(&plain).map_err(|e| RpcError::internal(e.to_string()))?;
+    drop(plain);
+    let key = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node))
+        .map_err(|e| RpcError::refused(format!("this node can't sign a message: {e}")))?;
+    let signed = SignedSay { sig: key.sign_say(body.as_bytes()), body, device: None, node: Some(node.name.clone()) };
+    let bytes = serde_json::to_vec(&signed).map_err(|e| RpcError::internal(e.to_string()))?;
+    let sealed = crate::sync::seal_planned(&target, &plan, &bytes).map_err(|e| RpcError::refused(e.to_string()))?;
+    if sealed.len() > l::SEALED_SAY_MAX {
+        return Err(RpcError::invalid_params(
+            "that message is too big to seal: send fewer or smaller pictures and files",
+        ));
+    }
+    Ok(serde_json::json!({"sealed": sealed}))
+}
+
 /// Who to name in front of the words: nobody when the signer owns this node by the sign-in service's word, otherwise
 /// the signer, with the plane's name for them only when the plane names the same person.
 fn named(plain: &SayPlain, speaker: Option<&SaySpeaker>, owner: Result<Option<String>, String>) -> Option<SaySpeaker> {
@@ -179,7 +314,7 @@ fn named(plain: &SayPlain, speaker: Option<&SaySpeaker>, owner: Result<Option<St
     let told = speaker.filter(|s| s.id == plain.person);
     let name = told.map(|s| plain_line(&s.name, 60)).filter(|n| !n.is_empty()).unwrap_or_else(|| plain.person.clone());
     Some(SaySpeaker {
-        person: told.map_or_else(|| l::person_signer(&plain.person), |s| s.person.clone()),
+        person: l::person_signer(&plain.person),
         name,
         via: plain_line(&plain.via, 120),
         id: plain.person.clone(),
@@ -252,7 +387,7 @@ mod tests {
         let s = named(&p, Some(&told), Ok(Some("p_sam".into()))).unwrap();
         assert_eq!(
             (s.name.as_str(), s.via.as_str(), s.person.as_str()),
-            ("Dana K", "the Fleetlayer app", "person:dana")
+            ("Dana K", "the Fleetlayer app", "person:p_dana"),
         );
         assert_eq!(line(&s), "From Dana K (the Fleetlayer app): ");
         // Can't check the owner: named. No owner: named.
@@ -267,6 +402,32 @@ mod tests {
     }
 
     /// A node with `says: sealed: true` refuses a say in the clear, and only that.
+    #[test]
+    fn who_may_vouch_for_a_person() {
+        let p = |s: &str| Ok(Some(s.to_string()));
+        let ok = |mine, theirs| may_vouch("web", "p_dana", mine, theirs).is_ok();
+        assert!(ok(p("p_lee"), p("p_dana")), "her own node vouches for her anywhere");
+        assert!(ok(p("team:ops"), p("team:ops")), "owned alike");
+        assert!(ok(Ok(None), Ok(None)), "nobody's alike");
+        assert!(ok(p("p_dana"), p("p_dana")));
+        assert!(!ok(p("p_lee"), p("p_lee")), "on Lee's node, Lee's other node speaks only for Lee");
+        assert!(!ok(p("team:ops"), p("team:web")), "owned differently");
+        assert!(!ok(p("team:ops"), Ok(None)));
+        assert!(!ok(Ok(None), p("team:ops")));
+        assert!(!ok(Err("down".into()), p("p_dana")), "never guessed");
+    }
+
+    #[test]
+    fn one_persons_says_have_their_own_budget() {
+        let minute = 7 * 60_000;
+        for _ in 0..PERSON_SAYS_PER_MINUTE {
+            assert!(person_say_allowed("p_budget", minute));
+        }
+        assert!(!person_say_allowed("p_budget", minute), "past the budget");
+        assert!(person_say_allowed("p_budget_other", minute), "someone else's are counted apart");
+        assert!(person_say_allowed("p_budget", minute + 60_000), "a new minute");
+    }
+
     #[test]
     fn a_sealing_node_refuses_clear_says() {
         let clear = l::SessionAction::Say {

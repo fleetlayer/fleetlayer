@@ -569,6 +569,14 @@ summaries stay "Sealed" there. The login key's holder sees "Sealed", since nobod
 the control plane whether the dashboard may still read for that person, keeps a yes for five minutes, and the control
 plane audits it as the dashboard reading for them once a day.
 
+## Sealing what people say
+
+With `say.seal` added to its grants (`grants: [access.check, transcript.read, say.seal]`) and the policy naming it in
+`act_for_people`, the dashboard's node seals each message a signed-in person sends, with its pictures and files, to
+the session's node, and the control plane passes it on unread ([People's messages](envelopes.md#peoples-messages)). The
+node seals only for a person the control plane says the dashboard may act for, at most 30 messages a minute each, and
+audits each one. Without the grant, messages go in the clear as before.
+
 ## What it reads
 
 Its calls to the control plane, made at most once every three seconds however many people are looking (plus, for

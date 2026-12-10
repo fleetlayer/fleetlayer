@@ -378,7 +378,7 @@ mod sealed_say {
         let p = say("e2e-say-hers", "sid-1", "m-1", "p_a", "hello");
         let s = sealed_to(&hers, &p, &phone, device("p_a", "apk_a"));
         let o = open(&hers, s.clone()).await.unwrap();
-        assert_eq!((o.text.as_str(), o.speaker, o.by_device), ("hello", None, true));
+        assert_eq!((o.text.as_str(), o.speaker, o.signed), ("hello", None, true));
         let e = open(&hers, s).await.unwrap_err();
         assert!(e.message.contains("taken already"), "{}", e.message);
 
@@ -402,5 +402,56 @@ mod sealed_say {
         let p = say("e2e-say-hers", "sid-2", "m-1", "p_a", "hello");
         let e = open(&hers, sealed_to(&hers, &p, &phone, device("p_a", "apk_a"))).await.unwrap_err();
         assert!(e.message.contains("another session"), "{}", e.message);
+    }
+
+    /// Sealed to `to`'s two keys, signed by `key` under the node say domain, as vouched for by `signer`.
+    fn vouched(to: &Node, p: &SayPlain, key: &fleetlayer_secrets::workload::NodeKey, signer: &str) -> String {
+        let body = serde_json::to_string(p).unwrap();
+        let signed = SignedSay { sig: key.sign_say(body.as_bytes()), body, device: None, node: Some(signer.into()) };
+        let bytes = serde_json::to_vec(&signed).unwrap();
+        crate::pq::seal_nested(&to.identity.to_public().to_string(), &to.pq_public_key, &bytes).unwrap()
+    }
+
+    /// A say a node vouches for (the dashboard's, sealing for the person signed in there): taken with that node's own
+    /// key from a node owned alike; refused with another key, from a node not anchored at the sign-in service, and on a
+    /// person's node for someone else (sc-10486 stage 2).
+    #[tokio::test]
+    async fn a_say_a_node_vouches_for_is_checked_too() {
+        crate::test_watchdog::watch();
+        let owners = HashMap::from([("e2e-vouch-hers", Some("p_a")), ("e2e-vouch-team", None)]);
+        let issuer = sign_in(owners, vec![]).await;
+        let homes: Vec<_> = (0..2).map(|_| tempfile::tempdir().unwrap()).collect();
+        let hers = node_at(homes[0].path(), "e2e-vouch-hers", &issuer, &[]);
+        let team = node_at(homes[1].path(), "e2e-vouch-team", &issuer, &[]);
+        let key_of =
+            |n: &Node| fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(n)).unwrap();
+        let told = SaySpeaker { person: "person:ann".into(), name: "Ann".into(), via: "x".into(), id: "p_a".into() };
+        let open = |node: &Arc<Node>, sealed: String| {
+            let (node, told) = (node.clone(), told.clone());
+            async move { crate::sealed_say::open(&node, "sid-1", Some("person:ann/m-1"), &sealed, Some(&told)).await }
+        };
+
+        // Its own dashboard, on a node nobody owns: taken, and she's named.
+        let p = say("e2e-vouch-team", "sid-1", "m-1", "p_a", "hello");
+        let o = open(&team, vouched(&team, &p, &key_of(&team), "e2e-vouch-team")).await.unwrap();
+        assert_eq!((o.text.as_str(), o.signed), ("From Ann (the Fleetlayer app): hello", true));
+        assert_eq!(o.speaker.unwrap().person, "person:p_a", "who said it comes from what was signed");
+
+        // Another key in its name; a node the sign-in service has no anchor for.
+        let p = say("e2e-vouch-team", "sid-1", "m-2", "p_a", "hello");
+        let open2 = |node: &Arc<Node>, sealed: String| {
+            let (node, told) = (node.clone(), told.clone());
+            async move { crate::sealed_say::open(&node, "sid-1", Some("person:ann/m-2"), &sealed, Some(&told)).await }
+        };
+        let forged = fleetlayer_secrets::workload::NodeKey::from_seed([7; 32]);
+        let e = open2(&team, vouched(&team, &p, &forged, "e2e-vouch-team")).await.unwrap_err();
+        assert!(e.message.contains("doesn't match"), "{}", e.message);
+        let e = open2(&team, vouched(&team, &p, &forged, "e2e-vouch-web")).await.unwrap_err();
+        assert!(e.message.contains("isn't anchored"), "{}", e.message);
+
+        // Her node, vouching for someone else on itself: on a person's node, only for her.
+        let p = say("e2e-vouch-hers", "sid-1", "m-1", "p_b", "hello");
+        let e = open(&hers, vouched(&hers, &p, &key_of(&hers), "e2e-vouch-hers")).await.unwrap_err();
+        assert!(e.message.contains("may not speak for p_b"), "{}", e.message);
     }
 }

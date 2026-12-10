@@ -507,7 +507,7 @@ fn only_anchored(
 /// sealed with both layers) through the control plane as `bundle` (so access control decides it as it does the
 /// bundle), answered with a hash over this node, the target, its key and the challenge. Targets that prove themselves
 /// are marked proven and kept; the rest go into `results` with why.
-async fn prove(
+pub(crate) async fn prove(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
     bundle: &str,

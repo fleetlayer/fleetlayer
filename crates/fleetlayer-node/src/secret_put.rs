@@ -542,19 +542,11 @@ pub(crate) async fn signer_key(node: &Node, signer: &str) -> Result<[u8; 32], St
         let own = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node))?;
         return Ok(own.public_bytes());
     }
-    let peer = node.link.peer().await.ok_or("this node isn't linked to a control plane now")?;
-    let fleet: Value = peer.request(l::method::FLEET, &json!({})).await.map_err(|e| e.message)?;
-    let listed = fleet["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|n| n["name"] == signer)
-        .and_then(|n| n["signKey"].as_str())
-        .ok_or_else(|| format!("{signer} has no sign key the fleet lists, so its put can't be checked"))?;
-    let raw = fleetlayer_secrets::workload::public_key(listed)?;
+    let (listed, raw) = listed_sign_key(node, signer).await?;
     let fingerprint = fleetlayer_secrets::workload::fingerprint(&raw);
     let anchor =
         crate::sealed::anchored(node).await.into_iter().find(|(n, _)| n == signer).and_then(|(_, p)| p.anchored);
+    let listed = listed.as_str();
     if let Some(a) = anchor {
         return if a.key == fingerprint {
             Ok(raw)
@@ -587,6 +579,23 @@ pub(crate) async fn signer_key(node: &Node, signer: &str) -> Result<[u8; 32], St
             Ok(raw)
         }
     }
+}
+
+/// The sign key the fleet lists for `signer`, as listed and raw: only the control plane's word until it's checked
+/// against the node's anchor or a pin.
+pub(crate) async fn listed_sign_key(node: &Node, signer: &str) -> Result<(String, [u8; 32]), String> {
+    let peer = node.link.peer().await.ok_or("this node isn't linked to a control plane now")?;
+    let fleet: Value = peer.request(l::method::FLEET, &json!({})).await.map_err(|e| e.message)?;
+    let listed = fleet["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|n| n["name"] == signer)
+        .and_then(|n| n["signKey"].as_str())
+        .ok_or_else(|| format!("{signer} has no sign key the fleet lists, so what it signed can't be checked"))?
+        .to_string();
+    let raw = fleetlayer_secrets::workload::public_key(&listed)?;
+    Ok((listed, raw))
 }
 
 /// Keep a put: the registry and the metadata first, then its file; a file that can't be written puts both back.
