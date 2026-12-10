@@ -1574,14 +1574,10 @@ pub fn session_page(
                 ),
                 _ => addr(other),
             };
-            let by = h["by"]
-                .as_str()
-                .filter(|b| !b.is_empty())
-                .map(|b| match b.strip_prefix("-@") {
-                    Some(_) => esc(&format!(" · from {}", crate::model::who_plain(b))),
-                    None => format!(" · by {}", addr(b)),
-                })
-                .unwrap_or_default();
+            let by = h["by"].as_str().filter(|b| !b.is_empty()).map(|b| {
+                crate::model::from_shell(b).map_or_else(|| format!(" · by {}", addr(b)), |t| esc(&format!(" · {t}")))
+            });
+            let by = by.unwrap_or_default();
             let _ = write!(
                 facts,
                 r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {other_html}</p><p class="row-sub">{}{by}</p></div></div>"#,

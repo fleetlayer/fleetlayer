@@ -1223,6 +1223,11 @@ impl Cache {
 
 /// Who did something, in words: a machine's own shell (`-@laptop`) is "a shell on laptop", never the raw `-@` form
 /// (Nathan, 10 Dec 2026); anyone else stays as given.
+/// "from a shell on laptop" for a handoff a shell made (`-@laptop`); None for a session, which is named as itself.
+pub fn from_shell(by: &str) -> Option<String> {
+    by.starts_with("-@").then(|| format!("from {}", who_plain(by)))
+}
+
 pub fn who_plain(who: &str) -> String {
     match who.strip_prefix("-@") {
         Some(node) => format!("a shell on {node}"),
