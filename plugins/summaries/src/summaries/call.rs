@@ -192,6 +192,12 @@ pub fn parse_summary(v: &Value) -> Result<Summary, CallError> {
     }
 }
 
+/// What the session's newest turn waits on its person for, from the summary answer: None when it doesn't.
+pub fn parse_waiting(v: &Value) -> Option<String> {
+    let w = v.get("waiting_on_user").and_then(Value::as_str).unwrap_or("").trim();
+    (!w.is_empty()).then(|| w.chars().take(200).collect())
+}
+
 pub fn parse_catchup(v: &Value) -> Result<String, CallError> {
     let text = v.get("catchup").and_then(Value::as_str).unwrap_or("").trim().to_owned();
     if text.is_empty() { Err(CallError::Failed("empty catch-up".into())) } else { Ok(text) }
@@ -237,6 +243,10 @@ mod tests {
         assert_eq!(parse_summary(&v).unwrap(), Summary::NoChange);
         assert!(parse_summary(&json!({"status": "update", "page": "p"})).is_err());
         assert!(parse_summary(&json!({"status": "maybe"})).is_err());
+        let w = json!({"status": "no_change", "waiting_on_user": " their yes to PR 12 "});
+        assert_eq!(parse_waiting(&w).as_deref(), Some("their yes to PR 12"));
+        assert_eq!(parse_waiting(&json!({"status": "no_change", "waiting_on_user": " "})), None);
+        assert_eq!(parse_waiting(&json!({"status": "no_change"})), None);
     }
 
     #[test]

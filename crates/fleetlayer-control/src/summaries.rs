@@ -68,7 +68,7 @@ pub async fn store(db: &Db, tenant: &str, node: &str, event: &SummaryEvent) -> a
             .await?;
             Ok(())
         }
-        SummaryEvent::Catchup(_) => Ok(()),
+        SummaryEvent::Catchup(_) | SummaryEvent::Waiting { .. } => Ok(()),
     }
 }
 

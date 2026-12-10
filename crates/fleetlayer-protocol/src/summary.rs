@@ -108,6 +108,9 @@ pub enum SummaryEvent {
     Activity { session_id: String, last_activity: Timestamp },
     /// A catch-up finished writing.
     Catchup(Catchup),
+    /// The session's newest turn ends waiting on its person, who wasn't asked (sc-12096): what it waits for, in the
+    /// model's line, for the node's log. For the plugin's own nudge, whose text never includes it; never published.
+    Waiting { session_id: String, reason: String },
 }
 
 /// A summary event on its way from a node to the control plane.
@@ -161,6 +164,11 @@ pub struct SummariesConfig {
     pub model: String,
     /// The person's name the prompts use ("since Sam's last message"). Empty means "the user".
     pub user_name: String,
+    /// Nudge a session whose newest turn waits on its person without asking them (`fleetlayer ask`), once per
+    /// idle stretch (sc-12096). Needs the `message.send` grant.
+    pub nudge_unasked: bool,
+    /// How long such a session stays idle before the nudge, in seconds.
+    pub nudge_after_seconds: u64,
 }
 
 impl Default for SummariesConfig {
@@ -175,6 +183,8 @@ impl Default for SummariesConfig {
             sweep: true,
             model: "sonnet".into(),
             user_name: String::new(),
+            nudge_unasked: true,
+            nudge_after_seconds: 120,
         }
     }
 }

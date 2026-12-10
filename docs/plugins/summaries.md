@@ -185,7 +185,7 @@ adopted so nothing it summarised is summarised again.
 plugins:
   - name: summaries
     command: fleetlayer-summaries
-    grants: [sessions.watch, summary.publish]
+    grants: [sessions.watch, summary.publish, message.send]
     config:
       dir: ~/notes/summaries            # optional
       publish: full                      # full | sentence | none
@@ -214,6 +214,17 @@ published as the reading `plugin.status`, key `summaries`:
 `problem` is set once a summary has waited more than an hour past the soonest reset it waits for (an hour after it
 began, when no account says when it frees up), and the node's health and heartbeat turn red with it.
 
+## Sessions waiting on you without asking
+
+A session that ends its turn with a question, a draft for your yes or a PR to approve, but doesn't ask with
+`fleetlayer ask`, waits where you won't see it: you read Needs you, not every session's replies. When the summary
+model reads such a turn (the newest one, from the last few hours), the plugin waits `nudge_after_seconds` (120) and,
+if the session is still idle with no question open and no prompt showing, sends it one message: "You seem to be
+waiting on Sam without asking them …", so it asks properly or carries on. The message is a fixed sentence with
+only `user_name` in it: nothing the model wrote or a session read goes into it, and it goes only to that session. Once per idle
+stretch; never to a session that asked. It needs the `message.send` grant (above); without it, the node refuses the
+message and the plugin says so once in its log. Turn it off with `nudge_unasked: false`.
+
 ## How it decides (the engine)
 
 A port of claude-summarizer (MIT). The plugin follows the node's sessions (`_fleetlayer.dev/sessions/subscribe`) and
@@ -227,8 +238,9 @@ up on a chunk after three failures, and its own state under `~/.local/state/flee
 after a successful call. A blocked session (waiting on a person) is never summarised; `done` counts as idle.
 
 Settings and defaults: `idle_seconds` 60, `min_gap_seconds` 1800, `max_concurrent` 2, `input_cap_chars` 48000,
-`daily_chunk_days` 30, `sweep` true, `model` sonnet, `enabled` true.
+`daily_chunk_days` 30, `sweep` true, `model` sonnet, `enabled` true, `nudge_unasked` true, `nudge_after_seconds` 120.
 
 The plugin hands the node a `fleetlayer_protocol::summary::SummaryEvent`: `Summary(SummaryRecord)` (key: session ID
 and period; a later record for the same period replaces it), `Activity` (the last real activity, after every
-successful call) or `Catchup` (not published yet).
+successful call), `Catchup` (not published yet) or `Waiting` (a turn waiting on the person, for the nudge above; never
+published).

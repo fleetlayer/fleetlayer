@@ -117,6 +117,9 @@ the node's plugin named `questions`, about a session that node has, named as the
 
 ## Needs you
 
+A session that waits on you without asking doesn't show here. The [summaries plugin](summaries.md#sessions-waiting-on-you-without-asking)
+notices such a turn and nudges the session once to ask.
+
 The phone's Needs you tab and the dashboard's Needs you page are one list of everything waiting for the person: approvals
 they may decide, questions, `--done` tasks, pages to look at and sessions stopped on a harness prompt, in the order
 they were asked. It's the same list on every device, read from `GET /v1/todo`:
