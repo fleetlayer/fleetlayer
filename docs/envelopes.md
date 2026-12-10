@@ -468,8 +468,12 @@ message's ID, never the words, and it writes no line of its own in front of them
   both of the node's keys, as a secret put is.
 - **Who signs it.** The person's phone, with its approver key. The node checks the signature against that key as the
   sign-in service pins it at the moment of delivery, so a device removed since it sent the message fails. A message
-  signed by the person's own device isn't marked as the plane's word on a node that doesn't trust its plane. Messages
-  from the dashboard and a page's chat, vouched for by the node that serves them, come in a later stage.
+  signed by the person's own device isn't marked as the plane's word on a node that doesn't trust its plane. The
+  dashboard and a page's chat have no key of the person's: their node seals and signs the message for them (`say.seal`
+  in the plugin's grants, and the policy naming it in `act_for_people`). The session's node takes such a message only
+  from a node whose key is anchored at the sign-in service (never one it first meets), and only when that node is the
+  person's own or has the same owner as the session's node. On a node a person owns, only that person may be spoken
+  for. Each person gets at most 30 vouched messages a minute.
 - **What the node checks.** That it opens with its keys, is for this node, this session and this message, was
   sealed in the last ten minutes, and hasn't been taken before (its hash is remembered like a sealed address's
   delivery ID). Then it writes the line naming the speaker itself, `From <name> (<where>): `, unless the person
@@ -483,7 +487,8 @@ says:
   sealed: true
 ```
 
-Turn it on once the apps the node's people use seal their messages: until then their messages are refused.
+Turn it on once the apps the node's people use seal their messages: until then their messages are refused. The
+dashboard and pages seal theirs once they have the `say.seal` grant; the phone apps follow in a later stage.
 
 ## The API
 

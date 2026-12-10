@@ -120,15 +120,16 @@ pub async fn serve(node: &Arc<Node>, mut req: SessionActServe) -> Result<Value, 
             speaker.as_ref(),
         )
         .await?;
-        signed = o.by_device;
+        signed = o.signed;
         (*text, *images, *files, *speaker, *sealed) = (o.text, o.images, o.files, o.speaker, None);
     }
-    SIGNED_BY_DEVICE.scope(signed, serve_opened(node, req)).await
+    SIGNED_SAY.scope(signed, serve_opened(node, req)).await
 }
 
 tokio::task_local! {
-    /// The say being served was signed by the person's device (`crate::sealed_say`): not marked as the plane's word.
-    static SIGNED_BY_DEVICE: bool;
+    /// The say being served was signed by the person's device or vouched for by a node (`crate::sealed_say`): not
+    /// marked as the plane's word.
+    static SIGNED_SAY: bool;
 }
 
 /// [`serve`], with a sealed say opened.
@@ -331,7 +332,7 @@ pub(crate) async fn here(
             if let Some(s) = &speaker {
                 crate::named_says::record(node, s, &text).await;
             }
-            let text = if SIGNED_BY_DEVICE.try_with(|s| *s).unwrap_or(false) {
+            let text = if SIGNED_SAY.try_with(|s| *s).unwrap_or(false) {
                 text
             } else {
                 crate::hosted::unsigned_say(node, text)

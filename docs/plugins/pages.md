@@ -304,6 +304,12 @@ plugins:
 > refuses a token file others can read. Chat needs sign-in through Fleetlayer (`signin:`), so `fleetlayer up`'s laptop
 > setup, which uses the login key, has none.
 
+**Sealing what people say.** With `say.seal` in its grants and the policy naming it in `act_for_people`
+(`plugin:pages@<node>`), the service's node seals each message, its pictures and its files to the session's node before
+it goes to the control plane, which passes it on unread ([People's messages](../envelopes.md#peoples-messages)). The
+session's node takes it only from a node anchored at the sign-in service that may speak for that person. Without the
+grant, or when the session's ID isn't known yet, messages go in the clear as before.
+
 ## Sharing a page with people
 
 A page stays private unless something opens it. To show one page to someone who signs in here (a teammate, say), share

@@ -216,6 +216,12 @@ impl NodeKey {
         B64.encode(self.0.sign(&secret_put_message(body)).to_bytes())
     }
 
+    /// Sign a person's say this node vouches for (sc-10486): the body under the say domain
+    /// (`fleetlayer_protocol::sealed_say::node_say_message`), so no other signature of this key passes for one.
+    pub fn sign_say(&self, body: &[u8]) -> String {
+        B64.encode(self.0.sign(&fleetlayer_protocol::sealed_say::node_say_message(body)).to_bytes())
+    }
+
     /// Sign a sync bundle's body (`bundle_message`): the node that publishes it vouches for its name, version and items,
     /// so a node that doesn't trust its control plane can tell a forged bundle from a real one (sc-10787). Base64url.
     pub fn sign_bundle(&self, body: &[u8]) -> String {
@@ -309,6 +315,15 @@ pub fn verify_reveal(body: &[u8], signature: &str, public: &[u8; 32]) -> Result<
     let vk = VerifyingKey::from_bytes(public).map_err(|_| "not a valid Ed25519 key".to_string())?;
     vk.verify_strict(&reveal_message(body), &Signature::from_bytes(&sig))
         .map_err(|_| "its signature doesn't match the revealing node's key".to_string())
+}
+
+/// Check a say's signature (`NodeKey::sign_say`) with the vouching node's key.
+pub fn verify_say(body: &[u8], signature: &str, public: &[u8; 32]) -> Result<(), String> {
+    let sig = B64.decode(signature).map_err(|_| "a signature that isn't base64url".to_string())?;
+    let sig: [u8; 64] = sig.try_into().map_err(|_| "a signature that isn't 64 bytes".to_string())?;
+    let vk = VerifyingKey::from_bytes(public).map_err(|_| "not a valid Ed25519 key".to_string())?;
+    vk.verify_strict(&fleetlayer_protocol::sealed_say::node_say_message(body), &Signature::from_bytes(&sig))
+        .map_err(|_| "its signature doesn't match the vouching node's key".to_string())
 }
 
 /// Check a put secret's signature (`NodeKey::sign_secret_put`) with the putting node's key.

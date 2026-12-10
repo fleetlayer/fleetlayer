@@ -450,6 +450,8 @@ pub struct Control {
     http: reqwest::Client,
     url: String,
     token: String,
+    /// This service's node, which seals a person's words to their session's node where it's set up to (sc-10486).
+    node: Option<fleetlayer_plugin::Peer>,
 }
 
 /// An error answer's reason word: the node's (`data.reason`), or the control plane's own (`error`).
@@ -500,7 +502,7 @@ impl Control {
             "control.url must be https (or http on this machine)"
         );
         let http = reqwest::Client::builder().timeout(Duration::from_secs(20)).build()?;
-        Ok(Control { http, url, token })
+        Ok(Control { http, url, token, node: None })
     }
 
     async fn post(&self, path: &str, person: &str, body: &Value) -> Result<Value, (u16, String)> {
@@ -527,7 +529,14 @@ impl Control {
         }
     }
 
-    /// Says `text` in session `to` as the person `sub`, from a page.
+    /// This service's node, to seal what people say through it (`say.seal`, sc-10486).
+    pub fn with_node(mut self, peer: Option<fleetlayer_plugin::Peer>) -> Control {
+        self.node = peer;
+        self
+    }
+
+    /// Says `text` in session `to` as the person `sub`, from a page. `session_id` is the session's ID, when it's known:
+    /// with it, this service's node seals the words to the session's node, where it's set up to.
     /// `message_id` is the page message's own: every try of it goes under it, so the node finishes or finds gone
     /// what an earlier try left, and never types it twice.
     /// `images` and `files` are as the say takes them (`[{mediaType, data}]`, `[{name, data}]`).
@@ -540,6 +549,7 @@ impl Control {
         page: &str,
         images: Vec<Value>,
         files: Vec<Value>,
+        session_id: Option<&str>,
     ) -> Said {
         // The page names the session: the control plane lets someone the page was shared with for asking (a `chat`
         // share) say this through this service only.
@@ -550,6 +560,11 @@ impl Control {
         }
         if !files.is_empty() {
             body["files"] = json!(files);
+        }
+        if let (Some(peer), Some(id), Some((_, node))) = (&self.node, session_id, to.rsplit_once('@'))
+            && let Some(sealed) = fleetlayer_plugin::say_seal::seal_say(peer, node, id, sub, "pages", &body).await
+        {
+            fleetlayer_plugin::say_seal::put_sealed(&mut body, sealed);
         }
         match self.post_raw("/v1/sessions/say", sub, &body).await {
             Ok(_) => Said::Sent,
@@ -1373,7 +1388,9 @@ impl Chat {
             let _ = self.change(space, folder, fail("its attachments are gone from this service".into())).await;
             return;
         };
-        match self.control.say(&sub, &to, &line, &m.id, &format!("page:{space}/{folder}"), images, files).await {
+        let id = self.last_id(&to);
+        let page = format!("page:{space}/{folder}");
+        match self.control.say(&sub, &to, &line, &m.id, &page, images, files, id.as_deref()).await {
             Said::Sent => {
                 let id = m.id.clone();
                 let _ = self

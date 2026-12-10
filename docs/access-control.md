@@ -166,6 +166,10 @@ act_for_people: ["plugin:dashboard@gateway"]
   own rules don't widen it, and a person who isn't a member is refused.
 - **Audited** as `act_for` by the plugin on `person:<handle>`, and on the session's machine as a transcript read by
   the plugin for that person's ID. Opening a person's sealed summaries is audited once a day for each person.
+- **Sealing what they say** (`say.seal`): the plugin's node seals a person's message to the session's node and signs it
+  for them ([People's messages](envelopes.md#peoples-messages)). The session's node takes it only from a node anchored
+  at the sign-in service that's the person's own or has the same owner, and on a node a person owns, only for that
+  person.
 - Every process of that node's Unix user can claim to be the plugin, and so read as anyone it serves: give the node a
   Unix user of its own, with no agents.
 

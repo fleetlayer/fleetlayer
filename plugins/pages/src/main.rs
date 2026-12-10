@@ -194,7 +194,7 @@ fn build(mut cfg: Config, home: &Path, peer: Option<&Peer>) -> anyhow::Result<Bu
                 peer.is_some() && cfg.signin.is_some(),
                 "chat (control:) needs pages to run under a node, with signin: it speaks as the signed-in person"
             );
-            Some(Arc::new(chat::Chat::new(chat::Control::new(ctl, home)?, &state)?))
+            Some(Arc::new(chat::Chat::new(chat::Control::new(ctl, home)?.with_node(peer.cloned()), &state)?))
         }
         None => None,
     };
