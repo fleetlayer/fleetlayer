@@ -682,7 +682,11 @@ device. Give them the command it names; if
 `sign-policy` says the control plane's history was rolled back or forked, or asks for `--on <hash>`, don't pick a hash for
 them: tell them, since they check that version with the admin who signed it. If it warns that a version was signed by
 someone who isn't an admin any more, never add `--accept-removed-signers` for them: that's for their own scripts, once
-they've checked those versions with the other admins.
+they've checked those versions with the other admins. If it asks for the key log monitor to run first, give them the
+`fleetlayer plane root key-log check` command it names (an agent may run it where the person has set it up to; it asks
+for no passphrase), and never add `--no-witnesses`, `--accept` or `--unlogged-root` yourself: each says the log can't
+be checked, which is the person's call. If it says the key log doesn't show the fleet key as the newest, or that the
+control plane stopped serving its log, tell the person: their control plane may be hiding a newer fleet key.
 
 If your node's log or `fleetlayer status` says the key log is missing a version, has a gap, or that its checkpoint
 went stale (the plane's root or policy may have changed without the log showing it), tell the person what it said and

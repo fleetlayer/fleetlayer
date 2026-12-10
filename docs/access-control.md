@@ -1280,6 +1280,9 @@ and 2 when it couldn't check (no answer, too few witness cosignatures, no admin 
   never takes a log that doesn't extend the one the device checked: that's another history, and the way back is to
   start over by removing the monitor's state file, which pins the log again on first use.
 
+`sign-policy` checks the fleet key it signs against against the log this monitor checked, so run the monitor once on
+a device before signing a policy from it ([signed policy](#signed-policy)).
+
 Only a fleet-key admin can explain every leaf, so the command refuses on another device. Its state, per control plane,
 is a file in `~/.local/state/fleetlayer/key-log-monitor/`; the node on the same device shows on its health what the
 last run found, and a monitor whose last clean run is more than twice `--every` hours old, so one that stopped running
@@ -1506,11 +1509,18 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
   minute after. Only admins sign, so only they need the history; it can be widened later without breaking anyone,
   whereas narrowing it later would. It keeps nothing secret from nodes: a node catching up is sent the versions it
   missed ([envelopes](envelopes.md)).
-- **It checks against the newest root it has seen.** Who is an admin now comes from the fleet key the control plane serves, checked
-  against this device's pin, and `sign-policy` moves the pin on to that fleet key and prints which fleet key version it checked
-  against. So once a device has seen an admin removed, a control plane can't show it an older root in which they still were
-  one. A control plane can still keep a device that never saw the removal on the older root; the
-  [key log](#the-key-transparency-log) is for that.
+- **It checks against the key log's newest fleet key.** Who is an admin now comes from the fleet key the control
+  plane serves, checked against this device's pin, and `sign-policy` moves the pin on to that fleet key and prints which
+  version it checked against. Before anything else, it checks that version is the newest the
+  [key log](#the-key-transparency-log) holds: logged with its hash, no newer version logged, and no gap before it that
+  a backfill [the monitor](#the-key-logs-monitor) checked doesn't explain. It checks against a checkpoint cosigned by
+  the witnesses this device's monitor pinned, and grown from the one the monitor kept, by reading every leaf. So a
+  control plane can't keep a device on an older fleet key, in which an admin since removed still is one, without the
+  log showing it. Until this device's monitor has checked the log once, `sign-policy` refuses and gives the command
+  that does. A control plane that serves no key log (one from before it) needs `--unlogged-root`, which signs once
+  without the check and says so; it's refused on a control plane that serves a log, and on one this device saw serve
+  one before (kept beside the fleet key's pin, so deleting the monitor's files doesn't undo it), since a control plane
+  that stops serving its log may be hiding a newer fleet key.
 - `GET /v1/policy` and the dashboard's Rules page show the version in force, who signed it (their device's key ID) and when.
 - **A policy kept in git can be signed too.** `sign-policy --out policy.json` writes the signed version to a file
   instead of sending it. Put that file where the control plane reads its policy file (`--policy-file`, a folder's
