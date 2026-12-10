@@ -384,7 +384,8 @@ pub fn keep_events_for(days: u32) {
 }
 
 /// Every hour, forget events older than their retention: `event_days` for every channel, and at most [`KEEP`] for
-/// `session.status`.
+/// `session.status` and GitHub's per-check kinds ([`db::SHORT_KINDS`]); and closed tool connections past
+/// [`crate::streams::KEEP_CLOSED`].
 pub async fn prune_events(app: Arc<App>) {
     loop {
         let days = i64::from(*EVENT_DAYS.get().unwrap_or(&DEFAULT_EVENT_DAYS));
@@ -392,6 +393,9 @@ pub async fn prune_events(app: Arc<App>) {
         let status = all.min(KEEP.as_millis() as i64);
         if let Err(e) = db::prune_events(&app.db, all, CHANNEL, status).await {
             tracing::warn!("pruning old events: {e}");
+        }
+        if let Err(e) = crate::streams::prune(&app.db).await {
+            tracing::warn!("pruning old tool connections: {e}");
         }
         if let Err(e) = crate::unheard::prune(&app.db).await {
             tracing::warn!("forgetting subjects unheard for a week: {e}");
@@ -714,7 +718,7 @@ mod tests {
         let day = 24 * 3600 * 1000;
         let old = |channel: &str, days: i64| fleetlayer_protocol::ext::Event {
             channel: channel.into(),
-            kind: "k".into(),
+            kind: if channel == "ci" { "github.workflow_run" } else { "k" }.into(),
             subject: None,
             at: jiff::Timestamp::from_millisecond(db::now_ms() - days * day).unwrap(),
             dedupe_key: None,
@@ -724,10 +728,18 @@ mod tests {
         for (c, d) in [("ci", 40), ("ci", 10), (CHANNEL, 10), (CHANNEL, 1)] {
             db::add_event(&app.db, db::DEFAULT_TENANT, &old(c, d), "test").await.unwrap();
         }
+        // GitHub's per-check updates go with session.status's; a run's result keeps the full time (sc-12069).
+        for (kind, d) in
+            [("github.check_run", 10), ("github.check_suite", 10), ("github.status", 10), ("github.check_run", 1)]
+        {
+            let e = fleetlayer_protocol::ext::Event { kind: kind.into(), ..old("ci", d) };
+            db::add_event(&app.db, db::DEFAULT_TENANT, &e, "test").await.unwrap();
+        }
         let n = db::prune_events(&app.db, 30 * day, CHANNEL, 7 * day).await.unwrap();
-        assert_eq!(n, 2);
+        assert_eq!(n, 5);
         let left = db::events_after(&app.db, db::DEFAULT_TENANT, 0, &[], None, 10).await.unwrap();
-        assert_eq!(left.len(), 2);
+        let kinds: Vec<_> = left.iter().map(|e| e["kind"].as_str().unwrap_or_default().to_string()).collect();
+        assert_eq!(kinds, ["github.workflow_run", "k", "github.check_run"], "{left:?}");
     }
 
     fn kinds(e: &[Value]) -> Vec<String> {
@@ -798,7 +810,9 @@ mod tests {
     async fn a_pending_gone_survives_a_control_plane_restart() {
         let app = app().await;
         app.links.gone_confirm_ms.store(60_000, std::sync::atomic::Ordering::Relaxed);
-        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "c", None, "p@n", None, "start", None, false).await.unwrap();
+        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "c", None, "p@n", None, "start", None, false)
+            .await
+            .unwrap();
         let mut c = s("c1", "idle");
         c["meta"]["tab"] = json!("c");
         push(&app, vec![c]).await;
@@ -873,7 +887,9 @@ mod tests {
     #[tokio::test]
     async fn a_session_renamed_merged_or_relisted_isnt_gone_and_its_parent_hears_nothing() {
         let app = app().await;
-        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "t", None, "p@n", None, "start", None, false).await.unwrap();
+        crate::parents::record(&app, db::DEFAULT_TENANT, "n", "t", None, "p@n", None, "start", None, false)
+            .await
+            .unwrap();
         // The session manager lists the new pane unnamed, beside an older session.
         push(&app, vec![s("a", "idle"), pane("@w5:p70")]).await;
         // The pane merges into the harness's record, under the harness's ID.
