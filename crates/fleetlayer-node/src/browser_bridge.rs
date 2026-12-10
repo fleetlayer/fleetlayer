@@ -146,12 +146,6 @@ const REATTACH_FOR: Duration = Duration::from_secs(600);
 const REATTACH_FRAME_FOR: Duration = Duration::from_secs(60);
 /// How long between tries (another extension's frame in the tab refuses the attach until it's gone).
 const REATTACH_EVERY: Duration = Duration::from_secs(1);
-/// How long an attach refused as "not owned by this client" is tried again after Chrome took the tab away. The
-/// Playwright Extension from 0.7 (protocol 2, CDP inside the extension) drops a tab whose debugger Chrome detached and
-/// gives it to the client again about 150 ms later, when Chrome lets it attach: until then the tab isn't the
-/// client's. Before 0.7 the tab stayed the client's, so "not owned" meant the person had moved it out of the session's
-/// group, and the bridge gave up at once: on 9 Dec 2026 that lost every tab a frame took, even for a moment (sc-11973).
-const UNOWNED_FOR: Duration = Duration::from_secs(5);
 /// How long a command for a tab being got back waits before it's answered with [`BUSY`].
 const HOLD: Duration = Duration::from_secs(20);
 /// The error a held command gets: Playwright passes it on to the agent.
@@ -524,8 +518,6 @@ struct Back {
     let_go: bool,
     /// The last attach's error, written down once each time it changes.
     error: Option<String>,
-    /// The last attach was refused as not the client's: given up after [`UNOWNED_FOR`].
-    unowned: bool,
 }
 
 /// What a Playwright command does to the tab's session setup ([`Tab::setup`]).
@@ -1179,7 +1171,6 @@ impl Bridge {
             && !back.attached
         {
             self.events.push(format!("the extension gave tab {tab} back"));
-            back.unowned = false;
             if back.next.is_some() {
                 back.next = None;
                 let again = self.attach_again(tab);
@@ -1208,7 +1199,6 @@ impl Bridge {
                     attached: false,
                     let_go: false,
                     error: None,
-                    unowned: false,
                 });
                 back.attached = false;
                 back.next = None;
@@ -1267,7 +1257,6 @@ impl Bridge {
                 attached: false,
                 let_go: true,
                 error: None,
-                unowned: false,
             });
             t.worlds.clear();
             self.events.push(format!("another extension's frame blocks tab {tab}: letting go and getting it back"));
@@ -1351,14 +1340,17 @@ impl Bridge {
                 }
                 Own::Reattach { tab } if failed => {
                     let error = serde_json::from_str::<Value>(&text).unwrap_or_default()["error"].to_string();
-                    // Gone, or not this connection's (the person dragged it out of the group, another client has
-                    // it): nothing to wait for. "Not owned" can also mean the extension hasn't given it back yet
-                    // ([`UNOWNED_FOR`]), so that's tried again until then. Anything else (another extension's frame
-                    // still in it): again.
+                    // Closed: nothing to wait for. Anything else is tried again under the usual windows, "not owned
+                    // by this client" included: the Playwright Extension from 0.7 (and Fleetlayer for Chrome, built
+                    // on it) drops a tab Chrome detached and gives it back only once Chrome lets it attach, so while
+                    // another extension's frame stays in it (the person filling a sign-in from their password
+                    // manager) every try answers that. Before 0.7 the tab stayed the client's and "not owned" meant
+                    // the person had moved it out of the session's group; the extension doesn't tell the two apart
+                    // now, so a tab dragged away waits out the window too (sc-11973: giving up at once lost every
+                    // tab a frame took, even for a moment).
                     if error.contains("No tab") {
                         self.give_up(tab, "it isn't this session's tab any more", &mut out);
                     } else if let Some(back) = self.tabs.get_mut(&tab).and_then(|t| t.back.as_mut()) {
-                        back.unowned = error.contains("not owned");
                         back.next = Some(Instant::now() + REATTACH_EVERY);
                         // Chrome's words, cut short: what keeps the tab away, once each time it changes.
                         let words: String = error.trim_matches('"').chars().take(160).collect();
@@ -1521,9 +1513,7 @@ impl Bridge {
             if back.attached {
                 continue;
             }
-            if back.unowned && now.duration_since(back.since) >= UNOWNED_FOR {
-                self.give_up(tab, "it isn't this session's tab any more", &mut out);
-            } else if back.let_go && now.duration_since(back.since) >= REATTACH_FRAME_FOR {
+            if back.let_go && now.duration_since(back.since) >= REATTACH_FRAME_FOR {
                 self.give_up(tab, "another extension's frame stayed in it for a minute", &mut out);
             } else if !person && now.duration_since(back.since) >= REATTACH_FRAME_FOR {
                 self.give_up(tab, "still taken after a minute, with nobody at it to close what took it", &mut out);
@@ -2510,7 +2500,7 @@ mod tests {
         let out = b.on_extension(answer(&probe, json!({"targetInfo": {"url": "https://example.com/"}})));
         assert_eq!(*out.extension.last().unwrap(), waiting);
         // Long after, nothing gives it up.
-        assert!(b.expire(start + UNOWNED_FOR * 2).relay.is_empty());
+        assert!(b.expire(start + REATTACH_FRAME_FOR * 2).relay.is_empty());
         assert!(b.notes.is_empty());
 
         // A tab nobody is getting back still reaches Playwright.
@@ -2520,8 +2510,8 @@ mod tests {
 
     #[test]
     fn a_tab_that_cant_be_got_back_goes_as_before_and_waiting_commands_fail_with_what_to_do() {
-        // No longer the session's (the person dragged it out of the group): once the extension hasn't given it back
-        // for UNOWNED_FOR, Playwright hears it went, as before.
+        // Still not the session's, with nobody at it (another extension's frame stayed, or the person dragged it out
+        // of the group, which the extension doesn't tell apart): after a minute, Playwright hears it went, as before.
         let mut b = attached_to_7();
         let start = Instant::now();
         let out = b.on_extension(detach(7, "target_closed"));
@@ -2529,7 +2519,8 @@ mod tests {
         b.on_relay(command(5, 7, "Input.dispatchMouseEvent", json!({})));
         let out = b.on_extension(json!({"id": try1, "error": "Tab 7 is not owned by this client"}).to_string());
         assert!(out.relay.is_empty(), "not yet: the extension may give it back");
-        let out = b.expire(start + UNOWNED_FOR + Duration::from_millis(10));
+        assert!(b.expire(start + Duration::from_secs(5)).relay.is_empty(), "not after five seconds either");
+        let out = b.expire(start + REATTACH_FRAME_FOR + Duration::from_millis(10));
         let relay: Vec<Value> = out.relay.iter().map(|m| serde_json::from_str(m).unwrap()).collect();
         assert_eq!(relay[0]["id"], 5);
         assert!(relay[0]["error"].as_str().unwrap().starts_with("Fleetlayer: Chrome took this tab away"));
@@ -2543,7 +2534,10 @@ mod tests {
             {"name": PERSON_BINDING, "payload": "", "executionContextId": 30}]});
         b.on_extension(person.to_string());
         let start = Instant::now();
-        b.on_extension(detach(7, "target_closed"));
+        let out = b.on_extension(detach(7, "target_closed"));
+        // The extension (0.7 on) answers "not owned" for as long as the frame is there: still kept.
+        let refused = json!({"id": sent(&out)[0]["id"], "error": "Tab 7 is not owned by this client"});
+        assert!(b.on_extension(refused.to_string()).relay.is_empty());
         b.on_relay(command(6, 7, "Runtime.callFunctionOn", json!({})));
         let out = b.expire(start + HOLD + Duration::from_millis(10));
         let busy: Value = serde_json::from_str(&out.relay[0]).unwrap();

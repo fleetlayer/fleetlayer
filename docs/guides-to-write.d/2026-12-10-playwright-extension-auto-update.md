@@ -11,10 +11,11 @@ showed no frame looked fine, which made it look like a problem with one site.
 **How it was solved:** the cause showed in the bridge's own log, `browser.bridge.log` (not the node log): every
 loss was `target_closed`, followed at once by "couldn't get it back (it isn't this session's tab any more)". The
 extension's version in the profile's manifest, compared with the upstream source of the two versions, explained why.
-The bridge now waits five seconds for the extension to hand the tab back, and hides the hand-back from Playwright
+The bridge now keeps trying through "not owned" (ten minutes while the person is at the tab, one minute otherwise),
+and hides the hand-back from Playwright
 (sc-11973).
 
-**Where the knowledge lives now:** `UNOWNED_FOR` and `ON_CREATED` in `crates/fleetlayer-node/src/browser_bridge.rs`,
+**Where the knowledge lives now:** the re-attach handling and `ON_CREATED` in `crates/fleetlayer-node/src/browser_bridge.rs`,
 and docs/guides/browser.md. For the guide: check the extension's version first when agent tabs start failing all at
 once; read the bridge's own log; Fleetlayer for Chrome (`apps/chrome`) is pinned with the node, so it doesn't change
 under you.
