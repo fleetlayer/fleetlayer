@@ -1828,3 +1828,19 @@ document.addEventListener("keydown", (e) => {
   document.addEventListener("input", on);
   document.addEventListener("change", on);
 })();
+
+// How long ago something was asked (Needs you's rows and open item): the exact time in the tooltip, in this browser's
+// time zone, set when the pointer reaches it, so a live update's fresh rows need nothing.
+(() => {
+  const exact = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+  const local = (e) => {
+    const t = e.target.closest && e.target.closest("[data-asked]");
+    if (!t || t.dataset.local) return;
+    const d = new Date(t.dataset.asked);
+    if (Number.isNaN(d.getTime())) return;
+    t.title = exact.format(d);
+    t.dataset.local = "1";
+  };
+  document.addEventListener("mouseover", local);
+  document.addEventListener("focusin", local);
+})();
