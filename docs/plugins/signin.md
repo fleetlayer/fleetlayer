@@ -432,6 +432,11 @@ map $fl_cookie_once $fl_cookie {
     "~^(?:__Secure-)?fleetlayer-fwd=[^;]*(?:; *)?(?<rest>.*)$" $rest;
     "~^(?<before>.*?); *(?:__Secure-)?fleetlayer-fwd=[^;]*(?<after>.*)$" $before$after;
 }
+# Still one left (more than two were planted): no cookies at all, as Traefik's no-cookies does.
+map $fl_cookie $fl_cookie_safe {
+    default $fl_cookie;
+    "~(^|; *)(__Secure-)?fleetlayer-fwd=" "";
+}
 
 location = /_fleetlayer/auth {
     internal;
@@ -454,7 +459,7 @@ location / {
     proxy_set_header X-Fleetlayer-Tenant $fl_tenant;
     proxy_set_header X-Fleetlayer-Teams $fl_teams;
     # The service gets its own cookies, never the forward-auth one (auth_request still sees it).
-    proxy_set_header Cookie $fl_cookie;
+    proxy_set_header Cookie $fl_cookie_safe;
     proxy_pass http://127.0.0.1:3000;
 }
 ```
