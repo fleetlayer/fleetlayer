@@ -508,6 +508,64 @@ control plane reads it from `key_log_witnesses_file: /secrets/plane/witnesses.js
 - **No witnesses, no file.** Without `key_log_witnesses` a new cell gets no file, and a cell without one has a key log
   with no witnesses. Taking the list away writes an empty one (`[]`) to the cells that had one.
 
+### Listing the key logs with witnesses
+
+A witness cosigns only logs it knows, and witnesses learn logs from lists they read (C2SP's `logs/v0`: each log's
+verifier key, its daily allowance of cosignature requests and a contact). Each cell has a key log of its own, so the
+provisioner keeps such a list of every cell's log and serves it at `GET /v1/key-logs`, unsigned, since it holds only
+public keys. Your witnesses read it and add each log they haven't seen. With litewitness, fetch the list to a file and
+run `witnessctl pull-logs -db <db> -source <file>` every few minutes, beside each witness, with a heartbeat that fails
+when a pull does: it adds each origin it hasn't seen and never changes one it knows. It reads an `https://` source
+itself, and anything else as a file. The provisioner's NetworkPolicy lets in only `ingress_namespaces`, so put the
+fetch in one of those, or route `/v1/key-logs` to it.
+
+A list of every cell's log would also be a count of the cells, and its growth a record of when each was made. So the
+provisioner makes key log keys ahead of the cells that use them:
+
+- **The list is padded.** It holds at least `floor` keys, always `headroom` unused ones, and grows only by whole
+  blocks of `block`, when the unused keys fall below `headroom` plus a random part of a block, drawn again after each
+  growth. Once the cells pass the floor, someone who reads the list now and then learns roughly how many keys are in
+  use from its size and from when it grew: to within a block, and less exactly than that at each growth.
+- **It says nothing else.** Each key is named only by its log's origin, `fleetlayer-keys-v2/` and 16 hex digits of its
+  key's SHA-256, never by a cell or a plane. Keys are sorted by origin and never taken off, not even when a cell is
+  deleted.
+- **A new cell takes a listed key.** It prefers one listed for at least `settle_secs`, so the witnesses have read it
+  by the time the cell's control plane asks them for a cosignature. Until the cell's Secret holds it, the key is marked
+  for that cell, so a retried create gets the same one.
+- **A key is checked unused first.** Each of `key_log_witnesses` is asked to cosign the key's empty tree, and its
+  cosignature is checked against its key. A witness that already holds a bigger tree for it shows the key was used
+  outside any cell, so the unused keys' secrets have leaked: the provisioner then drops every unused key, including
+  one a create in flight was about to write (that create is refused, and the account service retries it), makes new
+  ones and fails its heartbeat for a day. A second used key within a day of a burn means the
+  leak goes on (most likely the provisioner's volume): the pool is frozen, and no cell that needs a pooled key is
+  made until someone deals with the leak and runs `fleetlayer-cells key-log-pool-unfreeze` where the provisioner runs.
+  The pool then starts a fresh set of keys. The heartbeat fails while it's frozen. A burn can still land between a
+  create's last check and its write: the next renewal pass finds the cell holding a burnt key and fails the heartbeat,
+  naming the cell, until its log key is replaced. With `key_log_pool` set, every witness's address is `https://`
+  (or on loopback): a witness's answer about a log's size isn't signed. A witness that doesn't know a key listed `settle_secs`
+  ago fails the create instead of counting it as unused, since that may be a wrong address. A cell whose Secret
+  already exists keeps its key, and is never checked again.
+
+The unused keys' secrets are kept in `key-log-pool.json` on the provisioner's volume, beside its log, readable only by
+the provisioner. Guard that volume as you guard the cells' Secrets, and back the file up with it: once keys were made (the
+`key-log-pool.made` file beside it, never removed, and the provisioner's log say so), the provisioner refuses to start
+without the file rather than begin a new, shorter list.
+
+```yaml
+provisioner:
+  key_log_pool:
+    contact: security@example.com  # one line, for the witnesses' operators
+    floor: 1000                    # the fewest keys listed (default 1000)
+    block: 100                     # the list grows by this many (default 100)
+    headroom: 100                  # unused keys kept ready (default 100)
+    settle_secs: 3600              # how long a key is listed before a cell gets it (default 3600)
+    qpd: 1440                      # each log's daily cosignature requests (default 1440: one a minute)
+```
+
+Without `key_log_pool`, each cell's key is made with the cell and no list is served. Only witnesses you run read the
+list for now: a witness run by someone else would see which logs ask for cosignatures, and so how many cells are in
+use.
+
 ### Support access windows
 
 Off until it's turned on, and not to be turned on yet: whether support staff may read a customer's control plane at all, and
