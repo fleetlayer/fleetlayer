@@ -13,9 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): a tab the extension lets go of is detached as `released`.
+// Modified by Fleetlayer (2026): a tab the extension lets go of is detached as `released`; a tab that gets to one of
+// the extension's own pages is let go of (sc-12017).
 
 
+import { isOwnPage, eventShowsOwnPage } from './ownOrigin';
 import { OwnedTab, detachDebuggersOfPreviousServiceWorker } from './ownedTab';
 
 import type { ChromeListeners } from './chromeListeners';
@@ -32,10 +34,19 @@ export class TabRegistry {
     listeners.add(chrome.tabs.onCreated, tab => this._onTabCreated(tab));
     listeners.add(chrome.tabs.onRemoved, tabId => this._onTabRemoved(tabId));
     listeners.add(chrome.tabs.onUpdated, (tabId, changeInfo, tab) => {
+      if (changeInfo.url !== undefined && isOwnPage(changeInfo.url)) {
+        void this.letGoOfOwnPage(tabId);
+        return;
+      }
       if (changeInfo.url !== undefined)
         this._tabs.get(tabId)?.didNavigate(tab);
     });
     listeners.add(chrome.debugger.onEvent, (source, method, params) => {
+      // Before the client hears of it: a tab on one of the extension's own pages is let go of.
+      if (eventShowsOwnPage(method, params)) {
+        void this.letGoOfOwnPage(source.tabId!);
+        return;
+      }
       this._tabs.get(source.tabId!)?.didReceiveDebuggerEvent(source, method, params);
     });
     listeners.add(chrome.debugger.onDetach, (source, reason) => {
@@ -82,7 +93,10 @@ export class TabRegistry {
       throw new Error('This tab is already connected to another client');
     if (this._reservedTabIds.has(tabId))
       throw new Error('This tab is a connect page');
+    if (isOwnPage(tab.url) || isOwnPage(tab.pendingUrl))
+      throw new Error("An agent can't use Fleetlayer for Chrome's own pages");
     const ownedTab = new OwnedTab(tab, session, options.announce);
+    ownedTab.onOwnPage = () => void this.letGoOfOwnPage(tabId);
     this._tabs.set(tabId, ownedTab);
     ownedTab.announce(tab);
     this.onTabClaimed?.(tab, session);
@@ -95,6 +109,14 @@ export class TabRegistry {
     this._tabs.delete(tabId);
     tab.session.tabDetached(tabId, 'released');
     await tab.dispose();
+  }
+
+  // A tab on one of the extension's own pages is no agent's: let go of, and out of its group.
+  async letGoOfOwnPage(tabId: number): Promise<void> {
+    if (!this._tabs.has(tabId))
+      return;
+    await this.release(tabId);
+    await chrome.tabs.ungroup(tabId).catch(() => {});
   }
 
   async transfer(tab: chrome.tabs.Tab, to: ClientSession): Promise<void> {

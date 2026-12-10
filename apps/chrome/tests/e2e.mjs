@@ -516,6 +516,36 @@ opener_.proc.kill();
   relay.close();
 }
 
+// An agent never drives the extension's own pages (sc-12017): there a script would have the extension's rights, every
+// tab's debugger and every site's cookies. Each way in is refused, and a tab that gets there by another route (the
+// person, a link) is let go of before the agent can use it.
+{
+  const intruder = startMcp('intruder', 'intruder@edge');
+  await intruder.ready;
+  const call = (name, args) => intruder.rpc('tools/call', { name, arguments: args });
+  const failed = r => !!r.error || !!r.result?.isError;
+  const hasExtensionRights = async () => JSON.stringify((await call('browser_evaluate', { function: '() => typeof chrome?.debugger' })).result ?? '').includes('object');
+  check(!failed(await call('browser_navigate', { url: 'http://127.0.0.1:8123/shop/mine' })), 'the agent has a tab of its own');
+  for (const page of ['panel.html', 'manage.html', 'connect.html', 'lib/background.mjs', 'PANEL.html?x=1#y']) {
+    const url = `chrome-extension://${ID}/${page}`;
+    const navigated = await call('browser_navigate', { url });
+    check(failed(navigated) && !(await hasExtensionRights()), `an agent can't open the extension's ${page} (${JSON.stringify(navigated.result ?? navigated.error).slice(0, 140)})`);
+    const opened = await call('browser_tabs', { action: 'new', url });
+    check(failed(opened) && !(await hasExtensionRights()), `nor in a new tab (${JSON.stringify(opened.result ?? opened.error).slice(0, 140)})`);
+  }
+  const extensionTabs = await manage.evaluate(() => chrome.tabs.query({}).then(tabs => tabs.filter(t => t.groupId >= 0 && t.url.startsWith(location.origin)).length));
+  check(extensionTabs === 0, `no agent's group holds one of the extension's pages (${extensionTabs})`);
+
+  // The person takes the agent's tab to the side panel's page: the extension lets go of it, and the agent can't use it.
+  const [mine] = await manage.evaluate(() => chrome.tabs.query({ url: 'http://127.0.0.1:8123/shop/mine' }));
+  await manage.evaluate(id => chrome.tabs.update(id, { url: chrome.runtime.getURL('panel.html') }), mine.id);
+  await sleep(1500);
+  check(!(await hasExtensionRights()), "the agent can't use a tab the person took to the extension's page");
+  const left = await ask(mine.id);
+  check(!left.session && !left.connected, `and the extension let go of it (${JSON.stringify(left)})`);
+  intruder.proc.kill();
+}
+
 await browser.close().catch(() => {});
 try { process.kill(-browserProcess.pid); } catch {}
 site.close();

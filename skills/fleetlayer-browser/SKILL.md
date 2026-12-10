@@ -117,6 +117,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
   control pages…" or `ERR_BLOCKED_BY_CLIENT` with that note. A link or redirect that takes your tab there leaves it
   on a page telling the person why, and your next call in that tab is refused: go back or use another tab for
   anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
+- **So are Fleetlayer for Chrome's own pages** (`chrome-extension://…`: its side panel, manage and connect pages):
+  there a script would have the extension's rights over every tab. Opening one fails with "An agent can't use
+  Fleetlayer for Chrome's own pages", and a tab that gets there another way stops being yours and leaves your group.
 - **Your person can take your tab from their phone.** When you're stuck (a captcha, a sign-in you can't do), they
   can see your current tab live from their phone and tap and type in it. You're told when they take it and when they
   hand it back. Until then, every call in that browser fails, in all its tabs, with "the person is using a tab of this

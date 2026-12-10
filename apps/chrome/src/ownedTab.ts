@@ -13,8 +13,11 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-// Modified by Fleetlayer (2026): Fleetlayer's badge colour and wording; Chrome's detach reason goes to the client.
+// Modified by Fleetlayer (2026): Fleetlayer's badge colour and wording; Chrome's detach reason goes to the client;
+// never the extension's own pages (sc-12017).
 
+
+import { OWN_PAGE_ERROR, isOwnPage } from './ownOrigin';
 
 import type { ClientSession } from './clientSession';
 
@@ -23,7 +26,7 @@ const REANNOUNCE_DELAY_MS = 150;
 const REANNOUNCE_COOLDOWN_MS = 3000;
 
 export function isDebuggableUrl(url: string | undefined): boolean {
-  return !NON_DEBUGGABLE_SCHEMES.some(scheme => url?.startsWith(scheme));
+  return !NON_DEBUGGABLE_SCHEMES.some(scheme => url?.startsWith(scheme)) && !isOwnPage(url);
 }
 
 export class OwnedTab {
@@ -31,6 +34,8 @@ export class OwnedTab {
   readonly session: ClientSession;
   private _announced: boolean;
   private _attached = false;
+  // Fleetlayer: the registry lets go of a tab that turns out to be on one of the extension's own pages.
+  onOwnPage?: () => void;
   private _disposed = false;
   private _lastReannounceTime = 0;
 
@@ -41,6 +46,7 @@ export class OwnedTab {
   }
 
   async attach(requiredVersion: string): Promise<void> {
+    await this._refuseOwnPage();
     await chrome.debugger.attach({ tabId: this.tabId }, requiredVersion);
     if (this._disposed) {
       await this._detachDebugger();
@@ -50,8 +56,19 @@ export class OwnedTab {
   }
 
   async sendCommand(cdpSessionId: string | undefined, method: string, params?: { [key: string]: unknown }): Promise<unknown> {
+    await this._refuseOwnPage();
     const target = cdpSessionId ? { tabId: this.tabId, sessionId: cdpSessionId } : { tabId: this.tabId };
     return await chrome.debugger.sendCommand(target, method, params);
+  }
+
+  // Before every attach and command: a tab on one of the extension's own pages, or on its way there, is refused, and
+  // one already there is let go of.
+  private async _refuseOwnPage(): Promise<void> {
+    const tab = await chrome.tabs.get(this.tabId).catch(() => undefined);
+    if (isOwnPage(tab?.url))
+      this.onOwnPage?.();
+    if (isOwnPage(tab?.url) || isOwnPage(tab?.pendingUrl))
+      throw new Error(OWN_PAGE_ERROR);
   }
 
   async dispose(): Promise<void> {

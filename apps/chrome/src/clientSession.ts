@@ -15,9 +15,11 @@
  */
 // Modified by Fleetlayer (2026): an agent closing a tab the person gave it lets go of it; an agent's first new tab
 // closes the blank tab it was given if it never used it; a tab Chrome detached for a moment attaches again when the
-// client asks (sc-11973), and the client hears why a tab was detached.
+// client asks (sc-11973), and the client hears why a tab was detached; no command takes a tab to the extension's own
+// pages (sc-12017).
 
 
+import { checkOwnPageCommand } from './ownOrigin';
 import { checkCdpMethod } from './cdpPolicy';
 import { isPersonsTab } from './sessions';
 
@@ -146,6 +148,7 @@ export class ClientSession {
           break;
         return await this._reattach(params?.tabId);
       case 'Target.createTarget':
+        await checkOwnPageCommand(method, params, async () => ({}));
         return await this._createTarget(params?.url, params?.background);
       case 'Target.closeTarget':
         return await this._closeTarget(params?.targetId);
@@ -157,6 +160,8 @@ export class ClientSession {
     }
     checkCdpMethod(method);
     const target = this._targetForSession(method, sessionId);
+    const viaSession = target.sessionId === sessionId ? undefined : sessionId;
+    await checkOwnPageCommand(method, params, async () => await target.tab.sendCommand(viaSession, 'Page.getNavigationHistory') as any);
     return await target.tab.sendCommand(target.sessionId === sessionId ? undefined : sessionId, method, params);
   }
 
