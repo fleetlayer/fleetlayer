@@ -63,7 +63,7 @@ fn options() -> Options {
 
 /// What a link or image destination is.
 #[derive(Debug, PartialEq, Eq)]
-enum Dest {
+pub(crate) enum Dest {
     /// http, https, mailto, or a fragment: fine as it is.
     External,
     /// A file relative to the page's folder (the path inside the space, normalised, without query or fragment).
@@ -75,7 +75,7 @@ enum Dest {
 }
 
 /// Where `dest` points, from a page whose folder is `page` (relative to the space).
-fn classify(dest: &str, page: &Path) -> Dest {
+pub(crate) fn classify(dest: &str, page: &Path) -> Dest {
     let d = dest.trim();
     if d.is_empty() || d.starts_with('#') {
         return Dest::External;
@@ -215,7 +215,7 @@ fn versioned<'a>(dest: CowStr<'a>, meta: Option<std::fs::Metadata>) -> CowStr<'a
     }
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let mut o = String::with_capacity(s.len());
     for c in s.chars() {
         match c {
@@ -231,14 +231,14 @@ fn esc(s: &str) -> String {
 }
 
 /// One image in a paragraph made only of images.
-struct Img {
-    src: String,
-    alt: String,
-    title: String,
+pub(crate) struct Img {
+    pub src: String,
+    pub alt: String,
+    pub title: String,
 }
 
 /// Collects the paragraph's images when it holds nothing else (blank text and line breaks aside).
-fn only_images(events: &[Event]) -> Option<Vec<Img>> {
+pub(crate) fn only_images(events: &[Event]) -> Option<Vec<Img>> {
     let mut imgs = vec![];
     let mut i = 0;
     while i < events.len() {
@@ -319,11 +319,46 @@ pub fn split_front(src: &str) -> (Front, usize) {
     (Front::default(), 0)
 }
 
+/// A Markdown page read and checked, before it's written out as a page (`markdown`) or an email (`email`).
+pub(crate) struct Parsed<'a> {
+    pub events: Vec<Event<'a>>,
+    /// Where each event is in the body (after the frontmatter, which is `off` bytes long).
+    pub ranges: Vec<std::ops::Range<usize>>,
+    pub off: usize,
+    /// Each local image's width and height, by the address the page uses for it.
+    pub sizes: HashMap<String, (usize, usize)>,
+    /// Each local image's file, inside the space, by the address the page uses for it.
+    pub files: HashMap<String, PathBuf>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    /// The first event after the title and summary.
+    pub start: usize,
+    pub problems: Vec<Problem>,
+    pub front: Front,
+}
+
 /// Renders a Markdown page. `space` is the space's folder on disk, `page` the page's folder relative to it.
 ///
 /// Each top-level block of the body carries `data-src="<start>-<end>"`, its byte range in the file, so a selection
 /// in the browser can be found again in the file (`locate`).
 pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
+    let Parsed { events, ranges, off, sizes, title, summary, start, problems, front, .. } = parse(src, space, page);
+    // Emit HTML one top-level block at a time, each marked with its place in the file.
+    let mut body = String::new();
+    let mut i = start;
+    while i < events.len() {
+        let j = block_end(&events, i);
+        let html = block_html(&events[i..j], &sizes);
+        let (a, b) = (off + ranges[i].start, off + ranges[i].end.max(ranges[j - 1].end));
+        body.push_str(&with_src(&html, a, b));
+        i = j;
+    }
+    Rendered { kind: Kind::Markdown, title, summary, body, problems, front }
+}
+
+/// Reads and checks a Markdown page: raw HTML turned into text, unsafe links neutralised, local files checked, and
+/// the title and summary found.
+pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
     let mut problems = vec![];
     let mut raw_html = false;
     let (front, off) = split_front(src);
@@ -337,6 +372,7 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
     let mut no_autolink = 0usize;
     // Each local image's width and height, by the address the page uses for it, so the page reserves its space.
     let mut sizes: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut files: HashMap<String, PathBuf> = HashMap::new();
     for (ev, range) in TextMergeWithOffset::new(Parser::new_ext(body_src, options()).into_offset_iter()) {
         no_autolink =
             (no_autolink + usize::from(opens_no_autolink(&ev))).saturating_sub(usize::from(closes_no_autolink(&ev)));
@@ -379,6 +415,9 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
                         let dest_url = versioned(dest_url, meta);
                         if file && let Ok(d) = imagesize::size(space.join(&rel)) {
                             sizes.insert(dest_url.to_string(), (d.width, d.height));
+                        }
+                        if file {
+                            files.insert(dest_url.to_string(), rel);
                         }
                         events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
                         ranges.push(range);
@@ -455,23 +494,12 @@ pub fn markdown(src: &str, space: &Path, page: &Path) -> Rendered {
         }
     }
 
-    // Second pass: emit HTML one top-level block at a time, each marked with its place in the file.
-    let mut body = String::new();
-    let mut i = start;
-    while i < events.len() {
-        let j = block_end(&events, i);
-        let html = block_html(&events[i..j], &sizes);
-        let (a, b) = (off + ranges[i].start, off + ranges[i].end.max(ranges[j - 1].end));
-        body.push_str(&with_src(&html, a, b));
-        i = j;
-    }
-
-    Rendered { kind: Kind::Markdown, title, summary, body, problems, front }
+    Parsed { events, ranges, off, sizes, files, title, summary, start, problems, front }
 }
 
 /// The index just past the top-level block that starts at `i`: its matching end, or `i + 1` for an event that is a
 /// block of its own (a rule, text left from raw HTML).
-fn block_end(events: &[Event], i: usize) -> usize {
+pub(crate) fn block_end(events: &[Event], i: usize) -> usize {
     if !matches!(events[i], Event::Start(_)) {
         return i + 1;
     }
