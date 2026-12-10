@@ -145,6 +145,10 @@ struct Fake {
     /// The admin proof the request being answered carried, and how many reads of the versions it took.
     read_proof: Option<String>,
     versions_read: usize,
+    /// The key log's key, and its signer and leaves when it serves the log itself (none: `/v1/key-log/*` is a 404).
+    key_log_key: String,
+    key_signer: Option<fleetlayer_tlog::NoteSigner>,
+    key_leaves: Vec<fleetlayer_tlog::Opaque>,
 }
 
 const FAKE_KEY_LOG: &str = "fleetlayer-keys/0123456789abcdef+01234567+AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
@@ -295,21 +299,48 @@ fn handle(f: &mut Fake, first: &str, bearer: Option<&str>, body: &[u8]) -> (u16,
             (200, "{}".into())
         }
         ["GET", "/.well-known/fleetlayer-key-log"] => {
-            (200, json!({"key": FAKE_KEY_LOG, "bindings": f.key_log}).to_string())
+            (200, json!({"key": f.key_log_key, "bindings": f.key_log}).to_string())
         }
         ["POST", "/v1/key-log/bindings"] => {
             let b: fleetlayer_plane::key_log::Binding = serde_json::from_slice(body).unwrap();
             let s = root::replay(&f.versions, None, at).unwrap();
-            if b.key != FAKE_KEY_LOG || b.check(&s).is_err() {
+            if b.key != f.key_log_key || b.check(&s).is_err() {
                 return (403, "\"no\"".into());
             }
             f.key_log.push(b);
             (200, "{}".into())
         }
+        ["GET", path] if path.starts_with("/v1/key-log/") => key_log_route(f, path),
         [method, path] if path.starts_with("/v1/chains") => chain_route(f, method, path, bearer, body, at),
         [method, path] if path.starts_with("/v1/policy") => policy_route(f, method, path, body, at),
         _ => (404, "\"no\"".into()),
     }
+}
+
+/// The key log's checkpoint (signed over every leaf, no witnesses) and leaves, as `fleetlayer-control` serves them,
+/// when the fake has a log of its own.
+fn key_log_route(f: &mut Fake, path: &str) -> (u16, String) {
+    let Some(signer) = &f.key_signer else { return (404, "\"no\"".into()) };
+    if path.starts_with("/v1/key-log/checkpoint") {
+        let mut tree = fleetlayer_tlog::Frontier::new();
+        for l in &f.key_leaves {
+            tree.push(l.leaf_hash().unwrap());
+        }
+        let cp = fleetlayer_tlog::Checkpoint {
+            origin: signer.verifier().name.clone(),
+            size: f.key_leaves.len() as u64,
+            root: tree.root(),
+            extensions: vec![],
+        };
+        let note = cp.sign(signer).unwrap().to_string();
+        return (200, json!({"checkpoint": note, "logKey": f.key_log_key, "bindings": f.key_log}).to_string());
+    }
+    let q = |k: &str| {
+        path.split(['?', '&']).find_map(|p| p.strip_prefix(&format!("{k}="))?.parse::<usize>().ok()).unwrap_or(0)
+    };
+    let leaves: Vec<Value> =
+        f.key_leaves[q("from")..q("to")].iter().map(|l| json!({"tag": l.tag, "hash": l.hash})).collect();
+    (200, json!({"leaves": leaves}).to_string())
 }
 
 /// The device-chain routes, as `fleetlayer-control`'s `chains.rs` answers them, for one chain.
@@ -441,6 +472,9 @@ fn fake_plane() -> (String, std::sync::Arc<std::sync::Mutex<Fake>>) {
         policies: vec![],
         read_proof: None,
         versions_read: 0,
+        key_log_key: FAKE_KEY_LOG.into(),
+        key_signer: None,
+        key_leaves: vec![],
     };
     (id, std::sync::Arc::new(std::sync::Mutex::new(fake)))
 }
@@ -501,6 +535,7 @@ async fn init_refuses_a_plane_that_sets_itself_up_by_hand_around_the_kit() {
         setup_code: Some("frs_good".into()),
         repin: None,
         account_wait: Some(std::time::Duration::ZERO),
+        state: None,
     };
     let init = RootCommand::Init {
         url: url.clone(),
@@ -528,6 +563,7 @@ async fn init_sets_up_a_waiting_plane_with_one_kit() {
         setup_code: Some(code.into()),
         repin: None,
         account_wait: None,
+        state: None,
     };
     let init = || RootCommand::Init {
         url: url.clone(),
@@ -576,7 +612,7 @@ async fn init_sets_up_a_waiting_plane_with_one_kit() {
             &dir.path().join(name),
             show,
             false,
-            Inputs { passphrase: None, setup_code: None, repin: None, account_wait: None },
+            Inputs { passphrase: None, setup_code: None, repin: None, account_wait: None, state: None },
         )
         .await
     };
@@ -634,6 +670,7 @@ async fn the_account_confirms_a_plane_just_set_up_before_its_root() {
         setup_code: Some("frs_good".into()),
         repin: None,
         account_wait: Some(std::time::Duration::ZERO),
+        state: None,
     };
     // The fake plane answers as the account service too
     let init = || RootCommand::Init {
@@ -703,6 +740,7 @@ async fn init_then_recover_against_a_plane() {
         setup_code: Some(code.into()),
         repin: None,
         account_wait: None,
+        state: None,
     };
 
     // A wrong setup code: refused, and nothing is left behind.
@@ -826,8 +864,13 @@ async fn a_root_admin_starts_shows_and_revokes_on_its_own_chain() {
     let url = serve(fake.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let (cfg, kit) = (dir.path().join("cfg"), dir.path().join("kit.txt"));
-    let inputs =
-        Inputs { passphrase: Some(PASS.into()), setup_code: Some("frs_good".into()), repin: None, account_wait: None };
+    let inputs = Inputs {
+        passphrase: Some(PASS.into()),
+        setup_code: Some("frs_good".into()),
+        repin: None,
+        account_wait: None,
+        state: None,
+    };
     let init = RootCommand::Init {
         url: url.clone(),
         plane: Some(id.clone()),
@@ -875,8 +918,13 @@ async fn a_root_admin_invites_a_node_and_adds_it_to_its_own_chain() {
     let url = serve(fake.clone()).await;
     let dir = tempfile::tempdir().unwrap();
     let (cfg, kit) = (dir.path().join("cfg"), dir.path().join("kit.txt"));
-    let inputs =
-        Inputs { passphrase: Some(PASS.into()), setup_code: Some("frs_good".into()), repin: None, account_wait: None };
+    let inputs = Inputs {
+        passphrase: Some(PASS.into()),
+        setup_code: Some("frs_good".into()),
+        repin: None,
+        account_wait: None,
+        state: None,
+    };
     run_in(
         &cfg,
         RootCommand::Init {
@@ -957,6 +1005,7 @@ async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
         setup_code: Some(code.into()),
         repin: repin.map(str::to_string),
         account_wait: None,
+        state: None,
     };
     let init = RootCommand::Init {
         url: url.clone(),
@@ -1108,6 +1157,7 @@ async fn rooted(kit: bool) -> (String, std::sync::Arc<std::sync::Mutex<Fake>>, t
         setup_code: Some("frs_good".into()),
         repin: None,
         account_wait: None,
+        state: None,
     };
     let init = |plane: Option<String>| RootCommand::Init {
         url: url.clone(),
@@ -1253,6 +1303,34 @@ async fn joining_a_plane_with_no_root_or_no_answer_pins_nothing() {
     assert!(plane_base("ftp://plane.example").is_err());
 }
 
+/// What a device that signs policies answers: its passphrase, and the setup code for `init`.
+fn signing() -> Inputs {
+    Inputs {
+        passphrase: Some(PASS.into()),
+        setup_code: Some("frs_good".into()),
+        repin: None,
+        account_wait: None,
+        state: None,
+    }
+}
+
+/// A device in `dir` that made control plane `id`'s fleet key at `url`, and an empty policy for it to sign: its config
+/// folder and the policy file.
+async fn signer_at(id: &str, url: &str, dir: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (cfg, kit, file) = (dir.join("cfg"), dir.join("kit.txt"), dir.join("policy.yaml"));
+    let init = RootCommand::Init {
+        url: url.to_string(),
+        plane: Some(id.to_string()),
+        kit_out: kit,
+        repin: false,
+        account_url: NO_ACCOUNT.into(),
+        self_hosted: false,
+    };
+    run_in(&cfg, init, false, signing()).await.unwrap();
+    std::fs::write(&file, "{}\n").unwrap();
+    (cfg, file)
+}
+
 /// sc-10978: sign-policy end to end. On top of its own version it signs at once, reading nothing; on top of another
 /// admin's it fetches and replays every version since the one it checked before it asks for `--on`; a signer removed
 /// from the root since needs the person's yes (or `--accept-removed-signers`); the pin moves on with the root, so a
@@ -1262,23 +1340,8 @@ async fn sign_policy_replays_what_this_device_didnt_sign() {
     let (id, fake) = fake_plane();
     let url = serve(fake.clone()).await;
     let dir = tempfile::tempdir().unwrap();
-    let (cfg, kit, file) = (dir.path().join("cfg"), dir.path().join("kit.txt"), dir.path().join("policy.yaml"));
-    let inputs = || Inputs {
-        passphrase: Some(PASS.into()),
-        setup_code: Some("frs_good".into()),
-        repin: None,
-        account_wait: None,
-    };
-    let init = RootCommand::Init {
-        url: url.clone(),
-        plane: Some(id.clone()),
-        kit_out: kit,
-        repin: false,
-        account_url: NO_ACCOUNT.into(),
-        self_hosted: false,
-    };
-    run_in(&cfg, init, false, inputs()).await.unwrap();
-    std::fs::write(&file, "{}\n").unwrap();
+    let (cfg, file) = signer_at(&id, &url, dir.path()).await;
+    let inputs = signing;
     let sign = |on: Option<String>, accept: bool| RootCommand::SignPolicy {
         url: url.clone(),
         policy: file.clone(),
@@ -1286,6 +1349,8 @@ async fn sign_policy_replays_what_this_device_didnt_sign() {
         on,
         out: None,
         accept_removed_signers: accept,
+        // This fake serves no key log: a control plane from before it.
+        unlogged_root: true,
     };
     let count = || {
         let f = fake.lock().unwrap();
@@ -1387,7 +1452,76 @@ fn signing_the_policy_never_takes_the_passphrase_from_the_environment() {
         on: None,
         out: None,
         accept_removed_signers: false,
+        unlogged_root: false,
     };
     assert!(!env_passphrase_unlocks(&sign), "signing the policy widens what agents may do");
     assert!(env_passphrase_unlocks(&RootCommand::Show { url, root: None, repin: false }));
+}
+
+/// sc-11099: sign-policy signs only on the fleet key version the key log shows as its newest, checked against the log
+/// this device's monitor pinned. Without that, it says which command to run; a plane that serves no log needs
+/// `--unlogged-root`, which is refused on a plane that serves one, and on one that stopped.
+#[tokio::test]
+async fn sign_policy_signs_only_on_the_key_logs_newest_root() {
+    use crate::key_log_check::State as Monitor;
+    use fleetlayer_tlog::key_leaf::{KeyLeaf, Kind};
+    let (id, fake) = fake_plane();
+    let signer = fleetlayer_tlog::NoteSigner::generate("fleetlayer-keys-v2/0123456789abcdef").unwrap();
+    let key = signer.verifier().to_string();
+    {
+        let mut f = fake.lock().unwrap();
+        f.key_log_key = key.clone();
+        f.key_signer = Some(signer);
+    }
+    let url = serve(fake.clone()).await;
+    let dir = tempfile::tempdir().unwrap();
+    let (cfg, file) = signer_at(&id, &url, dir.path()).await;
+    let inputs = signing;
+    let sign = |unlogged_root: bool| RootCommand::SignPolicy {
+        url: url.clone(),
+        policy: file.clone(),
+        tenant: "default".into(),
+        on: None,
+        out: None,
+        accept_removed_signers: false,
+        unlogged_root,
+    };
+    let root_id = id_root(&fake);
+    let leaf = |seq: u64, hash: String| {
+        KeyLeaf { root: root_id.clone(), kind: Kind::Root, subject: root_id.clone(), seq, hash }.opaque().unwrap()
+    };
+    let v1 = root::replay(&fake.lock().unwrap().versions, None, i64::MAX / 2).unwrap().hash;
+    fake.lock().unwrap().key_leaves.push(leaf(1, v1));
+    let policies = || fake.lock().unwrap().policies.len();
+
+    // No monitor state yet: the command to run, this plane's address filled in. --unlogged-root isn't for a plane
+    // that serves a log.
+    let e = run_in(&cfg, sign(false), false, inputs()).await.unwrap_err().to_string();
+    assert!(e.contains(&format!("key-log check --url {url} --admin-token-file <file> --witness")), "{e}");
+    assert!(!e.contains("--unlogged-root"), "never suggested where a log is served: {e}");
+    let e = run_in(&cfg, sign(true), false, inputs()).await.unwrap_err().to_string();
+    assert!(e.contains("only for a control plane that serves no key log"), "{e}");
+    assert_eq!(policies(), 0);
+
+    // The monitor has checked the log (pinned with no witnesses): version 1 is the newest, so it signs.
+    let mut m = Monitor { log_key: Some(key.clone()), ..Default::default() };
+    m.health.plane = id.clone();
+    m.health.no_witnesses = true;
+    crate::key_log_check::write_state(&fleetlayer_plane::key_log_monitor::path(&cfg.join("state"), &id), &m).unwrap();
+    run_in(&cfg, sign(false), false, inputs()).await.unwrap();
+    assert_eq!(policies(), 1);
+
+    // The log holds version 2, which the plane doesn't serve: it may be hiding an admin's removal.
+    fake.lock().unwrap().key_leaves.push(leaf(2, "2".repeat(64)));
+    let e = run_in(&cfg, sign(false), false, inputs()).await.unwrap_err().to_string();
+    assert!(e.contains("doesn't show fleet key version 1 as the newest") && e.contains("record 2"), "{e}");
+    assert_eq!(policies(), 1);
+
+    // A plane that stops serving its log is refused, the flag or not.
+    fake.lock().unwrap().key_signer = None;
+    for unlogged in [false, true] {
+        let e = run_in(&cfg, sign(unlogged), false, inputs()).await.unwrap_err().to_string();
+        assert!(e.contains("no longer serves its key log"), "{e}");
+    }
+    assert_eq!(policies(), 1);
 }
