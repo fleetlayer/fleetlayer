@@ -144,7 +144,9 @@ own address as before:
   and Done where a turn ended. It stays where you scrolled, with a Latest button back to the bottom, and older
   messages load as you scroll up. Under it, a message box writes to the session as you (Enter sends, Shift+Enter
   starts a new line, and your draft stays in the browser until you send it or sign out), with pictures and files if you
-  like: pick, paste or drop them, see them before they go and take any back. Stop ends its turn while it
+  like: pick, paste or drop them, see them before they go and take any back. While the agent works, "Working…" ends
+  the conversation, as on the phone, and goes when its turn ends; a turn that ended with a task still running (a watch
+  on CI, a wait in a queue) says so beside its status. Stop ends its turn while it
   works, and what waits in its queue shows above the box with Send now. When the agent waits on you, its prompt
   ends the conversation, a card you scroll to like any message, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan

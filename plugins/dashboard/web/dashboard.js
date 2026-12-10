@@ -852,6 +852,13 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       if (endPinned && !atBottom()) toBottom();
       const stop = chat.querySelector(".composer-stop");
       if (stop) stop.hidden = !busy;
+      // The working line (sc-12024), at the end of the conversation while the agent works.
+      const working = document.getElementById("chat-working");
+      if (working) {
+        const was = working.hidden;
+        working.hidden = !data.working;
+        if (endPinned && was && !working.hidden && !atBottom()) toBottom();
+      }
       if (data.html !== tail) {
         const pinned = atBottom();
         const open = new Set([...rows.querySelectorAll("details[open]")].map((d) => d.closest("li.msg").id + "|" + [...d.closest("li.msg").querySelectorAll("details")].indexOf(d)));

@@ -893,8 +893,19 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 }
 /* Reduced motion never applies to spinners (Nathan): it turns at its own speed. The blanket rule above would otherwise
    stop it, or spin it 1,000 times a second as he saw on 9 Dec with Reduce Motion on. */
+/* The working line under the conversation (sc-12024), as the phone's: the word, with a light passing across it. */
+.chat-working { margin: var(--space-xs) 0 var(--space-sm); font-size: var(--text-sm); font-weight: 500; color: var(--color-ink-3); }
+.chat-working[hidden] { display: none; }
+.chat-working-word {
+  background: linear-gradient(90deg, var(--color-ink-3) 0%, var(--color-ink-3) 35%, var(--color-ink) 50%, var(--color-ink-3) 65%, var(--color-ink-3) 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: working-pass 2.6s linear infinite;
+}
+@keyframes working-pass { from { background-position: 100% 0; } to { background-position: -150% 0; } }
 @media (prefers-reduced-motion: reduce) {
   .btn.is-busy::after, .box-send.is-busy::after { animation: btn-spin 1.4s linear infinite !important; }
+  /* The working line counts as a spinner: it says the agent is alive. */
+  .chat-working-word { animation: working-pass 2.6s linear infinite !important; }
 }
 /* Needs you (sc-11407): the list, and the selected entry beside it; on a phone, one or the other. */
 .todo { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: var(--space-md); align-items: start; }
