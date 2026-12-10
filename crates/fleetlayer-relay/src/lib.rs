@@ -414,6 +414,7 @@ impl Relay {
             }
             _ => {}
         }
+        problems.extend(self.tls.as_ref().map(|t| t.problems()).unwrap_or_default());
         serde_json::json!({
             "ok": problems.is_empty(),
             "problems": problems,

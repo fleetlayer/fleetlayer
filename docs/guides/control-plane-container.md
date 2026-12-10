@@ -90,6 +90,7 @@ spec:
         runAsUser: 65532
         runAsGroup: 65532
         fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch   # keeps the keys at 600 across restarts (see below)
       containers:
         - name: control
           image: <registry>/fleetlayer/control:<version>
@@ -167,7 +168,9 @@ webhooks only (a path rule for `^/hooks/`, everything else 404). Enrol the first
 settings file (mounted like the policy, named with `FLEETLAYER_CONTROL_CONFIG`) gets it a certificate of its own
 (TLS-ALPN-01, no DNS token, no port 80) on HTTPS ports of its own, and the ingress only passes connections through by
 name (SNI), with Traefik's `IngressRouteTCP` and `passthrough: true`, say. `tls.dir` holds its private key, so put it
-on the volume, never in a ConfigMap. [HTTPS from the control plane itself](../tls.md) has the settings.
+on the volume, never in a ConfigMap. Keep `fsGroupChangePolicy: OnRootMismatch` beside `fsGroup`: without it, every
+restart makes the volume's files readable by the group, and the control plane reports itself degraded until the keys
+are back at 600. [HTTPS from the control plane itself](../tls.md) has the settings.
 
 **Readiness and liveness are different checks on purpose.** `/healthz` answers once the database does, so it's the
 readiness probe. `/livez` answers while the server answers at all, without touching the database, so a slow disk

@@ -54,7 +54,8 @@ keys' directory ([Moving](guides/moving.md)): a control plane that lost it claim
 The key file must stay readable only by the control plane's user (mode 600): a control plane whose key others can read
 refuses to start, since the key is the name. On Kubernetes, a pod's `fsGroup` makes files on the volume readable by
 the group each time it's mounted: set `fsGroupChangePolicy: OnRootMismatch` (or no `fsGroup`) and `chmod 600` the key
-once.
+once. The TLS keys beside it are kept and reported instead ([HTTPS](tls.md)), since a new certificate key would change
+the pin phones check.
 
 ## Running it
 
@@ -131,9 +132,12 @@ released for being idle. The relay's page names the address abuse reports go to.
 ## Knowing it works
 
 - **`GET /healthz` on the relay's own name** reports the relay's own certificate and how many tunnels are open. It
-  answers 503 when there's still no certificate a day after starting, or when the certificate ends within a week
-  (renewal starts a month before). It's served on the relay's own name over TLS, so a relay that can't get its
-  certificate doesn't answer at all: the uptime check fails either way.
+  answers 503 when there's still no certificate a day after starting, when the certificate ends within a week
+  (renewal starts a month before), or when its TLS key or ACME account files can be read by their group. Those are
+  still used, so a pod's `fsGroup` doesn't make it order a new certificate at every restart: set
+  `fsGroupChangePolicy: OnRootMismatch` and `chmod 600` them once. A file any user can read stops the start instead.
+  It's served on the relay's own name over TLS, so a relay that can't get its certificate doesn't answer at all: the
+  uptime check fails either way.
 - **An end-to-end check through a control plane.** A control plane that uses the relay serves its own `/healthz` at
   its relay address. An uptime check on that address fails when the relay runs but routes nothing: a broken
   wildcard record, a load balancer that lost its backend, tunnels that stopped opening.

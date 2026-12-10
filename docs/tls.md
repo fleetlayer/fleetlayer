@@ -25,6 +25,15 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
   (from the app's next update: today's App Store app can't check it). A control plane that
   moved without `tls.dir`, or whose key file was lost, has a new key and pin: phones paired by QR code then need a new
   code. Changing the key on purpose works the same way for now (delete the key file in `tls.dir`, restart, scan again).
+- **A key file its group can read is still used, and reported.** On Kubernetes, a pod's `fsGroup` makes every file on
+  the volume readable by the group each time it's mounted. Making a new key then would change the pin and break every
+  paired phone, so the control plane keeps serving with that key and reports itself degraded in `/healthz`, naming the
+  file, until it's private again. Set `fsGroupChangePolicy: OnRootMismatch` on the pod (or leave `fsGroup` out) and
+  `chmod 600` the files in `tls.dir` once. If someone else could have read the certificate's key, change it as above.
+- **A key file any user can read or change stops the control plane from starting** (mode 644, say): it may have been
+  copied, so it's neither served nor replaced. `chmod 600` it to keep it, or remove it to start over with a new key.
+  A link, or anything that isn't a plain file, where a key or the ACME account should be stops it too, so nothing is
+  ever written over it.
 - It answers only for its own names, compared whole and case-insensitively. A connection for any other name, or with
   no name at all, gets no certificate and fails.
 - When the CA refuses or can't be reached, it retries after 1, 2, 4… minutes, up to six hours apart. Until the first
@@ -37,8 +46,8 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
 ## Watching it
 
 `/healthz` shows the certificate's state under `tls` (`waiting`, or `ready` with when it ends and the last error). It
-reports the control plane degraded when the certificate ends within a week (renewal starts about a month before) or an
-HTTPS listener stopped, and warns when a renewal failed or the first certificate has taken over a day. Waiting for
+reports the control plane degraded when the certificate ends within a week (renewal starts about a month before), an
+HTTPS listener stopped, or a file in `tls.dir` can be read by its group (above), and warns when a renewal failed or the first certificate has taken over a day. Waiting for
 the first certificate becomes degraded only after three days, well past any rollout, so a new control plane whose DNS is slow
 doesn't fail its rollout but one that never gets a certificate still alerts.
 
