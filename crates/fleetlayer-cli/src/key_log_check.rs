@@ -467,6 +467,14 @@ pub async fn check(config_dir: &Path, state_dir: &Path, ask: &Ask, now: i64) -> 
     st.health.url = base.clone();
     st.health.every = ask.every;
     let outcome = run_once(&client, &base, token.trim(), &s, ask, (&mut st, &path), now).await;
+    // The plane served a log: kept beside its pin too, so deleting this state can't reopen `--unlogged-root`.
+    if st.log_key.is_some() && !pin.is_some_and(|p| p.served_key_log) {
+        let mut pins = crate::plane_root::read_pins(config_dir)?;
+        if let Some(p) = pins.get_mut(&id) {
+            p.served_key_log = true;
+            crate::plane_root::write_pins(config_dir, &pins)?;
+        }
+    }
     match &outcome {
         Ok(Outcome::Clean(_)) => {
             st.health.checked_at = now;
@@ -696,24 +704,25 @@ fn monitor_first(base: &str, why: &str) -> anyhow::Error {
 /// and grown from the tree it kept. The notes to show; an error refuses.
 ///
 /// `unlogged_root` signs once without the check, only on a control plane that serves no key log and that this device
-/// never saw serve one: one that stopped serving its log is refused whatever the flag says.
+/// never saw serve one (`served_before`, kept beside its pin, nor any monitor state): one that stopped serving its log
+/// is refused whatever the flag says. Also says whether the plane served a log, for the pin to keep.
 pub async fn check_root(
     client: &reqwest::Client,
     base: &str,
     state_dir: &Path,
     s: &fleetlayer_plane::root::State,
-    unlogged_root: bool,
+    (unlogged_root, served_before): (bool, bool),
     now: i64,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<(Vec<String>, bool)> {
     let path = fleetlayer_plane::key_log_monitor::path(state_dir, &s.plane);
     let st = read_state(&path)?;
     let q = st.as_ref().filter(|st| st.quorum > 0).map(|st| format!("?cosigned={}", st.quorum)).unwrap_or_default();
     let url = format!("{base}/v1/key-log/checkpoint{q}");
     let r = client.get(&url).send().await.with_context(|| url.clone())?;
     if r.status() == reqwest::StatusCode::NOT_FOUND {
-        if st.is_some() {
+        if st.is_some() || served_before {
             anyhow::bail!(
-                "control plane {} no longer serves its key log, which this device's monitor has checked before: a \
+                "control plane {} no longer serves its key log, which this device has seen it serve before: a \
                  control plane that stops serving its log may be hiding a newer fleet key version. Not signing",
                 s.plane
             );
@@ -727,11 +736,14 @@ pub async fn check_root(
                 s.version
             );
         }
-        return Ok(vec![format!(
-            "NOT CHECKED: control plane {} serves no key log, so fleet key version {} wasn't checked against any log \
-             (--unlogged-root, this run only)",
-            s.plane, s.version
-        )]);
+        return Ok((
+            vec![format!(
+                "NOT CHECKED: control plane {} serves no key log, so fleet key version {} wasn't checked against any \
+                 log (--unlogged-root, this run only)",
+                s.plane, s.version
+            )],
+            false,
+        ));
     }
     if unlogged_root {
         anyhow::bail!("--unlogged-root is only for a control plane that serves no key log, and {} serves one", s.plane);
@@ -790,7 +802,7 @@ pub async fn check_root(
                 .into(),
         );
     }
-    Ok(notes)
+    Ok((notes, true))
 }
 
 /// Print `o`, as text or JSON, and give its exit code.

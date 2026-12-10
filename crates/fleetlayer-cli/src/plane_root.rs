@@ -193,6 +193,10 @@ pub struct Pin {
     /// This device's admin key ID for the control plane, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// The control plane has served this device a key log: from then on `sign-policy --unlogged-root` is refused for
+    /// it, even if the key log monitor's state is gone (sc-12165).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub served_key_log: bool,
 }
 
 pub(crate) fn config_dir() -> PathBuf {
@@ -314,7 +318,14 @@ pub(crate) fn place(
 
 /// A pin for where a chain stands now.
 pub(crate) fn pin_for(s: &root::State, url: &str, device: Option<String>) -> Pin {
-    Pin { root: s.root.clone(), version: s.version, hash: s.hash.clone(), url: url.to_string(), device }
+    Pin {
+        root: s.root.clone(),
+        version: s.version,
+        hash: s.hash.clone(),
+        url: url.to_string(),
+        device,
+        served_key_log: false,
+    }
 }
 
 pub fn device_path(dir: &Path, plane: &str) -> PathBuf {
@@ -1101,12 +1112,13 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             check_pin(pins.get(&id), &versions, &s)?;
             // The root the plane served is the key log's newest (sc-11099): otherwise a plane could keep this device on
             // an older root, in which an admin since removed still is one.
-            let logged = crate::key_log_check::check_root(
+            let served_before = pins.get(&id).is_some_and(|p| p.served_key_log);
+            let (logged, served) = crate::key_log_check::check_root(
                 &client,
                 &base_url,
                 &inputs.state.clone().unwrap_or_else(|| dir.join("state")),
                 &s,
-                unlogged_root,
+                (unlogged_root, served_before),
                 now(),
             )
             .await?;
@@ -1114,8 +1126,10 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 eprintln!("{n}");
             }
             // The pin moves on with the root, so a plane can't later show this device an older root (one in which an
-            // admin since removed was still one) to vouch for a version that admin signed.
-            let pin = pin_for(&s, &base_url, pins.get(&id).and_then(|p| p.device.clone()));
+            // admin since removed was still one) to vouch for a version that admin signed. It keeps that the plane
+            // served a key log.
+            let mut pin = pin_for(&s, &base_url, pins.get(&id).and_then(|p| p.device.clone()));
+            pin.served_key_log = served_before || served;
             write_pins(&dir, &place(pins.clone(), &base_url, &id, pin, false))?;
             if !json_out {
                 eprintln!("Checked against version {} of fleet key {}.", s.version, s.root);

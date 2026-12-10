@@ -35,8 +35,14 @@ fn a_pin_catches_another_root_a_rollback_and_a_fork() {
 fn pins_are_kept_per_plane() {
     let dir = tempfile::tempdir().unwrap();
     assert!(read_pins(dir.path()).unwrap().is_empty());
-    let pin =
-        Pin { root: "fr_a".into(), version: 1, hash: "h".into(), url: "https://x".into(), device: Some("k".into()) };
+    let pin = Pin {
+        root: "fr_a".into(),
+        version: 1,
+        hash: "h".into(),
+        url: "https://x".into(),
+        device: Some("k".into()),
+        served_key_log: false,
+    };
     write_pin(dir.path(), "fp_one", pin.clone()).unwrap();
     write_pin(dir.path(), "fp_two", Pin { root: "fr_b".into(), ..pin.clone() }).unwrap();
     let pins = read_pins(dir.path()).unwrap();
@@ -1517,11 +1523,18 @@ async fn sign_policy_signs_only_on_the_key_logs_newest_root() {
     assert!(e.contains("doesn't show fleet key version 1 as the newest") && e.contains("record 2"), "{e}");
     assert_eq!(policies(), 1);
 
-    // A plane that stops serving its log is refused, the flag or not.
+    // A plane that stops serving its log is refused, the flag or not; and still once the monitor's state is gone, since
+    // the pin keeps that it served one (sc-12165).
     fake.lock().unwrap().key_signer = None;
-    for unlogged in [false, true] {
-        let e = run_in(&cfg, sign(unlogged), false, inputs()).await.unwrap_err().to_string();
-        assert!(e.contains("no longer serves its key log"), "{e}");
+    assert!(read_pins(&cfg).unwrap()[&id].served_key_log);
+    for gone in [false, true] {
+        if gone {
+            std::fs::remove_file(fleetlayer_plane::key_log_monitor::path(&cfg.join("state"), &id)).unwrap();
+        }
+        for unlogged in [false, true] {
+            let e = run_in(&cfg, sign(unlogged), false, inputs()).await.unwrap_err().to_string();
+            assert!(e.contains("no longer serves its key log"), "{e}");
+        }
     }
     assert_eq!(policies(), 1);
 }

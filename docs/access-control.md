@@ -1486,8 +1486,9 @@ fleetlayer plane root sign-policy --url https://fleet.example.com --policy polic
   control plane can't keep a device on an older fleet key, in which an admin since removed still is one, without the
   log showing it. Until this device's monitor has checked the log once, `sign-policy` refuses and gives the command
   that does. A control plane that serves no key log (one from before it) needs `--unlogged-root`, which signs once
-  without the check and says so; it's refused on a control plane that serves a log, and on one this device's monitor
-  saw serve one before, since a control plane that stops serving its log may be hiding a newer fleet key.
+  without the check and says so; it's refused on a control plane that serves a log, and on one this device saw serve
+  one before (kept beside the fleet key's pin, so deleting the monitor's files doesn't undo it), since a control plane
+  that stops serving its log may be hiding a newer fleet key.
 - `GET /v1/policy` and the dashboard's Rules page show the version in force, who signed it (their device's key ID) and when.
 - **A policy kept in git can be signed too.** `sign-policy --out policy.json` writes the signed version to a file
   instead of sending it. Put that file where the control plane reads its policy file (`--policy-file`, a folder's
