@@ -11,7 +11,7 @@ use crate::Cosigner;
 pub fn check<'a>(field: &str, list: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Vec<Cosigner>, String> {
     let mut seen: Vec<Cosigner> = vec![];
     for (url, key) in list {
-        prefix(url).map_err(|why| format!("{field}: {url} isn't a witness's address: {why}"))?;
+        prefix(url).map_err(|(why, shown)| format!("{field}: {shown} isn't a witness's address: {why}"))?;
         let key = Cosigner::parse(key).map_err(|e| format!("{field}: the key of {url}: {e}"))?;
         if seen.iter().any(|o| o.key == key.key || (o.name == key.name && o.id == key.id)) {
             return Err(format!("{field} lists {} twice", key.name));
@@ -21,23 +21,28 @@ pub fn check<'a>(field: &str, list: impl IntoIterator<Item = (&'a str, &'a str)>
     Ok(seen)
 }
 
-/// A witness's submission prefix: `…/add-checkpoint` is posted under it.
-fn prefix(s: &str) -> Result<(), &'static str> {
+/// A witness's submission prefix: `…/add-checkpoint` is posted under it. A refusal comes with the address as it may
+/// be shown: without its user name and password, which mustn't reach a log.
+fn prefix(s: &str) -> Result<(), (&'static str, String)> {
+    let refuse = |why| Err((why, s.to_string()));
     if s.trim() != s {
-        return Err("it has spaces around it");
+        return refuse("it has spaces around it");
     }
-    let u = url::Url::parse(s).map_err(|_| "it isn't a URL")?;
+    let Ok(mut u) = url::Url::parse(s) else { return refuse("it isn't a URL") };
     if !matches!(u.scheme(), "https" | "http") {
-        return Err("it isn't http(s)");
+        return refuse("it isn't http(s)");
     }
     if u.host_str().is_none_or(str::is_empty) {
-        return Err("it has no host");
+        return refuse("it has no host");
     }
     if !u.username().is_empty() || u.password().is_some() {
-        return Err("it holds a user name or password");
+        // An http(s) URL with a host always takes these.
+        let _ = u.set_username("");
+        let _ = u.set_password(None);
+        return Err(("it holds a user name or password", u.to_string()));
     }
     if u.query().is_some() || u.fragment().is_some() {
-        return Err("it has a query or fragment");
+        return refuse("it has a query or fragment");
     }
     Ok(())
 }
@@ -77,6 +82,7 @@ mod tests {
         ] {
             let err = check("audit_witnesses", [(url, k.as_str())]).unwrap_err();
             assert!(err.starts_with("audit_witnesses: ") && err.contains(why), "{url:?}: {err}");
+            assert!(!err.contains("pw") && !err.contains("user@"), "the user info stays out of the message: {err}");
         }
     }
 
