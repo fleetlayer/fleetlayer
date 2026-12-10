@@ -48,6 +48,8 @@ class NetworkSignIn(
     private val sheet: SignInSheet,
     /** What the control plane lists this phone as. */
     private val deviceName: String,
+    /** Plain requests that go only to a server presenting one of these keys ([Network.pinned]): a pinned pairing's. */
+    private val pinnedFetch: (address: String, pins: List<String>) -> Fetch = { address, pins -> Fetch(Network.pinned(address, pins), pinned = true) },
 ) : SignIn {
     override suspend fun service(fleet: String): String? {
         val base = SignIn.url(fleet) ?: return null
@@ -129,16 +131,22 @@ class NetworkSignIn(
         return token ?: throw SignInProblem("This fleet doesn't add devices by sign-in yet.")
     }
 
-    override suspend fun pair(fleet: String, code: String): String {
+    override suspend fun pair(fleet: String, code: String, pins: List<String>): String {
         val base = SignIn.url(fleet) ?: throw PairProblem("That isn't an address.", final = true)
         val body = jsonObjectOf("code" to JsonPrimitive(code), "label" to JsonPrimitive(deviceLabel(deviceName))).toString()
+        val host = base.removePrefix("https://")
+        // A link with a pin: the code goes only to the server whose key it names, never to one in the middle.
+        val over = if (pins.isEmpty()) fetch else pinnedFetch(base, pins)
         val answer = try {
-            fetch.patiently { fetch.postJson(join(base, "v1/devices/pair"), body) }
+            over.patiently { over.postJson(join(base, "v1/devices/pair"), body) }
         } catch (e: CancellationException) {
             throw e
+        } catch (_: PinMismatch) {
+            // Nothing was sent, so the code isn't used up.
+            throw PairProblem("This code came from a different computer than the one answering at $host. Run fleetlayer phone on that computer again and scan the new code.", final = false)
         } catch (_: Exception) {
             // The code isn't used up when no answer came: trying again may work.
-            throw PairProblem("No answer from ${base.removePrefix("https://")}. Check your phone is on your tailnet, then try again.", final = false)
+            throw PairProblem("No answer from $host. Check your phone is on your tailnet, then try again.", final = false)
         }
         val text = answer.body.decodeToString()
         return when (answer.status) {

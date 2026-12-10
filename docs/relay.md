@@ -8,10 +8,12 @@ none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives 
   copies every byte on to the control plane. The control plane ends TLS with a certificate of its own, which it gets
   from Let's Encrypt with the TLS-ALPN-01 check ([HTTPS from the control plane itself](tls.md)). The check passes
   through the relay like any other connection, so the relay holds no key for anyone's name.
-- **You trust whoever runs the relay.** The relay's operator controls its domain, so a dishonest one could get a
-  certificate for your name and sit in the middle, reading what passes, a pairing code or a device token included.
-  An honest relay running this code never does. Run your own relay, or use Tailscale, to depend on nobody else. A
-  check that the phone is talking to your own control plane, whatever the certificate, is planned.
+- **Your phone checks it's talking to your own computer.** The relay's operator controls its domain, so a dishonest
+  one could get a valid certificate for your name and try to sit in the middle. The QR code `fleetlayer up` prints
+  carries a pin of your control plane's own key, and the app sends its pairing code, and later every request, only to
+  a server holding that key ([Pairing from a QR code](guides/phone-app.md#pairing-from-a-qr-code)). A phone that
+  added the fleet by typing its address has no pin, so for it you trust whoever runs the relay. Run your own relay, or
+  use Tailscale, to depend on nobody else.
 - **A name belongs to a key.** A control plane claims its name with an Ed25519 key it keeps, and only a tunnel signed
   by that key carries the name's connections. There are no accounts. Names are 10 random letters and digits, so they
   never pass for anyone's brand.

@@ -17,6 +17,7 @@ import kotlin.io.encoding.Base64
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlinx.coroutines.test.runTest
 
@@ -201,5 +202,34 @@ class NetworkSignInTests {
         ) { configure() }
         assertEquals("PNG!", Favicon.find(Fetch(http), "Example.com/some/page") { it.decodeToString() == "PNG!" }?.decodeToString())
         assertNull(Favicon.find(Fetch(http), "not a site") { true })
+    }
+
+    @Test
+    fun aPinnedCodeGoesOnlyOverItsPinAndAnotherKeySaysWhereTheCodeCameFrom() = runTest {
+        val code = "flp_abcdefghijklmnopqrstuvwxyz234567"
+        val pin = "q1-v_Z8KdRgXh0bN3cWm4yTfLpA2sE7uJiO9xYz6Hk0"
+        val asked = mutableListOf<String>()
+        val plain = HttpClient(MockEngine { request -> asked += "plain ${request.url}"; respond(ByteReadChannel("{}"), HttpStatusCode.NotFound, json) }) { configure() }
+        val overPin = HttpClient(MockEngine { request -> asked += "pinned ${request.url}"; respond(ByteReadChannel("""{"token":"fld_paired"}"""), HttpStatusCode.OK, json) }) { configure() }
+        val made = mutableListOf<Pair<String, List<String>>>()
+        val signIn = NetworkSignIn(Fetch(plain), NoSheet, "phone") { address, pins -> made += address to pins; Fetch(overPin, pinned = true) }
+        assertEquals("fld_paired", signIn.pair("https://laptop.example.com:8443", code, listOf(pin)))
+        assertEquals(listOf("pinned https://laptop.example.com:8443/v1/devices/pair"), asked)
+        assertEquals(listOf("https://laptop.example.com:8443" to listOf(pin)), made)
+
+        // A server with another key: nothing went, so the code isn't spent, and the screen says where it came from.
+        val refused = HttpClient(MockEngine { throw PinMismatch() }) { configure() }
+        val refusing = NetworkSignIn(Fetch(plain), NoSheet, "phone") { _, _ -> Fetch(refused, pinned = true) }
+        val problem = assertFailsWith<PairProblem> { refusing.pair("https://laptop.example.com:8443", code, listOf(pin)) }
+        assertEquals(
+            "This code came from a different computer than the one answering at laptop.example.com:8443. Run fleetlayer phone on that computer again and scan the new code.",
+            problem.text,
+        )
+        assertFalse(problem.final)
+
+        // A link without a pin: the app's one client, as before.
+        asked.clear()
+        assertFailsWith<PairProblem> { signIn.pair("https://laptop.example.com", code) }
+        assertEquals(listOf("plain https://laptop.example.com/v1/devices/pair"), asked)
     }
 }

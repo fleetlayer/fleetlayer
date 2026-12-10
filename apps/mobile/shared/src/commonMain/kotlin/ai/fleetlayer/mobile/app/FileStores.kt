@@ -4,6 +4,7 @@ import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.core.asList
 import ai.fleetlayer.mobile.core.asObject
 import ai.fleetlayer.mobile.core.asString
+import ai.fleetlayer.mobile.core.jsonObjectOf
 import ai.fleetlayer.mobile.core.lenient
 import ai.fleetlayer.mobile.core.readJson
 import ai.fleetlayer.mobile.core.required
@@ -14,7 +15,6 @@ import kotlin.time.Instant
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
@@ -162,7 +162,12 @@ object Saved {
                 readJson(bytes.decodeToString()) { json ->
                     json.asList { item ->
                         val o = item.asObject()
-                        Account(id = o.required("id") { it.asString() }, address = o.required("address") { it.asString() }, handle = o.required("handle") { it.asString() })
+                        Account(
+                            id = o.required("id") { it.asString() },
+                            address = o.required("address") { it.asString() },
+                            handle = o.required("handle") { it.asString() },
+                            pins = Pins.read(o),
+                        )
                     }
                 }
             } ?: emptyList()
@@ -181,7 +186,7 @@ object Saved {
 
     fun keepAccounts(files: Folder, accounts: List<Account>) {
         val json = JsonArray(
-            accounts.map { JsonObject(mapOf("id" to JsonPrimitive(it.id), "address" to JsonPrimitive(it.address), "handle" to JsonPrimitive(it.handle))) },
+            accounts.map { jsonObjectOf("id" to JsonPrimitive(it.id), "address" to JsonPrimitive(it.address), "handle" to JsonPrimitive(it.handle), "pins" to Pins.json(it.pins)) },
         )
         files.write(ACCOUNTS, json.toString().encodeToByteArray())
     }

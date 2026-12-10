@@ -166,7 +166,8 @@ private const val USE_TOKEN = "Use a device token"
 /**
  * "Connect to laptop.tail1234.ts.net?": what a QR code from `fleetlayer up` asks (sc-11018). The host is the headline,
  * exactly as it will be used, its port too; Connect trades the link's one-time code for this phone's place in the fleet, and Cancel forgets
- * the code.
+ * the code. A code for a fleet the phone has pinned to another server key ([ConnectForm.pairingNewKey], sc-11359) warns
+ * instead, with Cancel the button and "Connect anyway" the quiet link.
  */
 @Composable
 private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
@@ -181,10 +182,16 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
         // The whole host, port and all: any page can open this link, so a short name ("my-bank") could be anyone's.
         HostHeadline("Connect to ${form.pairingHostWrapped ?: host}?")
         Spacer(Modifier.height(18.dp))
+        // A fleet pinned here to another key (sc-11359): a warning, with Cancel the button and connecting the quiet way.
+        val newKey = form.pairingNewKey
         Txt(
-            if (form.pairingAgain) "This adds this phone to that computer again, as a new device." else "You'll answer that computer's agents from this phone. Connect only to a computer of your own.",
+            when {
+                newKey -> "This code is for $host, but a different computer is answering there than the one this phone knows. Continue only if you've just moved or rebuilt that computer and ran fleetlayer phone on it."
+                form.pairingAgain -> "This adds this phone to that computer again, as a new device."
+                else -> "You'll answer that computer's agents from this phone. Connect only to a computer of your own."
+            },
             Type.body,
-            colours.secondary,
+            if (newKey) colours.label else colours.secondary,
             align = TextAlign.Center,
         )
         form.problem?.let { problem ->
@@ -192,15 +199,26 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
             Txt(problem, Type.footnote, colours.red, align = TextAlign.Center)
         }
         Spacer(Modifier.weight(1f))
-        BigButton(enabled = !form.working, prominent = true, modifier = Modifier.fillMaxWidth(), go = { scope.launch { form.pair() } }) { ink ->
-            if (form.working) Spinner(colour = ink) else Txt("Connect", Type.headline.size(Type.body.fontSize * (19f / 17f)), ink, maxLines = 1)
+        val connect = { scope.launch { form.pair() }; Unit }
+        BigButton(enabled = !form.working, prominent = true, modifier = Modifier.fillMaxWidth(), go = if (newKey) form::dismissPairing else connect) { ink ->
+            when {
+                newKey -> Txt("Cancel", Type.headline.size(Type.body.fontSize * (19f / 17f)), ink, maxLines = 1)
+                form.working -> Spinner(colour = ink)
+                else -> Txt("Connect", Type.headline.size(Type.body.fontSize * (19f / 17f)), ink, maxLines = 1)
+            }
         }
         Spacer(Modifier.height(6.dp))
         Box(
-            Modifier.fillMaxWidth().height(50.dp).clickable(remember { MutableInteractionSource() }, indication = null, enabled = !form.working) { form.dismissPairing() },
+            Modifier.fillMaxWidth().height(50.dp).clickable(remember { MutableInteractionSource() }, indication = null, enabled = !form.working) {
+                if (newKey) connect() else form.dismissPairing()
+            },
             contentAlignment = Alignment.Center,
         ) {
-            Txt("Cancel", Type.body, colours.accent, maxLines = 1)
+            when {
+                !newKey -> Txt("Cancel", Type.body, colours.accent, maxLines = 1)
+                form.working -> Spinner(colour = colours.accent)
+                else -> Txt("Connect anyway", Type.body, colours.accent, maxLines = 1)
+            }
         }
         Spacer(Modifier.height(24.dp))
     }

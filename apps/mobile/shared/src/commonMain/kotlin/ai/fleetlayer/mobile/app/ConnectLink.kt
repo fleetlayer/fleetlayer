@@ -2,16 +2,18 @@ package ai.fleetlayer.mobile.app
 
 /**
  * What a link that opens the app on a fleet offers: the fleet's address, and a one-time pairing code when it came from
- * `fleetlayer up` (sc-11018). Either way the person says yes first: a link any web page can open never connects by
- * itself.
+ * `fleetlayer up` (sc-11018), with the pin of the control plane's TLS key when there is one (sc-11359: the SHA-256 of
+ * its certificate's SubjectPublicKeyInfo, base64url without padding, [Pins]). Either way the person says yes first: a
+ * link any web page can open never connects by itself.
  */
-data class Invite(val fleet: String, val pair: String? = null)
+data class Invite(val fleet: String, val pair: String? = null, val pin: String? = null)
 
 /**
  * A link that opens the app on a fleet, in two forms:
- * - `ai.fleetlayer.mobile:/connect?fleet=<the fleet's address, URL-encoded>[&pair=<code>]` (sc-10202), which a fleet's
- *   sign-in service shows after someone accepts an invite (a button and a QR code);
- * - `https://fleetlayer.ai/connect#fleet=<host[:port]>&pair=<code>` (sc-11018), the QR code `fleetlayer up` prints: a
+ * - `ai.fleetlayer.mobile:/connect?fleet=<the fleet's address, URL-encoded>[&pair=<code>][&pin=<pin>]` (sc-10202), which
+ *   a fleet's sign-in service shows after someone accepts an invite (a button and a QR code), and which fleetlayer.ai's
+ *   page forwards the QR code below to;
+ * - `https://fleetlayer.ai/connect#fleet=<host[:port]>&pair=<code>[&pin=<pin>]` (sc-11018), the QR code `fleetlayer up` prints: a
  *   universal link on a phone with the app, the App Store on one without. Everything rides in the fragment, which never
  *   reaches fleetlayer.ai's server, and the address is a bare host with https implied.
  *
@@ -22,11 +24,12 @@ object ConnectLink {
     const val SCHEME = "ai.fleetlayer.mobile"
     private val WEB = listOf("https://fleetlayer.ai/connect", "https://www.fleetlayer.ai/connect")
     private val PAIR = Regex("flp_[a-z2-7]{32}")
+    private val READ = setOf("fleet", "pair", "pin")
 
     /**
-     * The fleet and pairing code a link offers, or null for anything else: another scheme, host or path, a `fleet`
-     * or `pair` that appears twice, an address that isn't https (`http://localhost` too when `local`), or a pairing code
-     * that isn't one.
+     * The fleet, pairing code and pin a link offers, or null for anything else: another scheme, host or path, a `fleet`,
+     * `pair` or `pin` that appears twice, an address that isn't https (`http://localhost` too when `local`), or a pairing
+     * code or pin that isn't one.
      */
     fun read(link: String, local: Boolean = false): Invite? {
         val text = link.trim()
@@ -47,7 +50,8 @@ object ConnectLink {
             checked(decoded, local)
         } ?: return null
         val pair = fields["pair"]?.let { code -> decode(code)?.takeIf { PAIR.matches(it) } ?: return null }
-        return Invite(fleet, pair)
+        val pin = fields["pin"]?.let { raw -> decode(raw)?.takeIf(Pins::valid) ?: return null }
+        return Invite(fleet, pair, pin)
     }
 
     /** `name=value` pairs, or null when a name we read appears twice. */
@@ -56,7 +60,7 @@ object ConnectLink {
         for (pair in query.split('&')) {
             val parts = pair.split('=', limit = 2)
             if (parts.size != 2) continue
-            if (parts[0] in setOf("fleet", "pair") && parts[0] in out) return null
+            if (parts[0] in READ && parts[0] in out) return null
             out[parts[0]] = parts[1]
         }
         return out

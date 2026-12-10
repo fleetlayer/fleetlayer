@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.core.TransportResponse
 import io.ktor.client.HttpClient
 import io.ktor.client.HttpClientConfig
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.api.createClientPlugin
 import io.ktor.client.plugins.timeout
 import io.ktor.client.request.forms.FormDataContent
 import io.ktor.client.request.header
@@ -19,6 +20,8 @@ import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
+import io.ktor.http.URLProtocol
+import io.ktor.http.Url
 import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.parameters
 import io.ktor.utils.io.readRemaining
@@ -48,6 +51,28 @@ object Network {
     /** A client with these timeouts (a test's shorter ones). */
     fun client(timeoutMillis: Long = TIMEOUT_MILLIS): HttpClient = httpClient { configure(timeoutMillis) }
 
+    private val pinnedClients = mutableMapOf<String, HttpClient>()
+
+    /**
+     * The client for a pinned fleet (sc-11359): it talks to `address`'s host only when the host presents one of
+     * `pins`' keys, checked by the platform while the connection is set up, before any of a request goes (OkHttp's
+     * `CertificatePinner` on Android and the JVM, a server-trust challenge handler on iOS); it follows no redirects, so
+     * a pairing code or a device token can't be bounced to a host that isn't pinned. Pins that aren't pins match
+     * nothing, and no pins at all refuses every connection. One client per host and set of pins, kept.
+     */
+    fun pinned(address: String, pins: List<String>): HttpClient {
+        val host = Url(address).host.lowercase()
+        val key = host + " " + pins.sorted().joinToString(",")
+        return networkLocked {
+            pinnedClients.getOrPut(key) {
+                pinnedHttpClient(host, pins) {
+                    configure()
+                    install(HttpsOnly)
+                }
+            }
+        }
+    }
+
     /** What every client of the app's has, whatever its engine (a test's `MockEngine` too). */
     fun HttpClientConfig<*>.configure(timeoutMillis: Long = TIMEOUT_MILLIS) {
         // Every status is an answer the core reads (APIError.from): none is turned into an exception here.
@@ -59,8 +84,30 @@ object Network {
     }
 }
 
+/**
+ * A pinned client sends nothing but https: the pinners only run in a TLS handshake, so a request to `http://` would carry
+ * the pairing code or the device token with no check at all. It's refused as a [PinMismatch] before anything goes.
+ */
+private val HttpsOnly = createClientPlugin("HttpsOnly") {
+    onRequest { request, _ ->
+        if (request.url.protocol != URLProtocol.HTTPS) throw PinMismatch()
+    }
+}
+
 /** A client over the platform's engine: Darwin (URLSession) on iOS, OkHttp on Android and the JVM. */
 internal expect fun httpClient(configure: HttpClientConfig<*>.() -> Unit): HttpClient
+
+/**
+ * A client over the platform's engine that connects to `host` only when it presents one of `pins`' keys ([Pins]),
+ * refuses every other host, and follows no redirects (whatever `configure` says).
+ */
+internal expect fun pinnedHttpClient(host: String, pins: List<String>, configure: HttpClientConfig<*>.() -> Unit): HttpClient
+
+/** Whether a request over a [pinnedHttpClient] failed because the server's key isn't one of the pins. */
+internal expect fun pinMismatch(error: Throwable): Boolean
+
+/** Runs `block` holding the network's one lock (the pinned clients' cache). */
+internal expect fun <T> networkLocked(block: () -> T): T
 
 /**
  * Whether a request failed because the phone says it isn't online. On iOS that's also how a connection to the local
@@ -72,9 +119,19 @@ internal expect fun offline(error: Throwable): Boolean
 class NoAnswer(cause: Throwable? = null) : Exception("no answer", cause)
 
 /**
+ * A pinned fleet's server didn't present a pinned key (sc-11359), so nothing was sent. The core reads it as no answer,
+ * as any exception from a transport; pairing names it ([NetworkSignIn.pair]).
+ */
+class PinMismatch(cause: Throwable? = null) : Exception("the server's key isn't the pinned one", cause)
+
+/** `error` as a [PinMismatch] when it is one and the request was pinned; otherwise `error` itself. */
+private fun refusal(pinned: Boolean, error: Throwable): Throwable = if (pinned && pinMismatch(error)) PinMismatch(error) else error
+
+/**
  * Requests to one control plane as one device: the device's token, the request's own headers and its JSON body, and
  * the answer's status and body as they came. Anything short of an answer is thrown, and the core makes it
- * `APIError.Unreachable`; cancelling the caller (a screen going away mid long poll) cancels the request itself.
+ * `APIError.Unreachable`; cancelling the caller (a screen going away mid long poll) cancels the request itself. A
+ * pinned fleet's requests ([Endpoint.pins], over [Network.pinned]) refused for the server's key throw [PinMismatch].
  */
 class HttpTransport(private val http: HttpClient, private val endpoint: Endpoint) : Transport {
     override suspend fun send(request: APIRequest): TransportResponse {
@@ -93,16 +150,19 @@ class HttpTransport(private val http: HttpClient, private val endpoint: Endpoint
             // The caller was cancelled: so is the request. Otherwise it's a timeout that came as a cancellation, which
             // must not stop the caller's loop: it's no answer, like any other.
             currentCoroutineContext().ensureActive()
-            throw NoAnswer(e)
+            throw refusal(endpoint.pins.isNotEmpty(), e).takeIf { it is PinMismatch } ?: NoAnswer(e)
+        } catch (e: Exception) {
+            throw refusal(endpoint.pins.isNotEmpty(), e)
         }
     }
 }
 
 /**
  * Plain requests outside a fleet's API: where a fleet's sign-in service is, that service's discovery and token
- * exchange, and a website's icon. Throws when no answer came.
+ * exchange, and a website's icon. Throws when no answer came. `pinned`: `http` is a [Network.pinned] client, and a
+ * refusal for the server's key throws [PinMismatch].
  */
-class Fetch(private val http: HttpClient) {
+class Fetch(private val http: HttpClient, private val pinned: Boolean = false) {
     /** An answer: its status, the start of its body (at most what was asked for), its type, and where it came from after any redirects. */
     class Answer(val status: Int, val body: ByteArray, val type: String?, val url: String)
 
@@ -156,6 +216,8 @@ class Fetch(private val http: HttpClient) {
         }
     } catch (e: CancellationException) {
         currentCoroutineContext().ensureActive()
-        throw NoAnswer(e)
+        throw refusal(pinned, e).takeIf { it is PinMismatch } ?: NoAnswer(e)
+    } catch (e: Exception) {
+        throw refusal(pinned, e)
     }
 }

@@ -60,6 +60,12 @@ data class Account(
     /** The control plane's address (`https://fleet.example.com`). */
     val address: String,
     val handle: String,
+    /**
+     * The pins of its control plane's TLS key ([Pins], sc-11359), from the QR code it was paired with: its requests go
+     * only to a server presenting one of these keys. A list, so a key's successor can be pinned beside it. Kept
+     * whenever the account changes; only pairing from a scanned link sets new ones.
+     */
+    val pins: List<String> = emptyList(),
 ) {
     val host: String get() = address.substringAfter("://").substringBefore('/').substringBefore(':').ifEmpty { address }
 
@@ -67,8 +73,11 @@ data class Account(
     val tokenName: String get() = if (id.isEmpty()) address else "$address#$id"
 }
 
-/** Where a fleet's requests go: its control plane's address, and this phone's device token there. */
-data class Endpoint(val address: String, val token: String)
+/**
+ * Where a fleet's requests go: its control plane's address, this phone's device token there, and the pins of its TLS
+ * key when it has them ([Account.pins]): then they go over [Network.pinned].
+ */
+data class Endpoint(val address: String, val token: String, val pins: List<String> = emptyList())
 
 /** Where a search's hit is: a session (by its ID in the fleet), the subagent it's in, and the line's offset. */
 data class Reach(val session: String, val agent: String?, val offset: Long)
@@ -315,13 +324,16 @@ class AppModel(
 
     /**
      * Checks an address and a device token, and keeps them when the control plane knows the device: that fleet is
-     * shown. The problem in words when it isn't.
+     * shown. The problem in words when it isn't. `pins`: the pins of the control plane's TLS key from a scanned link
+     * that was just paired with, which become the account's; null keeps the pins the phone has for that address, so a
+     * pinned fleet never quietly becomes unpinned (signing in again, a device token typed in).
      */
-    suspend fun connect(address: String, token: String, beforeShown: (Account) -> Unit = {}): String? {
+    suspend fun connect(address: String, token: String, pins: List<String>? = null, beforeShown: (Account) -> Unit = {}): String? {
         val url = fleetURL(address) ?: return "That isn't an address."
         val key = token.trim()
+        val pinned = pins ?: pinsAt(url)
         val me = try {
-            Client(transport(Endpoint(url, key))).me()
+            Client(transport(Endpoint(url, key, pinned))).me()
         } catch (e: CancellationException) {
             throw e
         } catch (e: APIError) {
@@ -332,12 +344,13 @@ class AppModel(
                 else -> "That address didn't answer as a Fleetlayer control plane."
             }
         }
-        // Signing in again to a fleet that's here already replaces its token.
-        val account = accounts.firstOrNull { it.address == url && it.handle == me.person.handle }
-            ?: Account(id = if (accounts.isEmpty()) "" else newID(), address = url, handle = me.person.handle)
+        // Signing in again to a fleet that's here already replaces its token, and its pins only when they came with it.
+        val found = accounts.firstOrNull { it.address == url && it.handle == me.person.handle }
+        val account = found?.copy(pins = pins ?: found.pins)
+            ?: Account(id = if (accounts.isEmpty()) "" else newID(), address = url, handle = me.person.handle, pins = pinned)
         tokens.set(key, account.tokenName)
-        if (account !in accounts) {
-            accounts = accounts + account
+        if (account != found) {
+            accounts = if (found == null) accounts + account else accounts.map { if (it == found) account else it }
             keepAccounts(accounts)
         }
         beforeShown(account)
@@ -345,6 +358,18 @@ class AppModel(
         enter(account)
         return null
     }
+
+    /**
+     * Every pin the phone keeps for the fleets at `address`'s host ([Account.pins]): none when none of them is pinned.
+     * By host, whatever the scheme or port, so `http://` or another port for a pinned host still goes over the pinned
+     * client, which refuses anything but https ([Network.pinned]).
+     */
+    fun pinsAt(address: String): List<String> {
+        val host = hostOf(address) ?: return emptyList()
+        return accounts.filter { hostOf(it.address) == host }.flatMap { it.pins }.distinct()
+    }
+
+    private fun hostOf(address: String): String? = runCatching { io.ktor.http.Url(address).host.lowercase() }.getOrNull()?.ifEmpty { null }
 
     /** An address as typed, as the fleet's URL (`https://` when it has none, no trailing slash); null when it isn't one. */
     private fun fleetURL(address: String): String? {
@@ -423,7 +448,7 @@ class AppModel(
                 // The control plane stops pushing, then the relay forgets the phone. Either may be unreachable.
                 if (token != null) {
                     try {
-                        Client(transport(Endpoint(account.address, token))).raw(PushRequests.takeBack)
+                        Client(transport(Endpoint(account.address, token, account.pins))).raw(PushRequests.takeBack)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -525,7 +550,7 @@ class AppModel(
         current = account
         lastOpened = null
         keepShown(account.id)
-        val client = Client(transport(Endpoint(account.address, token)))
+        val client = Client(transport(Endpoint(account.address, token, account.pins)))
         this.client = client
         val store = stores(account)
         chats = Chats(scope, client, store, pictures(account), fleet = { fleet }, settings = { settings }, jitter = jitter, me = account.handle)
@@ -626,7 +651,7 @@ class AppModel(
             val permission = push.permission()
             pushPermission = permission
             for ((account, token) in fleets) {
-                val plane = Client(transport(Endpoint(account.address, token)))
+                val plane = Client(transport(Endpoint(account.address, token, account.pins)))
                 try {
                     val offer = plane.me().push ?: continue
                     if (permission != PushPermission.ALLOWED && !ask) {
@@ -713,7 +738,7 @@ class AppModel(
         waiting = waiting.filterKeys { id -> accounts.any { it.id == id } && id != current?.id }
         watching = accounts.filter { it.id != current?.id }.mapNotNull { account ->
             val token = tokens.token(account.tokenName) ?: return@mapNotNull null
-            val client = Client(transport(Endpoint(account.address, token)))
+            val client = Client(transport(Endpoint(account.address, token, account.pins)))
             scope.launch {
                 var held = Fleet()
                 val backoff = Backoff()

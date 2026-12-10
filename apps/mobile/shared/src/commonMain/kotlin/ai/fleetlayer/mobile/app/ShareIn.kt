@@ -97,6 +97,7 @@ data class HandoffFleet(val account: Account, val sessions: List<HandoffSession>
         "id" to account.id.json,
         "address" to account.address.json,
         "handle" to account.handle.json,
+        "pins" to Pins.json(account.pins),
         "sessions" to JsonArray(sessions.map { it.toJson() }),
         "last" to last.json,
     )
@@ -109,6 +110,7 @@ data class HandoffFleet(val account: Account, val sessions: List<HandoffSession>
                     id = o.required("id") { it.asString() },
                     address = o.required("address") { it.asString() },
                     handle = o.optional("handle") { it.asString() } ?: "",
+                    pins = Pins.read(o),
                 ),
                 sessions = o.optional("sessions") { (it as JsonArray).mapNotNull { s -> runCatching { HandoffSession.fromJson(s) }.getOrNull() } } ?: emptyList(),
                 last = o.optional("last") { it.asString() },
@@ -452,7 +454,7 @@ class ShareIn(
 
     private fun client(fleet: HandoffFleet): Client<Transport>? {
         val token = tokens.token(fleet.account.tokenName) ?: return null
-        return Client(transport(Endpoint(fleet.account.address, token)))
+        return Client(transport(Endpoint(fleet.account.address, token, fleet.account.pins)))
     }
 
     companion object {
@@ -561,6 +563,7 @@ data class SharedMessage(
         "fleet" to account.id.json,
         "address" to account.address.json,
         "handle" to account.handle.json,
+        "pins" to Pins.json(account.pins),
         "id" to id.json,
         "to" to to.json,
         "text" to text.json,
@@ -598,7 +601,7 @@ data class SharedMessage(
                 val message = lenient {
                     val o = Json.parseToJsonElement(folder.read(name)?.decodeToString() ?: return@lenient null).asObject()
                     SharedMessage(
-                        Account(o.required("fleet") { it.asString() }, o.required("address") { it.asString() }, o.required("handle") { it.asString() }),
+                        Account(o.required("fleet") { it.asString() }, o.required("address") { it.asString() }, o.required("handle") { it.asString() }, Pins.read(o)),
                         o.required("id") { it.asString() },
                         o.required("to") { it.asString() },
                         o.required("text") { it.asString() },

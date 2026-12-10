@@ -366,18 +366,38 @@ existing intent filter catches it, and `Foreground.android.kt` tells it apart fr
 
 The second form is a universal link on fleetlayer.ai, for the QR code `fleetlayer up` prints (an admin can also make a
 code with `fleetlayer admin device pair [<handle>]`):
-`https://fleetlayer.ai/connect#fleet=<host[:port]>&pair=<code>`. Everything rides in the fragment, which never reaches
-fleetlayer.ai's server; the address is a bare host with https implied, and one carrying a path, a user, a query or a
-fragment is refused, as is a link naming `fleet` or `pair` twice. On a phone with the app the link opens it
+`https://fleetlayer.ai/connect#fleet=<host[:port]>&pair=<code>&pin=<pin>`. Everything rides in the fragment, which never
+reaches fleetlayer.ai's server; the address is a bare host with https implied, and one carrying a path, a user, a query
+or a fragment is refused, as is a link naming `fleet`, `pair` or `pin` twice, or with a `pin` that isn't 43 characters
+of base64url. On a phone with the app the link opens it
 (`applinks:fleetlayer.ai` in the app's entitlements, matched by the site's apple-app-site-association file); on one
 without, the page leads to the App Store and then "Open in Fleetlayer", which rebuilds the app's own link from the
-fragment. The scheme form takes an optional `pair=` too.
+fragment. The scheme form takes optional `pair=` and `pin=` too.
+
+The pin is the SHA-256 of the control plane's TLS key (its certificate's SubjectPublicKeyInfo), base64url without
+padding. The control plane keeps that key when its certificate is renewed, so a certificate someone else got for the
+same name, such as whoever runs a relay between the phone and the computer, doesn't match it. A link with a pin sends
+its pairing code only to a server presenting that key, and the fleet keeps the pin: every later request with the
+phone's device token goes only to that key too. The check is the platform's, while the connection is set up and before
+any of the request goes (OkHttp's certificate pinner on Android; on iOS the system's own trust check and then the
+leaf certificate's key), and a pinned connection follows no redirects. Signing in again or typing a device token for a
+pinned fleet keeps its pin; only pairing from a scanned link changes it.
 
 A link with a pairing code always stops at "Connect to <host>?", the host shown exactly as it will be used, with one
 Connect button and Cancel. Connect trades the code (`flp_`, ten minutes, works once) at `POST /v1/devices/pair` for an
 ordinary device token, kept as a signed-in device's would be: no sign-in sheet and no passkeys. A 403 or 409 is final
 and the code is dropped; no answer keeps it to try again. The code lives only in the form, never in logs, crash
 reports or saved state.
+
+When the server answering at the host presents another key than the link's pin, nothing is sent and the code is kept:
+"This code came from a different computer than the one answering at <host>. Run fleetlayer phone on that computer
+again and scan the new code." A code for a fleet the phone has pinned to a different key doesn't ask "Connect to
+<host>?": it warns "This code is for <host>, but a different computer is answering there than the one this phone
+knows. Continue only if you've just moved or rebuilt that computer and ran fleetlayer phone on it.", with Cancel as the
+button and "Connect anyway" as the quiet link. The fleet's old pin stays until the new pairing succeeds. A code with
+no pin for a pinned fleet pairs over the pin the phone has, so it can't unpin the fleet; a pinned code for a fleet the
+phone has without a pin asks as before, and pins it. A pinned fleet's requests go only over https: an `http://`
+address or another port for a pinned host is refused before anything is sent.
 
 ## Sharing a screenshot straight to a session
 

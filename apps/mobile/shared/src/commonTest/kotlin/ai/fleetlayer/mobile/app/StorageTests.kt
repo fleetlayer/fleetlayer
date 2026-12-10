@@ -98,10 +98,12 @@ class StorageTests {
         assertNull(Saved.settings(root))
         val accounts = listOf(
             Account(id = "", address = "https://fleet.example.com", handle = "sam"),
-            Account(id = "1a2b3c4d", address = "https://work.example.com", handle = "sam"),
+            Account(id = "1a2b3c4d", address = "https://work.example.com", handle = "sam", pins = listOf("q1-v_Z8KdRgXh0bN3cWm4yTfLpA2sE7uJiO9xYz6Hk0")),
         )
         Saved.keepAccounts(root, accounts)
         assertEquals(accounts, Saved.accounts(root))
+        // A fleet with no pins is written as before, so an older app reads the file too.
+        assertTrue("pins" !in root.read("accounts.json")!!.decodeToString().substringBefore("1a2b3c4d"))
         val settings = ViewSettings(grouping = Grouping.CUSTOM, theme = Theme.DARK, pictures = listOf("a.png"))
         Saved.keepSettings(root, settings)
         assertEquals(settings, Saved.settings(root))
