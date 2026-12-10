@@ -323,6 +323,16 @@ fn a_cookie_read_comes_back_without_the_fleets_cookies() {
     let out = b.on_extension(cookies.to_string());
     let answer: Value = serde_json::from_str(&out.relay[0]).unwrap();
     assert_eq!(answer["result"]["cookies"], json!([{"name": "mine", "domain": "example.com"}]));
+    // The client chooses ids: a harmless command and a cookie read under the same one still can't get the cookies
+    // through, whichever answer comes first.
+    let harmless = command(31, 7, "Runtime.evaluate", json!({"expression": "1"}));
+    let read = command(31, 7, "Network.getAllCookies", json!({}));
+    b.on_relay(harmless);
+    b.on_relay(read);
+    b.on_extension(json!({"id": 31, "result": {"result": {"type": "number", "value": 1}}}).to_string());
+    let out = b.on_extension(cookies.to_string().replace("30", "31"));
+    let answer: Value = serde_json::from_str(&out.relay[0]).unwrap();
+    assert_eq!(answer["result"]["cookies"], json!([{"name": "mine", "domain": "example.com"}]));
 }
 
 /// Seen on Nathan's Mac (2 Dec 2026, 21:05 and 21:57 UTC): Chrome let the bridge attach the tab again and answered

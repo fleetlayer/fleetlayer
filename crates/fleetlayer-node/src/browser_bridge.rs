@@ -1138,7 +1138,7 @@ impl Bridge {
         let mut out = Out::default();
         let Some(mut text) = self.view_scrub(text) else { return out };
         // A cookie read's answer, without the fleet's own cookies (sc-12034).
-        if self.guard.reads_answer()
+        if self.guard.reads_answer(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
             && v.get("method").is_none()
             && let Some(filtered) = self.guard.on_answer(&v)

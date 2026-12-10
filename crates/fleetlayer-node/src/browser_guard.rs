@@ -328,9 +328,6 @@ pub struct Guard {
     blocked_tabs: BTreeSet<i64>,
     /// Of those, the tabs on a page that isn't on the web ([`off_web`]).
     off_web_tabs: BTreeSet<i64>,
-    /// Cookie reads sent on (their ids, as the relay wrote them): their answers lose the fleet's cookies
-    /// ([`Guard::on_answer`]).
-    cookie_reads: BTreeSet<String>,
     /// Of those, the tabs refused only because where they are couldn't be learned: looked at again when a command
     /// comes for them ([`Guard::unknown_tab`]).
     unknown_tabs: BTreeSet<i64>,
@@ -458,17 +455,17 @@ impl Guard {
         None
     }
 
-    /// Whether the guard needs to read this answer from the extension: one to a cookie read it let through.
-    pub fn reads_answer(&self) -> bool {
-        !self.cookie_reads.is_empty()
+    /// Whether the guard needs to read this answer from the extension: any that may carry cookies. Every one is looked
+    /// at, whatever its id: an id is the client's to choose, so matching answers to the reads sent would let a client
+    /// that reused one get an answer through unfiltered.
+    pub fn reads_answer(&self, text: &str) -> bool {
+        self.active() && text.contains("cookies")
     }
 
-    /// An answer from the extension: a cookie read's, without the fleet's cookies (sc-12034); None when it's any other.
-    pub fn on_answer(&mut self, v: &Value) -> Option<String> {
-        let key = v.get("id")?.to_string();
-        if !self.cookie_reads.remove(&key) {
-            return None;
-        }
+    /// An answer from the extension with cookies in it (`result.cookies`), without the fleet's (sc-12034); None when it
+    /// has none.
+    pub fn on_answer(&self, v: &Value) -> Option<String> {
+        v["result"]["cookies"].as_array()?;
         let mut v = v.clone();
         if let Some(cookies) = v["result"]["cookies"].as_array_mut() {
             cookies.retain(|c| !self.fleet_cookie(c));
@@ -671,9 +668,6 @@ impl Guard {
                 }
                 if let Some(why) = self.storage_refusal(method, params) {
                     return Self::refusal(id, &why);
-                }
-                if COOKIE_READS.contains(&method) {
-                    self.cookie_reads.insert(id.to_string());
                 }
                 match method {
                     // Playwright's own interception: merged with the guard's, never in place of it.
@@ -1099,16 +1093,20 @@ mod tests {
             let c = command(id, 7, method, params);
             assert!(g.reads_relay(&c.to_string()), "{method}");
             assert!(matches!(g.on_relay(&c, c.to_string()), FromRelay::Pass(_)), "{method}");
-            assert!(g.reads_answer());
             let answer = json!({"id": id, "result": {"cookies": cookies}});
+            assert!(g.reads_answer(&answer.to_string()));
             let filtered: Value = serde_json::from_str(&g.on_answer(&answer).unwrap()).unwrap();
             let names: Vec<&str> =
                 filtered["result"]["cookies"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
             assert_eq!(names, ["mine", "theirs"], "{method}");
         }
-        assert!(!g.reads_answer(), "each read's answer once");
-        // Another answer is left alone.
-        assert_eq!(g.on_answer(&json!({"id": 99, "result": {"cookies": cookies}})), None);
+        // Any answer with cookies is filtered, whatever its id (one the client chose again, or never sent); one without
+        // is left alone.
+        let unasked: Value =
+            serde_json::from_str(&g.on_answer(&json!({"id": 99, "result": {"cookies": cookies}})).unwrap()).unwrap();
+        assert_eq!(unasked["result"]["cookies"].as_array().unwrap().len(), 2);
+        assert_eq!(g.on_answer(&json!({"id": 99, "result": {}})), None);
+        assert!(!g.reads_answer(r#"{"id":1,"result":{}}"#));
 
         for (method, params) in [
             ("Network.setCookie", json!({"name": "s", "value": "x", "domain": "dash.example"})),
