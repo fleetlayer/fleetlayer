@@ -44,6 +44,8 @@ const fleetPages = [
   ["needs-you-reveal", "/needs-you?item=approval%2Fap_3b90"],
   // What's done (sc-11953): the newest open, a question with his choice and his own words.
   ["needs-you-done", "/needs-you?view=done"],
+  // A sealed one: its kind and its session's short ID, nothing of its words.
+  ["needs-you-done-sealed", "/needs-you?view=done&item=done%2Fd_5n0v"],
   ["session-asked", "/sessions/workers/44aa"],
   ["machines", "/machines"],
   ["events", "/events"],

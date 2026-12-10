@@ -1036,7 +1036,10 @@ impl Demo {
              "asked": {"questions": [{"question": "The old billing webhook still gets a few calls a day. Keep it for now?",
                 "kind": "one", "options": [{"label": "Keep it"}, {"label": "Remove it"}]}]},
              "answer": {"dismissed": true}, "askedAt": ago(1500), "doneAt": ago(1440), "via": "dashboard",
-             "session": {"node": "workers", "sessionId": "d4", "name": "billing", "ended": true}}
+             "session": {"node": "workers", "sessionId": "d4", "name": "billing", "ended": true}},
+            {"id": "d_5n0v", "item": "form:studio:e5f0a9c2:q_5n0v", "kind": "question", "sealed": true,
+             "askedAt": ago(3000), "doneAt": ago(2900), "via": "phone",
+             "session": {"node": "studio", "sessionId": "e5f0a9c2b7", "name": null, "ended": true}}
         ])));
         // Webhook endpoints: three senders that sign their deliveries, two protected by their address alone.
         s.endpoints = serde_json::from_value(json!([
