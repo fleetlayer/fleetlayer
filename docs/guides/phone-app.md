@@ -241,7 +241,9 @@ Needs you, the second tab beside Sessions, replaces the Approvals tab and the Qu
 ([the questions plugin](../plugins/questions.md#needs-you)). The tab is always there, and its badge (and the app icon's)
 is the number waiting.
 
-- **One row per item:** its title and who asked. A tap opens it: an approval's screen (Refuse, or Approve with Face
+- **One row per item:** its title, who asked and how long ago ("just now", "5m ago", "2h ago", "yesterday", then the
+  day: "3 Dec"), the same words as the dashboard's; the open item says it after who asked ("docs on server · 5m ago").
+  A tap opens it: an approval's screen (Refuse, or Approve with Face
   ID), a question's choices and own words then **Send answer**, a step's **Done** and **Snooze**, a page's **Open the
   page**. A stopped session opens its conversation.
 - **Every item has a box to write in,** always open, because words to the agent are how you redirect it. On a step or

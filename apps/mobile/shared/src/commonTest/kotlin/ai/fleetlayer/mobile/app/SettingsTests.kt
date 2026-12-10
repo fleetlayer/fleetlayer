@@ -12,6 +12,7 @@ import ai.fleetlayer.mobile.demo.DemoOptions
 import ai.fleetlayer.mobile.demo.DemoServer
 import ai.fleetlayer.mobile.demo.DemoTransport
 import ai.fleetlayer.mobile.ui.askedAt
+import ai.fleetlayer.mobile.ui.shortAgo
 import ai.fleetlayer.mobile.ui.doneAgo
 import ai.fleetlayer.mobile.ui.englishRelativeLong
 import ai.fleetlayer.mobile.ui.firstCharacters
@@ -172,6 +173,15 @@ class SettingsTests {
         assertEquals("just now", doneAgo(now - 20.seconds, now))
         assertEquals("2h ago", doneAgo(now - 2.hours - 5.minutes, now))
         assertEquals("1w ago", doneAgo(now - 9.days, now))
+        // How long ago a Needs you item was asked, in the dashboard's words (#354).
+        assertEquals("just now", shortAgo((now - 20.seconds).toEpochMilliseconds(), now))
+        assertEquals("5m ago", shortAgo((now - 5.minutes).toEpochMilliseconds(), now))
+        assertEquals("2h ago", shortAgo((now - 125.minutes).toEpochMilliseconds(), now))
+        assertEquals("yesterday", shortAgo((now - 30.hours).toEpochMilliseconds(), now))
+        assertTrue(shortAgo(Instant.parse("2026-11-20T12:00:00Z").toEpochMilliseconds(), now).endsWith("Nov"), "a day this year")
+        assertTrue(shortAgo(Instant.parse("2025-11-20T12:00:00Z").toEpochMilliseconds(), now).endsWith("2025"), "with the year when it isn't this one")
+        // A clock a little ahead of the phone's is never "in 3 sec.".
+        assertEquals("just now", shortAgo((now + 5.seconds).toEpochMilliseconds(), now))
         assertEquals("3.1", oneDecimal(3.06))
         assertEquals("0.0", oneDecimal(0.0))
     }

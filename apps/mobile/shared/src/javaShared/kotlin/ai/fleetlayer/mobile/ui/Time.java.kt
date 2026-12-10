@@ -21,6 +21,13 @@ internal actual fun dateAndTime(date: Instant): String =
     DateTimeFormatter.ofPattern("MMM d, yyyy 'at' h:mm a", Locale.getDefault())
         .format(java.time.Instant.ofEpochSecond(date.epochSeconds).atZone(ZoneId.systemDefault()))
 
+internal actual fun dayAndMonth(date: Instant, now: Instant): String {
+    val zone = ZoneId.systemDefault()
+    val day = java.time.Instant.ofEpochMilli(date.toEpochMilliseconds()).atZone(zone)
+    val year = java.time.Instant.ofEpochMilli(now.toEpochMilliseconds()).atZone(zone).year
+    return DateTimeFormatter.ofPattern(if (day.year == year) "d MMM" else "d MMM yyyy", Locale.getDefault()).format(day)
+}
+
 internal actual fun fileStamp(date: Instant): String =
     DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss", Locale.ROOT)
         .format(java.time.Instant.ofEpochSecond(date.epochSeconds).atZone(ZoneId.systemDefault()))

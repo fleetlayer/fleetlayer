@@ -87,6 +87,25 @@ fun askedAt(ms: Long, now: Instant = DisplayClock.now): String {
     return "$ago · ${dateAndTime(at)}"
 }
 
+/**
+ * How long ago something was asked, short enough for the end of a row, in the dashboard's words (Nathan, 10 Dec 2026):
+ * "just now", "5m ago", "2h ago", "yesterday", then the day ("3 Dec", with the year once it isn't this one's).
+ */
+fun shortAgo(ms: Long, now: Instant = DisplayClock.now): String {
+    val at = Instant.fromEpochMilliseconds(ms)
+    val s = (now - at).inWholeSeconds.coerceAtLeast(0)
+    return when {
+        s < 60 -> "just now"
+        s < 3600 -> "${s / 60}m ago"
+        s < 86_400 -> "${s / 3600}h ago"
+        s < 172_800 -> "yesterday"
+        else -> dayAndMonth(at, now)
+    }
+}
+
+/** A day where the phone is, as "3 Dec", with the year ("3 Dec 2025") when it isn't the year `now` falls in. */
+internal expect fun dayAndMonth(date: Instant, now: Instant): String
+
 /** The phone's own full words for a time against another (the iPhone's formatter on iOS). */
 internal expect fun relativeLong(date: Instant, now: Instant, named: Boolean): String
 

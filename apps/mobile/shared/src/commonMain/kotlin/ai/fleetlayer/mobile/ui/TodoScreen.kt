@@ -140,7 +140,15 @@ private fun LazyListScope.todoRows(group: String, items: List<TodoItem>, open: (
                 verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false)),
             ) {
                 Txt(item.title, Measure.name(false), maxLines = 2)
-                Txt(item.from.words, Measure.detail(false), colours.secondary, maxLines = 1)
+                // Who asked, and at the end of the line how long ago (Nathan, 10 Dec, as on the dashboard): the name gives
+                // way first, so the age is never cut.
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Txt(item.from.words, Measure.detail(false), colours.secondary, Modifier.weight(1f), maxLines = 1)
+                    item.askedAt?.let {
+                        Spacer(Modifier.width(8.dp))
+                        Txt(shortAgo(it), Measure.detail(false), colours.tertiary, maxLines = 1)
+                    }
+                }
             }
             Spacer(Modifier.width(12.dp))
             Chevron()
@@ -244,7 +252,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                 }
                 // Who asked, then what's true of it now, kept together.
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Txt(item.from.words, Type.subheadline, colours.secondary, maxLines = 1)
+                    Txt(item.from.words + item.askedAt?.let { " · ${shortAgo(it)}" }.orEmpty(), Type.subheadline, colours.secondary, maxLines = 1)
                     if (item.ended) Txt(FORM_ENDED_MARK, Type.footnote, colours.secondary)
                     item.snooze?.let { Txt(snoozedLine(it, DisplayClock.now), Type.footnote, colours.secondary) }
                 }
