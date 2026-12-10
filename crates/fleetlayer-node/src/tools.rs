@@ -6,7 +6,7 @@
 //!   - name: browser
 //!     command: npx
 //!     args: ["@playwright/mcp@0.0.86", "--extension", "--background", "--session-name", "{session}"]
-//!     env_files: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: ~/.config/browser-mcp/extension-token }
+//!     token_file: ~/.config/fleetlayer/browser-token   # Fleetlayer for Chrome's browser tool token
 //!     allow: ["*@agents"]          # who may use it: <tab>@<node> patterns. Nobody when empty.
 //! ```
 //!
@@ -118,6 +118,11 @@ pub struct ToolConfig {
     /// Environment variables read from files when the tool starts (a token in a 0600 file, never in node.yaml).
     #[serde(default)]
     pub env_files: HashMap<String, std::path::PathBuf>,
+    /// For a shared browser: the file holding Fleetlayer for Chrome's browser tool token (a 0600 file). The node hands
+    /// it to Playwright MCP under the name Playwright reads, so people never see that name. Same as `env_files:
+    /// { PLAYWRIGHT_MCP_EXTENSION_TOKEN: … }`, which keeps working.
+    #[serde(default)]
+    pub token_file: Option<std::path::PathBuf>,
     /// `<tab>@<node>` patterns (`*` as a wildcard) that may use it. Nobody when empty.
     #[serde(default)]
     pub allow: Vec<String>,
@@ -218,8 +223,9 @@ impl ToolConfig {
                     }
                     _ => return Err(format!("url {u}: only https (or http to this machine)")),
                 }
-                if !self.args.is_empty() || !self.env.is_empty() || !self.env_files.is_empty() {
-                    return Err("args, env and env_files are for a program, not a url".into());
+                if !self.args.is_empty() || !self.env.is_empty() || !self.env_files.is_empty() || self.token_file.is_some()
+                {
+                    return Err("args, env, env_files and token_file are for a program, not a url".into());
                 }
             }
             (None, false) => {
@@ -284,6 +290,7 @@ impl ToolConfig {
         named(&self.command)
             || self.args.iter().any(|a| named(a))
             || self.env.keys().chain(self.env_files.keys()).any(|k| k.starts_with("PLAYWRIGHT_MCP_"))
+            || self.token_file.is_some()
     }
 
     /// Playwright MCP started with its `storage` capability, which offers every cookie of the browser to whoever
@@ -307,6 +314,16 @@ impl ToolConfig {
     fn wait(&self) -> Duration {
         self.approval_wait.map(Duration::from_secs).unwrap_or(crate::gate::DEFAULT_WAIT).min(Duration::from_secs(600))
     }
+}
+
+/// The variable Playwright MCP reads the extension's token from; `token_file:` fills it.
+const EXTENSION_TOKEN_ENV: &str = "PLAYWRIGHT_MCP_EXTENSION_TOKEN";
+
+/// A variable's value from its file: trimmed, and without a `NAME=` in front, which the extension's Copy button gave
+/// before it copied the bare token (a file pasted from it made every connection ask for approval).
+fn file_value(var: &str, contents: &str) -> String {
+    let value = contents.trim();
+    value.strip_prefix(var).and_then(|v| v.strip_prefix('=')).unwrap_or(value).trim().to_string()
 }
 
 /// `~/x` in a setting means this node user's home.
@@ -2813,11 +2830,13 @@ pub async fn serve(node: Arc<Node>, req: ToolServe) -> Result<Value, RpcError> {
             env.insert(crate::browser_guard::ORIGINS_ENV.into(), refused.join(" "));
         }
     }
-    for (var, file) in &tool.env_files {
-        let file = expand(&node, file);
+    let token = tool.token_file.as_ref().map(|f| (EXTENSION_TOKEN_ENV.to_string(), f.clone()));
+    for (var, file) in tool.env_files.iter().map(|(v, f)| (v.clone(), f.clone())).chain(token) {
+        let file = expand(&node, &file);
         let value = std::fs::read_to_string(&file)
             .map_err(|e| RpcError::refused(format!("{} can't start: reading {}: {e}", tool.name, file.display())))?;
-        env.insert(var.clone(), value.trim().to_string());
+        let value = file_value(&var, &value);
+        env.insert(var, value);
     }
     // Which of its tools the gate puts to the person on every call, so a server that must never answer without an
     // approval (the 1Password plugin's `reveal`) can refuse to run without one. Set by the node, always, over anything
@@ -3088,6 +3107,7 @@ mod tests {
             args: vec![],
             env: HashMap::new(),
             env_files: HashMap::new(),
+            token_file: None,
             allow: vec![],
             tools: None,
             networks: vec![],
@@ -3170,6 +3190,27 @@ mod tests {
             inbound(Some(&f), &call("browser_run_code_unsafe"), "laptop", "browser"),
             Inbound::Forward(_)
         ));
+    }
+
+    /// `token_file:` is the browser tool token, given to Playwright MCP under its own name; a token file pasted from
+    /// the extension's old Copy (`NAME=token`) still works.
+    #[test]
+    fn token_file_is_the_browser_tool_token() {
+        let t: ToolConfig = serde_json::from_value(serde_json::json!({
+            "name": "browser", "command": "node", "args": ["cli.js", "--extension"],
+            "token_file": "~/.config/fleetlayer/browser-token",
+        }))
+        .unwrap();
+        assert!(t.check().is_ok());
+        assert!(t.is_browser());
+        assert_eq!(file_value(EXTENSION_TOKEN_ENV, "abc-123\n"), "abc-123");
+        assert_eq!(file_value(EXTENSION_TOKEN_ENV, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=abc-123\n"), "abc-123");
+        assert_eq!(file_value("OTHER", "PLAYWRIGHT_MCP_EXTENSION_TOKEN=abc"), "PLAYWRIGHT_MCP_EXTENSION_TOKEN=abc");
+        let url: ToolConfig = serde_json::from_value(serde_json::json!({
+            "name": "remote", "url": "https://mcp.example.com/mcp", "token_file": "/x",
+        }))
+        .unwrap();
+        assert!(url.check().unwrap_err().contains("token_file"));
     }
 
     #[test]

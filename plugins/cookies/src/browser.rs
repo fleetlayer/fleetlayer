@@ -33,7 +33,8 @@ pub struct Playwright {
     /// Playwright MCP's `cli.js` (default `~/.local/share/browser-mcp/node_modules/@playwright/mcp/cli.js`).
     #[serde(default)]
     pub cli: Option<PathBuf>,
-    /// The Playwright MCP Bridge extension's token (default `~/.config/browser-mcp/extension-token`).
+    /// Fleetlayer for Chrome's browser tool token (default `~/.config/fleetlayer/browser-token`, else the older
+    /// `~/.config/browser-mcp/extension-token` when only that one is there).
     #[serde(default)]
     pub token_file: Option<PathBuf>,
     /// Chrome's executable. On macOS the default is Fleetlayer's Chrome opener
@@ -60,7 +61,11 @@ impl Playwright {
                     .unwrap_or_else(|| home.join(".local/share/browser-mcp/node_modules/@playwright/mcp/cli.js")),
             ),
             token_file: Some(
-                self.token_file.as_deref().map(exp).unwrap_or_else(|| home.join(".config/browser-mcp/extension-token")),
+                self.token_file.as_deref().map(exp).unwrap_or_else(|| {
+                    let new = home.join(".config/fleetlayer/browser-token");
+                    let old = home.join(".config/browser-mcp/extension-token");
+                    if !new.exists() && old.exists() { old } else { new }
+                }),
             ),
             chrome: self
                 .chrome
@@ -157,7 +162,10 @@ impl Mcp {
 pub async fn read(pw: &Playwright, profile: &str, domains: &[String]) -> Result<Vec<Cookie>, String> {
     let token_file = pw.token_file.clone().unwrap_or_default();
     let token = std::fs::read_to_string(&token_file)
-        .map_err(|e| format!("reading the extension token {}: {e} (docs/guides/browser.md)", token_file.display()))?;
+        .map_err(|e| format!("reading the browser tool token {}: {e} (docs/guides/browser.md)", token_file.display()))?;
+    // A file pasted from the extension's old Copy button holds `PLAYWRIGHT_MCP_EXTENSION_TOKEN=<token>`.
+    let token = token.trim();
+    let token = token.strip_prefix("PLAYWRIGHT_MCP_EXTENSION_TOKEN=").unwrap_or(token);
     let cli = pw.cli.clone().unwrap_or_default();
     if !cli.exists() {
         return Err(format!("Playwright MCP isn't installed at {} (docs/guides/browser.md)", cli.display()));
@@ -254,7 +262,7 @@ mod tests {
     fn defaults_follow_the_browser_guide() {
         let pw = Playwright::default().resolved(Path::new("/home/a"));
         assert_eq!(pw.cli.unwrap(), Path::new("/home/a/.local/share/browser-mcp/node_modules/@playwright/mcp/cli.js"));
-        assert_eq!(pw.token_file.unwrap(), Path::new("/home/a/.config/browser-mcp/extension-token"));
+        assert_eq!(pw.token_file.unwrap(), Path::new("/home/a/.config/fleetlayer/browser-token"));
     }
 
     /// A stand-in for Playwright MCP that checks how it's started and answers like it.
@@ -266,7 +274,7 @@ mod tests {
         let script = include_str!("../tests/fake-playwright-mcp.sh").replace("LOG", &log.display().to_string());
         std::fs::write(&fake, script).unwrap();
         let token = d.path().join("token");
-        std::fs::write(&token, "tok\n").unwrap();
+        std::fs::write(&token, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok\n").unwrap();
         let pw = Playwright { node: Some("/bin/sh".into()), cli: Some(fake), token_file: Some(token), chrome: None };
         let got = read(&pw, "Default", &["x.com".into()]).await.unwrap();
         assert_eq!(

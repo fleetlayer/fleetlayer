@@ -88,6 +88,10 @@ async function shoot(page, name, fullPage = true) {
     await page.emulateMedia({ colorScheme: scheme });
     await page.evaluate(() => document.fonts.ready);
     await sleep(300);
+    // The token is new on every run: a made-up one of its length takes its place in a shot.
+    await page.evaluate(() => document.querySelectorAll('.auth-token-code').forEach(code => {
+      code.textContent = 'example-token-'.padEnd(43, '0');
+    }));
     await page.screenshot({ path: `${SHOTS}/${name}-${scheme}.png`, fullPage });
   }
 }
@@ -105,9 +109,30 @@ const fontsLoaded = await manage.evaluate(async () => {
 });
 check(fontsLoaded, "the pages use Fleetlayer's fonts");
 const code = await manage.locator('.auth-token-code').textContent();
-const token = code.split('=')[1];
-check(!!token, 'the manage page shows a token');
+const token = code.trim();
+check(/^[A-Za-z0-9_-]{40,}$/.test(token), 'the manage page shows the bare token');
+check(!/playwright/i.test(await manage.locator('body').innerText()), "the manage page doesn't say Playwright");
 await shoot(manage, 'manage-empty');
+
+// A fresh install's panel leads with setup: the browser tool's token, with Copy, then the dashboard's address.
+const setup = await extensionPage('panel.html', PANEL);
+await setup.getByRole('heading', { name: 'Set up Fleetlayer for Chrome' }).waitFor();
+check((await setup.getByLabel('Browser tool token').textContent()) === token, 'a fresh panel shows the token first');
+await setup.evaluate(() => {
+  navigator.clipboard.writeText = async text => { window.copied = text; };
+});
+await shoot(setup, 'panel-setup', false);
+const copyBox = await setup.getByRole('button', { name: 'Copy' }).boundingBox();
+await setup.getByRole('button', { name: 'Copy' }).click();
+await setup.getByRole('button', { name: 'Copied' }).waitFor();
+check((await setup.evaluate(() => window.copied)) === token, 'Copy copies exactly what the token file holds');
+const copiedBox = await setup.getByRole('button', { name: 'Copied' }).boundingBox();
+check(JSON.stringify(copyBox) === JSON.stringify(copiedBox), 'Copied keeps the button its size');
+await setup.getByRole('button', { name: 'Copy', exact: true }).waitFor({ timeout: 3000 });
+check(true, 'Copied turns back into Copy after a moment');
+check(await setup.evaluate(() => document.activeElement?.id !== 'dashboard'), "the first run doesn't focus the dashboard's field");
+check(!/playwright/i.test(await setup.locator('body').innerText()), "the panel doesn't say Playwright");
+await setup.close();
 
 // The connect page, as a person sees it without a token.
 const connectUrl = `connect.html?mcpRelayUrl=${encodeURIComponent('ws://127.0.0.1:9/extension/x')}` +
@@ -203,9 +228,14 @@ check((await cookieFrame.locator('#cookie').textContent()) === 'signed_in=yes', 
 await own.close();
 
 if (DASHBOARD) {
-  // First run: the dashboard's address, once.
+  // First run once an agent has connected with the token: the dashboard's address, once, the token a click away.
   const first = await extensionPage(`panel.html?tab=${agentTab.id}`, PANEL);
   await first.getByText('Chat with your agents beside their tabs').waitFor();
+  check(await first.getByLabel('Browser tool token').count() === 0, 'the token stops leading once an agent has connected with it');
+  await first.getByRole('button', { name: 'Browser tool token' }).click();
+  check((await first.getByLabel('Browser tool token').textContent()) === token, 'the token is one click away');
+  await shoot(first, 'panel-token', false);
+  await first.getByRole('button', { name: 'Back' }).click();
   await shoot(first, 'panel-first-run', false);
   await first.getByLabel("Your Fleetlayer dashboard's address").fill('my dashboard');
   await first.getByRole('button', { name: 'Connect' }).click();

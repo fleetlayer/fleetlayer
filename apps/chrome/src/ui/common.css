@@ -343,15 +343,18 @@ body {
   color: var(--color-bad) !important;
 }
 
-/* The token (was authToken.css) */
-.auth-token-container {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 6px 6px 12px;
+/* The token (was authToken.css): the bare token in a box, the button to copy it under it. */
+.token-field {
+  display: grid;
+  gap: var(--space-2xs);
+}
+
+.token-field .auth-token-code {
+  padding: 8px 12px;
   background-color: var(--color-paper);
   border: 1px solid var(--color-rule);
   border-radius: 6px;
+  user-select: all;
 }
 
 .auth-token-code {

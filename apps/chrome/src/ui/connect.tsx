@@ -19,7 +19,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Button, ListItem, PageHeader, TabItem } from './tabItem';
-import { getOrCreateAuthToken } from './authToken';
+import { getOrCreateAuthToken, markTokenUsed } from './authToken';
 import * as icons from './icons';
 
 import type { CandidateGroup, Candidates, PageMessage, Selection, SessionOptions } from '../types';
@@ -76,7 +76,7 @@ function protocolVersionError(): Status | undefined {
   if (options.protocolVersion > Math.max(...SUPPORTED_PROTOCOL_VERSIONS))
     return { type: 'error', versionMismatch: { extensionVersion: chrome.runtime.getManifest().version } };
   if (options.protocolVersion < Math.min(...SUPPORTED_PROTOCOL_VERSIONS))
-    return { type: 'error', message: 'The browser tool on this computer is too old for this extension. Update Playwright MCP to the latest version.' };
+    return { type: 'error', message: 'The browser tool on this computer is too old for this extension. Update it to the version in Fleetlayer\'s browser guide.' };
 }
 
 const ConnectApp: React.FC = () => {
@@ -119,9 +119,10 @@ const ConnectApp: React.FC = () => {
       url.searchParams.delete('token');
       window.history.replaceState(null, '', url);
       if (token !== getOrCreateAuthToken()) {
-        setStatus({ type: 'error', message: 'Invalid token provided.' });
+        setStatus({ type: 'error', message: "The browser tool's token isn't this browser's. Copy it again from Fleetlayer's side panel (Browser tool token)." });
         return;
       }
+      markTokenUsed();
       let selection: Selection = {};
       const title = options.tabGroup?.title;
       // Fleetlayer: tabs the person invited this session to while it wasn't connected wait in a grey group of its own.
@@ -165,7 +166,7 @@ const ConnectApp: React.FC = () => {
               <div>
                 Allowing it lets the agent read your whole browser, including your sign-ins, cookies, and
                 what's in other tabs and windows. It may also reconnect later without asking, unless you
-                rotate the token on the <a href='manage.html' target='_blank' rel='noreferrer'>Agents using this browser</a> page
+                rotate the browser tool token on the <a href='manage.html' target='_blank' rel='noreferrer'>Agents using this browser</a> page
                 and restart Chrome.
               </div>
             </div>

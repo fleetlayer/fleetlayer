@@ -42,14 +42,18 @@ npm install @playwright/mcp@0.0.86
 ```
 
 Install [Fleetlayer for Chrome](../chrome.md#install-it), Fleetlayer's fork of Playwright MCP's extension, which
-takes the place of Microsoft's (it shows each agent by its session's name, and the chat beside the page comes to it
-next). Click its icon: the page shows a token that lets connections in without a prompt each time. Save it where only
-you can read it:
+takes the place of Microsoft's (it shows each agent by its session's name, and puts the agent's chat in Chrome's side
+panel beside its tabs). Click its icon in Chrome's toolbar (pin it from the puzzle-piece menu): the side panel opens on **Set up
+Fleetlayer for Chrome**, and its first step is your browser tool token, which lets agents connect without asking you
+each time. Click **Copy**, then save it where only you can read it:
 
 ```sh
-mkdir -p ~/.config/browser-mcp
-(umask 077; pbpaste > ~/.config/browser-mcp/extension-token)    # after copying the token
+mkdir -p ~/.config/fleetlayer
+(umask 077; pbpaste > ~/.config/fleetlayer/browser-token)
 ```
+
+Once an agent has connected with it, the panel stops leading with the token; **Browser tool token**, at the bottom of
+the panel, shows it again, with **Rotate token**.
 
 ## 2. Share it from the laptop's node
 
@@ -67,7 +71,7 @@ tools:
     env:
       PLAYWRIGHT_MCP_EXECUTABLE_PATH: ~/.local/state/fleetlayer/open-chrome   # the node writes it
       PATH: /opt/homebrew/bin:/usr/bin:/bin
-    env_files: { PLAYWRIGHT_MCP_EXTENSION_TOKEN: ~/.config/browser-mcp/extension-token }
+    token_file: ~/.config/fleetlayer/browser-token   # the token from step 1
     allow: ["*@server"]                 # which sessions may connect: <tab>@<node> patterns
     networks: ["192.168.1.0/24"]        # optional: offer it only while the laptop is on your home network
     tools:
@@ -431,7 +435,7 @@ service of the laptop's own (`fleetlayer-node keeper`, a LaunchAgent or a system
 running, and the restarted node takes each server back for the session it was started for, with the same tabs and
 the same focus key. The call that was running when the node went gets an error ("went away during this call"); the
 next one works in the same tabs. The keeper is only a pipe, run as the node's own user: the node still decides who may
-use the browser and checks every call. It holds a server's environment, the `env_files` contents included, in
+use the browser and checks every call. It holds a server's environment, the `env_files` and `token_file` contents included, in
 memory only, writes nothing to disk, and drops what a server prints while no node has it. A server whose program an
 update replaced isn't taken back or kept after its caller leaves: the next connection starts the new one (in new
 tabs). It moves to a new version by itself once it holds no server, and the node's health turns red while it can't be reached

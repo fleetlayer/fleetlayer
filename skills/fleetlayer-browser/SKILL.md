@@ -153,6 +153,10 @@ or passkey)", and an earlier ordinary approval doesn't count.
   this machine reached it once before.
 - **No browser tools at all:** your session started before the browser was added to this machine's MCP settings
   (`claude mcp list` shows it now). MCP servers load only when a session starts: ask your person to restart it.
+- **Every connection asks the person to approve it, or "The browser tool's token isn't this browser's":** the token
+  file on the laptop doesn't hold the extension's token. The person copies it from Chrome's side panel (Fleetlayer's
+  icon, then **Browser tool token**, **Copy**) into the file the tool's `token_file:` names
+  (`~/.config/fleetlayer/browser-token` in the guide). Never ask them to paste the token to you.
 - **"Playwright Extension not found" or an extension error:** the laptop's setup needs fixing (the person's job,
   covered in Fleetlayer's browser guide). The extension there is Fleetlayer for Chrome, which takes the Playwright
   Extension's place under the same ID; Playwright MCP's messages still call it the Playwright Extension.
