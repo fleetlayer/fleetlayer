@@ -176,8 +176,14 @@
   justify-items: center;
   gap: 18px;
 }
+/* Two balanced lines on a desktop ("The missing layer for / your fleet of AI agents."), three on a phone. */
 .front .intro h1 {
-  max-width: 12ch;
+  max-width: 24ch;
+  text-wrap: balance;
+}
+.front .intro .sub {
+  max-width: 38rem;
+  text-wrap: pretty;
 }
 .front .intro .ctas {
   margin-top: 6px;
