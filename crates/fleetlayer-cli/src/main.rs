@@ -1102,8 +1102,8 @@ enum PagesCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
-    /// Email a page to your person, or to someone who may read it, as an HTML email with its pictures inside. Only
-    /// to someone who turned on pages by email (dashboard, Access, Notifications); 20 a day.
+    /// Email a page, pictures inside, to someone who turned it on. To your person by default, or to someone the page
+    /// is shared with (--to). They turn it on under Notifications on the dashboard's Access page; 20 a day.
     Email {
         /// The page, `<space>/<folder>`.
         page: String,

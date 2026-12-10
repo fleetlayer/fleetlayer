@@ -4203,7 +4203,7 @@ mod tests {
             &app,
             "/_/notifications",
             &cookie,
-            format!("csrf={csrf}&mentioned_email=1&mentioned_default=1&reset=shared"),
+            format!("csrf={csrf}&mentioned_email=1&mentioned_default=1&reset=shared&pages_email=1"),
         )
         .await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
@@ -4217,9 +4217,15 @@ mod tests {
         assert_eq!(
             got,
             [
-                (serde_json::json!({"kinds": {"shared": ["slack", "email"], "mentioned": null}}), as_sam.clone()),
-                (serde_json::json!({"kinds": {"shared": null, "mentioned": ["email"]}}), as_sam.clone()),
-                (serde_json::json!({"kinds": {"shared": [], "mentioned": []}}), as_sam),
+                (
+                    serde_json::json!({"kinds": {"shared": ["slack", "email"], "mentioned": null, "pages": null}}),
+                    as_sam.clone()
+                ),
+                (
+                    serde_json::json!({"kinds": {"shared": null, "mentioned": ["email"], "pages": ["email"]}}),
+                    as_sam.clone()
+                ),
+                (serde_json::json!({"kinds": {"shared": [], "mentioned": [], "pages": null}}), as_sam),
             ]
         );
     }

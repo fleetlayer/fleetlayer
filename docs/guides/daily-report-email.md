@@ -34,7 +34,7 @@ cron: "30 7 * * 1-5"
 tz: Europe/London
 text: >
   Write today's report as a page in personal/ (date-named folder): what shipped yesterday, what's stuck, and what
-  needs me, with screenshots as JPEG. Then email it to me with fleetlayer pages email.
+  needs me, with screenshots as JPEG. Then email it to me: fleetlayer pages email <space>/<folder>
 ```
 
 `fleetlayer-scheduler check` shows its next three runs. The session gets the message each weekday at 7:30, writes the
