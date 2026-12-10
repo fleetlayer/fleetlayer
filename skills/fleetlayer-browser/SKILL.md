@@ -95,6 +95,10 @@ or passkey)", and an earlier ordinary approval doesn't count.
   first call: no tab opens until then. If your link drops meanwhile (a rollout, the control plane or a node
   restarting, the sharing machine's own node included), your next call within those ten minutes gets the same tabs
   back, as you left them: carry on. The call that was running when the link dropped failed; make it again.
+- **A tab you haven't used for 30 minutes closes by itself,** even while your session runs, and your next browser
+  call says so: open the page again if you still need it. A tab you showed the person with `browser_focus` stays open
+  until you act in it again, and so does one they're using; those also stay when your tabs close at the end. Close a
+  tab yourself as soon as you've finished in it, unless the person still has something to do there.
 - **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
   under the error.
   - It says the tab was **taken away from you** and couldn't be got back: Chrome detached from it (another extension's

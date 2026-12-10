@@ -128,6 +128,12 @@ What each line is for:
   moment a connection ends, as before. It runs only for a session that made a tool call: Playwright MCP
   connects to Chrome, and opens a tab, at its first call of any kind, so a cleanup call for a session that never used
   the browser would open the very tab it meant to close.
+- **Tabs nobody uses close by themselves:** a tab an agent hasn't used for 30 minutes closes, even while its session
+  is still running, and the agent hears so at its next call. These stay open: a tab the agent showed you with
+  `browser_focus` and hasn't touched since, one you clicked or typed in since it last did, one you hold from your
+  phone, and one the agent is recording. A tab of yours that you gave an agent leaves its group instead of closing.
+  The same tabs stay when a session ends and `on_close` closes the rest, for you to finish.
+  `FLEETLAYER_BROWSER_CLOSE_IDLE_TABS: "60"` in the browser tool's `env:` sets the minutes, and `"0"` turns it off.
 - **Nothing runs until it's used:** a session connects at launch whether or not it will use the browser. The
   node answers a new connection from what Playwright MCP answered last time (kept in
   `~/.local/state/fleetlayer/tools/browser.mcp-cache.json`) and starts the process only at the session's first browser
