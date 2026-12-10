@@ -1,0 +1,1 @@
+- **A long message on the phone gets the whole box.** Once what you're typing runs past one line, the words take the box's full width and +, Stop and Send move to a row under them. The box grows to about ten lines before it scrolls.

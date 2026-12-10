@@ -18,6 +18,10 @@ final class ShotsTests: XCTestCase {
         var then: ((XCUIApplication) -> Void)? = nil
     }
 
+    /** A draft long enough to wrap onto several lines, with a line break in it: Android's picture has the same. */
+    private static let longDraft =
+        "Before you merge, run the EU tests again with the parser fix and check the invoice totals match last month's.\n\nThen tell me which of the three failing cases are flaky and which are real."
+
     private static let screens: [Screen] = [
         // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
         Screen(name: "signin", arguments: ["-fresh"], shows: "Use a device token"),
@@ -33,6 +37,13 @@ final class ShotsTests: XCTestCase {
                 let runs = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Ran 1 shell command"))
                 runs.element(boundBy: runs.count - 1).tap()
             }),
+        // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
+        // latest message sits above the box, never over it.
+        Screen(
+            name: "composer-long",
+            arguments: ["-demoWorking", "-demoDraft", ShotsTests.longDraft, "-place.sessions", "planning-1@server"],
+            shows: "Why do some rows show twice?",
+            then: { app in app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)).press(forDuration: 0.05, thenDragTo: app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7))) }),
         // A file sent with a message: named under it, never opened.
         Screen(
             name: "conversation-file", arguments: ["-demoExtras", "-place.sessions", "release-1@studio"], shows: "error-rates.csv",

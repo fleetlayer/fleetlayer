@@ -138,6 +138,8 @@ data class DemoOptions(
     val typed: String? = null,
     /** Nothing waiting in Needs you (`-demoCaughtUp`): its empty screen, with what was answered lately (sc-12075). */
     val caughtUp: Boolean = false,
+    /** Words already in the opened conversation's message box (`-demoDraft "…"`), for the composer's pictures. */
+    val draft: String? = null,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -192,6 +194,7 @@ data class DemoOptions(
                 working = "-demoWorking" in arguments,
                 typed = after("-demoTyped"),
                 caughtUp = "-demoCaughtUp" in arguments,
+                draft = after("-demoDraft"),
             )
         }
     }
