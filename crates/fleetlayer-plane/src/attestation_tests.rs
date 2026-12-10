@@ -334,6 +334,94 @@ fn swap(der: &[u8], from: &[u8], to: &[u8], only_last: bool) -> Vec<u8> {
     out
 }
 
+// ---- Apple objects ----
+
+#[derive(Clone, Copy)]
+struct Ap<'a> {
+    app_id: &'a str,
+    link: &'a [u8],
+    fmt: &'a str,
+    aaguid: &'a [u8; 16],
+    count: u32,
+    cred_id: Option<[u8; 32]>,
+    cred_id_len: u16,
+    key_id: Option<[u8; 32]>,
+    auth_len: Option<usize>,
+    nonce_len: usize,
+    nonce_twice: bool,
+    statement_extra: Option<&'a str>,
+    top_extra: Option<&'a str>,
+    statement_twice: bool,
+    trailing: bool,
+    from: i64,
+    to: i64,
+}
+
+impl Ap<'static> {
+    /// A good iPhone attestation of the test link.
+    fn ours() -> Ap<'static> {
+        Ap {
+            app_id: IPHONE_APP,
+            link: LINK.as_bytes(),
+            fmt: "apple-appattest",
+            aaguid: b"appattest\0\0\0\0\0\0\0",
+            count: 0,
+            cred_id: None,
+            cred_id_len: 32,
+            key_id: None,
+            auth_len: None,
+            nonce_len: 32,
+            nonce_twice: false,
+            statement_extra: None,
+            top_extra: None,
+            statement_twice: false,
+            trailing: false,
+            from: NOW - DAY,
+            to: NOW + 2 * DAY,
+        }
+    }
+}
+
+/// An App Attest object as `o` says, its credential certificate issued by `ca`.
+fn apple(o: Ap, ca: &Ca) -> Attestation {
+    use ciborium::Value as C;
+    let key = device_key();
+    let key_id = sha256(&[key.public_key_raw()]);
+    let mut auth = sha256(&[o.app_id.as_bytes()]).to_vec();
+    auth.push(0x40);
+    auth.extend(o.count.to_be_bytes());
+    auth.extend(o.aaguid);
+    auth.extend(o.cred_id_len.to_be_bytes());
+    auth.extend(o.cred_id.unwrap_or(key_id));
+    auth.extend([0xa0]); // the COSE key, which the checks don't read
+    if let Some(n) = o.auth_len {
+        auth.truncate(n);
+    }
+    let nonce = sha256(&[&auth, &sha256(&[o.link])]);
+    let ext = || CustomExtension::from_oid_content(NONCE, seq(&[explicit(1, octets(&nonce[..o.nonce_len]))]));
+    let exts = if o.nonce_twice { vec![ext(), ext()] } else { vec![ext()] };
+    let cred = leaf(&key, ca, o.from, o.to, exts, None);
+    let x5c = || C::Array(vec![C::Bytes(cred.clone()), C::Bytes(ca.der.clone())]);
+    let mut statement = vec![("x5c".into(), x5c()), ("receipt".into(), C::Bytes(vec![1, 2, 3]))];
+    if o.statement_twice {
+        statement.push(("x5c".into(), x5c()));
+    }
+    if let Some(k) = o.statement_extra {
+        statement.push((k.into(), C::Bytes(vec![])));
+    }
+    let mut top =
+        vec![("fmt".into(), o.fmt.into()), ("attStmt".into(), C::Map(statement)), ("authData".into(), C::Bytes(auth))];
+    if let Some(k) = o.top_extra {
+        top.push((k.into(), C::Bytes(vec![])));
+    }
+    let mut bytes = vec![];
+    ciborium::into_writer(&C::Map(top), &mut bytes).unwrap();
+    if o.trailing {
+        bytes.push(0);
+    }
+    Attestation::AppleAppAttest { object: b64(&bytes), key_id: b64(&o.key_id.unwrap_or(key_id)) }
+}
+
 // ---- Cases ----
 
 /// Which revocation list a case is checked with.
@@ -794,86 +882,7 @@ fn vectors() -> Value {
     }
 
     // ---- Apple ----
-    #[derive(Clone, Copy)]
-    struct Ap<'a> {
-        app_id: &'a str,
-        link: &'a [u8],
-        fmt: &'a str,
-        aaguid: &'a [u8; 16],
-        count: u32,
-        cred_id: Option<[u8; 32]>,
-        cred_id_len: u16,
-        key_id: Option<[u8; 32]>,
-        auth_len: Option<usize>,
-        nonce_len: usize,
-        nonce_twice: bool,
-        statement_extra: Option<&'a str>,
-        top_extra: Option<&'a str>,
-        statement_twice: bool,
-        trailing: bool,
-        from: i64,
-        to: i64,
-    }
-    let ap = Ap {
-        app_id: IPHONE_APP,
-        link: LINK.as_bytes(),
-        fmt: "apple-appattest",
-        aaguid: b"appattest\0\0\0\0\0\0\0",
-        count: 0,
-        cred_id: None,
-        cred_id_len: 32,
-        key_id: None,
-        auth_len: None,
-        nonce_len: 32,
-        nonce_twice: false,
-        statement_extra: None,
-        top_extra: None,
-        statement_twice: false,
-        trailing: false,
-        from: NOW - DAY,
-        to: NOW + 2 * DAY,
-    };
-    let apple = |o: Ap, ca: &Ca| {
-        use ciborium::Value as C;
-        let key = device_key();
-        let key_id = sha256(&[key.public_key_raw()]);
-        let mut auth = sha256(&[o.app_id.as_bytes()]).to_vec();
-        auth.push(0x40);
-        auth.extend(o.count.to_be_bytes());
-        auth.extend(o.aaguid);
-        auth.extend(o.cred_id_len.to_be_bytes());
-        auth.extend(o.cred_id.unwrap_or(key_id));
-        auth.extend([0xa0]); // the COSE key, which the checks don't read
-        if let Some(n) = o.auth_len {
-            auth.truncate(n);
-        }
-        let nonce = sha256(&[&auth, &sha256(&[o.link])]);
-        let ext = || CustomExtension::from_oid_content(NONCE, seq(&[explicit(1, octets(&nonce[..o.nonce_len]))]));
-        let exts = if o.nonce_twice { vec![ext(), ext()] } else { vec![ext()] };
-        let cred = leaf(&key, ca, o.from, o.to, exts, None);
-        let x5c = || C::Array(vec![C::Bytes(cred.clone()), C::Bytes(ca.der.clone())]);
-        let mut statement = vec![("x5c".into(), x5c()), ("receipt".into(), C::Bytes(vec![1, 2, 3]))];
-        if o.statement_twice {
-            statement.push(("x5c".into(), x5c()));
-        }
-        if let Some(k) = o.statement_extra {
-            statement.push((k.into(), C::Bytes(vec![])));
-        }
-        let mut top = vec![
-            ("fmt".into(), o.fmt.into()),
-            ("attStmt".into(), C::Map(statement)),
-            ("authData".into(), C::Bytes(auth)),
-        ];
-        if let Some(k) = o.top_extra {
-            top.push((k.into(), C::Bytes(vec![])));
-        }
-        let mut bytes = vec![];
-        ciborium::into_writer(&C::Map(top), &mut bytes).unwrap();
-        if o.trailing {
-            bytes.push(0);
-        }
-        Attestation::AppleAppAttest { object: b64(&bytes), key_id: b64(&o.key_id.unwrap_or(key_id)) }
-    };
+    let ap = Ap::ours();
     // The chain key the link brings in: App Attest doesn't certify it (the app's own check does).
     let se = device_key().public_key_raw().to_vec();
     let not_ca = ca(p384(), params("Test Apple CA", NOW - FAR, NOW + FAR, false), Some(&apple_root));
@@ -1096,5 +1105,236 @@ fn garbage_never_confirms_and_never_panics() {
         assert!(confirm(Some(&a), &subject, &pins, Some(&list)).is_err());
         let a = Attestation::AppleAppAttest { object: s.clone(), key_id: s };
         assert!(confirm(Some(&a), &subject, &pins, Some(&list)).is_err());
+    }
+}
+
+// ---- Chains: each live device is confirmed by the link that brought it in ----
+
+mod chains {
+    use super::*;
+    use crate::chain::tests::{self as ct, Signer, admin_by, device, draft, person, sign};
+    use crate::chain::{By, ErrorKind, Link, Op, State, check, replay};
+
+    /// The chain tests' clock, which the test certificates are made around.
+    const T: i64 = ct::NOW;
+
+    struct Trust {
+        android_root: Vec<u8>,
+        android_ca: Ca,
+        apple_ca: Ca,
+        pins: Pins,
+        list: Revocations,
+    }
+
+    fn trust() -> Trust {
+        let android_root = root("Test Android root");
+        let android_ca = intermediate("Test Android CA", &android_root);
+        let apple_root = root("Test Apple root");
+        let apple_ca = intermediate("Test Apple CA", &apple_root);
+        let pins = Pins {
+            apple_roots: vec![b64(&apple_root.der)],
+            apple_apps: vec![
+                AppleApp { kind: Kind::Phone, app_id: IPHONE_APP.into() },
+                AppleApp { kind: Kind::Mac, app_id: MAC_APP.into() },
+            ],
+            apple_development: false,
+            android_roots: vec![b64(&android_root.der)],
+            android_apps: vec![AndroidApp {
+                package: ANDROID_PACKAGE.into(),
+                digests: vec![DIGEST.iter().map(|b| format!("{b:02x}")).collect()],
+            }],
+        };
+        let list = Revocations::from_json(r#"{"entries": {"1": {"status": "REVOKED"}}}"#, T).unwrap();
+        Trust { android_root: android_root.der, android_ca, apple_ca, pins, list }
+    }
+
+    /// An Android attestation of `key`, for Lee's chain on the chain tests' plane and root.
+    fn android(t: &Trust, key: &KeyPair, root_id: &str) -> Attestation {
+        let kd = Kd { challenge: android_challenge(ct::PLANE, root_id, "person:p_lee").to_vec(), ..Kd::default() };
+        let l = leaf(key, &t.android_ca, T - DAY, T + FAR, vec![kd.extension()], None);
+        Attestation::AndroidKey { chain: vec![b64(&l), b64(&t.android_ca.der), b64(&t.android_root)] }
+    }
+
+    /// An App Attest object over `bytes`, from the Mac app, valid around the chain tests' clock.
+    fn mac_attests(t: &Trust, bytes: &[u8]) -> Attestation {
+        apple(Ap { app_id: MAC_APP, link: bytes, from: T - DAY, to: T + 2 * DAY, ..Ap::ours() }, &t.apple_ca)
+    }
+
+    fn with(mut l: Link, a: Attestation) -> Link {
+        l.attestation = Some(a);
+        l
+    }
+
+    /// Lee's chain: a Pixel (Android attestation) that a root admin adds, a Mac it adds (App Attest over that link's
+    /// bytes), and a command line. Returns the links, the Pixel's signer and its rcgen key.
+    fn chain(p: &ct::Plane, t: &Trust) -> (Vec<Link>, State, Signer) {
+        let kp = device_key();
+        let pixel = Signer::p256_from(&kp.serialize_der());
+        let root_id = p.roots[0].root.clone();
+        let d1 =
+            draft(p, person(), None, Op::Add { device: device(&pixel, Kind::Phone, "Pixel") }, admin_by(&p.phone, 2));
+        let l1 = with(sign(d1, &p.phone, Some(&pixel)), android(t, &kp, &root_id));
+        let s1 = check(None, &l1, &p.roots, T).unwrap();
+        let mac = Signer::p256();
+        let d2 = draft(
+            p,
+            person(),
+            Some(&s1),
+            Op::Add { device: device(&mac, Kind::Mac, "Mac") },
+            By::Device { kid: pixel.kid() },
+        );
+        let bytes = d2.bytes();
+        let l2 = with(sign(d2, &pixel, Some(&mac)), mac_attests(t, &bytes));
+        let s2 = check(Some(&s1), &l2, &p.roots, T).unwrap();
+        let cli = Signer::ed(30);
+        let d3 = draft(
+            p,
+            person(),
+            Some(&s2),
+            Op::Add { device: device(&cli, Kind::Cli, "cli") },
+            By::Device { kid: pixel.kid() },
+        );
+        let l3 = sign(d3, &pixel, Some(&cli));
+        let links = vec![l1, l2, l3];
+        let s = replay(&links, &p.roots, None, T).unwrap();
+        (links, s, pixel)
+    }
+
+    fn reasons(c: &[Confirmation]) -> Vec<Option<Reason>> {
+        c.iter().map(|c| c.reason).collect()
+    }
+
+    #[test]
+    fn a_chains_phones_and_macs_are_confirmed_by_the_links_that_added_them() {
+        let (p, t) = (ct::plane(), trust());
+        let (links, s, _) = chain(&p, &t);
+        let c = of_chain(&links, &s, &t.pins, Some(&t.list), T);
+        assert_eq!(reasons(&c), [None, None, Some(Reason::Kind)]);
+        assert!(c[0].confirmed && c[1].confirmed && !c[2].confirmed);
+        assert_eq!(c[1].kid, s.devices[1].device.key.kid);
+        // A device replaying later still counts the link as of its time, with a list from its own day.
+        let later = Revocations::from_json(r#"{"entries": {"1": {"status": "REVOKED"}}}"#, T + 30 * DAY).unwrap();
+        assert!(of_chain(&links, &s, &t.pins, Some(&later), T + 30 * DAY).iter().take(2).all(|c| c.confirmed));
+        // No revocation list: nothing Android counts, and Apple still does.
+        assert_eq!(reasons(&of_chain(&links, &s, &t.pins, None, T))[..2], [Some(Reason::Revoked), None]);
+        // Production's pins hold neither test root.
+        let prod = of_chain(&links, &s, &Pins::production(), Some(&t.list), T);
+        assert_eq!(reasons(&prod)[..2], [Some(Reason::Root), Some(Reason::Root)]);
+        // The attestation is outside the signed bytes: the chain's hashes don't change with it.
+        let bare: Vec<Link> = links
+            .iter()
+            .cloned()
+            .map(|mut l| {
+                l.attestation = None;
+                l
+            })
+            .collect();
+        assert_eq!(replay(&bare, &p.roots, None, T).unwrap(), s);
+        assert_eq!(
+            reasons(&of_chain(&bare, &s, &t.pins, Some(&t.list), T))[..2],
+            [Some(Reason::Missing), Some(Reason::Missing)]
+        );
+    }
+
+    #[test]
+    fn an_attestation_counts_only_beside_its_own_link() {
+        let (p, t) = (ct::plane(), trust());
+        let (links, s, pixel) = chain(&p, &t);
+        let s1 = check(None, &links[0], &p.roots, T).unwrap();
+        // The Mac's App Attest object moved to a link adding another Mac: it attested other bytes.
+        let other = Signer::p256();
+        let d = draft(
+            &p,
+            person(),
+            Some(&s1),
+            Op::Add { device: device(&other, Kind::Mac, "Mac") },
+            By::Device { kid: pixel.kid() },
+        );
+        let moved = with(sign(d, &pixel, Some(&other)), links[1].attestation.clone().unwrap());
+        let chain = vec![links[0].clone(), moved];
+        let s2 = replay(&chain, &p.roots, None, T).unwrap();
+        assert_eq!(reasons(&of_chain(&chain, &s2, &t.pins, Some(&t.list), T))[1], Some(Reason::Challenge));
+        // The Pixel's Android attestation beside a link adding another phone: it certifies another key.
+        let phone = Signer::p256();
+        let d = draft(
+            &p,
+            person(),
+            Some(&s1),
+            Op::Add { device: device(&phone, Kind::Phone, "Phone") },
+            By::Device { kid: pixel.kid() },
+        );
+        let moved = with(sign(d, &pixel, Some(&phone)), links[0].attestation.clone().unwrap());
+        let chain = vec![links[0].clone(), moved];
+        let s2 = replay(&chain, &p.roots, None, T).unwrap();
+        assert_eq!(reasons(&of_chain(&chain, &s2, &t.pins, Some(&t.list), T))[1], Some(Reason::Key));
+        // Links that aren't the ones the state came from confirm nothing.
+        assert_eq!(reasons(&of_chain(&links[..1], &s, &t.pins, Some(&t.list), T))[1], Some(Reason::Malformed));
+        assert_eq!(reasons(&of_chain(&chain, &s, &t.pins, Some(&t.list), T))[1], Some(Reason::Malformed));
+    }
+
+    #[test]
+    fn a_rotated_key_is_confirmed_only_by_its_own_attestation() {
+        let (p, t) = (ct::plane(), trust());
+        let (links, s, pixel) = chain(&p, &t);
+        let kp = device_key();
+        let next = Signer::p256_from(&kp.serialize_der());
+        let rotate = |a: Option<Attestation>| {
+            let op = Op::Rotate { old: pixel.kid(), device: device(&next, Kind::Phone, "Pixel") };
+            let mut l = sign(draft(&p, person(), Some(&s), op, By::Device { kid: pixel.kid() }), &pixel, Some(&next));
+            l.attestation = a;
+            let chain = [links.clone(), vec![l]].concat();
+            let s = replay(&chain, &p.roots, None, T).unwrap();
+            reasons(&of_chain(&chain, &s, &t.pins, Some(&t.list), T))[0]
+        };
+        assert_eq!(rotate(None), Some(Reason::Missing));
+        assert_eq!(rotate(links[0].attestation.clone()), Some(Reason::Key));
+        assert_eq!(rotate(Some(android(&t, &kp, &p.roots[0].root))), None);
+    }
+
+    #[test]
+    fn only_a_link_bringing_in_a_device_carries_an_attestation() {
+        let (p, t) = (ct::plane(), trust());
+        let (links, s, pixel) = chain(&p, &t);
+        let cli = s.devices[2].device.key.kid.clone();
+        let revoke =
+            sign(draft(&p, person(), Some(&s), Op::Revoke { kid: cli }, By::Device { kid: pixel.kid() }), &pixel, None);
+        let a = links[0].attestation.clone().unwrap();
+        assert!(check(Some(&s), &revoke, &p.roots, T).is_ok());
+        assert_eq!(check(Some(&s), &with(revoke, a), &p.roots, T).unwrap_err().kind, ErrorKind::Kind);
+        // As JSON it rides beside the signatures, and an unknown field in it is refused like anywhere in a link.
+        let json = serde_json::to_value(&links[1]).unwrap();
+        assert_eq!(json["attestation"]["format"], "apple-app-attest");
+        assert_eq!(serde_json::from_value::<Link>(json.clone()).unwrap(), links[1]);
+        let mut extra = json;
+        extra["attestation"]["receipt"] = json!("AA");
+        assert!(serde_json::from_value::<Link>(extra).is_err());
+        // Both formats, through serde's internally tagged enum, which is where unknown fields slip by.
+        let android = serde_json::to_value(&links[0]).unwrap();
+        assert_eq!(serde_json::from_value::<Link>(android.clone()).unwrap(), links[0]);
+        let mut extra = android;
+        extra["attestation"]["challenge"] = json!("AA");
+        assert!(serde_json::from_value::<Link>(extra).is_err());
+        for bad in [
+            r#"{"format": "android-key", "chain": ["AA"], "extra": 1}"#,
+            r#"{"format": "apple-app-attest", "object": "AA", "keyId": "AQ", "extra": 1}"#,
+            r#"{"format": "something-else", "chain": ["AA"]}"#,
+        ] {
+            assert!(serde_json::from_str::<Attestation>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_plane_checks_the_certificates_at_its_own_clock() {
+        let t = trust();
+        let a = mac_attests(&t, b"a link");
+        assert_eq!(current_at(&a, T), Ok(()));
+        assert_eq!(current_at(&a, T + 3 * DAY).unwrap_err().reason, Reason::Expired);
+        assert_eq!(current_at(&a, T - 2 * DAY).unwrap_err().reason, Reason::Expired);
+        let kp = device_key();
+        let android = android(&t, &kp, "fr_any");
+        assert_eq!(current_at(&android, T), Ok(()));
+        assert_eq!(current_at(&android, T - 2 * DAY).unwrap_err().reason, Reason::Expired);
+        let junk = Attestation::AndroidKey { chain: vec!["AAAA".into()] };
+        assert_eq!(current_at(&junk, T).unwrap_err().reason, Reason::Malformed);
     }
 }

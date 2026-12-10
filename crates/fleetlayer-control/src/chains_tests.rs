@@ -100,11 +100,12 @@ async fn every_link_taken_is_in_the_key_log() {
     let d = draft(&root, Some(&s), Op::Add { device: cli(2, "desktop") }, By::Device { kid: ed(1).1.kid });
     let second = signed(d, 1, Some(2));
     let s2 = take(&app, &post(second, None), at()).await.unwrap();
-    let rows: Vec<(String, i64, String)> =
-        sqlx::query_as("SELECT subject, record_seq, hash FROM key_leaves WHERE kind = 'chain-link' ORDER BY record_seq")
-            .fetch_all(&app.db)
-            .await
-            .unwrap();
+    let rows: Vec<(String, i64, String)> = sqlx::query_as(
+        "SELECT subject, record_seq, hash FROM key_leaves WHERE kind = 'chain-link' ORDER BY record_seq",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap();
     assert_eq!(rows, vec![(s.chain.clone(), 1, s.hash.clone()), (s.chain.clone(), 2, s2.hash.clone())]);
 }
 
@@ -322,4 +323,38 @@ async fn a_revoke_removes_the_approver_keys_its_devices_enrolled_in_the_same_lin
     let status: String =
         sqlx::query_scalar("SELECT status FROM approver_keys WHERE id = 'ak_1'").fetch_one(&app.db).await.unwrap();
     assert_eq!(status, "removed");
+}
+
+/// One self-signed certificate, valid from a day before `at` to a day after: enough for the plane's clock check.
+fn certificate_around(at: i64) -> String {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let mut p = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    p.not_before = time::OffsetDateTime::from_unix_timestamp(at - 86_400).unwrap();
+    p.not_after = time::OffsetDateTime::from_unix_timestamp(at + 86_400).unwrap();
+    crate::browser_keys::b64(p.self_signed(&key).unwrap().der())
+}
+
+/// An attestation is stored with its link while its certificates are valid at the plane's clock, and dropped (the
+/// link still taken, its hash unchanged) when they aren't, whatever time the link itself names.
+#[tokio::test]
+async fn an_attestation_out_of_date_at_the_planes_clock_is_dropped_and_the_link_kept() {
+    use fleetlayer_plane::attestation::Attestation;
+    let (app, root, s) = started().await;
+    let attested = |before: &chain::State, n: u8| {
+        let d = draft(&root, Some(before), Op::Add { device: cli(n, "desktop") }, By::Device { kid: ed(1).1.kid });
+        let mut l = signed(d, 1, Some(n));
+        l.attestation = Some(Attestation::AndroidKey { chain: vec![certificate_around(at())] });
+        l
+    };
+    let kept = attested(&s, 2);
+    let s2 = take(&app, &post(kept.clone(), None), at()).await.unwrap();
+    assert_eq!(links(&app.db, &s.chain).await.unwrap()[1], kept);
+
+    // Three days on, the same certificate has expired: the link's own `at` doesn't matter.
+    let late = attested(&s2, 3);
+    assert!(serde_json::to_vec(&late).unwrap().len() < MAX_BODY);
+    let s3 = take(&app, &post(late.clone(), None), at() + 3 * 86_400).await.unwrap();
+    let stored = links(&app.db, &s.chain).await.unwrap().remove(2);
+    assert_eq!(stored.attestation, None);
+    assert_eq!((stored.hash(), s3.hash), (late.hash(), late.hash()));
 }

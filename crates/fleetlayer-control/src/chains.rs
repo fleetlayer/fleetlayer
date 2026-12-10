@@ -12,6 +12,10 @@
 //!   a nonce and a MAC under a key this process made), so asking for one stores nothing and can't push anyone else's
 //!   out; a used one is recorded until it expires. The token works only while its key is live on the chain, checked at
 //!   every use ([`crate::devices::of`]), so revoking or rotating the key ends it at once.
+//! - **An attestation** beside a link (`fleetlayer_plane::attestation`) is kept only when every certificate it
+//!   carries is valid at this plane's clock as well as at the link's own time, which the signer chose: one that isn't
+//!   is dropped before the link is stored, so its device replays as unconfirmed everywhere. The link itself is taken
+//!   either way.
 //! - **An admin's link** must name the root's latest version here. The chain format accepts older ones (a verifier
 //!   can't know which version was latest when the link was signed); an honest plane can.
 //! - Off unless `device_chains: true` in control.yaml.
@@ -35,8 +39,9 @@ use crate::db::{DEFAULT_TENANT, Db, now_ms};
 
 type Refusal = (StatusCode, String);
 
-/// A link's largest JSON body.
-pub const MAX_BODY: usize = 16 * 1024;
+/// A link's largest JSON body: room for a platform attestation beside it (an App Attest object, or an Android
+/// certificate chain).
+pub const MAX_BODY: usize = 64 * 1024;
 /// How long a sign-in challenge may be used for.
 pub const CHALLENGE_MS: i64 = 60_000;
 /// Root versions as stored were checked against the clock when taken; reading them mustn't depend on it again.
@@ -194,6 +199,16 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
         ),
     };
     let s = chain::check(before.as_ref(), l, &roots, at).map_err(bad)?;
+    // An attestation whose certificates aren't valid now is dropped: the link's `at` was the signer's to choose.
+    let mut stored = l.clone();
+    let dropped = match &l.attestation {
+        Some(a) => fleetlayer_plane::attestation::current_at(a, at).err(),
+        None => None,
+    };
+    if dropped.is_some() {
+        stored.attestation = None;
+    }
+    let l = &stored;
     let owner = owner_key(&s.owner);
     if before.is_none() {
         let taken: Option<String> = sqlx::query_scalar("SELECT chain FROM chain_owners WHERE owner = ?")
@@ -290,7 +305,10 @@ pub async fn take(app: &App, p: &PostLink, at: i64) -> Result<chain::State, Refu
         By::Device { kid } => format!("device:{kid}"),
         By::Admin { kid, .. } => format!("root-admin:{kid}"),
     };
-    let what = format!("link {} ({})", s.seq, op_name(&l.link.op));
+    let mut what = format!("link {} ({})", s.seq, op_name(&l.link.op));
+    if let Some(e) = &dropped {
+        what.push_str(&format!(", its attestation dropped: {e}"));
+    }
     if let Err(e) = record(app, &by, &format!("chain:{}", s.chain), what).await {
         tracing::warn!("device chain: link stored, but the audit entry wasn't written: {}", e.1);
     }

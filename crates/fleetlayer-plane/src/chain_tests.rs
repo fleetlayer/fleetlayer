@@ -5,37 +5,43 @@ use super::*;
 use crate::Key;
 use crate::root::{By as RootBy, first, next_by_admin};
 
-const PLANE: &str = "fp_abcdefghijklmnopqrstuvwxyz";
+pub(crate) const PLANE: &str = "fp_abcdefghijklmnopqrstuvwxyz";
 const PERSON: &str = "p_lee";
-const NOW: i64 = 1_765_000_000;
+pub(crate) const NOW: i64 = 1_765_000_000;
 /// 32 bytes in base64url, as a plane's challenge is.
 const CHALLENGE: &str = "Y2hhbGxlbmdlLWNoYWxsZW5nZS1jaGFsbGVuZ2UtMzI";
 
 /// A key that signs links: an Ed25519 key (the command line, a node) or a P-256 one (an app's Secure Enclave key).
-enum Signer {
+pub(crate) enum Signer {
     Ed(Key),
     P256(EcdsaKeyPair),
 }
 
 impl Signer {
-    fn ed(seed: u8) -> Signer {
+    pub(crate) fn ed(seed: u8) -> Signer {
         Signer::Ed(Key::from_seed(&[seed; 32]))
     }
 
-    fn p256() -> Signer {
+    pub(crate) fn p256() -> Signer {
         let rng = ring::rand::SystemRandom::new();
         let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
         Signer::P256(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, doc.as_ref(), &rng).unwrap())
     }
 
-    fn admin(&self) -> Admin {
+    /// A P-256 key from its PKCS#8 document, as rcgen makes one for a test certificate.
+    pub(crate) fn p256_from(pkcs8: &[u8]) -> Signer {
+        let rng = ring::rand::SystemRandom::new();
+        Signer::P256(EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8, &rng).unwrap())
+    }
+
+    pub(crate) fn admin(&self) -> Admin {
         match self {
             Signer::Ed(k) => Admin::new(Alg::EdDSA, &k.public()).unwrap(),
             Signer::P256(p) => Admin::new(Alg::ES256, p.public_key().as_ref()).unwrap(),
         }
     }
 
-    fn kid(&self) -> String {
+    pub(crate) fn kid(&self) -> String {
         self.admin().kid
     }
 
@@ -48,14 +54,14 @@ impl Signer {
 }
 
 /// A plane root of one admin (the CLI key of seed 1), then a second version adding a phone admin.
-struct Plane {
-    cli: Signer,
-    phone: Signer,
-    versions: Vec<root::Version>,
-    roots: Vec<root::State>,
+pub(crate) struct Plane {
+    pub(crate) cli: Signer,
+    pub(crate) phone: Signer,
+    pub(crate) versions: Vec<root::Version>,
+    pub(crate) roots: Vec<root::State>,
 }
 
-fn plane() -> Plane {
+pub(crate) fn plane() -> Plane {
     let cli = Signer::ed(1);
     let phone = Signer::p256();
     let Signer::Ed(k) = &cli else { unreachable!() };
@@ -68,7 +74,7 @@ fn plane() -> Plane {
     Plane { cli, phone, versions, roots }
 }
 
-fn device(s: &Signer, kind: Kind, label: &str) -> Device {
+pub(crate) fn device(s: &Signer, kind: Kind, label: &str) -> Device {
     Device { key: s.admin(), kind, label: label.into(), login: None }
 }
 
@@ -86,7 +92,7 @@ fn node_keys(seed: u8, name: &str) -> (Signer, Node) {
 }
 
 /// A draft following `before` (or the first link), on this plane's root.
-fn draft(p: &Plane, owner: Owner, before: Option<&State>, op: Op, by: By) -> Draft {
+pub(crate) fn draft(p: &Plane, owner: Owner, before: Option<&State>, op: Op, by: By) -> Draft {
     Draft {
         plane: PLANE.into(),
         root: p.roots[0].root.clone(),
@@ -100,23 +106,23 @@ fn draft(p: &Plane, owner: Owner, before: Option<&State>, op: Op, by: By) -> Dra
     }
 }
 
-fn sign(d: Draft, signer: &Signer, proof: Option<&Signer>) -> Link {
+pub(crate) fn sign(d: Draft, signer: &Signer, proof: Option<&Signer>) -> Link {
     let bytes = d.bytes();
     let sig = signer.sign(&bytes);
     let proof = proof.map(|s| s.sign(&bytes));
     d.signed(&sig, proof.as_deref())
 }
 
-fn person() -> Owner {
+pub(crate) fn person() -> Owner {
     Owner::Person { id: PERSON.into() }
 }
 
-fn admin_by(s: &Signer, version: u64) -> By {
+pub(crate) fn admin_by(s: &Signer, version: u64) -> By {
     By::Admin { kid: s.kid(), root_version: version }
 }
 
 /// Lee's chain: the phone admin puts its own key on it (no separate proof), then adds Lee's Mac with the Mac's proof.
-fn lee(p: &Plane) -> (Vec<Link>, State, Signer) {
+pub(crate) fn lee(p: &Plane) -> (Vec<Link>, State, Signer) {
     let l1 = sign(
         draft(
             p,

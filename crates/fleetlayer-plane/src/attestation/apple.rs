@@ -13,7 +13,8 @@ const OID_NONCE: &str = "1.2.840.113635.100.8.2";
 const AAGUID_PRODUCTION: &[u8; 16] = b"appattest\0\0\0\0\0\0\0";
 const AAGUID_DEVELOPMENT: &[u8; 16] = b"appattestdevelop";
 
-pub(super) fn verify(object: &[u8], key_id: &[u8], subject: &Subject, pins: &Pins) -> Result<(), Unconfirmed> {
+/// An attestation object's authenticator data and its `x5c` certificates (credential first), its CBOR read exactly.
+pub(super) fn object(object: &[u8]) -> Result<(Vec<u8>, Vec<Vec<u8>>), Unconfirmed> {
     let malformed = |m: &str| no(Reason::Malformed, m.to_string());
     let mut rest = object;
     let value: Value = ciborium::from_reader(&mut rest).map_err(|e| no(Reason::Malformed, format!("not CBOR: {e}")))?;
@@ -24,13 +25,20 @@ pub(super) fn verify(object: &[u8], key_id: &[u8], subject: &Subject, pins: &Pin
     if top[0].as_text() != Some("apple-appattest") {
         return Err(malformed("the format isn't apple-appattest"));
     }
-    let auth_data = top[2].as_bytes().ok_or_else(|| malformed("authData isn't bytes"))?;
+    let auth_data = top[2].as_bytes().ok_or_else(|| malformed("authData isn't bytes"))?.clone();
     let statement = exact_map(top[1], &["x5c"], &["receipt"])?;
     let x5c = statement[0].as_array().ok_or_else(|| malformed("x5c isn't an array"))?;
     let chain: Vec<Vec<u8>> = x5c
         .iter()
         .map(|c| c.as_bytes().cloned().ok_or_else(|| malformed("an x5c entry isn't bytes")))
         .collect::<Result<_, _>>()?;
+    Ok((auth_data, chain))
+}
+
+pub(super) fn verify(object: &[u8], key_id: &[u8], subject: &Subject, pins: &Pins) -> Result<(), Unconfirmed> {
+    let malformed = |m: &str| no(Reason::Malformed, m.to_string());
+    let (auth_data, chain) = self::object(object)?;
+    let auth_data = auth_data.as_slice();
 
     // 1. The certificates verify to Apple's App Attestation root.
     let certs = path::parse(&chain)?;
