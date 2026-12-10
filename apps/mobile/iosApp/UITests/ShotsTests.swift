@@ -100,6 +100,7 @@ final class ShotsTests: XCTestCase {
             }),
         // A question typed into and withdrawn under the person (sc-12201): it stays with their words.
         Screen(name: "needs-you-withdrawn", arguments: ["-demoWithdrawn", "-demoPage", "todo:form:studio:release-1:f-7"], shows: "withdrew this question"),
+        Screen(name: "needs-you-withdrawn-list", arguments: ["-demoWithdrawn", "-place.tab", "5"], shows: "withdrew this question"),
         // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
         Screen(name: "browsers", arguments: ["-demoPage", "browsers"], shows: "Chrome on MacBook"),
         Screen(name: "pair", arguments: ["-demoPage", "pair"], shows: "Paste it from Copy code on the dashboard."),
