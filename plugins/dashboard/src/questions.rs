@@ -186,6 +186,13 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     if let Some(t) = f.title.as_deref().filter(|t| !t.trim().is_empty()) {
         let _ = write!(o, r#"<p class="prompt-head" id="{dom}-head">{}</p>"#, linked(t));
     }
+    // Filled in and shown by the page when the question is withdrawn while he types (sc-12196): first thing under the
+    // title, the warning the phone shows.
+    let _ = write!(
+        o,
+        r#"<div class="notice is-warn q-withdrawn-note" role="status" hidden>{}<p class="notice-text"></p></div>"#,
+        crate::icons::icon("alert-triangle")
+    );
     let answerable = can.is_ok();
     // One step and nothing else is answered in one click: Done (Nathan, 8 Dec, q_37), with the box for anything else
     // beside it. In a form of several, a step's Done is a box to tick like any other.
