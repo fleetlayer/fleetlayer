@@ -117,6 +117,8 @@ Give each agent only what its job needs. Your agent can set the rules up for you
   and an audit log records who did what. https://fleetlayer.ai/docs/access-control/
 - **Secrets stay on your machines.** 1Password items reach only the roles you grant them to, and the control plane
   never stores them. Mark one "ask each time" and every run that needs it waits for your Touch ID or Face ID. https://fleetlayer.ai/docs/credentials/
+- **The control plane can't read your agents' work.** Transcripts, summaries and session names are encrypted end to end
+  to your machines and your phone. https://fleetlayer.ai/docs/envelopes/
 
 ## See how your fleet fits together
 
