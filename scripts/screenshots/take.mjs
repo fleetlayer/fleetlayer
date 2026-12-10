@@ -324,7 +324,13 @@ async function composerDraft(page, theme, width) {
   // Scrolled up first: at the bottom the page's own scroll handler hides Latest again.
   await page.evaluate(() => window.scrollBy(0, -320));
   await quiet(page);
-  await page.evaluate(() => { document.querySelector(".chat-jump").hidden = false; });
+  // Held open for the shot: a late scroll event (layout settling) would otherwise hide it again before the capture.
+  await page.evaluate(() => {
+    const jump = document.querySelector(".chat-jump");
+    jump.hidden = false;
+    window.__holdJump = new MutationObserver(() => { if (jump.hidden) jump.hidden = false; });
+    window.__holdJump.observe(jump, { attributes: true, attributeFilter: ["hidden"] });
+  });
   const got = await page.evaluate(() => {
     const box = document.querySelector(".composer-box").getBoundingClientRect();
     const text = document.querySelector(".composer-text").getBoundingClientRect();
@@ -335,7 +341,7 @@ async function composerDraft(page, theme, width) {
   if (got.text < got.box * 0.85) throw new Error(`composer, ${theme} ${width}px: a long draft is ${Math.round(got.text)}px wide in a ${Math.round(got.box)}px box`);
   if (got.jumpBottom > got.boxTop) throw new Error(`composer, ${theme} ${width}px: Latest ends at ${Math.round(got.jumpBottom)}px, over the message box at ${Math.round(got.boxTop)}px`);
   await page.screenshot({ path: `${out}/session-composer-draft-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
-  await page.evaluate(() => { document.querySelector(".chat-jump").hidden = true; });
+  await page.evaluate(() => { window.__holdJump.disconnect(); document.querySelector(".chat-jump").hidden = true; });
   await text.fill("");
 }
 
