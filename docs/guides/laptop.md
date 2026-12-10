@@ -46,6 +46,10 @@ Each piece runs as a user service (a launchd agent on macOS, a systemd user serv
 log in and restarts if it crashes. On Linux, `loginctl enable-linger "$USER"` keeps them running while you're logged
 out. `fleetlayer down` stops them all and keeps every file; `fleetlayer up` again starts them where they left off.
 
+On a machine that's already set up, `up` runs only what its files name. That includes one whose node.yaml you or your
+configuration management wrote. It never adds a gateway or a control plane to it, and never edits node.yaml unless
+you ask: `fleetlayer up --gateway` adds the gateway (its line in node.yaml, gateway.yaml and its service).
+
 Useful flags: `--alerts-to planning` (a session that hears when something goes down; on a later `up` it doesn't
 change an existing gateway.yaml, so set `alerts.session` there), `--no-hub`, `--no-pages`, `--no-dashboard`,
 `--port 7680`, `--summaries`.
