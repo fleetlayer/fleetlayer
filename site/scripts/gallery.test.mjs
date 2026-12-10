@@ -1,7 +1,7 @@
 // The screenshots page leaves out a screen it can't show whole, rather than failing the site's build (sc-12001).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { complete } from "../src/gallery.ts";
+import { complete, shotUrl, shotUrls } from "../src/gallery.ts";
 
 /** A shot as VisualCI's gallery manifest lists it. */
 const shot = (name) => ({
@@ -63,4 +63,19 @@ test("every screen visualci.yml publishes has a title and caption", async () => 
   const screens = [...yml.matchAll(/"([^"*]+)-light\*"/g)].map((m) => m[1]);
   assert.ok(screens.length > 20, `found ${screens.length} screens in visualci.yml's gallery`);
   assert.deepEqual(screens.filter((s) => !KNOWN[s]), []);
+});
+
+test("the site links a published shot at the manifest's versioned URL", () => {
+  const m = manifest("ios/usage-light", "ios/usage-dark");
+  m.groups[0].items[0].url += "?v=abc123";
+  assert.equal(shotUrl(shotUrls(m), "ios/usage-light"), "https://app.visualci.com/g/docspring/fleetlayer/ios/usage-light.png?v=abc123");
+});
+
+test("a shot the gallery doesn't publish fails the build, named", () => {
+  const urls = shotUrls(manifest("ios/usage-light", "ios/usage-dark"));
+  assert.throws(() => shotUrl(urls, "ios/sessions-light"), /"ios\/sessions-light", which VisualCI's gallery doesn't publish/);
+});
+
+test("without the manifest, the bare URL", () => {
+  assert.equal(shotUrl(null, "overview-light-1440"), "https://app.visualci.com/g/docspring/fleetlayer/overview-light-1440.png");
 });

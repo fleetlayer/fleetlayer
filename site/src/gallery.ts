@@ -15,9 +15,31 @@ import { buildModel, parseShot, type LoadOptions } from "visualci-gallery/render
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
 
-/** A shot's stable URL in the gallery (`overview-light-1440`): it shows the latest approved version on main. */
-export function visualci(shot: string): string {
+/** A shot's bare URL in the gallery (`overview-light-1440`): the latest approved version on main, under one address. */
+export function bareShot(shot: string): string {
   return `https://app.visualci.com/g/docspring/fleetlayer/${shot}.png`;
+}
+
+/** Each published shot's URL as the manifest gives it: with `?v=`, which changes with every approved version, so a
+ *  browser or CDN never serves a cached older screen under the same address. */
+export function shotUrls(manifest: Manifest): Map<string, string> {
+  const urls = new Map<string, string>();
+  for (const g of manifest.groups) for (const item of g.items) urls.set(item.name, item.url);
+  return urls;
+}
+
+/**
+ * The URL the site links for a shot. With the manifest (`urls`), the shot must be one it publishes: a shot visualci.yml's
+ * `gallery:` leaves out answers 404, so the build fails naming it. Without the manifest (VisualCI didn't answer), the
+ * bare URL, so the homepage still builds.
+ */
+export function shotUrl(urls: Map<string, string> | null, shot: string): string {
+  if (!urls) return bareShot(shot);
+  const url = urls.get(shot);
+  if (!url) {
+    throw new Error(`The site links the screenshot "${shot}", which VisualCI's gallery doesn't publish (it would answer 404): add it to a group in visualci.yml's gallery:, or link a published one`);
+  }
+  return url;
 }
 
 // The published screens (visualci.yml's gallery names each one): a title in the reader's words and one sentence on
