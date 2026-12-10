@@ -1,10 +1,11 @@
 ---
 // The marketing set (visualci.yml's gallery names each screen): VisualCI's public gallery of this repo's project, rendered at build
 // time by visualci-astro-gallery (src/gallery.ts has its options). Each image URL serves the approved shot on main, so
-// the pictures update without a site deploy, and a new screen appears with the next one.
+// the pictures update without a site deploy, and a new screen appears with the next one. This page shows the first
+// group; each group also has a page of its own, /screenshots/<group>/ ([group].astro), and the tabs link to them.
 import Gallery from "visualci-astro-gallery";
-import Marketing from "../layouts/Marketing.astro";
-import { gallery } from "../gallery";
+import Marketing from "../../layouts/Marketing.astro";
+import { gallery } from "../../gallery";
 ---
 
 <Marketing

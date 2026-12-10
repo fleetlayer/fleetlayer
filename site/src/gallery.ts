@@ -10,7 +10,9 @@
 // the other still waiting for review) is left off the page rather than failing the whole site's build: `complete`
 // below drops it, and the Site run warns and lists it (sc-12001).
 
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parse } from "yaml";
 import { buildModel, parseShot, type LoadOptions } from "visualci-gallery/render";
 
 export const MANIFEST = "https://app.visualci.com/g/docspring/fleetlayer.json";
@@ -42,71 +44,81 @@ export function shotUrl(urls: Map<string, string> | null, shot: string): string 
   return url;
 }
 
-// The published screens (visualci.yml's gallery names each one): a title in the reader's words and one sentence on
-// what they do there, in the order the page shows them. The screenshots CI takes and the ones published to show the
-// product off are different things (Nathan, 10 Dec 2026): a screen without an entry here is left off the page
-// (`complete`), and the site's tests fail when visualci.yml publishes one, so none ever shows its snapshot name.
-export const KNOWN: Record<string, [string, string]> = {
-  // The dashboard.
-  overview: ["Your whole fleet at a glance", "What needs you, every machine with its sessions, and what just happened."],
-  "needs-you": ["Everything waiting on you", "Answer your agents' questions and approvals from one list."],
-  sessions: ["Every session on every machine", "See which agents need you, which are working and which are done."],
-  session: ["Talk to any agent", "Read an agent's conversation as it happens, and write to it from your browser."],
-  machines: ["Your machines", "Each machine's version, plugins and shared tools, and anything that needs fixing."],
-  events: ["CI, alerts and mail, delivered", "Every event that came in, and the agent it reached."],
-  access: ["Approve what agents ask for", "Decide your agents' requests, and see which admin windows are open."],
-  usage: ["What's left on each subscription", "How fast your agents use each account, and when it runs out."],
-  capacity: ["Room on every machine", "How busy each machine is, and who's waiting for a shared build server."],
-  architecture: ["How your fleet fits together", "A live diagram of your machines, services and the webhooks they receive."],
-  // The Architecture page's layouts, each as its export draws it.
-  "architecture/cloud": ["Where everything runs", "Your machines and services in nested boxes, like a cloud provider's diagram."],
-  "architecture/zones": ["Trust zones, ready for an audit", "Numbered flows between trust zones, with a table of each one."],
-  "architecture/radial": ["Your fleet around its control plane", "The control plane in the middle, machines and outside services around it."],
-  "architecture/access": ["Who can reach what", "Every role against everything it could use, as your policy decides."],
-  "architecture/secrets": ["Where every secret goes", "Where each secret is kept, and the machines it reaches, sealed to each."],
-  // The iPhone app.
-  "ios/sessions": ["Every session in your pocket", "See who needs you, what's working and what's finished, on every machine."],
-  "ios/conversation": ["Talk to an agent from your phone", "Follow what it's doing as it happens, and answer it."],
-  "ios/needs-you": ["Answer your agents anywhere", "Questions and approvals from every agent, in one list on your phone."],
-  "ios/approval": ["Approve with Face ID", "See exactly what an agent wants to do, then allow it with a glance."],
-  "ios/usage": ["Subscriptions at a glance", "How much of each account is left, and when it runs dry."],
-  "ios/machines": ["Your machines, on your phone", "Each machine in your fleet and the sessions it runs."],
-  // The Android app.
-  "android/sessions": ["Every session in your pocket", "See who needs you, what's working and what's finished, on every machine."],
-  "android/conversation": ["Talk to an agent from your phone", "Follow what it's doing as it happens, and answer it."],
-  "android/needs-you": ["Answer your agents anywhere", "Questions and approvals from every agent, in one list on your phone."],
-  "android/approval": ["Approve with your fingerprint", "See exactly what an agent wants to do, then allow it with a touch."],
-  "android/usage": ["Subscriptions at a glance", "How much of each account is left, and when it runs dry."],
-  // Fleetlayer Approve for the Mac.
-  "mac/approval": ["Approve with Touch ID", "A secret an agent asks for, the command it runs and why, in a window of its own."],
-  "mac/proposal": ["Review a change to the rules", "An agent proposes new instructions: read its reason, then the change."],
-  // Pages.
-  "pages-page": ["Pages your agents write for you", "Screenshots, results and the decisions they need from you, on one page."],
-  "pages-chat": ["Ask about a page, beside it", "Talk to the page's agent, quoting the part you mean."],
-  "pages-edit": ["Edit with a live preview", "Change a page's words and see the result as you type."],
-  "pages-history": ["Every version, kept", "Who changed a page, what changed, and a way back."],
-  // The AI auth hub, sign-in and the status page.
-  "hub-accounts": ["All your AI accounts in one place", "Each Claude and Codex account's sign-in and usage, shared with every machine."],
-  "signin-login": ["One passkey for everything", "Sign in to every service your fleet runs with a single passkey."],
-  "signin-passkeys": ["Your passkeys", "Each passkey, when it was added and last used, and adding another."],
-  "signin-stepup": ["Confirm what matters", "Something only you may allow asks for your passkey, even when you're signed in."],
-  "status-page": ["What's running on your laptop", "Every service, whether it answers, and who hears when one stops."],
-};
+// The published screens: each shot's title and sentence are visualci.yml's (`gallery.entries`), which VisualCI also puts
+// in the manifest, read here from the same checkout so a pull request's site shows its own wording. The screenshots
+// CI takes and the ones published to show the product off are different things (Nathan, 10 Dec 2026): visualci.yml's
+// `strict` fails a build that publishes a shot with no entry, and a screen with none is left off the page
+// (`complete`), so none ever shows its snapshot name. The page shows them in visualci.yml's order.
+type Entry = { title: string; description?: string };
+const entries: Record<string, Entry> =
+  parse(readFileSync(resolve(process.cwd(), "../visualci.yml"), "utf8")).gallery?.entries ?? {};
+
+/** Each screen's title and caption, from its shots' entries (every shot of a screen has the same), in their order. */
+export const KNOWN: Record<string, { title: string; caption: string | null }> = {};
+for (const [name, entry] of Object.entries(entries)) {
+  KNOWN[parseShot(name).key] ??= { title: entry.title, caption: entry.description ?? null };
+}
+
 // The groups in the order the page shows them; a group VisualCI adds later comes after these.
 const GROUPS = ["Web", "Architecture", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"];
 
+/** `<title>` of each group's page, /screenshots/<group>/ (the tab, switched in place, sets the same). */
+const page = (title: string) => `${title} | Fleetlayer`;
+
+/** Each group's page (path mode, `tabPaths`): its title and meta description. */
+const PAGES: Record<string, { pageTitle: string; description: string }> = {
+  Web: {
+    pageTitle: page("Fleetlayer's dashboard"),
+    description: "Your fleet, its sessions and everything waiting on you, in a browser.",
+  },
+  Architecture: {
+    pageTitle: page("Your fleet's architecture"),
+    description: "Your machines, services, trust zones and secrets, drawn live from your fleet.",
+  },
+  iPhone: {
+    pageTitle: page("Fleetlayer for iPhone"),
+    description: "Answer your agents, approve with Face ID and follow every session from your phone.",
+  },
+  Android: {
+    pageTitle: page("Fleetlayer for Android"),
+    description: "Answer your agents, approve with your fingerprint and follow every session from your phone.",
+  },
+  "Mac approver": {
+    pageTitle: page("Fleetlayer Approve for the Mac"),
+    description: "Allow what an agent asks for with Touch ID, in a window of its own.",
+  },
+  Pages: {
+    pageTitle: page("Pages your agents write"),
+    description: "Screenshots, results and the decisions they need from you, with a chat beside each and every version kept.",
+  },
+  "AI Auth Hub": {
+    pageTitle: page("The AI auth hub"),
+    description: "Every Claude and Codex account's sign-in and usage, shared with every machine.",
+  },
+  "SSO Sign-in": {
+    pageTitle: page("One sign-in for everything"),
+    description: "One passkey signs you in to every service your fleet runs, and your company's sign-in works too.",
+  },
+  "Status page": {
+    pageTitle: page("Your laptop's status page"),
+    description: "Every service on your laptop, whether it answers, and who hears when one stops.",
+  },
+};
+
 /** The gallery component's options: titles, captions and order for the screens we know (anything new comes after
- * them, under its own name), the groups' order, and Fleetlayer Approve's Mac windows, which have no width in their
- * names: desktop-sized, shown whole and centred in their cards rather than cropped. */
+ * them, under its own name), the groups' order and pages, and Fleetlayer Approve's Mac windows, which have no width in
+ * their names: desktop-sized, shown whole and centred in their cards rather than cropped. Each group has a page of its
+ * own, /screenshots/<group>/, and the tabs are links between them (pages/screenshots/[group].astro). */
 export const gallery: LoadOptions = {
   manifest: MANIFEST,
   // The manifest, less the screens it can't show whole (see `complete`).
   fetch: (url, init) => completeFetch(url, init),
   title: null,
-  screens: Object.fromEntries(Object.entries(KNOWN).map(([key, [title, caption]]) => [key, { title, caption }])),
+  screens: KNOWN,
   order: Object.keys(KNOWN),
   groupOrder: GROUPS,
-  groups: { "Mac approver": { size: "desktop", fit: "contain" } },
+  groups: { ...PAGES, "Mac approver": { ...PAGES["Mac approver"], size: "desktop", fit: "contain" } },
+  tabPaths: "/screenshots",
   // The "Screenshots by VisualCI" line under the gallery (off by default since visualci-gallery 0.3.0).
   credit: true,
   // A "New" badge on recently changed screens: off on our own galleries (Nathan, sc-9560).
@@ -129,8 +141,8 @@ export function complete(manifest: Manifest, options: LoadOptions = gallery): { 
   const skipped: string[] = [];
   let m: Manifest = structuredClone(manifest);
   // Every screen shown has its own title and sentence: one without (a suite whose newest build on main still
-  // publishes an older gallery list) is left out and named, never shown under its snapshot name. visualci.yml's list
-  // is checked against KNOWN by the site's tests, so CI fails before one is published.
+  // publishes an older gallery list) is left out and named, never shown under its snapshot name. visualci.yml's
+  // `strict` fails a build that publishes one, and the site's tests check its groups against its entries.
   const known = options.screens ?? {};
   m = {
     ...m,
@@ -169,12 +181,27 @@ export function complete(manifest: Manifest, options: LoadOptions = gallery): { 
   }
 }
 
-/** Fetches the manifest and answers with `complete`'s, after warning about each screen left out. */
+/** The completed manifest, fetched once per build: every group's page renders the same gallery. */
+let completed: Promise<Manifest | Response> | undefined;
+
+/** Fetches the manifest (once) and answers with `complete`'s, after warning about each screen left out. */
 async function completeFetch(url: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]): Promise<Response> {
-  const res = await fetch(url, init);
-  if (!res.ok) return res;
-  const { manifest, skipped } = complete((await res.json()) as Manifest);
-  for (const line of skipped) console.warn(`The screenshots page leaves out ${line}.`);
-  writeFileSync(SKIPPED_FILE, skipped.map((line) => `${line}\n`).join(""));
-  return new Response(JSON.stringify(manifest), { status: 200, headers: { "content-type": "application/json" } });
+  completed ??= (async () => {
+    const res = await fetch(url, init);
+    if (!res.ok) return res;
+    const { manifest, skipped } = complete((await res.json()) as Manifest);
+    for (const line of skipped) console.warn(`The screenshots page leaves out ${line}.`);
+    writeFileSync(SKIPPED_FILE, skipped.map((line) => `${line}\n`).join(""));
+    return manifest;
+  })().catch((e: unknown) => {
+    completed = undefined;
+    throw e;
+  });
+  const got = await completed;
+  if (got instanceof Response) {
+    // A failed read isn't kept (nor a fetch that threw): the gallery's own retries (load's `attempts`) fetch again.
+    completed = undefined;
+    return got;
+  }
+  return new Response(JSON.stringify(got), { status: 200, headers: { "content-type": "application/json" } });
 }

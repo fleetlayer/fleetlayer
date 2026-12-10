@@ -1,0 +1,27 @@
+---
+// One page per group of the screenshots (path mode): /screenshots/web/, /screenshots/iphone/ and the rest, each with
+// its own title, description and canonical URL (src/gallery.ts, PAGES), so search engines find each product's
+// screenshots on their own. The tabs link between these pages and switch in place. /screenshots/ itself (index.astro)
+// shows the first group under the page's own title.
+import Gallery, { galleryPaths, type GalleryPage } from "visualci-astro-gallery";
+import Marketing from "../../layouts/Marketing.astro";
+import { gallery } from "../../gallery";
+
+export const getStaticPaths = async () =>
+  (await galleryPaths({ ...gallery, tabPaths: "/screenshots" })).filter((p) => p.params.group !== undefined);
+const page = Astro.props as GalleryPage;
+---
+
+<Marketing title={page.title} description={page.description ?? ""} path={`${page.path}/`}>
+  <section class="p-hero">
+    <h1>Screenshots</h1>
+    <p class="lede">
+      Fleetlayer at work, from its demos. Or <a href="https://demo.fleetlayer.ai/">try the live demo</a>: the
+      dashboard with a made-up fleet, to click around.
+    </p>
+  </section>
+
+  <section class="gallery">
+    <Gallery {...page.gallery} />
+  </section>
+</Marketing>

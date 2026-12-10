@@ -68,7 +68,7 @@ jobs:
       - name: Carry the last pictures forward
         if: env.VISUALCI_TOKEN != ''
         run: |
-          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.76 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
           VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name android --subset)
           export VISUALCI_BUILD_ID
           "$RUNNER_TEMP/visualci" build finalize --allow-empty
@@ -124,7 +124,7 @@ jobs:
         if: env.VISUALCI_TOKEN != ''
         timeout-minutes: 3
         run: |
-          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.76 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
       # A try that failed to download (Maven Central refusing a busy runner) runs again after a pause, twice
       # (scripts/ci/retry-downloads); any other failure is reported at once.
