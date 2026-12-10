@@ -180,6 +180,63 @@ pub async fn chat(
     peer.request_within(l::method::PAGES_CHAT, &req, Duration::from_secs(30)).await
 }
 
+// ---------------------------------------------------------------- email
+
+/// A page the control plane allowed to go as an email: made into one by the pages plugin hosting its space.
+pub async fn email_serve(node: &Node, req: l::PagesEmailServe) -> Result<Value, RpcError> {
+    for p in &node.plugins {
+        if p.pages_spaces().await.contains(&req.space) {
+            let peer = p.peer().await.ok_or_else(|| RpcError::not_here("the pages plugin isn't running"))?;
+            return peer.request_within(ext::method::PAGES_EMAIL, &req, Duration::from_secs(30)).await;
+        }
+    }
+    Err(RpcError::not_here(format!("{} hosts no pages space {}", node.name, req.space)))
+}
+
+/// An email the control plane allowed: to the plugin it names, which must have the `mailer` role. Refused on a node
+/// that doesn't trust its control plane, which could otherwise send mail in its name.
+pub async fn mail_serve(node: &Node, req: l::MailSendServe) -> Result<Value, RpcError> {
+    if crate::hosted::untrusted(node) {
+        return Err(RpcError::refused("this node doesn't trust its control plane to send mail through it"));
+    }
+    let plugin = node
+        .plugin(&req.plugin)
+        .ok_or_else(|| RpcError::not_here(format!("{} has no plugin called {}", node.name, req.plugin)))?;
+    if !plugin.roles().await.mailer {
+        return Err(RpcError::refused(format!("plugin {} doesn't send mail", req.plugin)));
+    }
+    let peer = plugin.peer().await.ok_or_else(|| RpcError::not_here(format!("plugin {} isn't running", req.plugin)))?;
+    let answer = peer.request_within::<_, Value>(ext::method::MAIL_SEND, &req.mail, Duration::from_secs(20)).await;
+    tracing::info!(plugin = %req.plugin, key = %req.mail.key, kind = %req.mail.kind, person = %req.mail.person,
+        ok = answer.is_ok(), "an email the control plane asked for");
+    answer
+}
+
+/// `node/pages_email` from the CLI (`fleetlayer pages email`): `{page: "<space>/<folder>", to?, subject?, why?}` from
+/// the calling session, through the control plane.
+pub async fn email(node: &Node, page: &str, p: &Value, caller: String) -> Result<Value, RpcError> {
+    let (space, folder) = page
+        .trim_matches('/')
+        .split_once('/')
+        .ok_or_else(|| RpcError::invalid_params("say the page as <space>/<folder>"))?;
+    let peer = node
+        .link
+        .peer()
+        .await
+        .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
+    let s = |k: &str| p[k].as_str().map(str::to_string);
+    let req = l::PagesEmail {
+        space: space.into(),
+        folder: folder.into(),
+        caller,
+        to: s("to"),
+        subject: s("subject"),
+        justification: s("why"),
+    };
+    // The page is made into an email on its node and sent on the mail plugin's: up to two minutes in all.
+    peer.request_within(l::method::PAGES_EMAIL, &req, Duration::from_secs(120)).await
+}
+
 // ---------------------------------------------------------------- pushing, on the CLI's node
 
 #[derive(Debug, Deserialize)]

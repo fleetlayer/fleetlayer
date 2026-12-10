@@ -59,7 +59,6 @@ pub struct Opts<'a> {
 
 /// A page made into an email.
 #[derive(Debug)]
-#[allow(dead_code, reason = "the subject and text go to the mail plugin with the page-email request (sc-12226 part 3)")]
 pub struct Email {
     pub subject: String,
     pub text: String,
@@ -107,6 +106,36 @@ pub fn email(root: &Path, folder: &str, o: &Opts) -> Result<Email, String> {
     let text = plain(&title, p.summary.as_deref(), events, &b, &page_url, o);
     let html = layout(&title, p.summary.as_deref(), &body, &page_url, o);
     Ok(Email { subject: o.subject.map_or(title, str::to_string), text, html, inline: b.inline, linked: b.linked })
+}
+
+/// `_fleetlayer.dev/pages/email`: a page the control plane allowed to go as an email, made into one. Links in it need
+/// the site's own address (`base_url`).
+pub fn serve(
+    app: &crate::web::App,
+    req: fleetlayer_protocol::link::PagesEmailServe,
+) -> Result<fleetlayer_protocol::link::PagesEmailRendered, fleetlayer_protocol::rpc::RpcError> {
+    use fleetlayer_protocol::rpc::RpcError;
+    let cfg = app.spaces.get(&req.space).ok_or_else(|| RpcError::not_here(format!("no space {}", req.space)))?;
+    let base = app.base_url.as_deref().ok_or_else(|| {
+        RpcError::refused("this pages service has no address of its own (base_url), which an email's links need")
+    })?;
+    let space_url = format!("{}/{}/", base.trim_end_matches('/'), req.space);
+    let o = Opts {
+        space_url: &space_url,
+        sent_by: &req.sent_by,
+        settings_url: req.settings_url.as_deref(),
+        subject: req.subject.as_deref(),
+    };
+    let e = email(&cfg.dir, &req.folder, &o).map_err(RpcError::refused)?;
+    tracing::info!(space = %req.space, folder = %req.folder, caller = %req.caller, images = e.inline.len(),
+        linked = e.linked.len(), "a page made into an email");
+    Ok(fleetlayer_protocol::link::PagesEmailRendered {
+        subject: e.subject,
+        text: e.text,
+        html: e.html,
+        inline: e.inline,
+        linked: e.linked,
+    })
 }
 
 /// The email's HTML with each image's content ID swapped for the image itself, for a browser to show.

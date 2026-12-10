@@ -347,6 +347,36 @@ it with them: they can open that page, its files and its live updates, and nothi
 It needs the same `control:` setting as [chat](#chat) (the service asks the control plane as the signed-in person) and
 sign-in through Fleetlayer. Without `control:`, the pane has only the link below.
 
+## Sending a page as an email
+
+An agent can email a page to its person, or to someone else who may read it, as an HTML email: the page's title,
+summary and body laid out for mail apps, its JPEG, PNG and GIF images inside it, and one button, **Open the page**.
+
+```bash
+fleetlayer pages email <space>/<folder> [--to <handle>] [--subject "…"] --why "the daily report"
+```
+
+- **Only to someone who said yes.** Each person turns it on for themselves, under **Notifications** on the dashboard's
+  Access page (**An agent emails you a page**). It's off until they do, and no agent or admin can turn it on for them.
+- **To someone who may read the page.** Without `--to`, it goes to the person the agent's machine belongs to. With
+  `--to`, the page must already be open to them (share it first). The address is the one the fleet has for them; the
+  agent never sees it.
+- **Asked like any other action.** It's the `email` verb on `page:<space>/<folder>`, so the access rules decide and
+  can ask the person first or want a reason; each one goes in the audit log (`page.email`, with who it went to). An
+  agent may send 20 a day, and nobody gets more than 50 a day, whoever sends them.
+- **Images:** JPEG, PNG and GIF go inside the email, up to 7 MB in all. Any other image (SVG, WebP), and any past
+  that, becomes a link to the page, and the command lists them. Screenshots saved as JPEG at quality 82 keep an email
+  small. Links to the page's files and to other pages become full addresses.
+- **Markdown pages only.** A page made of HTML (`index.html`) is refused: send its link instead.
+- **What it needs:** the [mail plugin](mail.md#emails-the-fleet-asks-for), named by an admin in the access policy
+  (`mailers: ["plugin:mail@<node>"]`), and this service's own address (`base_url`), which the email's links start
+  with. In a fleet several people share, the mail plugin reads the page, so it runs on a machine the fleet itself
+  owns, or a rule lets it read pages (`allow: [{who: "plugin:mail@<node>", can: read, to: "page:*"}]`).
+- **`email` reaches no further than `read`:** the agent must be able to read the page too.
+
+`fleetlayer-pages email-preview <space folder> <page folder>` prints the email a page becomes, images inside, for a
+browser to show; `--demo` shows a made-up one.
+
 ## Sharing a page with a link
 
 Every page is private to the people the policy lets read it. To show one page to someone else (a client, a friend, a

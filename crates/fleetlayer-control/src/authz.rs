@@ -101,6 +101,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::PAGES_OPEN, Some("write")),
     // `write` on `page:<space>/<folder>` for a reply, `read` for the history (`pages::chat`).
     (m::PAGES_CHAT, Some("write")),
+    // `email` on `page:<space>/<folder>`; the person must have turned pages by email on (`pages::email`).
+    (m::PAGES_EMAIL, Some("email")),
     // Only from a guest door's interviewer session, checked by its node and session ID (`interviews`), never by policy.
     (m::INTERVIEW_REPLY, None),
     (m::INTERVIEW_NOTE, None),
@@ -699,6 +701,7 @@ pub(crate) fn plain_verb(verb: &str) -> &str {
         "write" => v::WRITE,
         "put_secret" => v::PUT_SECRET,
         "share" => v::SHARE,
+        "email" => v::EMAIL,
         "use_tool" => v::USE_TOOL,
         "call" => v::CALL,
         "run" => v::RUN,

@@ -1209,47 +1209,6 @@ pub fn events(s: &Snapshot, c: &Ctx) -> String {
 
 // ------------------------------------------------------------------ access
 
-/// The kinds of notice a person chooses routes for, and what each is in words.
-pub const NOTIFY_KINDS: &[(&str, &str)] =
-    &[("shared", "Someone shares a page or session with you"), ("mentioned", "Someone mentions you on a page")];
-
-/// The signed-in person's own notification settings: per kind, Slack and email. Saved as them
-/// (`PUT /v1/me/notifications`), whoever they are: it changes nothing but how they're told.
-fn notifications(n: &crate::model::Notifications, c: &Ctx) -> String {
-    let mut o = String::from(r#"<section aria-labelledby="notify-h">"#);
-    o.push_str(&sec_head("notify-h", "Notifications", None, None));
-    let _ = write!(
-        o,
-        r#"<form class="notify-form" method="post" action="/_/notifications"><input type="hidden" name="csrf" value="{}">"#,
-        esc(c.csrf)
-    );
-    for (kind, words) in NOTIFY_KINDS {
-        let k = n.kinds.get(*kind).cloned().unwrap_or_default();
-        let on = |route: &str| if k.chosen && k.routes.iter().any(|r| r == route) { " checked" } else { "" };
-        let _ = write!(
-            o,
-            r#"<fieldset class="choices"><legend class="label">{}</legend><label class="choice"><input type="checkbox" name="{kind}_slack" value="1"{}><span><span class="choice-title">Slack</span><span class="sub">A direct message from the bot.</span></span></label><label class="choice"><input type="checkbox" name="{kind}_email" value="1"{}><span><span class="choice-title">Email</span><span class="sub">Who did it and the link, nothing from the page.</span></span></label>"#,
-            esc(words),
-            on("slack"),
-            on("email"),
-        );
-        if k.chosen {
-            let _ = write!(
-                o,
-                r#"<button class="btn btn-sm btn-ghost notify-reset" name="reset" value="{kind}">Back to the default</button>"#
-            );
-        } else {
-            let _ = write!(
-                o,
-                r#"<input type="hidden" name="{kind}_default" value="1"><p class="hint">Not chosen yet: Slack, or email when Slack can't reach you.</p>"#
-            );
-        }
-        o.push_str("</fieldset>");
-    }
-    o.push_str(r#"<div><button class="btn btn-primary">Save</button></div></form></section>"#);
-    o
-}
-
 /// The devices that approve with Touch ID or Face ID, on the Access page: a new one is listed at once, and one nobody
 /// meant to add can be removed while its first ten minutes run. Nothing when there are none.
 pub fn approver_devices(s: &Snapshot, c: &Ctx) -> String {
@@ -1758,7 +1717,7 @@ fn w_base(w: &crate::chat::Where) -> String {
 mod access_parts;
 #[path = "views_handoff.rs"]
 mod handoff_parts;
-use access_parts::{held_approvals, recent_windows};
+use access_parts::{held_approvals, notifications, recent_windows};
 
 #[cfg(test)]
 #[path = "views_tests.rs"]

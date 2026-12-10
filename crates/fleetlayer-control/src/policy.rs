@@ -76,6 +76,8 @@ pub const VERBS: &[&str] = &[
     "share",
     // Handing a node a secret a person sealed on their device (`secret_put.rs`), on `secret:<name>@<node>`.
     "put_secret",
+    // Emailing a page to a person who turned pages by email on (`pages::email`), on `page:<space>/<folder>`.
+    "email",
 ];
 
 /// One string or a list of them.
@@ -375,6 +377,13 @@ pub fn approval_target(target: &str) -> String {
     }
 }
 
+/// `plugin:<name>@<node>` naming one plugin on one node, as (name, node).
+fn one_plugin(s: &str) -> Option<(&str, &str)> {
+    s.strip_prefix("plugin:")
+        .and_then(|r| r.split_once('@'))
+        .filter(|(name, node)| crate::link::valid_command_name(name) && crate::link::valid_command_name(node))
+}
+
 /// The policy file, version 2.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -431,6 +440,11 @@ pub struct PolicyFile {
     /// node's Unix user can then read as any person the plugin serves.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub act_for_people: Vec<String>,
+    /// The mail plugins that may send the fleet's emails (pages by email, sc-12226), each `plugin:<name>@<node>`
+    /// exactly, tried in order. Off unless named: a plugin declares its own roles, so anyone who can run a plugin on
+    /// any node could otherwise claim to be the mailer and receive pages and people's addresses.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mailers: Vec<String>,
 }
 
 /// One provisioner: its node (a Unix user of its own, with no sessions and no harness), the tool agents call it
@@ -961,14 +975,13 @@ impl Compiled {
                 "owners: {pattern}'s owner {owner:?} isn't person:<handle> or team:<name>"
             );
         }
-        for s in &file.act_for_people {
-            let ok = s.strip_prefix("plugin:").and_then(|r| r.split_once('@')).is_some_and(|(name, node)| {
-                crate::link::valid_command_name(name) && crate::link::valid_command_name(node)
-            });
-            anyhow::ensure!(
-                ok,
-                "act_for_people: {s:?} isn't plugin:<name>@<node> (one plugin on one node, no patterns)"
-            );
+        for (key, list) in [("act_for_people", &file.act_for_people), ("mailers", &file.mailers)] {
+            for s in list {
+                anyhow::ensure!(
+                    one_plugin(s).is_some(),
+                    "{key}: {s:?} isn't plugin:<name>@<node> (one plugin on one node, no patterns)"
+                );
+            }
         }
         let mut patterns: Vec<(&str, &str)> = vec![];
         for p in &file.provisioners {
@@ -1307,6 +1320,11 @@ impl Compiled {
             Some(list) => list.iter().any(|s| s == service),
             None => DEFAULT_OWNER_PATHS.contains(&service),
         }
+    }
+
+    /// The mail plugins the policy names, as (node, plugin), in order.
+    pub fn mailers(&self) -> Vec<(&str, &str)> {
+        self.file.mailers.iter().filter_map(|s| one_plugin(s)).map(|(name, node)| (node, name)).collect()
     }
 
     /// Whether the policy names `subject` (`plugin:<name>@<node>`) in `act_for_people`.

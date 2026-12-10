@@ -176,6 +176,19 @@ act_for_people: ["plugin:dashboard@gateway"]
 - Every process of that node's Unix user can claim to be the plugin, and so read as anyone it serves: give the node a
   Unix user of its own, with no agents.
 
+## Mail plugins
+
+The emails the fleet sends for its agents (a [page by email](plugins/pages.md#sending-a-page-as-an-email)) go through a
+mail plugin the policy names, since it receives the email's content and the person's address:
+
+```yaml
+mailers: ["plugin:mail@gateway"]
+```
+
+- **One plugin on one node each,** never a pattern, tried in order: the first that runs (as its own node reports) and
+  may read the page sends it. A plugin that declares the `mailer` role but isn't named is never asked.
+- With no `mailers`, nothing is sent: the agent is told an admin names one.
+
 ## People calling plugins
 
 A signed-in person can call a plugin that takes calls from people, such as ending a lease from the dashboard's Leases
@@ -453,7 +466,8 @@ allowlisted slash command such as `/compact` into an idle session, asked for eac
 and `attach` (type into a session's terminal;
 watching it is `read`; for a person, also saying something in a session through `POST /v1/sessions/say`, withdrawing a message of theirs a say left in its input box, and its
 Stop and Send now buttons, `POST /v1/sessions/interrupt` and `/send-now`), and `connect` (reach an internet host, `host:<name>[:<port>]`, asked by
-the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, or one session to a person or a team, below), and `put_secret` (hand a node a
+the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, or one session to a person or a team, below), `email` (email a page,
+`page:<space>/<folder>`, to a person who turned pages by email on: [sending a page as an email](plugins/pages.md#sending-a-page-as-an-email)), and `put_secret` (hand a node a
 secret sealed on the person's device, on `secret:<name>@<node>`: [handing a secret to a session](credentials.md#handing-a-secret-to-a-session);
 an agent's first put to a node asks, like `sync`; sessions listed in `untrusted:` never get it). Give an overseer that answers for the person `answer` by name, never
 through a broad rule: `allow: [{ who: "plugin:runner@<node>", can: answer }]` with `answer` denied to everyone else.

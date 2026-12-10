@@ -1,6 +1,6 @@
 //! Parts of the Access page: the approvals that hold for a while, each with Revoke (sc-10504), so an approval given
 //! `for: 365d` by mistake no longer lasts a year; and the recent windows, a table on a wide screen and two-line rows on
-//! a phone.
+//! a phone. And the signed-in person's own Notifications section.
 
 use super::*;
 
@@ -86,6 +86,54 @@ fn revoke_button(a: &Approval, c: &Ctx) -> String {
         here = esc(c.here),
         label = esc(fleetlayer_protocol::copy::approval::REVOKE),
     )
+}
+
+/// The kinds of notice a person chooses routes for, and what each is in words.
+pub const NOTIFY_KINDS: &[(&str, &str)] =
+    &[("shared", "Someone shares a page or session with you"), ("mentioned", "Someone mentions you on a page")];
+
+/// The signed-in person's own notification settings: per kind, Slack and email. Saved as them
+/// (`PUT /v1/me/notifications`), whoever they are: it changes nothing but how they're told.
+pub fn notifications(n: &crate::model::Notifications, c: &Ctx) -> String {
+    let mut o = String::from(r#"<section aria-labelledby="notify-h">"#);
+    o.push_str(&sec_head("notify-h", "Notifications", None, None));
+    let _ = write!(
+        o,
+        r#"<form class="notify-form" method="post" action="/_/notifications"><input type="hidden" name="csrf" value="{}">"#,
+        esc(c.csrf)
+    );
+    for (kind, words) in NOTIFY_KINDS {
+        let k = n.kinds.get(*kind).cloned().unwrap_or_default();
+        let on = |route: &str| if k.chosen && k.routes.iter().any(|r| r == route) { " checked" } else { "" };
+        let _ = write!(
+            o,
+            r#"<fieldset class="choices"><legend class="label">{}</legend><label class="choice"><input type="checkbox" name="{kind}_slack" value="1"{}><span><span class="choice-title">Slack</span><span class="sub">A direct message from the bot.</span></span></label><label class="choice"><input type="checkbox" name="{kind}_email" value="1"{}><span><span class="choice-title">Email</span><span class="sub">Who did it and the link, nothing from the page.</span></span></label>"#,
+            esc(words),
+            on("slack"),
+            on("email"),
+        );
+        if k.chosen {
+            let _ = write!(
+                o,
+                r#"<button class="btn btn-sm btn-ghost notify-reset" name="reset" value="{kind}">Back to the default</button>"#
+            );
+        } else {
+            let _ = write!(
+                o,
+                r#"<input type="hidden" name="{kind}_default" value="1"><p class="hint">Not chosen yet: Slack, or email when Slack can't reach you.</p>"#
+            );
+        }
+        o.push_str("</fieldset>");
+    }
+    // Not a notice: whether agents may email them a page at all (sc-12226). Off until they tick it.
+    let pages = n.kinds.get("pages").is_some_and(|k| k.routes.iter().any(|r| r == "email"));
+    let _ = write!(
+        o,
+        r#"<fieldset class="choices"><legend class="label">An agent emails you a page</legend><label class="choice"><input type="checkbox" name="pages_email" value="1"{}><span><span class="choice-title">Email</span><span class="sub">The page itself, pictures included, when an agent sends it.</span></span></label></fieldset>"#,
+        if pages { " checked" } else { "" },
+    );
+    o.push_str(r#"<div><button class="btn btn-primary">Save</button></div></form></section>"#);
+    o
 }
 
 #[cfg(test)]

@@ -1636,6 +1636,7 @@ impl Handler for FromNode {
             }
             l::method::PAGES_OPEN => answer(&crate::pages::open(app, tenant, &self.node, params(p)?).await?),
             l::method::PAGES_CHAT => answer(&crate::pages::chat(app, tenant, &self.node, params(p)?).await?),
+            l::method::PAGES_EMAIL => answer(&crate::pages::email(app, tenant, &self.node, params(p)?).await?),
             l::method::AUDIT_APPEND => {
                 answer(&crate::node_statements::append(&app.db, &app.audit, tenant, &self.node, params(p)?).await?)
             }

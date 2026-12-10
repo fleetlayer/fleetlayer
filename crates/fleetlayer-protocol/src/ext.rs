@@ -200,6 +200,8 @@ pub mod method {
     /// Node → plugin: send an email the control plane already allowed, to a person's verified address (`MailSend` →
     /// `MailQueued`), to a plugin with the `mailer` role. A page sent as an email is the first.
     pub const MAIL_SEND: &str = "_fleetlayer.dev/mail/send";
+    /// Node → pages plugin: make a page into an email (`link::PagesEmailServe` → `link::PagesEmailRendered`).
+    pub const PAGES_EMAIL: &str = "_fleetlayer.dev/pages/email";
 }
 
 pub mod meta_key {

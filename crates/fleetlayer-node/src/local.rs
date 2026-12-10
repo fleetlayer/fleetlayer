@@ -944,6 +944,13 @@ impl Local {
                 let why = p["why"].as_str().map(str::to_string);
                 crate::pages::chat(node, page, text, why, caller).await
             }
+            "node/pages_email" => {
+                let c =
+                    self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+                let caller = crate::sessions::Session::caller_on(node, c.as_ref()).await?;
+                let page = p["page"].as_str().ok_or_else(|| RpcError::invalid_params("say which page"))?;
+                crate::pages::email(node, page, &p, caller).await
+            }
             "node/sessions" => answer(&json!({"node": node.name, "sessions": node.registry.all().await})),
             ext::method::MESSAGE_SEND => {
                 let s: Send = params(p)?;

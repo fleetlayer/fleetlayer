@@ -61,6 +61,7 @@ object Copy {
             const val close: String = "close"
             const val command: String = "send commands to"
             const val connect: String = "connect to"
+            const val email: String = "email"
             const val interrupt: String = "interrupt"
             const val message: String = "message"
             const val publish: String = "post to"

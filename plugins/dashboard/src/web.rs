@@ -2072,6 +2072,8 @@ pub struct NotifyForm {
     #[serde(default)]
     mentioned_default: Option<String>,
     #[serde(default)]
+    pages_email: Option<String>,
+    #[serde(default)]
     reset: Option<String>,
 }
 
@@ -2094,6 +2096,8 @@ pub fn notify_body(f: &NotifyForm) -> Value {
     serde_json::json!({"kinds": {
         "shared": kind("shared", &f.shared_slack, &f.shared_email, &f.shared_default),
         "mentioned": kind("mentioned", &f.mentioned_slack, &f.mentioned_email, &f.mentioned_default),
+        // Pages by email: on when ticked, else back to the default, which is off.
+        "pages": if f.pages_email.is_some() { serde_json::json!(["email"]) } else { Value::Null },
     }})
 }
 
@@ -2127,7 +2131,7 @@ async fn notifications_save(State(app): St, headers: HeaderMap, Form(f): Form<No
     match done {
         Ok(_) => {
             tracing::info!(who = %v.label(), "saved their notification settings from the dashboard");
-            back(&headers, Some("/access"), "Saved how you're told of shares and mentions.")
+            back(&headers, Some("/access"), "Saved your notification settings.")
         }
         Err(e) => back(&headers, Some("/access"), &failed_words(&e)),
     }
@@ -4199,7 +4203,7 @@ mod tests {
             &app,
             "/_/notifications",
             &cookie,
-            format!("csrf={csrf}&mentioned_email=1&mentioned_default=1&reset=shared"),
+            format!("csrf={csrf}&mentioned_email=1&mentioned_default=1&reset=shared&pages_email=1"),
         )
         .await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
@@ -4213,9 +4217,15 @@ mod tests {
         assert_eq!(
             got,
             [
-                (serde_json::json!({"kinds": {"shared": ["slack", "email"], "mentioned": null}}), as_sam.clone()),
-                (serde_json::json!({"kinds": {"shared": null, "mentioned": ["email"]}}), as_sam.clone()),
-                (serde_json::json!({"kinds": {"shared": [], "mentioned": []}}), as_sam),
+                (
+                    serde_json::json!({"kinds": {"shared": ["slack", "email"], "mentioned": null, "pages": null}}),
+                    as_sam.clone()
+                ),
+                (
+                    serde_json::json!({"kinds": {"shared": null, "mentioned": ["email"], "pages": ["email"]}}),
+                    as_sam.clone()
+                ),
+                (serde_json::json!({"kinds": {"shared": [], "mentioned": [], "pages": null}}), as_sam),
             ]
         );
     }

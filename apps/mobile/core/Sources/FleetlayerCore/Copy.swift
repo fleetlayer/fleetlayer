@@ -60,6 +60,7 @@ public enum Copy {
             public static let close = "close"
             public static let command = "send commands to"
             public static let connect = "connect to"
+            public static let email = "email"
             public static let interrupt = "interrupt"
             public static let message = "message"
             public static let publish = "post to"
