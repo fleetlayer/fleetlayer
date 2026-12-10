@@ -1,1 +1,0 @@
-- **The phone's Machines tab shows each machine as a card:** its online dot, a square for each running session in its state's colour (twelve, then how many more), and how many need you, are working, are done or idle. Offline machines sit last, faded, with when they were last seen.

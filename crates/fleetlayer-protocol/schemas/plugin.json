@@ -1,5 +1,5 @@
 {
-  "from": "8b8f0b70, 6 Dec 2026",
+  "from": "v0.4.30",
   "messages": {
     "NodeMeta": {
       "$defs": {
@@ -322,6 +322,55 @@
           ],
           "type": "object"
         },
+        "ModelCapabilities": {
+          "description": "The models a running session can be moved to (`capabilities.model`).",
+          "properties": {
+            "models": {
+              "description": "What its harness offers, in the harness's own order.",
+              "items": {
+                "$ref": "#/$defs/ModelOption"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "models"
+          ],
+          "type": "object"
+        },
+        "ModelOption": {
+          "description": "One model a harness offers a running session.",
+          "properties": {
+            "name": {
+              "description": "For a menu: `Opus`.",
+              "type": "string"
+            },
+            "value": {
+              "description": "What to send as `model` to choose it: the harness's own short name (`opus`).",
+              "type": "string"
+            }
+          },
+          "required": [
+            "value",
+            "name"
+          ],
+          "type": "object"
+        },
+        "PeopleRole": {
+          "properties": {
+            "methods": {
+              "description": "The methods a person may call (`release`, `show`).",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "methods"
+          ],
+          "type": "object"
+        },
         "PictureLimits": {
           "properties": {
             "max": {
@@ -437,6 +486,10 @@
               ]
             },
             "event_source": true,
+            "events_informational": {
+              "description": "The events it's handed (`_fleetlayer.dev/event/deliver`) only inform it: it shows them, and spends no money and\nacts for nobody on them. A node whose control plane it doesn't trust (`control.untrusted`) hands that plane's\nevents only to plugins that say so, since events aren't signed yet (sc-10787): a plugin that doesn't (renting\nmachines, sending mail, posting to a team, or one that says nothing) gets none.",
+              "type": "boolean"
+            },
             "harness": {
               "anyOf": [
                 {
@@ -449,6 +502,17 @@
             },
             "observer": {
               "description": "It follows sessions and reports on them (summaries), with no other role."
+            },
+            "people": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PeopleRole"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "It takes calls from signed-in people, through the control plane (`_fleetlayer.dev/person/call`): these methods\nonly."
             },
             "session_manager": {
               "anyOf": [
@@ -524,8 +588,15 @@
         "SessionCapabilities": {
           "description": "`meta.capabilities`: what Fleetlayer can do with a session now, its agent, its session manager and its node taken\ntogether, so an app offers only what would be carried out. Never what a given caller may do: the access policy\nstill decides that per caller. A node always sets it (`{}` when nothing beyond reading the session works). An\nabsent member, or `false`, means not supported.",
           "properties": {
+            "commandList": {
+              "description": "The slash commands that can be typed in: the ones its harness says run with no arguments and without opening\nanything in its terminal (a menu, a dialog), less what the node's `session_commands:` leaves out. A harness\nplugin declares its own here; the node sets what's left.",
+              "items": {
+                "$ref": "#/$defs/SlashCommand"
+              },
+              "type": "array"
+            },
             "commands": {
-              "description": "The node's allowed slash commands can be typed in (`fleetlayer session command`).",
+              "description": "Slash commands can be typed in (`fleetlayer session command`, `POST /v1/sessions/command`): `commandList`\nisn't empty.",
               "type": "boolean"
             },
             "interrupt": {
@@ -535,6 +606,17 @@
             "mcp": {
               "description": "A session the node starts or resumes gets Fleetlayer's MCP tools.",
               "type": "boolean"
+            },
+            "model": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ModelCapabilities"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Its model can be changed while it runs (`POST /v1/sessions/model`), to one of these."
             },
             "prompts": {
               "anyOf": [
@@ -631,6 +713,26 @@
               "type": "boolean"
             }
           },
+          "type": "object"
+        },
+        "SlashCommand": {
+          "description": "A slash command a session takes with no arguments, which acts without opening anything in its terminal.",
+          "properties": {
+            "command": {
+              "description": "As typed: `/compact`.",
+              "type": "string"
+            },
+            "description": {
+              "description": "What it does, in a few words, for a menu.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "command"
+          ],
           "type": "object"
         },
         "SyncRole": {

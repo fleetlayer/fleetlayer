@@ -1,1 +1,0 @@
-- **Every place you approve shows the request itself.** The approvals page now states the rule that every place you approve follows: the request is fetched by its ID, its details are shown next to Approve, and there's never a bare yes. So a misleading message around a relayed link can't change what you approve.

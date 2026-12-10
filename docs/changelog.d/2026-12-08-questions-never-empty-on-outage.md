@@ -1,1 +1,0 @@
-- **The Questions page no longer says "Nothing waiting" while the control plane can't be reached.** During a restart or a deploy, a live refresh keeps what's on screen and shows Reconnecting, on every page; a fresh Questions load says the questions can't be read yet.

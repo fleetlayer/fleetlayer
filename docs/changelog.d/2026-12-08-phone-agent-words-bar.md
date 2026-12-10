@@ -1,1 +1,0 @@
-- **The phone marks an agent's words with the orange bar alone.** Approvals and proposals no longer put "Written by the agent" or "In its own words" over the agent's text: the bar beside it sets it apart from Fleetlayer's.

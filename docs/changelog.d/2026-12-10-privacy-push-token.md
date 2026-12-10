@@ -1,1 +1,0 @@
-- **The iPhone app's privacy answers name the push token.** Once notifications are on, the push relay keeps the phone's push token to wake it. The app's privacy manifest and its App Store privacy answers now say so: a device ID, not linked to you, for the app's own use.
