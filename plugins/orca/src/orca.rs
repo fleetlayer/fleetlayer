@@ -632,16 +632,20 @@ pub fn chat_options(args: &[String]) -> Result<std::collections::BTreeMap<String
             Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
             _ => (a.as_str(), None),
         };
-        let mut value = || inline.clone().or_else(|| it.next().cloned()).unwrap_or_default();
+        // A flag's value, never the next flag: `--name --dangerously-skip-permissions` mustn't swallow the second.
+        let mut value = || match inline.clone().or_else(|| it.next().cloned()) {
+            Some(v) if !v.is_empty() && !v.starts_with('-') => Ok(v),
+            _ => Err(format!("{flag} has no value of its own, so a chat can't tell what follows it")),
+        };
         match flag {
             "--name" | "-n" | "--mcp-config" => {
-                value();
+                value()?;
             }
             "--model" => {
-                out.insert("model".to_string(), value());
+                out.insert("model".to_string(), value()?);
             }
             "--effort" => {
-                out.insert("effort".to_string(), value());
+                out.insert("effort".to_string(), value()?);
             }
             _ => {
                 return Err(format!(
@@ -912,6 +916,12 @@ mod tests {
         }
         assert!(chat_options(&strs(&["--permission-mode", "auto"])).unwrap_err().contains("not --permission-mode"));
         assert!(chat_options(&strs(&["--effort", "high"])).unwrap_err().contains("only with a model"));
+        for args in
+            [&["--name", "--dangerously-skip-permissions"][..], &["-n", "--permission-mode", "auto"], &["--model"]]
+        {
+            let e = chat_options(&strs(args)).unwrap_err();
+            assert!(e.contains("has no value of its own"), "{args:?}: {e}");
+        }
     }
 
     /// agent.launch's answer: a chat by its session ID, or the terminal opened in its place, with Orca's reason.

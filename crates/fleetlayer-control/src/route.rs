@@ -677,6 +677,11 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
     if let Some(m) = &t.spec.manager {
         fields.push(("manager", j(Some(m))));
     }
+    // A chat runs under its manager's chat settings, not the node's arguments: another thing to approve. Only when
+    // given, too.
+    if let Some(s) = &t.spec.surface {
+        fields.push(("surface", j(Some(s))));
+    }
     // Likewise only when given.
     if let Some(tier) = tier {
         fields.push(("tier", tier.to_string()));
@@ -704,6 +709,9 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
             .collect();
     if !how.is_empty() {
         detail.push_str(&format!(" ({})", how.join(", ")));
+    }
+    if t.spec.surface.as_deref() == Some("chat") {
+        detail.push_str(" as a chat in its session manager");
     }
     if let Some((len, h)) = &prompt {
         detail.push_str(&format!(", first prompt of {len} bytes (sha256 {})", &h[..12]));
