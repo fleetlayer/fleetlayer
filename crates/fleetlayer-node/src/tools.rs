@@ -2085,6 +2085,15 @@ async fn mcp_pipe<R, W, S>(
             } else {
                 None
             };
+            // Unchecked, there's no request to withdraw: answer here so a withdrawal never reaches the server as a call.
+            if gated.is_none()
+                && let Some(id) = crate::gate::withdrawal(&text)
+            {
+                let reply = serde_json::json!({"jsonrpc": "2.0", "id": id,
+                    "result": {"content": [{"type": "text", "text": "nothing to withdraw"}]}});
+                let _ = out_tx.send(Message::Binary(format!("{reply}\n").into_bytes().into())).await;
+                continue;
+            }
             let inb = inbound(filter.as_ref(), &text, &node_name, &tool);
             if matches!(inb, Inbound::Forward(Some(_))) {
                 last_call = Some(std::time::Instant::now());

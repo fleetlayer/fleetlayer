@@ -48,6 +48,14 @@ pub struct Gated {
 /// The `_meta` key of a `tools/call` saying its caller stopped waiting (with [`WAITER_META`]).
 pub const WITHDRAW_META: &str = "fleetlayer.dev/withdraw";
 
+/// The ID of a `tools/call` whose caller says it stopped waiting (`_meta` [`WITHDRAW_META`] true), with or without a
+/// waiter. On a tool whose calls aren't checked there's nothing to withdraw, and the node answers so itself: a
+/// withdrawal never reaches a server as a call.
+pub fn withdrawal(text: &str) -> Option<Value> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    (v["method"] == "tools/call" && v["params"]["_meta"][WITHDRAW_META] == true).then(|| v["id"].clone())
+}
+
 /// The `_meta` key of a `tools/call` naming its caller's waiter nonce (sc-12208): 22 to 128 URL-safe characters.
 pub const WAITER_META: &str = "fleetlayer.dev/waiter";
 
@@ -473,6 +481,10 @@ mod tests {
         let short = line.replace(w, "short");
         let g = gated(&short, &BTreeMap::new(), &BTreeMap::new()).unwrap();
         assert_eq!((g.waiter, g.withdraw), (None, false), "no waiter, no withdrawal");
+        assert_eq!(withdrawal(&line), Some(json!(3)));
+        assert_eq!(withdrawal(&short), Some(json!(3)), "an unchecked tool answers any withdrawal itself");
+        let call = line.replace(r#","fleetlayer.dev/withdraw":true"#, "");
+        assert_eq!(withdrawal(&call), None, "an ordinary call isn't a withdrawal");
     }
 
     #[test]
