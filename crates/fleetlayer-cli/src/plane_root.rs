@@ -30,9 +30,8 @@ pub enum KeyLogCommand {
     Check {
         #[arg(long)]
         url: String,
-        /// The control plane's admin token file, to list every subject the log holds with it: for an unattended run
-        /// where the token is on hand. Without it, this device's admin key signs for each read, asking for its
-        /// passphrase.
+        /// An admin token file, for unattended runs: the control plane's admin token, which lists every subject the
+        /// log holds. Without it, this device's admin key signs for each read, asking for its passphrase.
         #[arg(long, value_name = "FILE")]
         admin_token_file: Option<PathBuf>,
         /// A witness that must cosign. `<name>+<id>+<key>`, repeatable, pinned on the first run.
