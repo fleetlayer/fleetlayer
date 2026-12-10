@@ -17,6 +17,9 @@
 #   scripts/on-dev lock     a full `cargo update` of every lockfile (on purpose only: it bumps every dependency)
 #   plugins/matrix is a workspace of its own: pass --manifest-path plugins/matrix/Cargo.toml to check, clippy, test
 #   and build it (fmt, format and lock cover it already).
+#   scripts/on-dev fuzz <target> [seconds]   one of the attestation parsers' fuzz targets (crates/fleetlayer-plane/fuzz:
+#       key_description, apple_object, android_chain) with cargo-fuzz for that long (default 300), in a pinned nightly
+#       Rust container; the corpus stays in the host's checkout, and a crash leaves its input in fuzz/artifacts there
 #   scripts/on-dev swift-test [args]   the mobile app's core Swift package (apps/mobile/core): swift test, in the
 #       swift:6.2 container (the host needs Docker, not a Swift toolchain)
 #   scripts/on-dev android-core [LINKING=static] [ANDROID_API=23]   the core's Kotlin facade (apps/mobile/android-core)
@@ -73,7 +76,7 @@ case "$cmd" in fmt | format | check | clippy | swift-test | android-core | andro
 candidates=$(printf '%s\n' "$hosts" | awk -v class="$class" 'class == "light" || $3 != "-"')
 # Commands that run only on Linux (Docker, and the tests, whose end-to-end ones are Linux like CI) leave out the Macs.
 linux_only=
-case $cmd in test | coverage | swift-test | android-* | kmp) linux_only=1 ;; esac
+case $cmd in test | coverage | swift-test | android-* | kmp | fuzz) linux_only=1 ;; esac
 # The pool's member is looked up among them all, so a Mac it gives is named as a Mac and asked again without.
 pool_lines=$candidates
 if [ -n "$linux_only" ]; then
@@ -315,14 +318,22 @@ case $cmd in
       rsync -a --no-owner --no-group "$host:$remote/$f" "$dir/$f"
     done ;;
   lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"
-    # The workspaces of their own (plugins/matrix): their lockfiles too.
-    # shellcheck disable=SC2043 # one such workspace today; the next joins this list
-    for m in plugins/matrix; do
+    # The workspaces of their own (plugins/matrix, the attestation fuzz targets): their lockfiles too.
+    for m in plugins/matrix crates/fleetlayer-plane/fuzz; do
       # The same arguments: `-p <crate>` touches only that crate here too (and does nothing where it isn't one).
       if run cargo update -q --manifest-path "$m/Cargo.toml" "$@" 2> /dev/null || [ $# -eq 0 ]; then
         rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"
       fi
     done ;;
+  # The image is pinned by digest; its toolchain and cargo-fuzz live in a volume named after it, so cargo-fuzz installs once.
+  fuzz) sync; target=${1:?fuzz needs a target: key_description, apple_object or android_chain}; secs=${2:-300}
+    image=rustlang/rust:nightly-bookworm@sha256:8f236dabecfee4713da58860e0a99243bfbfa4ace0c1013b2ad78de411c777aa
+    # shellcheck disable=SC2086 # docker_opts is a list of options
+    # RUSTUP_TOOLCHAIN: the image's nightly, over rust-toolchain.toml's stable (cargo-fuzz needs -Z flags).
+    run docker run --rm --memory 6g --cpus 8 $docker_opts -e RUSTUP_TOOLCHAIN=nightly -v fleetlayer-fuzz-8f236dab:/usr/local/cargo \
+      -v "$remote:/w" -w /w/crates/fleetlayer-plane/fuzz "$image" bash -c 'set -e
+        cargo fuzz --version 2> /dev/null | grep -q "0.13.2" || cargo install -q --locked cargo-fuzz@0.13.2
+        cargo fuzz run "$0" -- -max_total_time="$1" -rss_limit_mb=4096' "$target" "$secs" ;;
   swift-test) sync; run docker run --rm --memory 6g --cpus 8 $docker_opts -v "$remote/apps/mobile/core:/w" -w /w swift:6.2 swift test "$@" ;;
   # The image is built on the host from the Dockerfile (cached after the first time), at the versions in
   # versions.env; .build and out/ stay in the checkout's copy there. Only android-core needs the Android SDK and NDK.

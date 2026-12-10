@@ -29,6 +29,8 @@ clap = { version = "4.6.9", features = ["derive", "env"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+# cargo-fuzz builds with `--cfg fuzzing`: fleetlayer-plane exposes its attestation parsers to the fuzz targets only then.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [workspace.lints.clippy]
 dbg_macro = "deny"
