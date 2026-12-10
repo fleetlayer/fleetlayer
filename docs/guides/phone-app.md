@@ -257,7 +257,9 @@ is the number waiting.
   doesn't cancel it. Without a connection the item says it wasn't sent and that it's trying again, with Cancel; a
   refusal shows the control plane's reason on the item. Approve and Refuse spin the same way while a note or the
   decision is on its way.
-- **The next item opens after each answer.** Done, a reply, Approve, Deny or words sent: the item below it opens in its place (the one above when it was the last), and the list comes back only when nothing is left. A refresh never moves you: when the item you have open is answered somewhere else, the next one opens. An empty list says "All caught up".
+- **The next item opens after each answer.** Done, a reply, Approve, Deny or words sent: the item below it opens in its place (the one above when it was the last), and the list comes back only when nothing is left. A refresh never moves you: when the item you have open is answered somewhere else, the next one opens.
+- **Done keeps what you answered.** Waiting | Done at the top switches to everything you answered, did, decided or dismissed, from the phone, the dashboard or a terminal, newest first. Each opens to what was asked, your answer and when, with a box to follow it up with the session in your own words; a session that has ended picks up where it left off. A control plane from before the history shows no Done.
+- **Nothing waiting says "All caught up",** with how many of your sessions are working and the way to them, then the last three you answered, each a tap from its follow-up, and All answered for the rest.
 - **Pushes:** a tapped notification opens its item (`open.todo`), and the sealed note's `count` sets the icon's badge.
 
 `shared/.../core/Todo.kt`, `app/Todos.kt`, `ui/TodoScreen.kt`. Run it with `-demo -demoApprover -demoPresence away`.

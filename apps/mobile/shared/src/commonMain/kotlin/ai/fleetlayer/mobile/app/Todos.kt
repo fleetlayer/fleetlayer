@@ -2,6 +2,9 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.DoneItem
+import ai.fleetlayer.mobile.core.followUp
+import ai.fleetlayer.mobile.core.todoDone
 import ai.fleetlayer.mobile.core.SayBackoff
 import ai.fleetlayer.mobile.core.TodoAction
 import ai.fleetlayer.mobile.core.TodoItem
@@ -139,6 +142,16 @@ class Todos(
     var queued: List<TodoAction> by mutableStateOf(emptyList())
         private set
 
+    /**
+     * What the person answered, newest first (sc-12075), read with the list whenever it changes: null until read, and
+     * from a control plane that keeps no history.
+     */
+    var done: List<DoneItem>? by mutableStateOf(null)
+        private set
+
+    /** Whether the history has been read once (a control plane without it answers once, not on every change). */
+    private var doneRead = false
+
     private var following: Job? = null
     private var sending: Job? = null
 
@@ -232,9 +245,44 @@ class Todos(
         // What the control plane no longer lists, or now lists as it was set here, needs no local stand-in.
         finished = finished.filter { it in ids }.toSet()
         snoozes = snoozes.filter { (id, snooze) -> ids[id]?.let { it.snooze != snooze } == true }
+        val changed = got.rev != list.rev || !doneRead
         list = got
         loaded = true
+        if (changed) readDone()
     }
+
+    /** Reads what the person answered. A failed read keeps what was shown. */
+    private suspend fun readDone() {
+        try {
+            done = client.todoDone(DONE_READ)
+            doneRead = true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Sends the person's follow-up on something they answered to the session that asked (resumed if it has ended):
+     * null once the control plane took it, [TODO_UNREACHED] without a connection, else why it wasn't. Sent from this
+     * model's scope, so leaving the screen doesn't cancel it.
+     */
+    suspend fun followUp(item: DoneItem, text: String, key: String): String? = scope.async {
+        try {
+            val acted = client.followUp(item.id, text.trim(), key)
+            if (acted.taken) null else acted.words ?: "It wasn't sent."
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: APIError.Refused) {
+            e.reason
+        } catch (e: APIError.Conflict) {
+            e.reason
+        } catch (_: APIError.Unreachable) {
+            TODO_UNREACHED
+        } catch (_: Exception) {
+            "It wasn't sent. Try again."
+        }
+    }.await()
 
     /**
      * Does what the person asked, and answers once the control plane has: null when it was taken (the item has left or
@@ -378,6 +426,9 @@ class Todos(
 
         /** Seconds a read waits for a change. */
         private const val WAIT = 50
+
+        /** How many answered items one read takes: the Done list shows the newest of them. */
+        private const val DONE_READ = 50
 
         internal fun actionToJson(action: TodoAction): JsonElement = when (action) {
             is TodoAction.SnoozeUntil -> jsonObjectOf("do" to "snooze".json, "item" to action.item.json, "until" to action.ms.json)

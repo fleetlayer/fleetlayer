@@ -129,6 +129,8 @@ data class DemoOptions(
      * the simulator under test has no hardware keyboard, and the software one would cover half the screen.
      */
     val typed: String? = null,
+    /** Nothing waiting in Needs you (`-demoCaughtUp`): its empty screen, with what was answered lately (sc-12075). */
+    val caughtUp: Boolean = false,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -163,6 +165,7 @@ data class DemoOptions(
                 one = after("-demoFleet") == "one",
                 working = "-demoWorking" in arguments,
                 typed = after("-demoTyped"),
+                caughtUp = "-demoCaughtUp" in arguments,
             )
         }
     }
@@ -194,6 +197,9 @@ class DemoTransport(private val server: DemoServer, private val address: String)
 }
 
 /** The made-up fleets' state and answers. Every item of a conversation counts as 1,000 bytes of transcript. */
+/** The made-up answered items' IDs, which take a follow-up. */
+private val DONE_IDS = listOf("d_quickstart", "d_rotate", "d_notes", "d_empty")
+
 class DemoServer(private val options: DemoOptions, private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)) {
     private val lock = Mutex()
     private val launched = options.launched
@@ -350,6 +356,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         val query = request.query.associate { it.name to (it.value ?: "") }
         val body = request.body?.let { runCatching { Json.parseToJsonElement(it.decodeToString()) as? JsonObject }.getOrNull() } ?: JsonObject(emptyMap())
         val path = "/" + request.path.trimStart('/')
+        Regex("^/v1/todo/done/([^/]+)/note$").find(path)?.let { m ->
+            return if (m.groupValues[1] in DONE_IDS) 200 to obj("ok" to true) else 404 to obj("error" to "not_found", "message" to "No such answer.")
+        }
         Regex("^/v1/todo/([^/]+)/(snooze|note|done|cant)$").find(path)?.let { m ->
             return lock.withLock { todoAct(request.method, m.groupValues[1], m.groupValues[2], body) }
         }
@@ -383,6 +392,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 200 to obj()
             }
             "GET" to "/v1/todo" -> todoRead(query)
+            "GET" to "/v1/todo/done" -> 200 to obj("items" to todoDone())
             "GET" to "/v1/approvals" -> lock.withLock {
                 if (!enrolled) return@withLock 403 to obj("error" to "key not active")
                 val list = mutableListOf<JsonElement>()
@@ -877,6 +887,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     private fun todoRev(): String = "t${todoFinished.size}-${todoSnoozes.hashCode()}"
 
     private fun todo(): JsonElement {
+        if (options.caughtUp) return obj("rev" to todoRev(), "count" to 0, "presence" to (options.presence ?: "unknown"), "items" to JsonArray(emptyList()))
         val items = mutableListOf<JsonElement>()
         fun from(tab: String, node: String) = obj("session" to "$tab@$node", "node" to node, "sessionId" to "$tab-1")
         fun step(id: String, title: String, tab: String, node: String, words: String, where: String = "anywhere", page: String? = null, ended: Boolean = false): JsonObject {
@@ -940,6 +951,48 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         return obj(
             "rev" to todoRev(), "count" to count,
             "presence" to (options.presence ?: "unknown"), "items" to JsonArray(shown),
+        )
+    }
+
+    /** What Sam answered lately, newest first (`GET /v1/todo/done`): a question, a step, a request and a dismissal. */
+    private fun todoDone(): JsonArray {
+        fun session(tab: String, node: String, ended: Boolean = false) = obj("node" to node, "sessionId" to "$tab-1", "name" to tab, "ended" to ended)
+        val at = launched.toEpochMilliseconds()
+        return JsonArray(
+            listOf(
+                obj(
+                    "id" to DONE_IDS[0], "kind" to "question", "item" to "form:server:docs-1:f-0", "title" to "Which setup should the quick start lead with?",
+                    "asked" to obj(
+                        "questions" to JsonArray(
+                            listOf(
+                                obj(
+                                    "question" to "Which setup should the quick start lead with?", "kind" to "one",
+                                    "options" to JsonArray(listOf(obj("label" to "Everything on a Mac"), obj("label" to "A home server"), obj("label" to "A VPS"))),
+                                ),
+                            ),
+                        ),
+                    ),
+                    "answer" to JsonArray(listOf(obj("chosen" to JsonArray(listOf(JsonPrimitive(0))), "text" to "Mention the home server right after it."))),
+                    "answerText" to "Everything on a Mac\nMention the home server right after it.", "doneAt" to at - 12 * 60_000, "via" to "phone", "session" to session("docs", "server"),
+                ),
+                obj(
+                    "id" to DONE_IDS[1], "kind" to "task", "item" to "form:server:deploy-1:t-0", "title" to "Rotate the staging database password",
+                    "asked" to obj("questions" to JsonArray(listOf(obj("question" to "Rotate it in the provider's console, then paste the new one into Agents / staging-db.", "kind" to "done")))),
+                    "answer" to JsonArray(listOf(obj("text" to "Done, and the old one is revoked."))), "answerText" to "Done, and the old one is revoked.",
+                    "doneAt" to at - 95 * 60_000, "via" to "dashboard", "session" to session("deploy", "server"),
+                ),
+                obj(
+                    "id" to DONE_IDS[2], "kind" to "approval", "item" to "ap_0", "title" to "Wants to read the release notes draft",
+                    "asked" to obj("from" to "release@studio", "verb" to "read", "to" to "file:release-notes.md", "line" to "release on studio wants to read release-notes.md on your laptop"),
+                    "answer" to obj("approved" to true), "answerText" to "approved", "doneAt" to at - 3 * 3_600_000, "via" to "phone", "session" to session("release", "studio"),
+                ),
+                obj(
+                    "id" to DONE_IDS[3], "kind" to "page", "item" to "form:studio:design-1:p-0", "title" to "Look over the empty states",
+                    "asked" to obj("questions" to JsonArray(listOf(obj("question" to "Four empty states, light and dark.", "kind" to "done")))),
+                    "answer" to obj("dismissed" to true), "answerText" to "dismissed", "doneAt" to at - 26 * 3_600_000, "via" to "dashboard",
+                    "session" to session("design", "studio", ended = true),
+                ),
+            ),
         )
     }
 

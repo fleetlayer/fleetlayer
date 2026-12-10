@@ -1,0 +1,2 @@
+- **The phone's Needs you keeps what you answered.** Waiting | Done at the top of Needs you switches to everything you answered, did, decided or dismissed, newest first. Each opens to what was asked, your answer and when, with a box to follow it up with the session that asked; one that has ended is resumed with your words.
+- **A new "All caught up" on the phone.** With nothing waiting, Needs you shows the nine squares all green, how many of your sessions are working (with the way to them), and the last three you answered, each a tap from a follow-up.
