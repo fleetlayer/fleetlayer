@@ -71,7 +71,7 @@ jobs:
         if: always() && env.VISUALCI_TOKEN != '' && hashFiles('screenshots/mac/*.png') != ''
         timeout-minutes: 5
         run: |
-          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.76 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
           VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name mac)
           export VISUALCI_BUILD_ID
           "$RUNNER_TEMP/visualci" upload --platform "$PLATFORM" --prefix mac/ screenshots/mac
