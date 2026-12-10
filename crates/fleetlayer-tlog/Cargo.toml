@@ -13,6 +13,7 @@ ed25519-dalek = "3.0.0"
 base64 = "0.23.1"
 getrandom = "0.4"
 serde.workspace = true
+url = "2"
 
 [dev-dependencies]
 serde_json.workspace = true

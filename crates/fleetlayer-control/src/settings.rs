@@ -637,27 +637,9 @@ pub fn proof(path: &Path, nonce: &str) -> Option<bool> {
 /// Parse a list of witnesses (`audit_witnesses`, `key_log_witnesses`): each key a C2SP vkey, each address http(s),
 /// none listed twice.
 fn witnesses(field: &str, list: &[WitnessFile]) -> anyhow::Result<Vec<crate::audit::Witness>> {
-    let ws = list
-        .iter()
-        .map(|w| {
-            let key = fleetlayer_tlog::Cosigner::parse(&w.key)
-                .map_err(|e| anyhow::anyhow!("{field}: the key of {}: {e}", w.url))?;
-            anyhow::ensure!(
-                w.url.starts_with("https://") || w.url.starts_with("http://"),
-                "{field}: {} isn't an http(s) address",
-                w.url
-            );
-            Ok(crate::audit::Witness { url: w.url.clone(), key })
-        })
-        .collect::<anyhow::Result<Vec<crate::audit::Witness>>>()?;
-    for (i, w) in ws.iter().enumerate() {
-        anyhow::ensure!(
-            !ws[..i].iter().any(|o| o.key.key == w.key.key || (o.key.name == w.key.name && o.key.id == w.key.id)),
-            "{field} lists {} twice",
-            w.key.name
-        );
-    }
-    Ok(ws)
+    let keys = fleetlayer_tlog::witnesses::check(field, list.iter().map(|w| (w.url.as_str(), w.key.as_str())))
+        .map_err(|e| anyhow::anyhow!(e))?;
+    Ok(list.iter().zip(keys).map(|(w, key)| crate::audit::Witness { url: w.url.clone(), key }).collect())
 }
 
 #[cfg(test)]
