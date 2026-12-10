@@ -547,13 +547,16 @@ main.wrap:has(> .session-top) {
 .session-details[open] > summary { background: var(--color-surface-2); }
 /* Open, it's a sheet attached flush under the head, its full width, over the conversation, which is dimmed below it
    (a click there or Escape closes it); it scrolls on its own when it's long (Nathan, 10 Dec 2026: a floating card left
-   slivers of the chat showing around it). The scrim is the sheet's own shadow, offset down, so it never covers the
-   head. */
+   slivers of the chat showing around it). The dim covers the page's own column under the head (z-index 5), never
+   the sidebar. */
 .session-details-body {
   position: absolute; top: 100%; left: 0; right: 0;
   max-height: calc(100dvh - 8rem); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-md) var(--gutter);
-  border-bottom: 1px solid var(--color-rule); background: var(--color-surface);
-  box-shadow: 0 100vh 0 100vh var(--color-scrim, color-mix(in oklch, var(--color-ink) 28%, transparent));
+  border-bottom: 1px solid var(--color-rule); background: var(--color-surface); box-shadow: var(--shadow-pop);
+}
+main.wrap:has(> .session-top .session-details[open]) { position: relative; }
+main.wrap:has(> .session-top .session-details[open])::after {
+  content: ""; position: absolute; inset: 0; z-index: 4; background: color-mix(in oklch, var(--color-ink) 28%, transparent);
 }
 .session-details-body .sharing { margin: var(--space-md) 0 0; }
 @media (max-width: 47.99rem) {
@@ -711,17 +714,19 @@ main.wrap:has(> .session-top) {
  * whole width and the buttons go on a row under it, so Stop and Send never squeeze a long message (Nathan, 10 Dec 2026;
  * DESIGN.md "Chat"). */
 .composer-box {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "attach text actions";
-  align-items: end; column-gap: var(--space-2xs); padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-sm);
+  display: flex; align-items: flex-end; gap: var(--space-2xs); padding: var(--space-2xs) var(--space-2xs) var(--space-2xs) var(--space-sm);
   border: 1px solid var(--color-rule-2); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-card);
 }
-.composer-box.is-multiline { grid-template-areas: "text text text" "attach . actions"; row-gap: var(--space-2xs); }
+.composer-box.is-multiline {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; grid-template-areas: "text text text" "attach . actions";
+  align-items: end; row-gap: var(--space-2xs); column-gap: 0;
+}
 .composer-box.is-multiline .composer-text { padding-inline: var(--space-3xs); }
 .composer-box > .composer-attach { grid-area: attach; }
 .composer-box > .composer-actions { grid-area: actions; }
 .composer-box:focus-within { border-color: var(--color-accent); box-shadow: 0 0 0 3px var(--color-accent-soft); }
 .composer-text {
-  grid-area: text; min-width: 0; min-height: 1.6em; max-height: 15rem; padding: var(--space-3xs) 0; border: 0; outline: none; resize: none;
+  flex: 1; grid-area: text; min-width: 0; min-height: 1.6em; max-height: 15rem; padding: var(--space-3xs) 0; border: 0; outline: none; resize: none;
   background: transparent; color: var(--color-ink); font: inherit; font-size: var(--text-md); line-height: 1.5;
 }
 .composer-text::placeholder { color: var(--color-ink-3); }
@@ -1024,7 +1029,7 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 
 /* Pictures with a message (sc-9814, stage 4): the button beside the box, and what will go above it, each removable. */
 .composer-attach {
-  display: inline-grid; place-items: center; flex: none; width: 2rem; height: 2rem; padding: 0;
+  display: inline-grid; place-items: center; flex: none; width: 2rem; height: 2rem; margin-right: var(--space-2xs); padding: 0;
   border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--color-ink-2); cursor: pointer;
 }
 .composer-attach[hidden] { display: none; }

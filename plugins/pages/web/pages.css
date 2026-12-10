@@ -611,11 +611,10 @@ body.chat-open .chat { display: flex; }
 .composer { max-height: 75%; overflow-y: auto; overscroll-behavior: contain; }
 /* One line: attach, the box, Stop and Send in a row. Past one line (pages.js adds .is-multiline) the box takes the whole
    width and the buttons go on a row under it, so they never squeeze a long message (DESIGN.md "Chat"). */
-.composer-row {
-  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "attach box stop send";
-  gap: var(--space-2xs); align-items: end; position: sticky; bottom: 0; background: var(--color-surface);
+.composer-row { display: flex; gap: var(--space-2xs); align-items: flex-end; position: sticky; bottom: 0; background: var(--color-surface); }
+.composer-row.is-multiline {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; grid-template-areas: "box box box box" "attach . stop send";
 }
-.composer-row.is-multiline { grid-template-areas: "box box box box" "attach . stop send"; }
 .composer-row > .attach { grid-area: attach; }
 .composer-row > .box { grid-area: box; }
 .composer-row > .stop { grid-area: stop; }

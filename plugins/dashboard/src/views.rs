@@ -1577,8 +1577,10 @@ pub fn session_page(
             let by = h["by"]
                 .as_str()
                 .filter(|b| !b.is_empty())
-                .map(|b| format!(" · from {}", crate::model::who_plain(b)))
-                .map(|b| esc(&b))
+                .map(|b| match b.strip_prefix("-@") {
+                    Some(_) => esc(&format!(" · from {}", crate::model::who_plain(b))),
+                    None => format!(" · by {}", addr(b)),
+                })
                 .unwrap_or_default();
             let _ = write!(
                 facts,
