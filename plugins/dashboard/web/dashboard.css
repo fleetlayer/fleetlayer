@@ -929,11 +929,9 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
    on the left and the `/` that comes here on the right (hidden once he's typing). A phone gives it the whole row. */
 .todo-find { position: relative; display: flex; align-items: center; flex: 0 1 18rem; min-width: 12rem; }
 .todo-find > svg.i { position: absolute; left: 0.625rem; width: 1rem; height: 1rem; color: var(--color-ink-3); pointer-events: none; }
-.todo-find .input { height: calc(1.75rem + 8px); padding-left: 2rem; padding-right: 2rem; font-size: var(--text-sm); }
+.todo-find .input { height: calc(1.75rem + 8px); padding-left: 2rem; padding-right: 0.75rem; font-size: var(--text-sm); }
 .todo-find .input::-webkit-search-cancel-button { display: none; }
-.todo-find kbd { position: absolute; right: 0.5rem; min-width: 1.25rem; padding: 0 0.3rem; border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm); background: var(--color-surface-2); color: var(--color-ink-3); font: 500 var(--text-xs)/1.125rem var(--font-mono); text-align: center; pointer-events: none; }
-.todo-find:focus-within kbd, .todo-find .input:not(:placeholder-shown) ~ kbd { display: none; }
-@media (max-width: 48rem) { .todo-find { flex-basis: 100%; } .todo-find kbd { display: none; } }
+@media (max-width: 48rem) { .todo-find { flex-basis: 100%; } }
 /* A phone (craftsman, 10 Dec): every control row shares the list's two edges, its segments equal; where they can't
    fit (320 px) the row scrolls sideways in its own track rather than dropping the counts. */
 @media (max-width: 37.5rem) {

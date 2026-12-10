@@ -296,6 +296,8 @@ async function caughtUp(page, theme, width) {
     await page.evaluate(() => document.fonts.ready);
     await page.evaluate(() => {
       for (const r of document.querySelectorAll('a.todo-row:not([data-view="done"])')) r.remove();
+      // The sidebar's count follows the live stream, which would have gone to 0 with the last answer: match it.
+      for (const c of document.querySelectorAll(".side-nav .nav-count")) c.hidden = true;
       const box = document.querySelector(".todo-find input");
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
