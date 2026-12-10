@@ -37,7 +37,8 @@ run_secrets() {
   scripts/check-secrets-config
   betterleaks git --no-banner --redact -c .betterleaks.toml --log-opts="${LINT_SECRETS_RANGE:-HEAD}" .
 }
-run_shell() { shell_scripts | tr '\n' '\0' | xargs -0 shellcheck --severity warning; }
+# Then the scripts' own tests: scripts/on-dev's choice of build host, against a fake ssh.
+run_shell() { shell_scripts | tr '\n' '\0' | xargs -0 shellcheck --severity warning && scripts/on-dev-test; }
 run_docker() { git ls-files -z '*Dockerfile*' | xargs -0 hadolint; }
 # The browser and Node scripts, the site and the harness shims (.oxlintrc.json leaves out the bundled editor), then the
 # browser modules' own tests (the tab badge's), which need nothing but Node.
