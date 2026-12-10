@@ -312,6 +312,10 @@ pub(crate) fn place(
     {
         pin.url = old.url.clone();
     }
+    // Once a control plane has served a key log it stays marked, whichever command moves its pin (sc-12165).
+    if let Some(old) = pins.get(id) {
+        pin.served_key_log |= old.served_key_log;
+    }
     pins.insert(id.to_string(), pin);
     pins
 }
@@ -1126,10 +1130,10 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 eprintln!("{n}");
             }
             // The pin moves on with the root, so a plane can't later show this device an older root (one in which an
-            // admin since removed was still one) to vouch for a version that admin signed. It keeps that the plane
-            // served a key log.
+            // admin since removed was still one) to vouch for a version that admin signed. It marks that the plane
+            // served a key log (`place` keeps an earlier mark).
             let mut pin = pin_for(&s, &base_url, pins.get(&id).and_then(|p| p.device.clone()));
-            pin.served_key_log = served_before || served;
+            pin.served_key_log = served;
             write_pins(&dir, &place(pins.clone(), &base_url, &id, pin, false))?;
             if !json_out {
                 eprintln!("Checked against version {} of fleet key {}.", s.version, s.root);

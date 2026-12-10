@@ -1527,6 +1527,9 @@ async fn sign_policy_signs_only_on_the_key_logs_newest_root() {
     // the pin keeps that it served one (sc-12165).
     fake.lock().unwrap().key_signer = None;
     assert!(read_pins(&cfg).unwrap()[&id].served_key_log);
+    // Another command that moves the pin keeps the mark.
+    run_in(&cfg, RootCommand::Show { url: url.clone(), root: None, repin: false }, false, inputs()).await.unwrap();
+    assert!(read_pins(&cfg).unwrap()[&id].served_key_log, "show kept the mark");
     for gone in [false, true] {
         if gone {
             std::fs::remove_file(fleetlayer_plane::key_log_monitor::path(&cfg.join("state"), &id)).unwrap();
