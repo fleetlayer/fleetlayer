@@ -48,7 +48,7 @@ gallery:
       include: ["mac/approval-light*", "mac/approval-dark*", "mac/proposal-light*", "mac/proposal-dark*"]
     - name: Pages
       title: Pages
-      include: ["pages-page-light*", "pages-page-dark*", "pages-chat-light*", "pages-chat-dark*", "pages-edit-light*", "pages-edit-dark*", "pages-history-light*", "pages-history-dark*", "pages-phone/iphone/page-light*", "pages-phone/iphone/page-dark*", "pages-phone/iphone/chat-light*", "pages-phone/iphone/chat-dark*"]
+      include: ["pages-page-light*", "pages-page-dark*", "pages-chat-light*", "pages-chat-dark*", "pages-edit-light*", "pages-edit-dark*", "pages-history-light*", "pages-history-dark*"]
     - name: AI Auth Hub
       title: The AI auth hub
       include: ["hub-accounts-light*", "hub-accounts-dark*"]

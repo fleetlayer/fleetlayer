@@ -20,78 +20,54 @@ export function visualci(shot: string): string {
   return `https://app.visualci.com/g/docspring/fleetlayer/${shot}.png`;
 }
 
-// Titles, captions and order for the screens we know; anything new comes after them, under its own name.
-const KNOWN: Record<string, [string, string]> = {
-  overview: ["Overview", "What needs you, every machine with its sessions, and the newest events."],
-  "needs-you": ["Needs you", "Every question, approval and task your agents are waiting on, in one list, answered beside it."],
-  sessions: ["Sessions", "Every running session: waiting on you, working, idle or done, with its latest summary."],
-  session: ["A session", "One agent's conversation, live: read what it's doing and write to it."],
-  machines: ["Machines", "Each machine and its nodes: versions, plugins, problems and the tools it shares."],
-  events: ["Events", "Webhooks, CI results and schedules, and which sessions each one reached."],
-  access: ["Access", "Requests waiting for your approval, and the admin windows that are open."],
-  capacity: ["Capacity", "How much room each machine has, and the queues for shared build servers."],
-  usage: ["Usage", "How fast your agents use each subscription, and when it runs out."],
-  architecture: ["Architecture", "How the fleet is connected: machines, nodes, the webhooks it receives and how each is protected."],
-  // The Architecture page's layouts, each as its export draws it (architecture/…).
-  "architecture/cloud": ["Cloud", "Nested boxes by where things run, like a cloud provider's diagram."],
-  "architecture/columns": ["Columns", "Left to right in the order a webhook delivery travels."],
-  "architecture/zones": ["Zones", "Trust zones with numbered flows and a table of them, for an audit report."],
-  "architecture/radial": ["Radial", "The control plane in the middle, machines and outside services around it."],
-  "architecture/access": ["Access", "Who may use what: every role against everything it could reach, as the policy decides."],
-  "architecture/secrets": ["Secrets", "Where each secret is kept, the node that sends it, and the nodes it reaches, sealed to each."],
-  "architecture/network": ["Network", "What each machine runs on, the networks it's on, and the ports it opens on each."],
-  "pages-page": ["A page", "What an agent wrote for you: screenshots, results and what it needs you to decide."],
-  "pages-chat": ["Chat on a page", "Talk to the page's agent beside what it wrote, quoting the part you mean."],
-  "pages-phone/iphone/page": ["A page on a phone", "What an agent wrote for you, read anywhere."],
-  "pages-phone/iphone/chat": ["Chat on a phone", "The page's agent, a tap away from what it wrote."],
-  "pages-edit": ["Editing a page", "The page's Markdown beside a live preview; on a phone, Source and Preview."],
-  "pages-edit-preview": ["The preview", "On a phone, what the page will look like before you save."],
-  "pages-edit-changed": ["A change while you edit", "The page's agent changed it while you edit: see the change and merge it."],
-  "pages-history": ["History", "Every version of the page, who made it and what changed."],
-  "pages-version": ["A version", "What changed in one version, and Restore to go back to it."],
-  // The AI auth hub's (hub-…), from scripts/screenshots/hub.mjs.
-  "hub-login": ["Signing in", "Sign in with Fleetlayer, or with the hub's own login key."],
-  "hub-accounts": ["Accounts", "Each Claude account's sign-in, setup token and usage, and the Codex accounts beside them."],
-  "hub-signin": ["Signing an account in", "Open Claude's sign-in page, paste the code back: the hub does the rest."],
-  // The status page `fleetlayer up` opens (status-…), from scripts/screenshots/status.mjs.
-  "status-page": ["What's running", "Every service on your laptop, whether it answers, and who hears when one stops."],
-  "status-unknown": ["A name nothing runs under", "The status page says so, with what does run here."],
-  "status-down": ["A service that isn't answering", "What its address shows while it's down or restarting."],
-  // The sign-in service's (signin-…), from scripts/screenshots/signin.mjs.
-  "signin-login": ["Signing in", "One passkey signs you in to every service your fleet runs."],
-  "signin-invite": ["An invite", "Someone joins your fleet: their name, then a passkey on their device."],
-  "signin-home": ["Signed in", "Who you're signed in as, your passkeys, and signing out everywhere."],
-  "signin-passkeys": ["Your passkeys", "Each passkey, when it was added and last used; adding or removing one asks for another."],
-  "signin-stepup": ["Confirming a request", "Something only you may allow waits for your passkey, even though you're signed in."],
-  "signin-device": ["A new device", "Another device asks to approve as you: compare its fingerprints before your passkey says yes."],
-  "signin-refused": ["No access", "The fleet's policy decides who may use each service, and says why not."],
-  // The iPhone app's, under ios/.
-  "ios/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
-  "ios/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
-  "ios/needs-you": ["Needs you", "Everything your agents are waiting on, answered from your phone."],
-  "ios/search": ["Search", "Find a session by name, or by anything said in it."],
-  "ios/machines": ["Machines", "Each machine in your fleet, its version and how many sessions it runs."],
-  "ios/usage": ["Usage", "How much of each subscription is left, and when it runs dry."],
-  "ios/settings": ["Settings", "Themes, icons, sizes, and approving from the phone."],
-  "ios/approval": ["An approval", "What an agent asks to do, approved with Face ID."],
-  "ios/proposal": ["A proposal", "An agent proposes a change to its rules: read it in its own words before you decide."],
-  // Fleetlayer Approve for the Mac's, under mac/.
-  "mac/approval": ["An approval", "A secret an agent asks for, the command it runs and why, approved with Touch ID."],
-  "mac/proposal": ["A proposal", "An agent proposes a change to the fleet's instructions: its reason, then the change."],
-  "mac/enrol": ["A new device", "Another of your devices asks to approve as you: check its fingerprints first."],
-  "mac/setup": ["Setting up", "Type your fleet's address, then sign in with your passkey."],
-  "mac/confirm": ["Confirming this Mac", "The two fingerprints the sign-in page shows too, before your passkey adds the Mac."],
-  "mac/ready": ["Ready", "Set up: approval requests open a window of their own."],
-  // The Android app's, under android/: the same screens, drawn by Robolectric from the same made-up fleet.
-  "android/sessions": ["Sessions", "Every session on every machine: who needs you, what's working, what's finished."],
-  "android/conversation": ["A conversation", "Read what an agent is doing as it happens, and answer it."],
-  "android/needs-you": ["Needs you", "Everything your agents are waiting on, answered from your phone."],
-  "android/search": ["Search", "Find a session by name, or by anything said in it."],
-  "android/machines": ["Machines", "Each machine in your fleet, its version and how many sessions it runs."],
-  "android/usage": ["Usage", "How much of each subscription is left, and when it runs dry."],
-  "android/settings": ["Settings", "Themes, icons, sizes, and approving from the phone."],
-  "android/approval": ["An approval", "What an agent asks to do, approved with your fingerprint or face."],
-  "android/proposal": ["A proposal", "An agent proposes a change to its rules: read it in its own words before you decide."],
+// The published screens (visualci.yml's gallery names each one): a title in the reader's words and one sentence on
+// what they do there, in the order the page shows them. The screenshots CI takes and the ones published to show the
+// product off are different things (Nathan, 10 Dec 2026): a screen without an entry here is left off the page
+// (`complete`), and the site's tests fail when visualci.yml publishes one, so none ever shows its snapshot name.
+export const KNOWN: Record<string, [string, string]> = {
+  // The dashboard.
+  overview: ["Your whole fleet at a glance", "What needs you, every machine with its sessions, and what just happened."],
+  "needs-you": ["Everything waiting on you", "Answer your agents' questions and approvals from one list."],
+  sessions: ["Every session on every machine", "See which agents need you, which are working and which are done."],
+  session: ["Talk to any agent", "Read an agent's conversation as it happens, and write to it from your browser."],
+  machines: ["Your machines", "Each machine's version, plugins and shared tools, and anything that needs fixing."],
+  events: ["CI, alerts and mail, delivered", "Every event that came in, and the agent it reached."],
+  access: ["Approve what agents ask for", "Decide your agents' requests, and see which admin windows are open."],
+  usage: ["What's left on each subscription", "How fast your agents use each account, and when it runs out."],
+  capacity: ["Room on every machine", "How busy each machine is, and who's waiting for a shared build server."],
+  architecture: ["How your fleet fits together", "A live diagram of your machines, services and the webhooks they receive."],
+  // The Architecture page's layouts, each as its export draws it.
+  "architecture/cloud": ["Where everything runs", "Your machines and services in nested boxes, like a cloud provider's diagram."],
+  "architecture/zones": ["Trust zones, ready for an audit", "Numbered flows between trust zones, with a table of each one."],
+  "architecture/access": ["Who can reach what", "Every role against everything it could use, as your policy decides."],
+  "architecture/secrets": ["Where every secret goes", "Where each secret is kept, and the machines it reaches, sealed to each."],
+  // The iPhone app.
+  "ios/sessions": ["Every session in your pocket", "See who needs you, what's working and what's finished, on every machine."],
+  "ios/conversation": ["Talk to an agent from your phone", "Follow what it's doing as it happens, and answer it."],
+  "ios/needs-you": ["Answer your agents anywhere", "Questions and approvals from every agent, in one list on your phone."],
+  "ios/approval": ["Approve with Face ID", "See exactly what an agent wants to do, then allow it with a glance."],
+  "ios/usage": ["Subscriptions at a glance", "How much of each account is left, and when it runs dry."],
+  "ios/machines": ["Your machines, on your phone", "Each machine in your fleet and the sessions it runs."],
+  // The Android app.
+  "android/sessions": ["Every session in your pocket", "See who needs you, what's working and what's finished, on every machine."],
+  "android/conversation": ["Talk to an agent from your phone", "Follow what it's doing as it happens, and answer it."],
+  "android/needs-you": ["Answer your agents anywhere", "Questions and approvals from every agent, in one list on your phone."],
+  "android/approval": ["Approve with your fingerprint", "See exactly what an agent wants to do, then allow it with a touch."],
+  "android/usage": ["Subscriptions at a glance", "How much of each account is left, and when it runs dry."],
+  // Fleetlayer Approve for the Mac.
+  "mac/approval": ["Approve with Touch ID", "A secret an agent asks for, the command it runs and why, in a window of its own."],
+  "mac/proposal": ["Review a change to the rules", "An agent proposes new instructions: read its reason, then the change."],
+  // Pages.
+  "pages-page": ["Pages your agents write for you", "Screenshots, results and the decisions they need from you, on one page."],
+  "pages-chat": ["Ask about a page, beside it", "Talk to the page's agent, quoting the part you mean."],
+  "pages-edit": ["Edit with a live preview", "Change a page's words and see the result as you type."],
+  "pages-history": ["Every version, kept", "Who changed a page, what changed, and a way back."],
+  // The AI auth hub, sign-in and the status page.
+  "hub-accounts": ["All your AI accounts in one place", "Each Claude and Codex account's sign-in and usage, shared with every machine."],
+  "signin-login": ["One passkey for everything", "Sign in to every service your fleet runs with a single passkey."],
+  "signin-passkeys": ["Your passkeys", "Each passkey, when it was added and last used, and adding another."],
+  "signin-stepup": ["Confirm what matters", "Something only you may allow asks for your passkey, even when you're signed in."],
+  "status-page": ["What's running on your laptop", "Every service, whether it answers, and who hears when one stops."],
 };
 // The groups in the order the page shows them; a group VisualCI adds later comes after these.
 const GROUPS = ["Web", "Architecture", "iPhone", "Android", "Mac approver", "Pages", "AI Auth Hub", "SSO Sign-in", "Status page"];
@@ -129,6 +105,24 @@ export const SKIPPED_FILE = "gallery-skipped.txt";
 export function complete(manifest: Manifest, options: LoadOptions = gallery): { manifest: Manifest; skipped: string[] } {
   const skipped: string[] = [];
   let m: Manifest = structuredClone(manifest);
+  // Every screen shown has its own title and sentence: one without (a suite whose newest build on main still
+  // publishes an older gallery list) is left out and named, never shown under its snapshot name. visualci.yml's list
+  // is checked against KNOWN by the site's tests, so CI fails before one is published.
+  const known = options.screens ?? {};
+  m = {
+    ...m,
+    groups: m.groups.map((g) => ({
+      ...g,
+      items: g.items.filter((item) => {
+        const key = parseShot(item.name).key;
+        if (known[key]) return true;
+        const line = `${g.name}: ${key} (no title and caption)`;
+        if (!skipped.includes(line)) skipped.push(line);
+        return false;
+      }),
+    })),
+  };
+  m = { ...m, groups: m.groups.filter((g) => g.items.length > 0) };
   for (;;) {
     try {
       buildModel(m, options);

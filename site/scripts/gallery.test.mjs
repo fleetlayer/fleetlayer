@@ -40,11 +40,27 @@ test("a screen with one theme is left out and named, and the rest of its group s
   );
   assert.equal(out.groups[1].items.length, 2);
   assert.deepEqual(skipped, [
-    "iPhone: ios/newsession (no light phone screenshot)",
-    "iPhone: ios/recovery-kit-made (no dark phone screenshot)",
+    "iPhone: ios/newsession (no title and caption)",
+    "iPhone: ios/recovery-kit-made (no title and caption)",
   ]);
 });
 
 test("a manifest the gallery can't show at all still fails", () => {
   assert.throws(() => complete({ project: { name: "fleetlayer" }, groups: [] }), /no screenshots to show/);
+});
+
+// Published screens are for showing the product off: each has its own title and sentence (Nathan, 10 Dec 2026).
+test("a screen with no title and caption is left out and named, never shown under its snapshot name", () => {
+  const { manifest: out, skipped } = complete(manifest("ios/usage-light", "ios/usage-dark", "ios/join-asked-light", "ios/join-asked-dark"));
+  assert.deepEqual(out.groups[0].items.map((i) => i.name), ["ios/usage-light", "ios/usage-dark"]);
+  assert.deepEqual(skipped, ["iPhone: ios/join-asked (no title and caption)"]);
+});
+
+test("every screen visualci.yml publishes has a title and caption", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { KNOWN } = await import("../src/gallery.ts");
+  const yml = readFileSync(new URL("../../visualci.yml", import.meta.url), "utf8");
+  const screens = [...yml.matchAll(/"([^"*]+)-light\*"/g)].map((m) => m[1]);
+  assert.ok(screens.length > 20, `found ${screens.length} screens in visualci.yml's gallery`);
+  assert.deepEqual(screens.filter((s) => !KNOWN[s]), []);
 });
