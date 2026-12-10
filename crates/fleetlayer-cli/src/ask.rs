@@ -48,7 +48,7 @@ pub struct AskArgs {
     /// The ID of an open question of this session's that this one replaces.
     #[arg(long)]
     replaces: Option<String>,
-    /// Replace it even while they type an answer (their words go with it). Without it, the questions
+    /// Replace it even while someone is typing an answer (they keep what they typed). Without it, the questions
     /// plugin refuses for a moment and says who's typing.
     #[arg(long, requires = "replaces")]
     force: bool,
@@ -171,7 +171,9 @@ pub async fn run(socket: &Path, args: AskArgs, as_json: bool) -> anyhow::Result<
     };
     let (op, v) = match args.command {
         Some(AskCommand::Status { id }) => ("status", call("status", json!({"id": id})).await?),
-        Some(AskCommand::Cancel { id, force }) => ("cancel", call("cancel", json!({"id": id, "force": force})).await?),
+        Some(AskCommand::Cancel { id, force }) => {
+            ("cancel", call("cancel", json!({"id": id, "force": force, "cli": true})).await?)
+        }
         Some(AskCommand::Hook | AskCommand::Pending { .. } | AskCommand::Answer { .. }) => return Ok(()),
         None => ("ask", call("ask", form(&args)?).await?),
     };
@@ -226,7 +228,12 @@ fn form(a: &AskArgs) -> anyhow::Result<Value> {
         needs: a.needs.clone(),
         force: a.force,
     };
-    fleetlayer_protocol::forms::ask_form(&flags).map_err(|e| anyhow::anyhow!("{e}"))
+    let mut form = fleetlayer_protocol::forms::ask_form(&flags).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // So a refusal names the flag (--force) rather than the MCP tool's field; the plugin drops it.
+    if flags.replaces.is_some() {
+        form["cli"] = serde_json::json!(true);
+    }
+    Ok(form)
 }
 
 /// Why a question given on the command line isn't one: a single word with no question mark is almost always a

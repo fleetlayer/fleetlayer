@@ -397,14 +397,17 @@ impl Plugin {
         t.insert((session_id.into(), form_id.into()), (person.into(), std::time::Instant::now()));
     }
 
-    /// Why `form_id` can't be withdrawn or replaced right now: someone typed into its answer within [`TYPING_HOLD`].
-    pub fn typing_refusal(&self, session_id: &str, form_id: &str) -> Option<String> {
+    /// Why `form_id` can't be withdrawn (or, with `replace`, replaced) right now: someone typed into its answer within
+    /// [`TYPING_HOLD`]. `cli` says `--force` for the command line; any other caller (the MCP tools) reads `force: true`.
+    pub fn typing_refusal(&self, session_id: &str, form_id: &str, replace: bool, cli: bool) -> Option<String> {
         let t = self.typing.lock().unwrap_or_else(|e| e.into_inner());
         let (person, at) = t.get(&(session_id.to_string(), form_id.to_string()))?;
+        let verb = if replace { "replace" } else { "withdraw" };
+        let force = if cli { "--force" } else { "force: true" };
         (at.elapsed() < TYPING_HOLD).then(|| {
             format!(
-                "{person} is typing an answer to {form_id} right now, and withdrawing it would take their words with \
-                 it: wait for their answer, or do it anyway with --force (force: true)"
+                "{person} is typing an answer to {form_id} right now. Wait for it (it's on its way), or {verb} it anyway \
+                 with {force}: they keep what they typed and can send it to you as a message."
             )
         })
     }
@@ -416,10 +419,11 @@ impl Plugin {
         match op {
             "ask" => {
                 let mut args = args;
-                let force =
-                    args.as_object_mut().and_then(|o| o.remove("force")).and_then(|f| f.as_bool()) == Some(true);
+                let mut flag =
+                    |k: &str| args.as_object_mut().and_then(|o| o.remove(k)).and_then(|f| f.as_bool()) == Some(true);
+                let (force, cli) = (flag("force"), flag("cli"));
                 if let Some(old) = args["replaces"].as_str().filter(|_| !force)
-                    && let Some(why) = self.typing_refusal(&session_id, old)
+                    && let Some(why) = self.typing_refusal(&session_id, old, true, cli)
                 {
                     return Err(why);
                 }
@@ -437,7 +441,7 @@ impl Plugin {
             "cancel" => {
                 let id = args["id"].as_str().ok_or("which question? (id)")?;
                 if args["force"] != true
-                    && let Some(why) = self.typing_refusal(&session_id, id)
+                    && let Some(why) = self.typing_refusal(&session_id, id, false, args["cli"] == true)
                 {
                     return Err(why);
                 }

@@ -37,7 +37,7 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
 
 - **While the person is typing an answer**, `fleetlayer ask cancel` and `--replaces` on that question are refused for a
   moment, saying who's typing: wait for their answer (it's on its way), and use `--force` only when the question truly
-  can't stand, since their words go with it.
+  can't stand: they keep what they typed, but you've interrupted them.
 - With Fleetlayer's MCP tools (`mcp__fleetlayer__ask` in Claude Code), the `ask` tool does the same with the same
   fields (`question`, `options`, `many`, `text`, `recommend`, …, or `form` as an object); `status` and `cancel` stay in
   the CLI.

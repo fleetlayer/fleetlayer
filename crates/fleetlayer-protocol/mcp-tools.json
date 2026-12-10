@@ -512,7 +512,7 @@
           "type": "string"
         },
         "force": {
-          "description": "Replace it even while they type an answer (their words go with it). Without it, the questions plugin refuses for a moment and says who's typing",
+          "description": "Replace it even while someone is typing an answer (they keep what they typed). Without it, the questions plugin refuses for a moment and says who's typing",
           "type": "boolean"
         },
         "where": {

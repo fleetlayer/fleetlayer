@@ -66,7 +66,7 @@ pub async fn post_form_typing(
     Json(t): Json<PostFormTyping>,
 ) -> ApiResult {
     let page = crate::api::Speak::Refused("a page's chat doesn't answer questions");
-    let (tenant, who, _) = crate::api::acting_person_by(&app, &headers, "is typing an answer", &t.to, page).await?;
+    let (tenant, who, id) = crate::api::acting_person_by(&app, &headers, "is typing an answer", &t.to, page).await?;
     let Some((session, node)) = crate::route::split_target(&t.to) else {
         return Err((StatusCode::BAD_REQUEST, format!("{} isn't <tab>@<node>", t.to)));
     };
@@ -76,7 +76,13 @@ pub async fn post_form_typing(
     let typing = fleetlayer_protocol::forms::FormTyping {
         session: session.to_string(),
         form_id: t.form_id,
-        person: who.strip_prefix("person:").unwrap_or(&who).to_string(),
+        // Their name as people know it, which the agent may repeat to them; the handle when they gave none.
+        person: crate::people::display_name(&app.db, &id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| who.strip_prefix("person:").unwrap_or(&who).to_string()),
     };
     let sent = match app.links.peer(&tenant, node).await {
         Some(peer) => peer.notify(l::method::FORM_TYPING, &typing),

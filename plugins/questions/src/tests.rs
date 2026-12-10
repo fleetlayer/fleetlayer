@@ -326,10 +326,16 @@ fn a_step_reads_as_done_their_words_or_both() {
 #[test]
 fn a_question_being_answered_isnt_withdrawn_without_force() {
     let p = crate::Plugin::new();
-    assert_eq!(p.typing_refusal("s1", "q_1"), None);
-    p.typed("s1", "q_1", "nathan");
-    let why = p.typing_refusal("s1", "q_1").expect("held while typing");
-    assert!(why.starts_with("nathan is typing an answer to q_1 right now") && why.contains("--force"), "{why}");
-    assert_eq!(p.typing_refusal("s1", "q_2"), None, "another question");
-    assert_eq!(p.typing_refusal("s2", "q_1"), None, "another session's");
+    assert_eq!(p.typing_refusal("s1", "q_1", false, true), None);
+    p.typed("s1", "q_1", "Nathan");
+    let why = p.typing_refusal("s1", "q_1", false, true).expect("held while typing");
+    assert_eq!(
+        why,
+        "Nathan is typing an answer to q_1 right now. Wait for it (it's on its way), or withdraw it anyway with \
+         --force: they keep what they typed and can send it to you as a message."
+    );
+    let why = p.typing_refusal("s1", "q_1", true, false).unwrap();
+    assert!(why.contains("or replace it anyway with force: true:") && !why.contains("--force"), "{why}");
+    assert_eq!(p.typing_refusal("s1", "q_2", false, true), None, "another question");
+    assert_eq!(p.typing_refusal("s2", "q_1", false, true), None, "another session's");
 }

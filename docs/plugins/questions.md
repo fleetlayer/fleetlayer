@@ -179,9 +179,10 @@ that session as a follow-up in your own words ("A follow-up on your question q_7
 isn't in your history: the card's own answer is refused with who answered first.
 
 **Someone typing holds off a withdrawal.** While a person types an answer, the asking session's `fleetlayer ask cancel`
-and `--replaces` on that question are refused for two minutes after the last keystroke: "nathan is typing an answer to
-q_3 right now, and withdrawing it would take their words with it: wait for their answer, or do it anyway with
---force". The words never leave the browser until they press Send.
+and `--replaces` on that question are refused for two minutes after the last keystroke: "Nathan is typing an answer to
+q_3 right now. Wait for it (it's on its way), or withdraw it anyway with --force: they keep what they typed and can
+send it to you as a message." The MCP tools' refusal says `force: true` instead. The words never leave the browser
+until they press Send.
 
 From a terminal, `fleetlayer todo done [-q words]` lists your answers to that machine's own sessions, on a machine you
 own: every agent there can run it, so it shows nothing from elsewhere.
