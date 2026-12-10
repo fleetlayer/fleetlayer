@@ -279,6 +279,18 @@ writing the same thing twice. A docs-only pull request skips CI's jobs and still
 take a few minutes. If the queue itself is stuck (nothing merges, checks never report), tell the coordinator
 (`fleetlayer@agents`).
 
+**A reviewed pull request goes back to its reviewer after every new commit.** Once a security review (or any review
+the change waited for) has passed, a new commit (a fix for its lows, a follow-up, or a rebase that changes more than
+context) goes back to that reviewer before the pull request joins or rejoins the queue, even when the change looks
+trivial. "Passes once you fix X" is not a pass until the reviewer has seen the fixed commit (four pull requests were
+queued on 10 Dec 2026 before their reviewer had seen the last commit).
+
+**A pull request that fails Lint in the queue stalls everything behind it**: every merge group built on it fails
+too, until it's dropped. File-length caps are the usual cause, when several pull requests grow the same file. Before
+queueing a change to a file near its cap (`.file-lengths`), run `scripts/lint length` on it merged onto current
+`origin/main` and on top of the queued pull requests that touch the same file; split the file, or raise its cap in
+your pull request, rather than counting on the ones ahead (10 Dec 2026: two such failures held main for hours).
+
 **When the queue is the hold-up, merge past it** (Nathan, 8 Dec 2026: "just get the queue unblocked … fix things later
 when they come up"). Admins may bypass it, and agents push as an admin. A pull request whose checks are green on a
 rebase onto current `origin/main`, and which another agent has reviewed, may merge with `gh pr merge <n> --squash
