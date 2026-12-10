@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-matrix"
-version = "0.4.29"
+version = "0.4.31"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -998,7 +998,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-plugin"
-version = "0.4.29"
+version = "0.4.31"
 dependencies = [
  "async-trait",
  "fleetlayer-protocol",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-protocol"
-version = "0.4.29"
+version = "0.4.31"
 dependencies = [
  "jiff",
  "schemars",

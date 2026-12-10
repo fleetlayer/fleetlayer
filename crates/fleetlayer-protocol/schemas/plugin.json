@@ -1,5 +1,5 @@
 {
-  "from": "v0.4.30",
+  "from": "v0.4.31",
   "messages": {
     "NodeMeta": {
       "$defs": {
@@ -499,6 +499,10 @@
                   "type": "null"
                 }
               ]
+            },
+            "mailer": {
+              "description": "It sends email the control plane allowed (`_fleetlayer.dev/mail/send`): the mail plugin, which holds the\nprovider's secret.",
+              "type": "boolean"
             },
             "observer": {
               "description": "It follows sessions and reports on them (summaries), with no other role."

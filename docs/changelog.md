@@ -68,6 +68,85 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.31 (10 December 2026)
+
+**Fixes v0.4.30's version number:** its binaries said 0.4.29, and nodes on the release channel kept reinstalling
+it. Upgrade from v0.4.30 like any release; v0.4.30's security fix is unchanged.
+
+Contract changes since v0.4.30 (docs/compatibility.md), additive, no version changes: the plugin contract's metadata
+gains `mailer`, which marks the plugin that sends email the control plane allowed.
+
+- **`fleetlayer plane chain show` says whether each phone and Mac is confirmed,** worked out on your own machine with
+  the apps you list in `attestation.json` in its config folder and its own copy of Google's revocation list (fetched
+  when a day old, refused by the control plane's rules, trusted for seven days). `--json` adds `confirmations`
+  (sc-11235).
+- **The forward-auth guide keeps the forward-auth cookie away from the service behind it.** The Caddy and nginx
+  snippets take `__Secure-fleetlayer-fwd` out of the `Cookie` header once the sign-in service has checked it, keeping
+  the service's own cookies. Traefik, which can only set or remove a whole header, gets a `no-cookies` step for
+  services with no cookies of their own. A service that shows request headers in a page (a debug page, an error page)
+  could otherwise show the cookie. If you use forward-auth, add the lines to your proxy's config.
+- **The key log marks its own late leaves.** A leaf logged late (a head from before the log, backfilled) or again
+  (from the log's first version) now has a marker leaf just before it, signed and witnessed like every leaf. The
+  owner's key log monitor reads these from the log, so it no longer takes the control plane's word for what went in
+  late. A log older than markers names its late leaves once, in one transition block at its next start. A monitor that
+  first checks such a log takes that block only if its witnesses held those leaves before markers existed. Backfill
+  now closes for good once the log takes its first record. The monitor also reports a disagreement between its markers
+  and the control plane's audit log.
+- **`fleetlayer phone` works on a computer reached through the relay.** It stopped with an internal error ("Cannot start
+  a runtime from within a runtime") instead of printing a new code, though the code `fleetlayer up` printed was fine.
+  Found on the first live run through fleetlayer.link.
+- **A text selection on the phone shows in dark mode and in your own messages.** A long press on a message highlights the word in a clear wash of the accent, which Compose's pale default all but hid on the dark screen; in your own blue bubbles the selection is white.
+- **Your own answer is marked as yours on the phone.** On an answered question and on one withdrawn under you, your answer sits beside a cobalt rail under "Your answer", as an agent's words sit beside an orange bar, and its words can be selected.
+- **v0.4.30's binaries said they were 0.4.29.** Its release left the version number unchanged, so `--version`, the
+  node's heartbeat and `/version` reported 0.4.29, and a node on the release channel saw v0.4.30 as newer than itself
+  at every update check and installed it again. v0.4.31 reports its own number. The release workflow now refuses a
+  tag that doesn't match the version the binaries are built with. Nodes that follow main were never affected: they
+  order builds by height.
+- **The shared browser closes tabs agents have stopped using.** A tab an agent hasn't used for 30 minutes closes, even
+  while its session keeps running, and the agent hears so at its next call. A tab the agent showed you with
+  `browser_focus`, one you're using, one you hold from your phone and your own tabs you gave an agent stay open, and
+  they also stay when a session ends and its other tabs close. `FLEETLAYER_BROWSER_CLOSE_IDLE_TABS` in the browser
+  tool's `env:` sets the minutes (`0` turns it off).
+- **Agents can't read or change the fleet's own cookies through your browser** (security, sc-12034). The shared
+  browser's guard kept agents off the fleet's pages, but on any other tab the browser's cookie calls still answered
+  with the dashboard's and sign-in service's session cookies, HttpOnly ones included. Now those answers leave the
+  fleet's cookies out (everyone else's still come back, so `context.cookies()` works), setting or deleting a cookie
+  for the fleet's hosts or clearing every cookie is refused, and so is reading or changing the fleet's storage by its
+  origin.
+- **The forward-auth cookie never reaches an agent in your browser** (security, sc-12049). The sign-in service's
+  forward-auth cookie is set on a domain every service behind forward-auth shares, so the browser sends it to hosts that
+  aren't the fleet's own, and the browser's network events showed it to an agent browsing one of them: enough to get
+  into those services as you from elsewhere. Now it's taken out of every request and response an agent sees (`Cookie`
+  and `Set-Cookie` headers, raw header text, cookie lists), and an agent can't set or send it.
+- **A command waiting on a tab the shared browser was getting back is answered when the tab is let go.** If Fleetlayer
+  for Chrome released the tab (or the person cancelled the debugging bar) while the bridge was getting it back after
+  Chrome took it away for a moment, the commands waiting for it were dropped unanswered, and the agent's call hung
+  until it timed out. Now they fail at once with the reason, and the agent hears the tab was let go.
+- **Fleetlayer for Chrome is ready for the Chrome Web Store.** Each release also attaches
+  `fleetlayer-chrome-store-<version>.zip`, built for the store (no manifest key), and the extension carries
+  Fleetlayer's version number. Set `FLEETLAYER_CHROME_EXTENSION` in the browser tool's `env:` to the store build's ID,
+  and the browser tool connects to it. The dashboard's side panel works with either build. The extension is named
+  "Fleetlayer for Chrome", no longer asks for `activeTab`, and has a [privacy page](chrome-privacy.md).
+- **A control plane can say which phones and Macs on a chain are confirmed.** Pin the apps in control.yaml
+  (`attestation:` with `apple_apps` and `android_apps`), and the chains it serves carry `confirmations`, its own view
+  of each device (every device still works it out for itself). With an Android app pinned, it fetches Google's
+  revocation list every 6 hours, keeps the last good one across restarts, refuses a list that's empty, older or less
+  than half the size, audits any key that leaves it, reports on `/healthz` after 30 hours without a fresh list, and
+  confirms no Android phone after 72, saying why. See "Confirmed phones and Macs" in the device chains docs (sc-11235).
+- **The mail plugin sends emails the fleet asks for, images inside.** Besides the emails it sends when something
+  happens, `fleetlayer-mail` now takes an email the control plane already allowed (the first will be a page sent as
+  an email), checks it the way a provider would, holds 50 a day per person, and sends it with its images inside, over
+  SMTP, Postmark, Resend or SES. [Mail](plugins/mail.md#emails-the-fleet-asks-for).
+- **An Orca terminal's Claude Code session is the one Claude Code itself runs.** When Claude Code's session registry
+  still holds an entry whose process number a shell or tool in the same terminal has since taken, the Orca plugin
+  now picks Claude Code's own entry, so the terminal keeps its real session ID.
+- **The Orca plugin's docs say where its health detail shows.** `fleetlayer status` shows only whether it's failing and
+  why; its agent count, the hosts it leaves out and Orca's permission hook are in `fleetlayer readings plugin.status`.
+- **Orca's refusals say more.** When Orca turns a message down without a reason, the error now includes Orca's answer,
+  so the cause can be found. A test now runs the Orca plugin against a real `orca serve` in CI.
+- **A long message on the phone gets the whole box.** Once what you're typing runs past one line, the words take the box's full width and +, Stop and Send move to a row under them. The box grows to about ten lines before it scrolls.
+- **Latest on the phone matches the dashboard.** The way back to the newest message is now a pill centred above the message box, saying Latest, and VoiceOver and TalkBack read it as a button.
+
 ## v0.4.30 (10 December 2026)
 
 **A security release: upgrade your nodes and your control plane together.**
