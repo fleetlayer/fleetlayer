@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.justFinishedFor
+import ai.fleetlayer.mobile.core.Copy
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Node
 import ai.fleetlayer.mobile.core.StatusMark
@@ -129,7 +130,7 @@ private fun MachineCard(node: Node, now: Instant) {
                 Txt(node.lastSeenAt?.let { "Last seen ${inWords(it, now, named = false)}" } ?: "Offline", Type.subheadline, colours.secondary, maxLines = 1)
             } else if (marks.isEmpty()) {
                 // Before the first session, what to know is that there's none yet (as on the web's first run).
-                Txt(if (model.fleet.sessions.isEmpty()) NO_SESSIONS_YET else "No sessions running", Type.subheadline, colours.secondary, maxLines = 1)
+                Txt(if (model.fleet.sessions.isEmpty()) Copy.Empty.Machines.noSessionsYet else "No sessions running", Type.subheadline, colours.secondary, maxLines = 1)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     marks.take(GLANCE_SQUARES).forEach { MarkView(it, 18.dp, glyphs = false) }
@@ -212,4 +213,3 @@ fun Pushed(
     }
 }
 
-private const val NO_SESSIONS_YET = "No sessions yet"

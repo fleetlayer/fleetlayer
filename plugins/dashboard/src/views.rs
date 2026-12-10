@@ -618,7 +618,7 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page:
                 o,
                 r#"<div class="mstart"><a class="btn btn-primary" href="/sessions/new?node={}">{}</a></div>"#,
                 esc(&enc(&n.name)),
-                esc(crate::first_run::sessions::ACTION)
+                esc(crate::first_run::sessions::START)
             );
         }
         o.push_str("</div>");

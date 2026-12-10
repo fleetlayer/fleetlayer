@@ -43,6 +43,31 @@ public enum Copy {
         public static let copied = "Copied"
         public static let copy = "Copy"
     }
+    public enum Empty {
+        public enum Machines {
+            public static let body = "Run this on a computer to add it."
+            public static let noSessionsYet = "No sessions yet"
+            public static let title = "Your computers show up here"
+        }
+        public enum Overview {
+            public static let body = "Run this on the computer your agents work on. It shows up here within a minute."
+            public static func firstSession(machine: String) -> String { "Your computer \(machine) is connected. Start a session here, or in your terminal as you always do." }
+            public static let learn = "How adding a computer works"
+            public static let title = "Add your first computer"
+        }
+        public enum Sessions {
+            public static let addComputer = "Add a computer"
+            public static let body = "Start one here, or in your terminal as you always do."
+            public static let filtered = "No sessions here"
+            public static let noComputer = "Add a computer first, then start a session on it."
+            public static let start = "Start a session"
+            public static let terminalOnly = "Start one in your terminal as you always do. It shows up here."
+            public static let title = "Your sessions show up here"
+        }
+        public enum Todo {
+            public static let title = "All caught up"
+        }
+    }
     public enum Prompt {
         public static let hasPlan = "Has a plan to approve"
         public static let hasQuestion = "Has a question"

@@ -10,6 +10,7 @@ import ai.fleetlayer.mobile.core.find
 import ai.fleetlayer.mobile.core.fold
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Grouping
+import ai.fleetlayer.mobile.core.Copy
 import ai.fleetlayer.mobile.core.RowSize
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.SessionOrder
@@ -270,7 +271,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
             when {
                 !model.loaded && model.link == Link.CONNECTING -> Spinner(Modifier.align(Alignment.Center))
                 model.loaded && model.sections.isEmpty() ->
-                    Empty("Your sessions show up here", "Start one in your terminal on any of your computers.")
+                    Empty(Copy.Empty.Sessions.title, Copy.Empty.Sessions.body)
                 typed && sections.isEmpty() && TranscriptSearch.problem(search) != null ->
                     Unavailable("No Results for “${search.trim()}”", Symbols.search, "Check the spelling or try a new search.")
             }

@@ -262,7 +262,7 @@ struct MachinesView: View {
                 // there's more to tell machines apart (as on the web's first run).
                 Text(
                     model.fleet.sessions.isEmpty && node.online != false
-                        ? "No sessions yet"
+                        ? Copy.Empty.Machines.noSessionsYet
                         : [node.user, node.version.map { "v\($0)" }].compactMap { $0 }.joined(separator: " · ")
                 )
                 .font(Measure.detail(compact)).foregroundStyle(.secondary)

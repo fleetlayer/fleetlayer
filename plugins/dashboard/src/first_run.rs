@@ -2,8 +2,8 @@
 //! Approvals and Questions, in one shape. A headline saying what shows up here, at most one line on how to make it
 //! appear, and one action: a button, or the one command to run on a computer, with Copy.
 //!
-//! The words follow the copy deck's `[empty.*]` sections, to move into `crates/fleetlayer-protocol/copy.toml` once it
-//! lands, so web, iOS, Android and the CLI say the same.
+//! The words are the copy deck's `[empty.*]` tables (`crates/fleetlayer-protocol/copy.toml`), so web, iOS, Android
+//! and the CLI say the same.
 
 use std::fmt::Write as _;
 
@@ -15,41 +15,19 @@ pub const INSTALL: &str = "curl -fsSL https://fleetlayer.ai/install | sh";
 /// The guide that walks a computer from that line to joining.
 pub const ADD_COMPUTER_GUIDE: &str = "https://fleetlayer.ai/docs/guides/node-services/";
 
+pub use fleetlayer_protocol::copy::common;
+pub use fleetlayer_protocol::copy::empty::{machines, sessions, todo};
+
 pub mod overview {
-    pub const TITLE: &str = "Add your first computer";
-    pub const BODY: &str = "Run this on the computer your agents work on. It shows up here within a minute.";
-    pub const LEARN: &str = "How adding a computer works";
-    /// HTML: the computer's name in bold, so the sentence doesn't start with a lower-case word.
+    pub use fleetlayer_protocol::copy::empty::overview::{BODY, LEARN, TITLE};
+    /// HTML: the computer's name in bold, so the sentence doesn't start with a lower-case word. The deck's sentence
+    /// holds no markup of its own, so only the name needs escaping.
     pub fn first_session_body(machine: &str) -> String {
-        format!(
-            "Your computer <strong>{}</strong> is connected. Start a session here, or in your terminal as you always do.",
+        fleetlayer_protocol::copy::empty::overview::first_session(&format!(
+            "<strong>{}</strong>",
             crate::views::esc(machine)
-        )
+        ))
     }
-}
-
-pub mod machines {
-    pub const TITLE: &str = "Your computers show up here";
-    pub const BODY: &str = "Run this on a computer to add it.";
-}
-
-pub mod sessions {
-    pub const TITLE: &str = "Your sessions show up here";
-    pub const BODY: &str = "Start one here, or in your terminal as you always do.";
-    pub const NO_COMPUTER: &str = "Add a computer first, then start a session on it.";
-    pub const ACTION: &str = "Start a session";
-    pub const ADD_COMPUTER: &str = "Add a computer";
-    /// A filter (a computer, a session manager) that matches no session.
-    pub const FILTERED: &str = "No sessions here";
-}
-
-pub mod todo {
-    pub const TITLE: &str = "All caught up";
-}
-
-pub mod common {
-    pub const COPY: &str = "Copy";
-    pub const COPIED: &str = "Copied";
 }
 
 /// What an empty state offers: a page to go to, or a command to run on a computer.
@@ -83,7 +61,7 @@ pub fn add_computer(title: &str, body: &str) -> String {
 /// Sessions with none anywhere: start one, or first add a computer to start it on.
 pub fn no_sessions(online: bool) -> String {
     if online {
-        block(sessions::TITLE, Some(sessions::BODY), Action::Button("/sessions/new", sessions::ACTION))
+        block(sessions::TITLE, Some(sessions::BODY), Action::Button("/sessions/new", sessions::START))
     } else {
         block(sessions::TITLE, Some(sessions::NO_COMPUTER), Action::Button("/machines", sessions::ADD_COMPUTER))
     }
@@ -112,7 +90,7 @@ pub fn machines_card(machines: &[(String, Vec<&Node>)]) -> String {
         let online = nodes.iter().find(|n| n.online);
         let os = nodes.iter().find_map(|n| n.status.as_ref().and_then(|x| x.os.as_deref()));
         let (d, word) = if online.is_some() {
-            (dot("ok", "Online"), "No sessions yet")
+            (dot("ok", "Online"), machines::NO_SESSIONS_YET)
         } else {
             (dot("bad", "Offline"), "Offline")
         };
@@ -128,7 +106,7 @@ pub fn machines_card(machines: &[(String, Vec<&Node>)]) -> String {
                 o,
                 r#"<div class="mstart"><a class="btn btn-primary" href="/sessions/new?node={}">{}</a></div>"#,
                 esc(&enc(&n.name)),
-                esc(sessions::ACTION)
+                esc(sessions::START)
             );
         }
         o.push_str("</div>");
