@@ -260,7 +260,11 @@ app", `device: true`, coming back to `ai.fleetlayer.mobile:/signin`). List a cli
 change it, a label say, and yours takes its place whole.
 
 Set `fleet:` to the control plane's public address too: someone who has just accepted an invite is then told, on the
-page they land on, to install the app and type that address.
+page they land on, to install the app and type that address. It asks the control plane's `/healthz` how phones reach
+it first. Through Fleetlayer's [relay](../relay.md), today's App Store app can't check that it's talking to your
+control plane, so the page leaves out the address and the link: it points them to the dashboard (`dashboard:`) and
+tells them whoever invited them can connect the fleet with Tailscale. When the control plane doesn't answer, the
+page names no address either.
 
 Everyone may sign in from it by default: the device acts as its person only, so it opens nothing they couldn't
 reach already. To keep someone out of the app, deny it:
