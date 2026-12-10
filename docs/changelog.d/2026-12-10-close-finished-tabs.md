@@ -1,0 +1,1 @@
+- **Agents close the tabs they've finished with.** An agent closes each tab it opened in the person's Chrome as soon as it's done there; only a tab handed to the person for a step stays open, until they've answered (the browser skill and the basics).
