@@ -197,6 +197,9 @@ pub mod method {
     /// Node → plugin: a session replies in a page's chat or reads its history, already allowed by the control plane
     /// (`link::PagesChatServe` → the plugin's answer: `{posted}` or `{session, messages}`).
     pub const PAGES_CHAT: &str = "_fleetlayer.dev/pages/chat";
+    /// Node → plugin: send an email the control plane already allowed, to a person's verified address (`MailSend` →
+    /// `MailQueued`), to a plugin with the `mailer` role. A page sent as an email is the first.
+    pub const MAIL_SEND: &str = "_fleetlayer.dev/mail/send";
 }
 
 pub mod meta_key {
@@ -320,68 +323,14 @@ pub struct Roles {
     /// machines, sending mail, posting to a team, or one that says nothing) gets none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub events_informational: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct PeopleRole {
-    /// The methods a person may call (`release`, `show`).
-    pub methods: Vec<String>,
-}
-
-/// `_fleetlayer.dev/person/call`: a person's call to a plugin.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct PersonCall {
-    /// `person:<handle>`, as the control plane named them.
-    pub person: String,
-    pub method: String,
-    #[serde(default)]
-    pub args: Value,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountsRole {
-    /// The harnesses whose accounts it chooses (`claude`).
-    pub harnesses: Vec<String>,
-}
-
-/// `_fleetlayer.dev/harness/account`: which account a session should run on.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountPick {
-    pub harness: String,
-    /// The session being resumed or moved, when it has an ID.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    /// The session showed its usage-limit menu: its account is full, whatever the readings say yet. The plugin counts
-    /// that account spent and never answers with it.
+    /// It sends email the control plane allowed (`_fleetlayer.dev/mail/send`): the mail plugin, which holds the
+    /// provider's secret.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub limited: bool,
+    pub mailer: bool,
 }
 
-/// `_fleetlayer.dev/harness/account`'s answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct AccountPicked {
-    /// Variables for the agent's process that put it on the chosen account. Empty: nothing to choose (no account has
-    /// room, or none is known), and the agent starts as it would have.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub env: std::collections::BTreeMap<String, String>,
-    /// The chosen account, as people read it (`account 4 (a@b.c, week 21%)`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<String>,
-    /// The account the session runs on now, when the plugin knows it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub current: Option<String>,
-    /// The chosen account is the one the session already runs on: nothing to move.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub same: bool,
-    /// Why there's no choice, when `env` is empty.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
-}
+pub use crate::mail::{MailInline, MailQueued, MailSend};
+pub use crate::people_accounts::{AccountPick, AccountPicked, AccountsRole, PeopleRole, PersonCall};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]

@@ -111,6 +111,7 @@ fn the_outbox_is_private_queues_once_and_keeps_no_content_once_sent() {
         next_at: 0,
         last_error: None,
         people: None,
+        inline: vec![],
     };
     assert!(o.put(&m).unwrap());
     assert!(!o.put(&m).unwrap(), "a redelivered event queues nothing more");
@@ -156,6 +157,7 @@ fn a_message_has_both_parts_and_a_stable_id() {
         next_at: 0,
         last_error: None,
         people: None,
+        inline: vec![],
     };
     let a = String::from_utf8(crate::provider::message("Fleet <fleet@example.com>", &m).unwrap().formatted()).unwrap();
     let b = String::from_utf8(crate::provider::message("Fleet <fleet@example.com>", &m).unwrap().formatted()).unwrap();
@@ -214,6 +216,7 @@ async fn postmark_gets_the_message_and_its_answers_decide_what_happens() {
         next_at: 0,
         last_error: None,
         people: None,
+        inline: vec![],
     };
     p.send("fleet@example.com", &m).await.unwrap();
     let req = rx.recv().await.unwrap();
@@ -353,6 +356,7 @@ fn test_mail() -> Mail {
         next_at: 0,
         last_error: None,
         people: None,
+        inline: vec![],
     }
 }
 
@@ -412,4 +416,64 @@ async fn ses_requests_are_signed_with_sigv4() {
     let body: Value = serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
     assert_eq!(body["Destination"]["ToAddresses"], json!(["sam@example.com"]));
     assert!(matches!(p.send("fleet@example.com", &test_mail()).await, Err(Fail::Never(_))));
+}
+
+fn with_image() -> Mail {
+    use base64::Engine;
+    Mail {
+        kind: "page".into(),
+        html: "<p><img src=\"cid:shot-1.jpg\" alt=\"Shot\"></p>".into(),
+        inline: vec![fleetlayer_protocol::ext::MailInline {
+            cid: "shot-1.jpg".into(),
+            content_type: "image/jpeg".into(),
+            name: "shot.jpg".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(b"\xff\xd8\xffjpeg"),
+        }],
+        ..test_mail()
+    }
+}
+
+/// A page's images go inside the email, shown by content ID, whichever way it goes out.
+#[tokio::test]
+async fn images_go_inside_the_email_for_every_provider() {
+    let m = with_image();
+    let smtp = String::from_utf8(crate::provider::message("fleet@example.com", &m).unwrap().formatted()).unwrap();
+    assert!(smtp.contains("multipart/related") && smtp.contains("multipart/alternative"), "{smtp}");
+    assert!(smtp.contains("Content-ID: <shot-1.jpg>") && smtp.contains("Content-Disposition: inline"), "{smtp}");
+    assert!(smtp.contains("image/jpeg"), "{smtp}");
+    let plain = String::from_utf8(crate::provider::message("fleet@example.com", &test_mail()).unwrap().formatted());
+    assert!(!plain.unwrap().contains("multipart/related"), "no images, no related part");
+
+    let (base, mut rx) = fake_api(&["200 OK"]).await;
+    Postmark::for_test(base, "tok".into()).send("fleet@example.com", &m).await.unwrap();
+    let req = rx.recv().await.unwrap();
+    let body: Value = serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+    assert_eq!(body["Attachments"][0]["ContentID"], "cid:shot-1.jpg");
+    assert_eq!(
+        (&body["Attachments"][0]["Name"], &body["Attachments"][0]["ContentType"]),
+        (&json!("shot.jpg"), &json!("image/jpeg"))
+    );
+
+    let (base, mut rx) = fake_api(&["200 OK"]).await;
+    crate::provider::Resend::for_test(base, "re".into()).send("fleet@example.com", &m).await.unwrap();
+    let req = rx.recv().await.unwrap();
+    let body: Value = serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+    assert_eq!(
+        (&body["attachments"][0]["content_id"], &body["attachments"][0]["filename"]),
+        (&json!("shot-1.jpg"), &json!("shot.jpg"))
+    );
+
+    let (base, mut rx) = fake_api(&["200 OK"]).await;
+    crate::provider::Ses::for_test(base, "AKID", "secret").send("fleet@example.com", &m).await.unwrap();
+    let req = rx.recv().await.unwrap();
+    let body: Value = serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+    use base64::Engine;
+    let raw =
+        base64::engine::general_purpose::STANDARD.decode(body["Content"]["Raw"]["Data"].as_str().unwrap()).unwrap();
+    let raw = String::from_utf8(raw).unwrap();
+    assert!(
+        raw.contains("multipart/related") && raw.contains("Content-ID: <shot-1.jpg>"),
+        "the MIME message, as for SMTP"
+    );
+    assert!(body["Content"]["Simple"].is_null());
 }

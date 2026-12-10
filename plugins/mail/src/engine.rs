@@ -147,6 +147,7 @@ impl Engine {
             next_at: now_ms,
             last_error: None,
             people: None,
+            inline: vec![],
         })))
     }
 }

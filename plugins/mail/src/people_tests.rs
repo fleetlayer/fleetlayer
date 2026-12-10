@@ -270,6 +270,7 @@ async fn statuses_when_refused(tell_people: bool, refuse: &'static [&'static str
         refused: Mutex::new(None),
         node: "agents-mail".into(),
         people: tell_people.then(|| Mutex::new(People::open(&config.state_dir, None))),
+        per_person: Mutex::default(),
         config,
     });
     crate::subscribe(r.clone()).await;
@@ -340,6 +341,7 @@ async fn the_plugin_holds_sends_and_says_how_it_went() {
         refused: Mutex::new(None),
         node: "agents-mail".into(),
         people: Some(Mutex::new(People::open(&config.state_dir, config.section.settings_url.clone()))),
+        per_person: Mutex::default(),
         config,
     };
     let due_now = || {
@@ -399,4 +401,64 @@ async fn the_plugin_holds_sends_and_says_how_it_went() {
     for e in &published {
         assert!(!e.to_string().contains("alex@example.com"), "no address published: {e}");
     }
+}
+
+/// An email the control plane allowed (a page): queued once per key, sent with its images, and refused for an address
+/// that bounced for good.
+#[tokio::test]
+async fn an_allowed_email_goes_once_with_its_images() {
+    use base64::Engine;
+    let d = tempfile::tempdir().unwrap();
+    let section: crate::config::Section = serde_json::from_value(json!({
+        "from": "Fleetlayer <fleet@example.com>", "provider": "smtp", "smtp": {"host": "smtp.example.com"},
+        "manage_url": "https://signin.example.com/", "state_dir": d.path()}))
+    .unwrap();
+    let config = crate::config::Config::from_section(d.path(), section).unwrap();
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
+    let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(FakeNode(Arc::new(Mutex::new(vec![])))));
+    let (_node, _) = fleetlayer_plugin::connect(br, bw, Arc::new(FakeNode(Arc::new(Mutex::new(vec![])))));
+    let sent = Arc::new(std::sync::Mutex::new(vec![]));
+    let r = crate::Running {
+        engine: Mutex::new(crate::engine::Engine::open(&config.state_dir, None, "https://signin.example.com/".into())),
+        suppressed: Mutex::new(crate::engine::Suppressed::open(&config.state_dir)),
+        outbox: Outbox::open(&config.state_dir).unwrap(),
+        provider: Box::new(FakeProvider(sent.clone())),
+        peer,
+        problem: Mutex::new(None),
+        refused: Mutex::new(None),
+        node: "agents-mail".into(),
+        people: None,
+        per_person: Mutex::default(),
+        config,
+    };
+    let s = fleetlayer_protocol::ext::MailSend {
+        key: "page-41".into(),
+        kind: "page".into(),
+        person: "person:sam".into(),
+        to: "sam@example.com".into(),
+        subject: "Daily report".into(),
+        text: "Shipped today".into(),
+        html: "<p>Shipped today <img src=\"cid:a.jpg\"></p>".into(),
+        inline: vec![fleetlayer_protocol::ext::MailInline {
+            cid: "a.jpg".into(),
+            content_type: "image/jpeg".into(),
+            name: "a.jpg".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(b"jpeg"),
+        }],
+    };
+    assert!(r.send(&s).await.unwrap().queued);
+    assert!(r.send(&s).await.unwrap().queued, "the same key again: answered, not queued twice");
+    r.round().await;
+    let got = sent.lock().unwrap().clone();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!((got[0].kind.as_str(), got[0].inline.len()), ("page", 1));
+    let log = std::fs::read_to_string(d.path().join("sent.log")).unwrap();
+    assert!(log.contains("page-41 page sent") && !log.contains("sam@"), "{log}");
+
+    let bounce = json!({"channel": "mail-bounces", "kind": "postmark.bounce", "body": {"hard": true,
+        "addressSha256": hex::encode(<sha2::Sha256 as sha2::Digest>::digest(b"sam@example.com")), "domain": "example.com"}});
+    r.suppressed.lock().await.take(&bounce);
+    let e = r.send(&fleetlayer_protocol::ext::MailSend { key: "page-42".into(), ..s }).await.unwrap_err();
+    assert!(e.message.contains("bounced for good"), "{e:?}");
 }
