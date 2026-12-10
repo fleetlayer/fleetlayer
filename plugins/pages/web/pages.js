@@ -528,7 +528,21 @@
 
     // The bottom input: Return sends, Shift+Return is a new line.
     const form = side.querySelector(".composer");
-    const grow = (t) => { t.style.height = "auto"; t.style.height = `${Math.min(t.scrollHeight, 128)}px`; };
+    // A draft past one line takes the row's whole width, with the buttons on a row under it, until it's emptied
+    // (Nathan, 10 Dec 2026: Stop and Send squeezed a multi-line message; DESIGN.md "Chat").
+    const grow = (t) => {
+      const row = t.closest(".composer-row");
+      if (row) {
+        if (!t.value) row.classList.remove("is-multiline");
+        else if (!row.classList.contains("is-multiline")) {
+          t.style.height = "auto";
+          const line = parseFloat(getComputedStyle(t).lineHeight) || 22;
+          if (t.value.includes("\n") || t.scrollHeight > line * 2.2) row.classList.add("is-multiline");
+        }
+      }
+      t.style.height = "auto";
+      t.style.height = `${Math.min(t.scrollHeight, 128)}px`;
+    };
     box.addEventListener("input", () => grow(box));
     box.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }

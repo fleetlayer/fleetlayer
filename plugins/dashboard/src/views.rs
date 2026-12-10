@@ -1567,25 +1567,7 @@ pub fn session_page(
             sec_head("s-handoffs", "Handoffs", Some(handoffs.len()), None)
         );
         for h in handoffs {
-            let into = h["toSessionId"].as_str() == Some(x.session_id.as_str());
-            let other = if into { h["from"].as_str() } else { h["to"].as_str() }.unwrap_or_default();
-            let other_id = if into { h["fromSessionId"].as_str() } else { h["toSessionId"].as_str() };
-            let other_html = match (other.is_empty(), other_id, other.rsplit_once('@')) {
-                (true, _, _) => "a session you can't see".to_string(),
-                (false, Some(id), Some((_, node))) => {
-                    format!(r#"<a href="/sessions/{}/{}">{}</a>"#, esc(&enc(node)), esc(&enc(id)), addr(other))
-                }
-                _ => addr(other),
-            };
-            let by =
-                h["by"].as_str().filter(|b| !b.is_empty()).map(|b| format!(" · by {}", addr(b))).unwrap_or_default();
-            let _ = write!(
-                facts,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{} {other_html}</p><p class="row-sub">{}{by}</p></div></div>"#,
-                tile("arrow-right", if into { "accent" } else { "" }),
-                if into { "Handed over from" } else { "Handed over to" },
-                esc(&ago_iso(h["createdAt"].as_str(), c.now)),
-            );
+            facts.push_str(&handoff_parts::row(h, &x.session_id, c.now));
         }
         facts.push_str("</div></section>");
     }
@@ -1605,7 +1587,7 @@ pub fn session_page(
         None => {
             let _ = write!(
                 o,
-                r#"<section class="chat" aria-label="Conversation" data-chat="{}/chat" data-epoch="" data-offset="0" data-busy="{}" data-load="tail" data-node="{}"><div class="chat-scroll" tabindex="0"><ol class="chat-rows" aria-busy="true"></ol><div class="chat-loading" role="status" aria-label="Reading the conversation"><i class="bone"></i><i class="bone is-you"></i><i class="bone is-long"></i><i class="bone"></i></div><noscript><p class="chat-older"><a class="btn btn-sm" href="{}?full=1">Show the conversation</a></p></noscript>{waiting}{}</div><button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button><div class="chat-foot">{composer}</div></section>"#,
+                r#"<section class="chat" aria-label="Conversation" data-chat="{}/chat" data-epoch="" data-offset="0" data-busy="{}" data-load="tail" data-node="{}"><div class="chat-scroll" tabindex="0"><ol class="chat-rows" aria-busy="true"></ol><div class="chat-loading" role="status" aria-label="Reading the conversation"><i class="bone"></i><i class="bone is-you"></i><i class="bone is-long"></i><i class="bone"></i></div><noscript><p class="chat-older"><a class="btn btn-sm" href="{}?full=1">Show the conversation</a></p></noscript>{waiting}{}</div><div class="chat-foot"><button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button>{composer}</div></section>"#,
                 esc(&w_base(&w)),
                 session_busy(x),
                 esc(&x.node),
@@ -1669,7 +1651,7 @@ pub fn session_page(
             if live {
                 let _ = write!(
                     o,
-                    r#"<button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button><div class="chat-foot">{composer}</div>"#,
+                    r#"<div class="chat-foot"><button type="button" class="chat-jump btn btn-sm" hidden>{}Latest</button>{composer}</div>"#,
                     icon("arrow-down")
                 );
             }
@@ -1774,6 +1756,8 @@ fn w_base(w: &crate::chat::Where) -> String {
 
 #[path = "views_access.rs"]
 mod access_parts;
+#[path = "views_handoff.rs"]
+mod handoff_parts;
 use access_parts::{held_approvals, recent_windows};
 
 #[cfg(test)]

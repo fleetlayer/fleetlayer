@@ -1526,6 +1526,15 @@ async fn page_session(
     let handoffs: Vec<Value> = handoffs
         .into_iter()
         .filter(|h| h["fromSessionId"].as_str() == Some(id.as_str()) || h["toSessionId"].as_str() == Some(id.as_str()))
+        // The other end by its tab's name where this person can see it, never its raw ID (Nathan, 10 Dec 2026).
+        .map(|mut h| {
+            for (sid, name) in [("fromSessionId", "fromName"), ("toSessionId", "toName")] {
+                if let Some(o) = h[sid].as_str().and_then(|i| snap.sessions.iter().find(|s| s.session_id == i)) {
+                    h[name] = Value::String(o.name());
+                }
+            }
+            h
+        })
         .collect();
     let powers = app.powers(&v).await;
     let now = views::now_ms();
