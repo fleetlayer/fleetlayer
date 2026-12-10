@@ -149,7 +149,7 @@ pub struct AnsweredBy {
 
 /// A person typing an answer to a form, no content (sc-12196): from the control plane to the session's node
 /// ([`FORM_TYPING`](crate::link::method::FORM_TYPING), `session` its tab or ID) and from the node to the form's plugin
-/// ([`FORM_TYPING`](crate::ext::method::FORM_TYPING), `session` its ID). `person` is the plane's word for who's signed in.
+/// ([`FORM_TYPING`](crate::ext::method::FORM_TYPING), `session` its ID). `person` is who's typing, by their display name (their handle when they have none).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FormTyping {
