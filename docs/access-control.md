@@ -493,9 +493,9 @@ before each agent's first `use_tool`, `sync`, `admin`, `write`, `connect` or `pu
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:
 the person sees the program and the arguments it will run, and an approval holds for exactly those. A message to a
 session on another node asks once for each pair of nodes (`message` to `another-machine`, `for: 30d`, renewed while
-it's used): the person reads "planning on laptop wants to message review on server", and Allow lets every session on
-laptop, now and later, message every session on server, until it lapses unused or they revoke it in Approvals, which
-shows when it was last used. The other way round is its own pair. Messages on the same node never ask; nor does a
+it's used): the person reads "Messages from laptop to server", with "planning on laptop wants to message review on
+server" below it, and Allow lets every session on laptop message every session on server, now and later, until it
+lapses unused or they revoke it in Approvals, which shows when it was last used. The other way round is its own pair. Messages on the same node never ask; nor does a
 reply to a message the control plane delivered, nor a session's word to the session that started it, both as the
 control plane recorded them, never as the sender says. The approval is keyed by the two nodes as the control plane
 knows them (each one's name, when it joined and its signing key), so a node that joins again under the same name, or

@@ -12,6 +12,7 @@ public enum Copy {
         public static let everyone = "everyone"
         public static let may = "may"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
+        public static func messageBetween(from: String, to: String) -> String { "Messages from \(from) to \(to)" }
         public static func openWindow(name: String) -> String { "wants to open the \(name) window" }
         public static func other(verb: String, what: String) -> String { "wants to \(verb) \(what)" }
         public static func proposeInstructions(whom: String) -> String { "proposes new fleet instructions for \(whom)" }

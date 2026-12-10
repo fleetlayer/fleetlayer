@@ -284,6 +284,16 @@ fn subject(who: &str, verb: &str, to: &str) -> Vec<Part> {
 
 /// The parts of a request to do `verb` to `to`, as `who` (see [`ask_line`]).
 pub fn ask_parts(who: &str, verb: &str, to: &str) -> Vec<Part> {
+    // A message asked once per pair of machines (sc-11020): what's decided, the pair's key left out.
+    if verb == "message"
+        && let (Some(("*", from)), Some(("*", into))) =
+            (who.rsplit_once('@'), to.split('#').next().unwrap_or(to).rsplit_once('@'))
+        && checked(from)
+        && checked(into)
+    {
+        let both = [("from", machine(from)), ("to", machine(into))];
+        return fill(crate::copy::approval::MESSAGE_BETWEEN, &both);
+    }
     capitalised(fill(crate::copy::approval::SENTENCE, &[("who", subject(who, verb, to)), ("ask", ask(verb, to))]))
 }
 
@@ -606,7 +616,7 @@ mod tests {
         // A message asked once per pair of machines (sc-11020): the pair's key isn't for the person.
         assert_eq!(
             plain_text(&ask_parts("*@laptop", "message", "*@server#0a1b2c3d4e5f6a7b")),
-            "Every session on laptop wants to message every session on server"
+            "Messages from laptop to server"
         );
         assert_eq!(
             plain_text(&ask_predicate_parts("use_tool", "tool:browser@laptop")),

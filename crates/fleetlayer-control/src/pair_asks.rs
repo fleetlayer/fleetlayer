@@ -12,16 +12,14 @@ use crate::App;
 
 /// One node as the plane knows it: its name, when it joined and its signing key ("" before it sent one).
 async fn identity(app: &App, tenant: &str, node: &str) -> anyhow::Result<String> {
-    let row = sqlx::query(
-        "SELECT created_at, COALESCE(sign_key, '') FROM nodes WHERE name = ? ORDER BY tenant = ? DESC LIMIT 1",
-    )
-    .bind(node)
-    .bind(tenant)
-    .fetch_optional(&app.db)
-    .await?;
+    let row = sqlx::query("SELECT created_at, COALESCE(sign_key, '') FROM nodes WHERE tenant = ? AND name = ?")
+        .bind(tenant)
+        .bind(node)
+        .fetch_optional(&app.db)
+        .await?;
     Ok(match row {
         Some(r) => format!("{node}|{}|{}", r.get::<i64, _>(0), r.get::<String, _>(1)),
-        // Not one of this plane's own nodes (a connected fleet's): its name is all there is.
+        // Not one of this tenant's nodes: its name is all there is, and nothing of another tenant's nodes goes in.
         None => format!("{node}||"),
     })
 }
@@ -57,6 +55,23 @@ pub async fn held(
     Ok(Some((subject, held, true)))
 }
 
+/// Forget the pairs a removed node was in (`db::remove_node`): they could never match again, and a list of approvals the
+/// person revokes from shows only ones that still hold.
+pub async fn forget_node(db: &crate::db::Db, tenant: &str, node: &str) -> anyhow::Result<()> {
+    let (from, into) = (format!("*@{node}"), format!("*@{node}#"));
+    sqlx::query(
+        "DELETE FROM approvals WHERE tenant = ? AND verb = 'message'
+           AND (subject = ? OR substr(target, 1, length(?)) = ?)",
+    )
+    .bind(tenant)
+    .bind(&from)
+    .bind(&into)
+    .bind(&into)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// What the person is asked: who wants to message whom, and all that an Allow lets through.
 pub fn detail(who: &str, target: &str, hold_ms: i64) -> String {
     let node = |s: &str| s.rsplit_once('@').map(|(_, n)| n.to_string()).unwrap_or_default();
@@ -64,12 +79,12 @@ pub fn detail(who: &str, target: &str, hold_ms: i64) -> String {
     let tab = |s: &str| s.rsplit_once('@').map(|(t, _)| t.to_string()).unwrap_or_default();
     let first = format!("{} on {from} wants to message {} on {to}.", tab(who), tab(target));
     if hold_ms == crate::policy::ONCE {
-        return format!("{first} Allowing lets this one message through.");
+        return format!("{first} Allowing it lets this one message through.");
     }
     let days = (hold_ms / 86_400_000).max(1);
     let days = if days == 1 { "a day".to_string() } else { format!("{days} days") };
     format!(
-        "{first} Allowing lets every session on {from}, now and later, message every session on {to} for {days}, \
+        "{first} Allowing it lets every session on {from} message every session on {to}, now and later, for {days}, \
          renewed while it's used. Revoke it in Approvals."
     )
 }
@@ -82,8 +97,8 @@ mod tests {
     fn the_ask_says_who_whom_and_all_it_lets_through() {
         assert_eq!(
             detail("planning@laptop", "review@server", 30 * 86_400_000),
-            "planning on laptop wants to message review on server. Allowing lets every session on laptop, now and \
-             later, message every session on server for 30 days, renewed while it's used. Revoke it in Approvals."
+            "planning on laptop wants to message review on server. Allowing it lets every session on laptop message \
+             every session on server, now and later, for 30 days, renewed while it's used. Revoke it in Approvals."
         );
     }
 }

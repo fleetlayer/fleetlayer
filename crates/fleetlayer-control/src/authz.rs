@@ -1553,7 +1553,8 @@ pub struct Strong {
 /// approval request, and no renewal of one.
 pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> Dry {
     let Ok(fleet) = app.authz.fleet(&app.db).await else { return Dry::Denied };
-    let tenants: Vec<String> = fleet.deciders_from(Some(home), who, target).iter().map(|t| t.id.clone()).collect();
+    let deciders = fleet.deciders_from(Some(home), who, target);
+    let tenants: Vec<String> = deciders.iter().map(|t| t.id.clone()).collect();
     if tenants.is_empty() {
         return Dry::Denied;
     }
@@ -1589,14 +1590,16 @@ pub async fn dry(app: &App, home: &str, who: &str, verb: &str, target: &str) -> 
             strong: sensitive
                 .map(|h| Strong { owner: h.owner.clone(), once: crate::sensitive::hold(asked) == crate::policy::ONCE }),
         };
-        // As [`decide_in`]: a message to another node is looked up under its pair of nodes, and a reply never asks.
+        // As [`decide_in`]: a message to another node is looked up under its pair of nodes, and a reply or a child's
+        // word to its parent never asks.
         let scope = Scope::from_home(&fleet, t, Some(home));
-        let (subject, held) = match crate::pair_asks::held(app, &s.tenant, (p, scope), (who, verb, target), reply).await
-        {
-            Ok(Some((subject, held, _))) => (subject, held),
-            Ok(None) => continue,
-            Err(_) => return ask(None),
-        };
+        let exempt = reply || (verb == "message" && child_of_target(app, &deciders, home, who, target).await);
+        let (subject, held) =
+            match crate::pair_asks::held(app, &s.tenant, (p, scope), (who, verb, target), exempt).await {
+                Ok(Some((subject, held, _))) => (subject, held),
+                Ok(None) => continue,
+                Err(_) => return ask(None),
+            };
         match crate::approvals::peek(&app.db, &s.tenant, &subject, verb, &held, sensitive.is_some()).await {
             Ok(crate::approvals::Peek::Approved { until: e, once }) => {
                 if let Some(h) = sensitive {

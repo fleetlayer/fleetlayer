@@ -47,6 +47,11 @@ async fn a_message_to_another_node_asks_once_for_the_pair() {
     // Held while it's used, with its last use shown beside it for the person to revoke.
     let held = crate::approvals::held(&app.db, "default").await.unwrap();
     assert!(held[0]["lastUsedAt"].as_i64().is_some(), "{}", held[0]);
+    // A removed node's pairs go with it: Approvals lists only what still holds.
+    let before = crate::approvals::held(&app.db, "default").await.unwrap().len();
+    assert!(crate::db::remove_node(&app.db, "default", "server").await.unwrap());
+    assert_eq!(crate::approvals::held(&app.db, "default").await.unwrap().len(), before - 1);
+    crate::db::enrol(&app.db, "default", "server").await.unwrap();
     // The other way is its own pair.
     assert!(check(&app, "default", "ops@server", "message", "other@laptop").await.is_err());
 }

@@ -13,6 +13,7 @@ object Copy {
         const val everyone: String = "everyone"
         const val may: String = "may"
         fun message(whom: String): String = "wants to message ${whom}"
+        fun messageBetween(from: String, to: String): String = "Messages from ${from} to ${to}"
         fun openWindow(name: String): String = "wants to open the ${name} window"
         fun other(verb: String, what: String): String = "wants to ${verb} ${what}"
         fun proposeInstructions(whom: String): String = "proposes new fleet instructions for ${whom}"
