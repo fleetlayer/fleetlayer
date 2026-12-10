@@ -1,0 +1,54 @@
+Job `mobile-core` in workflow `ci`
+
+Declared inputs:
+  apps/mobile/core/** (30 files)
+    apps/mobile/core/.gitignore
+    apps/mobile/core/Package.swift
+    apps/mobile/core/Sources/FleetlayerCore/API.swift
+    apps/mobile/core/Sources/FleetlayerCore/Approvals.swift
+    apps/mobile/core/Sources/FleetlayerCore/Conversation.swift
+    apps/mobile/core/Sources/FleetlayerCore/Copy.swift
+    apps/mobile/core/Sources/FleetlayerCore/DemoProposal.swift
+    apps/mobile/core/Sources/FleetlayerCore/DisplayClock.swift
+    apps/mobile/core/Sources/FleetlayerCore/Envelope.swift
+    apps/mobile/core/Sources/FleetlayerCore/Files.swift
+    apps/mobile/core/Sources/FleetlayerCore/Images.swift
+    apps/mobile/core/Sources/FleetlayerCore/Models.swift
+    apps/mobile/core/Sources/FleetlayerCore/NodeRestart.swift
+    apps/mobile/core/Sources/FleetlayerCore/Outbox.swift
+    apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift
+    apps/mobile/core/Sources/FleetlayerCore/Sayable.swift
+    apps/mobile/core/Sources/FleetlayerCore/Search.swift
+    apps/mobile/core/Sources/FleetlayerCore/Sender.swift
+    apps/mobile/core/Sources/FleetlayerCore/SessionList.swift
+    apps/mobile/core/Sources/FleetlayerCore/Settings.swift
+    apps/mobile/core/Sources/FleetlayerCore/Timeline.swift
+    apps/mobile/core/Sources/FleetlayerCore/Usage.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/APITests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/ApprovalDetailTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/ApprovalTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/CoreTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/FileTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/SearchTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/image-lines.json
+
+Derived inputs:
+  Cargo.lock (lockfile)
+  mise.toml (toolchain pin)
+  rust-toolchain.toml (toolchain pin)
+  **/package.json (every package.json, 5 files)
+    apps/chrome/package.json
+    crates/fleetlayer-tab-badge/package.json
+    plugins/pages/editor/package.json
+    plugins/signin/age/package.json
+    site/package.json
+
+Also hashed:
+  cigen 0.4.0
+  the job's definition (workflows.ci.jobs.mobile-core)
+  the settings of workflow `ci`
+  the actions cigen writes for it: `actions/checkout` v7.0.1
+  image `ghcr.io/fleetlayer/fleetlayer/mirror/swift:6.2@sha256:0d7fe11f21b21b0c5ee4100dea8b1c002ee80ef9768c8800a27ecb0fea6f7a95`, pinned by digest
+
+Hash: eaa7c57ada9b593d6a38617b35bee6e05577a27f35c26b230f0df98dbef82767

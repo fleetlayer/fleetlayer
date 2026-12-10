@@ -1,0 +1,286 @@
+Job `sync-tests` in workflow `ci`
+
+Declared inputs:
+  crates/fleetlayer-protocol/** (33 files)
+    crates/fleetlayer-protocol/COMMIT
+    crates/fleetlayer-protocol/Cargo.toml
+    crates/fleetlayer-protocol/build.rs
+    crates/fleetlayer-protocol/contracts.toml
+    crates/fleetlayer-protocol/copy.toml
+    crates/fleetlayer-protocol/mcp-tools.json
+    crates/fleetlayer-protocol/schemas/link.json
+    crates/fleetlayer-protocol/schemas/plugin.json
+    crates/fleetlayer-protocol/src/acp.rs
+    crates/fleetlayer-protocol/src/build.rs
+    crates/fleetlayer-protocol/src/contract.rs
+    crates/fleetlayer-protocol/src/copy.rs
+    crates/fleetlayer-protocol/src/copy_gen.rs
+    crates/fleetlayer-protocol/src/ext.rs
+    crates/fleetlayer-protocol/src/forms.rs
+    crates/fleetlayer-protocol/src/lib.rs
+    crates/fleetlayer-protocol/src/link.rs
+    crates/fleetlayer-protocol/src/link_search.rs
+    crates/fleetlayer-protocol/src/link_settings.rs
+    crates/fleetlayer-protocol/src/local.rs
+    crates/fleetlayer-protocol/src/mcp.rs
+    crates/fleetlayer-protocol/src/names.rs
+    crates/fleetlayer-protocol/src/plain.rs
+    crates/fleetlayer-protocol/src/room.rs
+    crates/fleetlayer-protocol/src/rpc.rs
+    crates/fleetlayer-protocol/src/seal_key.rs
+    crates/fleetlayer-protocol/src/secret_put.rs
+    crates/fleetlayer-protocol/src/session_action.rs
+    crates/fleetlayer-protocol/src/session_list.rs
+    crates/fleetlayer-protocol/src/session_rules.rs
+    crates/fleetlayer-protocol/src/summary.rs
+    crates/fleetlayer-protocol/src/yaml_text.rs
+    crates/fleetlayer-protocol/tests/contracts.rs
+  crates/fleetlayer-sync/** (121 files)
+    crates/fleetlayer-sync/Cargo.toml
+    crates/fleetlayer-sync/rustfmt.toml
+    crates/fleetlayer-sync/src/io/copy.rs
+    crates/fleetlayer-sync/src/io/docs.rs
+    crates/fleetlayer-sync/src/io/mod.rs
+    crates/fleetlayer-sync/src/io/network.rs
+    crates/fleetlayer-sync/src/io/server.rs
+    crates/fleetlayer-sync/src/lib.rs
+    crates/fleetlayer-sync/src/macros.rs
+    crates/fleetlayer-sync/src/model/access_info.rs
+    crates/fleetlayer-sync/src/model/account.rs
+    crates/fleetlayer-sync/src/model/api.rs
+    crates/fleetlayer-sync/src/model/b64.rs
+    crates/fleetlayer-sync/src/model/clock.rs
+    crates/fleetlayer-sync/src/model/compression_service.rs
+    crates/fleetlayer-sync/src/model/core_config.rs
+    crates/fleetlayer-sync/src/model/core_ops.rs
+    crates/fleetlayer-sync/src/model/core_tree.rs
+    crates/fleetlayer-sync/src/model/crypto.rs
+    crates/fleetlayer-sync/src/model/entropy.rs
+    crates/fleetlayer-sync/src/model/errors.rs
+    crates/fleetlayer-sync/src/model/feature_flag.rs
+    crates/fleetlayer-sync/src/model/file.rs
+    crates/fleetlayer-sync/src/model/file_like.rs
+    crates/fleetlayer-sync/src/model/file_metadata.rs
+    crates/fleetlayer-sync/src/model/filename.rs
+    crates/fleetlayer-sync/src/model/hasher.rs
+    crates/fleetlayer-sync/src/model/json.rs
+    crates/fleetlayer-sync/src/model/lazy.rs
+    crates/fleetlayer-sync/src/model/meta.rs
+    crates/fleetlayer-sync/src/model/meta_conversions.rs
+    crates/fleetlayer-sync/src/model/mod.rs
+    crates/fleetlayer-sync/src/model/path_ops.rs
+    crates/fleetlayer-sync/src/model/pubkey.rs
+    crates/fleetlayer-sync/src/model/secret_filename.rs
+    crates/fleetlayer-sync/src/model/server_file.rs
+    crates/fleetlayer-sync/src/model/server_meta.rs
+    crates/fleetlayer-sync/src/model/server_ops.rs
+    crates/fleetlayer-sync/src/model/server_tree.rs
+    crates/fleetlayer-sync/src/model/signed_file.rs
+    crates/fleetlayer-sync/src/model/signed_meta.rs
+    crates/fleetlayer-sync/src/model/staged.rs
+    crates/fleetlayer-sync/src/model/symkey.rs
+    crates/fleetlayer-sync/src/model/text/buffer.rs
+    crates/fleetlayer-sync/src/model/text/conflict.rs
+    crates/fleetlayer-sync/src/model/text/mod.rs
+    crates/fleetlayer-sync/src/model/text/offset_types.rs
+    crates/fleetlayer-sync/src/model/text/operation_types.rs
+    crates/fleetlayer-sync/src/model/text/unicode_segs.rs
+    crates/fleetlayer-sync/src/model/text/units.rs
+    crates/fleetlayer-sync/src/model/tree_like.rs
+    crates/fleetlayer-sync/src/model/usage.rs
+    crates/fleetlayer-sync/src/model/validate.rs
+    crates/fleetlayer-sync/src/model/wire.rs
+    crates/fleetlayer-sync/src/model/wire_key.rs
+    crates/fleetlayer-sync/src/service/account.rs
+    crates/fleetlayer-sync/src/service/activity.rs
+    crates/fleetlayer-sync/src/service/documents.rs
+    crates/fleetlayer-sync/src/service/events.rs
+    crates/fleetlayer-sync/src/service/file.rs
+    crates/fleetlayer-sync/src/service/integrity.rs
+    crates/fleetlayer-sync/src/service/keychain.rs
+    crates/fleetlayer-sync/src/service/lb_id.rs
+    crates/fleetlayer-sync/src/service/mod.rs
+    crates/fleetlayer-sync/src/service/path.rs
+    crates/fleetlayer-sync/src/service/pin.rs
+    crates/fleetlayer-sync/src/service/share.rs
+    crates/fleetlayer-sync/src/service/sub_account.rs
+    crates/fleetlayer-sync/src/service/usage.rs
+    crates/fleetlayer-sync/src/subscribers/mod.rs
+    crates/fleetlayer-sync/src/subscribers/status.rs
+    crates/fleetlayer-sync/src/subscribers/syncer.rs
+    crates/fleetlayer-sync/tests/integration/account_service_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_auth_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_change_document_content_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_create_file_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_delete_file_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_get_document_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_move_file_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_new_account_tests.rs
+    crates/fleetlayer-sync/tests/integration/api_rename_file_tests.rs
+    crates/fleetlayer-sync/tests/integration/attachments_tests.rs
+    crates/fleetlayer-sync/tests/integration/core_ops_tests.rs
+    crates/fleetlayer-sync/tests/integration/delete_and_list_tests.rs
+    crates/fleetlayer-sync/tests/integration/document_tests.rs
+    crates/fleetlayer-sync/tests/integration/file_ops.rs
+    crates/fleetlayer-sync/tests/integration/fleetlayer_fixes_tests.rs
+    crates/fleetlayer-sync/tests/integration/get_usage_tests.rs
+    crates/fleetlayer-sync/tests/integration/integrity_tests.rs
+    crates/fleetlayer-sync/tests/integration/lazy_tests.rs
+    crates/fleetlayer-sync/tests/integration/link_tests.rs
+    crates/fleetlayer-sync/tests/integration/main.rs
+    crates/fleetlayer-sync/tests/integration/path_service_tests.rs
+    crates/fleetlayer-sync/tests/integration/path_tests.rs
+    crates/fleetlayer-sync/tests/integration/pin_service_tests.rs
+    crates/fleetlayer-sync/tests/integration/read_only_tests.rs
+    crates/fleetlayer-sync/tests/integration/sharing_contacts_tests.rs
+    crates/fleetlayer-sync/tests/integration/sharing_tests.rs
+    crates/fleetlayer-sync/tests/integration/sub_account_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_during_upload_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_props/starts.rs
+    crates/fleetlayer-sync/tests/integration/sync_props.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_concurrent_change_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_cycle_resolution_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_new_synced_client_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_new_unsynced_client_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_path_conflict_resolution_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_pending_share_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_share_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_synced_change_new_synced_client_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_synced_client_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_unsynced_change_new_synced_client_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_unsynced_change_synced_client_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_service_unsynced_client_tests.rs
+    crates/fleetlayer-sync/tests/integration/sync_worker_tests.rs
+    crates/fleetlayer-sync/tests/integration/tree_composition_tests.rs
+    crates/fleetlayer-sync/tests/integration/tree_tests.rs
+    crates/fleetlayer-sync/tests/integration/usage_tests.rs
+    crates/fleetlayer-sync/tests/integration/validate_tests.rs
+    crates/fleetlayer-sync/tests/integration/write_from_base_tests.rs
+  crates/fleetlayer-sync-server/** (22 files)
+    crates/fleetlayer-sync-server/Cargo.toml
+    crates/fleetlayer-sync-server/rustfmt.toml
+    crates/fleetlayer-sync-server/src/account_service.rs
+    crates/fleetlayer-sync-server/src/bin/fleetlayer-sync-server.rs
+    crates/fleetlayer-sync-server/src/config.rs
+    crates/fleetlayer-sync-server/src/document_service.rs
+    crates/fleetlayer-sync-server/src/error_handler.rs
+    crates/fleetlayer-sync-server/src/file_service.rs
+    crates/fleetlayer-sync-server/src/guard.rs
+    crates/fleetlayer-sync-server/src/history.rs
+    crates/fleetlayer-sync-server/src/in_process.rs
+    crates/fleetlayer-sync-server/src/lib.rs
+    crates/fleetlayer-sync-server/src/network.rs
+    crates/fleetlayer-sync-server/src/s3.rs
+    crates/fleetlayer-sync-server/src/schema.rs
+    crates/fleetlayer-sync-server/src/sub_account_service.rs
+    crates/fleetlayer-sync-server/src/utils.rs
+    crates/fleetlayer-sync-server/src/validation.rs
+    crates/fleetlayer-sync-server/tests/common/mod.rs
+    crates/fleetlayer-sync-server/tests/memory.rs
+    crates/fleetlayer-sync-server/tests/network.rs
+    crates/fleetlayer-sync-server/tests/s3.rs
+  crates/fleetlayer-sync-testutil/** (8 files)
+    crates/fleetlayer-sync-testutil/Cargo.toml
+    crates/fleetlayer-sync-testutil/rustfmt.toml
+    crates/fleetlayer-sync-testutil/src/assert.rs
+    crates/fleetlayer-sync-testutil/src/byte_source.rs
+    crates/fleetlayer-sync-testutil/src/gate.rs
+    crates/fleetlayer-sync-testutil/src/lib.rs
+    crates/fleetlayer-sync-testutil/src/prop.rs
+    crates/fleetlayer-sync-testutil/src/shrink.rs
+
+Derived inputs:
+  module:0:rust
+  Cargo.lock (lockfile)
+  mise.toml (toolchain pin)
+  rust-toolchain.toml (toolchain pin)
+  **/.cargo/config (from a module, no files)
+  **/.cargo/config.toml (from a module, no files)
+  **/Cargo.lock (from a module, 3 files)
+    Cargo.lock
+    crates/fleetlayer-plane/fuzz/Cargo.lock
+    plugins/matrix/Cargo.lock
+  **/Cargo.toml (from a module, 55 files)
+    Cargo.toml
+    crates/fleetlayer-accounts/Cargo.toml
+    crates/fleetlayer-cells/Cargo.toml
+    crates/fleetlayer-cli/Cargo.toml
+    crates/fleetlayer-control/Cargo.toml
+    crates/fleetlayer-gateway/Cargo.toml
+    crates/fleetlayer-models/Cargo.toml
+    crates/fleetlayer-node/Cargo.toml
+    crates/fleetlayer-oidc/Cargo.toml
+    crates/fleetlayer-plane/Cargo.toml
+    crates/fleetlayer-plane/fuzz/Cargo.toml
+    crates/fleetlayer-plugin/Cargo.toml
+    crates/fleetlayer-protocol/Cargo.toml
+    crates/fleetlayer-push/Cargo.toml
+    crates/fleetlayer-relay/Cargo.toml
+    crates/fleetlayer-secrets/Cargo.toml
+    crates/fleetlayer-sync/Cargo.toml
+    crates/fleetlayer-sync-folder/Cargo.toml
+    crates/fleetlayer-sync-server/Cargo.toml
+    crates/fleetlayer-sync-testutil/Cargo.toml
+    crates/fleetlayer-tab-badge/Cargo.toml
+    crates/fleetlayer-timeline/Cargo.toml
+    crates/fleetlayer-tlog/Cargo.toml
+    crates/fleetlayer-tls/Cargo.toml
+    crates/fleetlayer-web/Cargo.toml
+    plugins/1password/Cargo.toml
+    plugins/acp/Cargo.toml
+    plugins/ai-auth/Cargo.toml
+    plugins/approve-mac/Cargo.toml
+    plugins/capacity/Cargo.toml
+    plugins/claude-code/Cargo.toml
+    plugins/cookies/Cargo.toml
+    plugins/dashboard/Cargo.toml
+    plugins/egress/Cargo.toml
+    plugins/file-sync/Cargo.toml
+    plugins/harness/Cargo.toml
+    plugins/herdr/Cargo.toml
+    plugins/herdr-fleet/Cargo.toml
+    plugins/leases/Cargo.toml
+    plugins/machines/Cargo.toml
+    plugins/mail/Cargo.toml
+    plugins/matrix/Cargo.toml
+    plugins/orca/Cargo.toml
+    plugins/pages/Cargo.toml
+    plugins/plane-signer/Cargo.toml
+    plugins/presence/Cargo.toml
+    plugins/questions/Cargo.toml
+    plugins/rex/Cargo.toml
+    plugins/scheduler/Cargo.toml
+    plugins/shared-folders/Cargo.toml
+    plugins/signin/Cargo.toml
+    plugins/slack/Cargo.toml
+    plugins/spend/Cargo.toml
+    plugins/summaries/Cargo.toml
+    plugins/tmux/Cargo.toml
+  **/rust-toolchain (from a module, no files)
+  **/rust-toolchain.toml (from a module, 1 file)
+    rust-toolchain.toml
+  .cargo/config (from a module, no files)
+  .cargo/config.toml (from a module, no files)
+  /Cargo.lock (from a module, 1 file)
+    Cargo.lock
+  /Cargo.toml (from a module, 1 file)
+    Cargo.toml
+  /rust-toolchain (from a module, no files)
+  /rust-toolchain.toml (from a module, 1 file)
+    rust-toolchain.toml
+  **/package.json (every package.json, 5 files)
+    apps/chrome/package.json
+    crates/fleetlayer-tab-badge/package.json
+    plugins/pages/editor/package.json
+    plugins/signin/age/package.json
+    site/package.json
+
+Also hashed:
+  cigen 0.4.0
+  the job's definition (workflows.ci.jobs.sync-tests)
+  the settings of workflow `ci`
+  the digest of the job's modules (c4d0ee24f6739fa0)
+  the actions cigen writes for it: `actions/checkout` v7.0.1, `Swatinem/rust-cache` v2.9.3
+
+Hash: 0a50f873e83a539a9fc1ff6a6fd1d1f7fd7916bd35191e5952a1fe4e220236aa

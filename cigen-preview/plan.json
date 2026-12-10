@@ -1,0 +1,100 @@
+{
+  "workflows": [
+    {
+      "jobs": [
+        {
+          "config_id": "approve-mac",
+          "hash": null,
+          "id": "approve-mac",
+          "key": null,
+          "needs": [],
+          "planned": false,
+          "reason": "a job it needs always runs",
+          "verdict": "runs"
+        },
+        {
+          "config_id": "check",
+          "hash": null,
+          "id": "check",
+          "key": null,
+          "needs": [],
+          "planned": false,
+          "reason": "a job it needs always runs",
+          "verdict": "runs"
+        },
+        {
+          "config_id": "chrome",
+          "hash": "8c03f5feb31479981b648d30fa81526eeaab76bf4dcf2d18264acaa9dac90cd8",
+          "id": "chrome",
+          "key": "cigen/1/0/chrome/8c03f5feb31479981b648d30fa81526eeaab76bf4dcf2d18264acaa9dac90cd8",
+          "needs": [],
+          "planned": true,
+          "reason": "runs unless a pass is recorded under its key",
+          "verdict": "looks_up"
+        },
+        {
+          "config_id": "macos-keychain",
+          "hash": "525b25348fb9c93b4378cf2798b314fe4c0d97e09683f2454e20a53987933e4e",
+          "id": "macos-keychain",
+          "key": "cigen/1/0/macos-keychain/525b25348fb9c93b4378cf2798b314fe4c0d97e09683f2454e20a53987933e4e",
+          "needs": [],
+          "planned": true,
+          "reason": "runs unless a pass is recorded under its key",
+          "verdict": "looks_up"
+        },
+        {
+          "config_id": "matrix",
+          "hash": "86d038b231cf080a5c70a2a632170922f881b2f8c9049b5e5bd9c06c906a9d60",
+          "id": "matrix",
+          "key": "cigen/1/0/matrix/86d038b231cf080a5c70a2a632170922f881b2f8c9049b5e5bd9c06c906a9d60",
+          "needs": [],
+          "planned": true,
+          "reason": "runs unless a pass is recorded under its key",
+          "verdict": "looks_up"
+        },
+        {
+          "config_id": "migrations",
+          "hash": null,
+          "id": "migrations",
+          "key": null,
+          "needs": [],
+          "planned": false,
+          "reason": "a job it needs always runs",
+          "verdict": "runs"
+        },
+        {
+          "config_id": "mobile-android-core",
+          "hash": null,
+          "id": "mobile-android-core",
+          "key": null,
+          "needs": [],
+          "planned": false,
+          "reason": "a job it needs always runs",
+          "verdict": "runs"
+        },
+        {
+          "config_id": "mobile-core",
+          "hash": "eaa7c57ada9b593d6a38617b35bee6e05577a27f35c26b230f0df98dbef82767",
+          "id": "mobile-core",
+          "key": "cigen/1/0/mobile-core/eaa7c57ada9b593d6a38617b35bee6e05577a27f35c26b230f0df98dbef82767",
+          "needs": [],
+          "planned": true,
+          "reason": "runs unless a pass is recorded under its key",
+          "verdict": "looks_up"
+        },
+        {
+          "config_id": "sync-tests",
+          "hash": "0a50f873e83a539a9fc1ff6a6fd1d1f7fd7916bd35191e5952a1fe4e220236aa",
+          "id": "sync-tests",
+          "key": "cigen/1/0/sync-tests/0a50f873e83a539a9fc1ff6a6fd1d1f7fd7916bd35191e5952a1fe4e220236aa",
+          "needs": [],
+          "planned": true,
+          "reason": "runs unless a pass is recorded under its key",
+          "verdict": "looks_up"
+        }
+      ],
+      "name": "ci",
+      "planner": true
+    }
+  ]
+}

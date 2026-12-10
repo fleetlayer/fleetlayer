@@ -1,0 +1,194 @@
+# A dry run of CI on cigen (https://github.com/DocSpring/cigen), generated with cigen 0.4.0: CI's seven jobs and the
+# macOS and Approve (macOS) workflows' jobs, each with the files it depends on as `inputs`. Not used by any workflow yet: the output is in cigen-preview/.
+provider: github
+workflows:
+  ci:
+    skip: planner
+    github:
+      name: CI
+      on:
+        push:
+          branches: [main]
+          paths: ["**", "!docs/**", "!site/**", "!plugins-directory/**", "!README.md", "!CONTRIBUTING.md", "docs/guides/agents-know-fleetlayer.md"]
+        pull_request: {}
+        merge_group: {}
+      permissions:
+        contents: read
+      concurrency:
+        group: ci-${{ github.ref }}
+        cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    jobs:
+      check:
+        image: ubuntu-24.04
+        modules:
+          - rust: { components: [clippy] }
+        inputs:
+          include: ['**', docs/guides/agents-know-fleetlayer.md]
+          exclude: [docs/**, site/**, plugins-directory/**, README.md, CONTRIBUTING.md, apps/**, plugins/matrix/**]
+        github: { timeout-minutes: 30 }
+        steps:
+          - run: scripts/collect-skills "$RUNNER_TEMP/skills"
+          - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+          - run: cargo build --locked --workspace --bins
+          - run:
+              name: OpenBao policy check
+              command: |
+                curl -fsSL -o "$RUNNER_TEMP/bao.tar.gz" https://github.com/openbao/openbao/releases/download/v2.7.3/openbao_2.7.3_linux_amd64.tar.gz
+                echo "131df9a21cf3dd2dff47107110b369c9974cbdaa482bcbc723b81b3403c68ecd  $RUNNER_TEMP/bao.tar.gz" | sha256sum -c
+                tar xzf "$RUNNER_TEMP/bao.tar.gz" -C "$RUNNER_TEMP" bao
+                scripts/test-openbao-config target/debug/fleetlayer "$RUNNER_TEMP/bao"
+          - run:
+              name: Cell manager admission policies
+              command: |
+                python3 -c 'import yaml' || pip install --user pyyaml
+                scripts/cells-policy-test target/debug/fleetlayer-cells
+          - run: command -v tmux || { sudo apt-get update -q && sudo apt-get install -y -q tmux; }
+          - run:
+              command: cargo test --locked --workspace --exclude fleetlayer-sync
+              env: { FLEETLAYER_REQUIRE_TMUX: "1" }
+      sync-tests:
+        image: ubuntu-24.04
+        modules: [rust]
+        inputs:
+          - crates/fleetlayer-protocol/**
+          - crates/fleetlayer-sync/**
+          - crates/fleetlayer-sync-server/**
+          - crates/fleetlayer-sync-testutil/**
+        github: { timeout-minutes: 25 }
+        steps:
+          - run: cargo test --locked -p fleetlayer-sync
+      migrations:
+        image: ubuntu-24.04
+        checkout: { fetch-depth: 0 }
+        inputs: [crates/fleetlayer-control/migrations/**]
+        github: { timeout-minutes: 5 }
+        steps:
+          - run: scripts/check-migrations "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}"
+      matrix:
+        image: ubuntu-24.04
+        modules:
+          - rust: { components: [clippy], path: plugins/matrix }
+        inputs: [plugins/matrix/**, crates/fleetlayer-plugin/**, crates/fleetlayer-protocol/**, Cargo.toml]
+        github: { timeout-minutes: 30 }
+        steps:
+          - run:
+              name: Its version follows the main Cargo.toml's
+              command: |
+                main=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+                own=$(sed -n 's/^version = "\(.*\)"/\1/p' plugins/matrix/Cargo.toml | head -1)
+                [ "$main" = "$own" ] || { echo "plugins/matrix/Cargo.toml is version $own, Cargo.toml $main: set both"; exit 1; }
+          - run: cargo clippy --locked --all-targets --manifest-path plugins/matrix/Cargo.toml -- -D warnings
+          - run: cargo test --locked --manifest-path plugins/matrix/Cargo.toml
+      mobile-core:
+        image: ghcr.io/fleetlayer/fleetlayer/mirror/swift:6.2@sha256:0d7fe11f21b21b0c5ee4100dea8b1c002ee80ef9768c8800a27ecb0fea6f7a95
+        inputs: [apps/mobile/core/**]
+        github: { timeout-minutes: 15 }
+        steps:
+          - run: cd apps/mobile/core && swift test
+      mobile-android-core:
+        image: ubuntu-24.04
+        inputs: [apps/mobile/android-core/**, apps/mobile/core/**]
+        github: { timeout-minutes: 30 }
+        steps:
+          - run:
+              id: versions
+              command: |
+                {
+                  echo 'args<<END'
+                  grep -E '^[A-Z_]+=' apps/mobile/android-core/versions.env
+                  echo END
+                } >> "$GITHUB_OUTPUT"
+          - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+          - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+            with:
+              context: apps/mobile/android-core/docker
+              target: jvm
+              tags: android-core-jvm
+              load: true
+              build-args: ${{ steps.versions.outputs.args }}
+              cache-from: type=gha,scope=android-core-jvm
+              cache-to: type=gha,scope=android-core-jvm,mode=max
+          - run: docker run --rm -v "$PWD/apps/mobile:/w" -w /w/android-core android-core-jvm scripts/android-test.sh
+      chrome:
+        image: ubuntu-24.04
+        modules:
+          - node: { version: "24", path: apps/chrome }
+          - rust: { cache: false }
+        inputs: [apps/chrome/**, web/fleetlayer.css, web/fonts/**, plugins/dashboard/**, crates/fleetlayer-web/**]
+        github: { timeout-minutes: 30 }
+        steps:
+          - run: cargo build --locked -p fleetlayer-dashboard
+          - run: cd apps/chrome && npm ci --no-audit --no-fund
+          - run: apps/chrome/tests/run.sh
+      macos-keychain:
+        image: macos-15
+        modules: [rust]
+        inputs:
+          - plugins/ai-auth/**
+          - plugins/cookies/**
+          - plugins/matrix/**
+          - crates/fleetlayer-protocol/**
+          - crates/fleetlayer-plugin/**
+          - crates/fleetlayer-secrets/**
+          - crates/fleetlayer-oidc/**
+          - crates/fleetlayer-web/**
+          - web/**
+          - Cargo.toml
+        github: { timeout-minutes: 30 }
+        steps:
+          - run:
+              name: Make a throwaway keychain the default
+              command: |
+                security create-keychain -p ci ci.keychain-db
+                security set-keychain-settings ci.keychain-db
+                security unlock-keychain -p ci ci.keychain-db
+                security list-keychains -d user -s ci.keychain-db
+                security default-keychain -d user -s ci.keychain-db
+          - run: cargo test --locked -p fleetlayer-ai-auth
+          - run: cargo test --locked -p fleetlayer-ai-auth -- --ignored real_keychain
+          - run: cargo test --locked -p fleetlayer-cookies
+          - run: cargo test --locked -p fleetlayer-cookies -- --ignored real_keychain
+          - run: cargo build --locked --manifest-path plugins/matrix/Cargo.toml
+      approve-mac:
+        image: macos-15
+        checkout: { fetch-depth: 0 }
+        inputs: [apps/approve/**, apps/mobile/core/**, visualci.yml]
+        env:
+          VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+        github: { timeout-minutes: 30 }
+        steps:
+          - run: |
+              xcode=/Applications/Xcode_27.2.app
+              [ -d "$xcode" ] || xcode=$(printf '%s\n' /Applications/Xcode_*.app | sort -V | tail -1)
+              sudo xcode-select -s "$xcode"
+              xcodebuild -version
+          - run: cd apps/approve/ApproverKeys && swift test
+          - run: |
+              cd apps/approve/mac
+              brew install xcodegen
+              xcodegen generate
+              xcodebuild -project FleetlayerApprove.xcodeproj -scheme FleetlayerApprove -configuration Debug \
+                -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          - run:
+              name: Take the pictures
+              command: |
+                TZ=UTC "apps/approve/mac/build/Build/Products/Debug/Fleetlayer Approve.app/Contents/MacOS/fleetlayer-approve" \
+                  --snapshots screenshots/mac
+                ls screenshots/mac
+                echo "PLATFORM=macos-$(sw_vers -productVersion | cut -d. -f1)" >> "$GITHUB_ENV"
+          - run:
+              name: Send them to VisualCI
+              if: always() && env.VISUALCI_TOKEN != '' && hashFiles('screenshots/mac/*.png') != ''
+              command: |
+                curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.43 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+                VISUALCI_BUILD_ID=$("$RUNNER_TEMP/visualci" build create --name mac)
+                export VISUALCI_BUILD_ID
+                "$RUNNER_TEMP/visualci" upload --platform "$PLATFORM" --prefix mac/ screenshots/mac
+                "$RUNNER_TEMP/visualci" build finalize
+          - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+            name: Keep them with the run
+            if: always()
+            with:
+              name: mac-screenshots
+              path: screenshots/mac
+              if-no-files-found: ignore

@@ -1,0 +1,288 @@
+Job `chrome` in workflow `ci`
+
+Declared inputs:
+  apps/chrome/** (43 files)
+    apps/chrome/.gitignore
+    apps/chrome/NOTICE
+    apps/chrome/README.md
+    apps/chrome/design.md
+    apps/chrome/icons/icon-128.png
+    apps/chrome/icons/icon-16.png
+    apps/chrome/icons/icon-32.png
+    apps/chrome/icons/icon-48.png
+    apps/chrome/manifest.json
+    apps/chrome/package-lock.json
+    apps/chrome/package.json
+    apps/chrome/scripts/package.mjs
+    apps/chrome/src/background.ts
+    apps/chrome/src/cdpPolicy.ts
+    apps/chrome/src/channel.ts
+    apps/chrome/src/chromeListeners.ts
+    apps/chrome/src/clientSession.ts
+    apps/chrome/src/connectionBroker.ts
+    apps/chrome/src/ownedTab.ts
+    apps/chrome/src/protocolV2.ts
+    apps/chrome/src/sessions.ts
+    apps/chrome/src/tabGroupManager.ts
+    apps/chrome/src/tabPicker.ts
+    apps/chrome/src/tabRegistry.ts
+    apps/chrome/src/types.ts
+    apps/chrome/src/ui/authToken.tsx
+    apps/chrome/src/ui/common.css
+    apps/chrome/src/ui/connect.html
+    apps/chrome/src/ui/connect.tsx
+    apps/chrome/src/ui/fonts.css
+    apps/chrome/src/ui/icons.tsx
+    apps/chrome/src/ui/manage.html
+    apps/chrome/src/ui/manage.tsx
+    apps/chrome/src/ui/panel.css
+    apps/chrome/src/ui/panel.html
+    apps/chrome/src/ui/panel.tsx
+    apps/chrome/src/ui/tabItem.tsx
+    apps/chrome/src/ui/tsconfig.json
+    apps/chrome/tests/e2e.mjs
+    apps/chrome/tests/run.sh
+    apps/chrome/tsconfig.json
+    apps/chrome/tsconfig.ui.json
+    apps/chrome/vite.config.mts
+  web/fleetlayer.css (1 file)
+    web/fleetlayer.css
+  web/fonts/** (4 files)
+    web/fonts/OFL.txt
+    web/fonts/inter.woff2
+    web/fonts/jetbrains-mono.woff2
+    web/fonts/space-grotesk.woff2
+  plugins/dashboard/** (68 files)
+    plugins/dashboard/Cargo.toml
+    plugins/dashboard/src/admin.rs
+    plugins/dashboard/src/arch/access.rs
+    plugins/dashboard/src/arch/cloud.rs
+    plugins/dashboard/src/arch/columns.rs
+    plugins/dashboard/src/arch/logos.rs
+    plugins/dashboard/src/arch/mod.rs
+    plugins/dashboard/src/arch/network.rs
+    plugins/dashboard/src/arch/radial.rs
+    plugins/dashboard/src/arch/secrets.rs
+    plugins/dashboard/src/arch/zones.rs
+    plugins/dashboard/src/auth.rs
+    plugins/dashboard/src/browser_keys.rs
+    plugins/dashboard/src/browser_keys_tests.rs
+    plugins/dashboard/src/capacity.rs
+    plugins/dashboard/src/chat.rs
+    plugins/dashboard/src/control.rs
+    plugins/dashboard/src/demo.rs
+    plugins/dashboard/src/first_run.rs
+    plugins/dashboard/src/icons.rs
+    plugins/dashboard/src/leases.rs
+    plugins/dashboard/src/live/tests.rs
+    plugins/dashboard/src/live.rs
+    plugins/dashboard/src/main.rs
+    plugins/dashboard/src/managers.rs
+    plugins/dashboard/src/model.rs
+    plugins/dashboard/src/names.rs
+    plugins/dashboard/src/new_session.rs
+    plugins/dashboard/src/panel.rs
+    plugins/dashboard/src/pictures.rs
+    plugins/dashboard/src/prompt.rs
+    plugins/dashboard/src/questions/tests.rs
+    plugins/dashboard/src/questions.rs
+    plugins/dashboard/src/services.rs
+    plugins/dashboard/src/session_store.rs
+    plugins/dashboard/src/settings.rs
+    plugins/dashboard/src/share.rs
+    plugins/dashboard/src/sync.rs
+    plugins/dashboard/src/through_node.rs
+    plugins/dashboard/src/todo/done.rs
+    plugins/dashboard/src/todo/tests.rs
+    plugins/dashboard/src/todo.rs
+    plugins/dashboard/src/trend.rs
+    plugins/dashboard/src/usage.rs
+    plugins/dashboard/src/view_only.rs
+    plugins/dashboard/src/views.rs
+    plugins/dashboard/src/views_access.rs
+    plugins/dashboard/src/waiting.rs
+    plugins/dashboard/src/web/act.rs
+    plugins/dashboard/src/web/approve.rs
+    plugins/dashboard/src/web/lease_end.rs
+    plugins/dashboard/src/web/node_restart.rs
+    plugins/dashboard/src/web/public.rs
+    plugins/dashboard/src/web/sections.rs
+    plugins/dashboard/src/web/signin.rs
+    plugins/dashboard/src/web/tests/approve.rs
+    plugins/dashboard/src/web/tests/models.rs
+    plugins/dashboard/src/web/tests/questions.rs
+    plugins/dashboard/src/web/timing.rs
+    plugins/dashboard/src/web/turns.rs
+    plugins/dashboard/src/web.rs
+    plugins/dashboard/web/architecture.css
+    plugins/dashboard/web/browser-key.js
+    plugins/dashboard/web/dashboard.css
+    plugins/dashboard/web/dashboard.js
+    plugins/dashboard/web/demo-chart.png
+    plugins/dashboard/web/icon.svg
+    plugins/dashboard/web/mark.svg
+  crates/fleetlayer-web/** (4 files)
+    crates/fleetlayer-web/Cargo.toml
+    crates/fleetlayer-web/src/lib.rs
+    crates/fleetlayer-web/src/markdown.rs
+    crates/fleetlayer-web/tests/select.rs
+
+Derived inputs:
+  module:0:node
+  module:1:rust
+  Cargo.lock (lockfile)
+  apps/chrome/tests/run.sh (named in a step)
+  mise.toml (toolchain pin)
+  rust-toolchain.toml (toolchain pin)
+  **/.cargo/config (from a module, no files)
+  **/.cargo/config.toml (from a module, no files)
+  **/Cargo.lock (from a module, 3 files)
+    Cargo.lock
+    crates/fleetlayer-plane/fuzz/Cargo.lock
+    plugins/matrix/Cargo.lock
+  **/Cargo.toml (from a module, 55 files)
+    Cargo.toml
+    crates/fleetlayer-accounts/Cargo.toml
+    crates/fleetlayer-cells/Cargo.toml
+    crates/fleetlayer-cli/Cargo.toml
+    crates/fleetlayer-control/Cargo.toml
+    crates/fleetlayer-gateway/Cargo.toml
+    crates/fleetlayer-models/Cargo.toml
+    crates/fleetlayer-node/Cargo.toml
+    crates/fleetlayer-oidc/Cargo.toml
+    crates/fleetlayer-plane/Cargo.toml
+    crates/fleetlayer-plane/fuzz/Cargo.toml
+    crates/fleetlayer-plugin/Cargo.toml
+    crates/fleetlayer-protocol/Cargo.toml
+    crates/fleetlayer-push/Cargo.toml
+    crates/fleetlayer-relay/Cargo.toml
+    crates/fleetlayer-secrets/Cargo.toml
+    crates/fleetlayer-sync/Cargo.toml
+    crates/fleetlayer-sync-folder/Cargo.toml
+    crates/fleetlayer-sync-server/Cargo.toml
+    crates/fleetlayer-sync-testutil/Cargo.toml
+    crates/fleetlayer-tab-badge/Cargo.toml
+    crates/fleetlayer-timeline/Cargo.toml
+    crates/fleetlayer-tlog/Cargo.toml
+    crates/fleetlayer-tls/Cargo.toml
+    crates/fleetlayer-web/Cargo.toml
+    plugins/1password/Cargo.toml
+    plugins/acp/Cargo.toml
+    plugins/ai-auth/Cargo.toml
+    plugins/approve-mac/Cargo.toml
+    plugins/capacity/Cargo.toml
+    plugins/claude-code/Cargo.toml
+    plugins/cookies/Cargo.toml
+    plugins/dashboard/Cargo.toml
+    plugins/egress/Cargo.toml
+    plugins/file-sync/Cargo.toml
+    plugins/harness/Cargo.toml
+    plugins/herdr/Cargo.toml
+    plugins/herdr-fleet/Cargo.toml
+    plugins/leases/Cargo.toml
+    plugins/machines/Cargo.toml
+    plugins/mail/Cargo.toml
+    plugins/matrix/Cargo.toml
+    plugins/orca/Cargo.toml
+    plugins/pages/Cargo.toml
+    plugins/plane-signer/Cargo.toml
+    plugins/presence/Cargo.toml
+    plugins/questions/Cargo.toml
+    plugins/rex/Cargo.toml
+    plugins/scheduler/Cargo.toml
+    plugins/shared-folders/Cargo.toml
+    plugins/signin/Cargo.toml
+    plugins/slack/Cargo.toml
+    plugins/spend/Cargo.toml
+    plugins/summaries/Cargo.toml
+    plugins/tmux/Cargo.toml
+  **/rust-toolchain (from a module, no files)
+  **/rust-toolchain.toml (from a module, 1 file)
+    rust-toolchain.toml
+  .cargo/config (from a module, no files)
+  .cargo/config.toml (from a module, no files)
+  .yarn/cache/** (from a module, no files)
+  .yarn/patches/** (from a module, no files)
+  .yarn/plugins/** (from a module, no files)
+  .yarn/releases/** (from a module, no files)
+  /.node-version (from a module, no files)
+  /.npmrc (from a module, no files)
+  /.nvmrc (from a module, no files)
+  /.pnpmfile.cjs (from a module, no files)
+  /.pnpmfile.mjs (from a module, no files)
+  /.yarnrc (from a module, no files)
+  /.yarnrc.yml (from a module, no files)
+  /Cargo.lock (from a module, 1 file)
+    Cargo.lock
+  /Cargo.toml (from a module, 1 file)
+    Cargo.toml
+  /npm-shrinkwrap.json (from a module, no files)
+  /package-lock.json (from a module, no files)
+  /package.json (from a module, no files)
+  /pnpm-lock.yaml (from a module, no files)
+  /pnpm-workspace.yaml (from a module, no files)
+  /rust-toolchain (from a module, no files)
+  /rust-toolchain.toml (from a module, 1 file)
+    rust-toolchain.toml
+  /yarn.lock (from a module, no files)
+  apps/.node-version (from a module, no files)
+  apps/.npmrc (from a module, no files)
+  apps/.nvmrc (from a module, no files)
+  apps/.pnpmfile.cjs (from a module, no files)
+  apps/.pnpmfile.mjs (from a module, no files)
+  apps/.yarn/cache/** (from a module, no files)
+  apps/.yarn/patches/** (from a module, no files)
+  apps/.yarn/plugins/** (from a module, no files)
+  apps/.yarn/releases/** (from a module, no files)
+  apps/.yarnrc (from a module, no files)
+  apps/.yarnrc.yml (from a module, no files)
+  apps/chrome/**/.npmrc (from a module, no files)
+  apps/chrome/**/.yarnrc (from a module, no files)
+  apps/chrome/**/.yarnrc.yml (from a module, no files)
+  apps/chrome/**/package.json (from a module, 1 file)
+    apps/chrome/package.json
+  apps/chrome/**/patches/** (from a module, no files)
+  apps/chrome/.node-version (from a module, no files)
+  apps/chrome/.npmrc (from a module, no files)
+  apps/chrome/.nvmrc (from a module, no files)
+  apps/chrome/.pnpmfile.cjs (from a module, no files)
+  apps/chrome/.pnpmfile.mjs (from a module, no files)
+  apps/chrome/.yarn/cache/** (from a module, no files)
+  apps/chrome/.yarn/patches/** (from a module, no files)
+  apps/chrome/.yarn/plugins/** (from a module, no files)
+  apps/chrome/.yarn/releases/** (from a module, no files)
+  apps/chrome/.yarnrc (from a module, no files)
+  apps/chrome/.yarnrc.yml (from a module, no files)
+  apps/chrome/npm-shrinkwrap.json (from a module, no files)
+  apps/chrome/package-lock.json (from a module, 1 file)
+    apps/chrome/package-lock.json
+  apps/chrome/package.json (from a module, 1 file)
+    apps/chrome/package.json
+  apps/chrome/patches/** (from a module, no files)
+  apps/chrome/pnpm-lock.yaml (from a module, no files)
+  apps/chrome/pnpm-workspace.yaml (from a module, no files)
+  apps/chrome/yarn.lock (from a module, no files)
+  apps/npm-shrinkwrap.json (from a module, no files)
+  apps/package-lock.json (from a module, no files)
+  apps/package.json (from a module, no files)
+  apps/patches/** (from a module, no files)
+  apps/pnpm-lock.yaml (from a module, no files)
+  apps/pnpm-workspace.yaml (from a module, no files)
+  apps/yarn.lock (from a module, no files)
+  patches/** (from a module, no files)
+  **/package.json (every package.json, 5 files)
+    apps/chrome/package.json
+    crates/fleetlayer-tab-badge/package.json
+    plugins/pages/editor/package.json
+    plugins/signin/age/package.json
+    site/package.json
+
+Also hashed:
+  cigen 0.4.0
+  the job's definition (workflows.ci.jobs.chrome)
+  the settings of workflow `ci`
+  the digest of the job's modules (2c688529772fbaeb)
+  the actions cigen writes for it: `actions/checkout` v7.0.1, `actions/cache/restore` v6.1.0, `actions/cache/save` v6.1.0, `actions/setup-node` v7.2.0
+  Node `24` (v24.24.0, the newest release it takes in)
+
+Hash: 8c03f5feb31479981b648d30fa81526eeaab76bf4dcf2d18264acaa9dac90cd8

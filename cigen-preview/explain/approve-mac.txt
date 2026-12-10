@@ -1,0 +1,76 @@
+Job `approve-mac` in workflow `ci`
+
+It never skips: its steps hold a command after a pipe that may run what it reads (`curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSIO…`), so cigen can't tell which scripts they run. Only a program that reads without running anything (`cat`, `grep`, `jq`, `tee` and the like) may read a pipe. A script fetched and piped into a shell (`curl … | sh`) is an input cigen can't hash: download a pinned file, check its checksum and run it, or run a script from the repository, as in `make 2>&1 | tee build.log`. its steps hold a command word cigen can't read (`TZ=UTC "apps/approve/mac/build/Build/Products/Debug/Fleetlay…`); a value cigen can't see where it may name a script (`sudo xcode-select -s "$xcode"`), so cigen can't tell which scripts they run. Name each script literally, or move the logic into a script file the step names: a variable, a command's output, a template or a glob may stand only in `echo`, `printf`, `test`, an assignment or an output redirection, as in `sh tools/build.sh`. Or, for a `run:` step that runs no project file cigen doesn't hash, vouch for it: add `vouch: "<why>"` beside its `run:`, and the refusal becomes a note.
+
+Declared inputs:
+  apps/approve/** (15 files)
+    apps/approve/.gitignore
+    apps/approve/ApproverKeys/Package.swift
+    apps/approve/ApproverKeys/Sources/ApproverKeys/Approver.swift
+    apps/approve/ApproverKeys/Sources/ApproverKeys/Keys.swift
+    apps/approve/ApproverKeys/Sources/ApproverUI/ApprovalContent.swift
+    apps/approve/ApproverKeys/Sources/ApproverUI/AskedAt.swift
+    apps/approve/ApproverKeys/Sources/ApproverUI/LineText.swift
+    apps/approve/ApproverKeys/Tests/ApproverKeysTests/VectorTests.swift
+    apps/approve/README.md
+    apps/approve/mac/Approve/Approve.entitlements
+    apps/approve/mac/Approve/Pairing.swift
+    apps/approve/mac/Approve/Prompt.swift
+    apps/approve/mac/Approve/Snapshots.swift
+    apps/approve/mac/Approve/main.swift
+    apps/approve/mac/project.yml
+  apps/mobile/core/** (30 files)
+    apps/mobile/core/.gitignore
+    apps/mobile/core/Package.swift
+    apps/mobile/core/Sources/FleetlayerCore/API.swift
+    apps/mobile/core/Sources/FleetlayerCore/Approvals.swift
+    apps/mobile/core/Sources/FleetlayerCore/Conversation.swift
+    apps/mobile/core/Sources/FleetlayerCore/Copy.swift
+    apps/mobile/core/Sources/FleetlayerCore/DemoProposal.swift
+    apps/mobile/core/Sources/FleetlayerCore/DisplayClock.swift
+    apps/mobile/core/Sources/FleetlayerCore/Envelope.swift
+    apps/mobile/core/Sources/FleetlayerCore/Files.swift
+    apps/mobile/core/Sources/FleetlayerCore/Images.swift
+    apps/mobile/core/Sources/FleetlayerCore/Models.swift
+    apps/mobile/core/Sources/FleetlayerCore/NodeRestart.swift
+    apps/mobile/core/Sources/FleetlayerCore/Outbox.swift
+    apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift
+    apps/mobile/core/Sources/FleetlayerCore/Sayable.swift
+    apps/mobile/core/Sources/FleetlayerCore/Search.swift
+    apps/mobile/core/Sources/FleetlayerCore/Sender.swift
+    apps/mobile/core/Sources/FleetlayerCore/SessionList.swift
+    apps/mobile/core/Sources/FleetlayerCore/Settings.swift
+    apps/mobile/core/Sources/FleetlayerCore/Timeline.swift
+    apps/mobile/core/Sources/FleetlayerCore/Usage.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/APITests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/ApprovalDetailTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/ApprovalTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/CoreTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/FileTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/SearchTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/image-lines.json
+  visualci.yml (1 file)
+    visualci.yml
+
+Derived inputs:
+  Cargo.lock (lockfile)
+  mise.toml (toolchain pin)
+  rust-toolchain.toml (toolchain pin)
+  **/package.json (every package.json, 5 files)
+    apps/chrome/package.json
+    crates/fleetlayer-tab-badge/package.json
+    plugins/pages/editor/package.json
+    plugins/signin/age/package.json
+    site/package.json
+
+Also hashed:
+  cigen 0.4.0
+  the job's definition (workflows.ci.jobs.approve-mac)
+  the settings of workflow `ci`
+  the actions cigen writes for it: `actions/checkout` v7.0.1
+  a command after a pipe that may run what it reads (`curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSIO…`); this hash is used once and the job runs
+  a command word cigen can't read (`TZ=UTC "apps/approve/mac/build/Build/Products/Debug/Fleetlay…`); this hash is used once and the job runs
+  a value cigen can't see where it may name a script (`sudo xcode-select -s "$xcode"`); this hash is used once and the job runs
+
+Hash: f3aaba5c83c5b10eaba68cdeeae53818c1a2030dc955217210dabeea14e62a7c

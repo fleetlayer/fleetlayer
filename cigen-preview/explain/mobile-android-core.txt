@@ -1,0 +1,82 @@
+Job `mobile-android-core` in workflow `ci`
+
+It never skips: its steps hold a path built from a variable (`docker run --rm -v "$PWD/apps/mobile:/w" -w /w/android-core…`); a value cigen can't see where it may name a script (`grep -E '^[A-Z_]+=' apps/mobile/android-core/versions.env`), so cigen can't tell which scripts they run. Name each script literally, or move the logic into a script file the step names: a variable, a command's output, a template or a glob may stand only in `echo`, `printf`, `test`, an assignment or an output redirection, as in `sh tools/build.sh`. Or, for a `run:` step that runs no project file cigen doesn't hash, vouch for it: add `vouch: "<why>"` beside its `run:`, and the refusal becomes a note.
+
+Declared inputs:
+  apps/mobile/android-core/** (22 files)
+    apps/mobile/android-core/.gitignore
+    apps/mobile/android-core/Package.swift
+    apps/mobile/android-core/README.md
+    apps/mobile/android-core/Sources/CJNI/include/cjni.h
+    apps/mobile/android-core/Sources/CJNI/shim.c
+    apps/mobile/android-core/Sources/FleetlayerCoreAndroid/JNI.swift
+    apps/mobile/android-core/Sources/FleetlayerCoreFacade/Facade.swift
+    apps/mobile/android-core/Tests/FleetlayerCoreFacadeTests/FacadeTests.swift
+    apps/mobile/android-core/docker/Dockerfile
+    apps/mobile/android-core/kotlin/main/dev/fleetlayer/core/FleetlayerCore.kt
+    apps/mobile/android-core/kotlin/test/FacadeTest.kt
+    apps/mobile/android-core/licenses/icu.txt
+    apps/mobile/android-core/licenses/libcxx.txt
+    apps/mobile/android-core/licenses/swift-corelibs-foundation.txt
+    apps/mobile/android-core/licenses/swift-corelibs-libdispatch.txt
+    apps/mobile/android-core/licenses/swift-foundation.txt
+    apps/mobile/android-core/licenses/swift.txt
+    apps/mobile/android-core/scripts/android-core.sh
+    apps/mobile/android-core/scripts/android-device.sh
+    apps/mobile/android-core/scripts/android-essentials.sh
+    apps/mobile/android-core/scripts/android-test.sh
+    apps/mobile/android-core/versions.env
+  apps/mobile/core/** (30 files)
+    apps/mobile/core/.gitignore
+    apps/mobile/core/Package.swift
+    apps/mobile/core/Sources/FleetlayerCore/API.swift
+    apps/mobile/core/Sources/FleetlayerCore/Approvals.swift
+    apps/mobile/core/Sources/FleetlayerCore/Conversation.swift
+    apps/mobile/core/Sources/FleetlayerCore/Copy.swift
+    apps/mobile/core/Sources/FleetlayerCore/DemoProposal.swift
+    apps/mobile/core/Sources/FleetlayerCore/DisplayClock.swift
+    apps/mobile/core/Sources/FleetlayerCore/Envelope.swift
+    apps/mobile/core/Sources/FleetlayerCore/Files.swift
+    apps/mobile/core/Sources/FleetlayerCore/Images.swift
+    apps/mobile/core/Sources/FleetlayerCore/Models.swift
+    apps/mobile/core/Sources/FleetlayerCore/NodeRestart.swift
+    apps/mobile/core/Sources/FleetlayerCore/Outbox.swift
+    apps/mobile/core/Sources/FleetlayerCore/PlaneRoot.swift
+    apps/mobile/core/Sources/FleetlayerCore/Sayable.swift
+    apps/mobile/core/Sources/FleetlayerCore/Search.swift
+    apps/mobile/core/Sources/FleetlayerCore/Sender.swift
+    apps/mobile/core/Sources/FleetlayerCore/SessionList.swift
+    apps/mobile/core/Sources/FleetlayerCore/Settings.swift
+    apps/mobile/core/Sources/FleetlayerCore/Timeline.swift
+    apps/mobile/core/Sources/FleetlayerCore/Usage.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/APITests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/ApprovalDetailTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/ApprovalTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/CoreTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/FileTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/PlaneRootTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/SearchTests.swift
+    apps/mobile/core/Tests/FleetlayerCoreTests/image-lines.json
+
+Derived inputs:
+  Cargo.lock (lockfile)
+  apps/mobile/android-core/docker/Dockerfile (named in a step)
+  apps/mobile/android-core/versions.env (named in a step)
+  mise.toml (toolchain pin)
+  rust-toolchain.toml (toolchain pin)
+  **/package.json (every package.json, 5 files)
+    apps/chrome/package.json
+    crates/fleetlayer-tab-badge/package.json
+    plugins/pages/editor/package.json
+    plugins/signin/age/package.json
+    site/package.json
+
+Also hashed:
+  cigen 0.4.0
+  the job's definition (workflows.ci.jobs.mobile-android-core)
+  the settings of workflow `ci`
+  the actions cigen writes for it: `actions/checkout` v7.0.1
+  a path built from a variable (`docker run --rm -v "$PWD/apps/mobile:/w" -w /w/android-core…`); this hash is used once and the job runs
+  a value cigen can't see where it may name a script (`grep -E '^[A-Z_]+=' apps/mobile/android-core/versions.env`); this hash is used once and the job runs
+
+Hash: ea15fddf0c905c129dc45c8ad449ad7649e106560e9e0fa5d571cedd9cb59c08
