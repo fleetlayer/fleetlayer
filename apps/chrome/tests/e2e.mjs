@@ -268,6 +268,42 @@ if (DASHBOARD) {
   await shoot(first, 'panel-chat', false);
   await first.close();
 
+  // While the chat loads, a skeleton of it from the first moment, never a blank pane (Nathan, 10 Dec 2026): the
+  // agent's name, a spinner that turns with Reduce Motion on, the frame hidden until it has loaded.
+  let release;
+  const held = new Promise(resolve => release = resolve);
+  const panelRoute = url => url.href.startsWith(`${DASHBOARD}/_/panel/session`);
+  await context.route(panelRoute, async route => {
+    await held;
+    await route.continue();
+  });
+  const loading = await extensionPage(`panel.html?tab=${agentTab.id}`, PANEL);
+  await loading.emulateMedia({ reducedMotion: 'reduce' });
+  await loading.locator('.chat-skeleton').waitFor();
+  check((await loading.locator('.chat-skeleton h1').textContent()) === `${SESSION} on edge`, "the panel shows the agent's name while its chat loads");
+  check(await loading.locator('.chat-frame').evaluate(f => getComputedStyle(f).visibility) === 'hidden', 'the frame stays hidden until it has loaded');
+  const spin = await loading.locator('.chat-skeleton .spinner').evaluate(s => getComputedStyle(s).animationName);
+  check(spin === 'spin', `the spinner turns with Reduce Motion on (${spin})`);
+  await shoot(loading, 'panel-chat-loading', false);
+  release();
+  await loading.locator('.chat-loader[data-state="shown"]').waitFor();
+  check(await loading.locator('.chat-skeleton').count() === 0, 'the chat takes its place once it has loaded');
+  await context.unroute(panelRoute);
+  await loading.close();
+
+  // A dashboard that can't be reached: said, with Retry, which opens the chat once it's back.
+  const toDashboard = url => url.href.startsWith(DASHBOARD);
+  await context.route(toDashboard, route => route.abort('connectionrefused'));
+  const away = await extensionPage(`panel.html?tab=${agentTab.id}`, PANEL);
+  await away.getByText("The chat didn't load").waitFor();
+  check(true, "a dashboard that can't be reached is said, with Retry");
+  await shoot(away, 'panel-chat-failed', false);
+  await context.unroute(toDashboard);
+  await away.getByRole('button', { name: 'Retry' }).click();
+  await away.locator('.chat-loader[data-state="shown"]').waitFor();
+  check(true, 'Retry opens the chat once the dashboard answers');
+  await away.close();
+
   // A tab that isn't an agent's.
   const other = await extensionPage(`panel.html?tab=${manageTab.id}`, PANEL);
   await other.getByText("Agents can't use this page").waitFor();

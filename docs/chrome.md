@@ -43,6 +43,9 @@ its recent conversation, the box to write to it ("I added the payment method"), 
 answered right there. When the agent hands you the tab for a step only you can do (signing in, a form, a 2FA code),
 that step shows in the panel with its **Done** button: do it in the page, click Done, and the agent carries on.
 
+The panel shows the agent's name and an outline of its chat while the conversation loads from the agent's computer
+(a second or two), and says so with **Retry** if your dashboard doesn't answer.
+
 The panel follows the tab you're on.
 
 ## Give an agent one of your tabs

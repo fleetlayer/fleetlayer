@@ -98,6 +98,62 @@ const Invite: React.FC<{ dashboard: string, tab: ActiveTab, onInvited: () => voi
   );
 };
 
+// How long the chat may take before the panel says it didn't load. It reads the agent's conversation from the agent's
+// own computer, which takes a second or two; ten is something wrong.
+const LOAD_TIMEOUT_MS = 10_000;
+
+// The agent's chat, framed. Until the dashboard's page has loaded, a skeleton of it in its place: the agent's name, a
+// spinner, its messages and its message box, so the panel is never a blank pane. A dashboard that can't be reached, or
+// a page that hasn't loaded in ten seconds, says so, with Retry.
+const ChatFrame: React.FC<{ src: string, dashboard: string, session: string }> = ({ src, dashboard, session }) => {
+  const [attempt, setAttempt] = useState(0);
+  const [state, setState] = useState<'loading' | 'shown' | 'failed'>('loading');
+  const unreachable = useRef(false);
+  useEffect(() => {
+    setState('loading');
+    unreachable.current = false;
+    const fail = () => setState(now => now === 'loading' ? 'failed' : now);
+    const timer = setTimeout(fail, LOAD_TIMEOUT_MS);
+    // A frame's load can't tell a page from Chrome's error page; a request to the dashboard can tell it's away.
+    fetch(dashboard, { method: 'HEAD', mode: 'no-cors', cache: 'no-store', credentials: 'omit' }).catch(() => {
+      unreachable.current = true;
+      fail();
+    });
+    return () => clearTimeout(timer);
+  }, [dashboard, attempt]);
+  const at = session.lastIndexOf('@');
+  const name = at > 0 ? session.slice(0, at) : session;
+  const node = at > 0 ? session.slice(at + 1) : '';
+  return (
+    <div className='chat-loader' data-state={state}>
+      <iframe className='chat-frame' key={attempt} src={src} title='Chat with the agent' allow='clipboard-write'
+        onLoad={() => setState(unreachable.current ? 'failed' : 'shown')} />
+      {state === 'loading' && (
+        <div className='chat-skeleton' role='status' aria-label={`Opening ${name}'s chat`}>
+          <header className='skeleton-top'>
+            <div className='skeleton-title'>
+              <h1>{name}{node && <span className='on'> on {node}</span>}</h1>
+              <i className='bone is-line' aria-hidden='true' />
+            </div>
+            <span className='spinner' aria-hidden='true' />
+          </header>
+          <div className='skeleton-rows' aria-hidden='true'>
+            <i className='bone is-them' /><i className='bone is-you' /><i className='bone is-them is-long' /><i className='bone is-them' />
+          </div>
+          <div className='skeleton-composer' aria-hidden='true' />
+        </div>
+      )}
+      {state === 'failed' && (
+        <main className='panel-state chat-failed'>
+          <h1>The chat didn't load</h1>
+          <p>{new URL(dashboard).host} didn't answer.</p>
+          <div><button type='button' className='btn btn-primary' onClick={() => setAttempt(n => n + 1)}>Retry</button></div>
+        </main>
+      )}
+    </div>
+  );
+};
+
 const Links: React.FC<{ onToken: () => void, onChangeDashboard?: () => void }> = ({ onToken, onChangeDashboard }) => (
   <div className='panel-links'>
     <button type='button' onClick={onToken}>Browser tool token</button>
@@ -227,8 +283,7 @@ const PanelApp: React.FC = () => {
     return <SetDashboard current={dashboard ?? undefined} withToken={!used && !changing} onSet={save} onToken={onToken} />;
   if (context.session) {
     const src = `${dashboard}/_/panel/session?to=${encodeURIComponent(context.session)}`;
-    return <iframe className='chat-frame' key={src} src={src} title='Chat with the agent'
-      allow='clipboard-write' />;
+    return <ChatFrame key={src} src={src} dashboard={dashboard} session={context.session} />;
   }
   if (isWebPage(context.url)) {
     return (
