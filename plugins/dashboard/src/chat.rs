@@ -388,7 +388,7 @@ mod tests {
     #[test]
     fn the_running_call_is_the_newest_one_without_a_result() {
         let shell = json!({"kind": "tool", "tool": {"name": "Bash", "summary": "cargo test\n  -p x"}});
-        assert_eq!(running(&[shell.clone()]).as_deref(), Some("cargo test"));
+        assert_eq!(running(std::slice::from_ref(&shell)).as_deref(), Some("cargo test"));
         assert_eq!(running(&[shell.clone(), json!({"kind": "thought"})]).as_deref(), Some("cargo test"));
         let mcp = json!({"kind": "tool", "tool": {"name": "mcp__x__y", "mcp": {"server": "x", "tool": "search"}}});
         assert_eq!(running(&[mcp]).as_deref(), Some("search"));
