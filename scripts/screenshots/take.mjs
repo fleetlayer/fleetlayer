@@ -340,7 +340,7 @@ async function composerDraft(page, theme, width) {
     const jump = document.querySelector(".chat-jump").getBoundingClientRect();
     return { box: box.width, text: text.width, boxTop: box.top, jumpBottom: jump.bottom, jumpWidth: jump.width };
   });
-  if (!got.jumpWidth) throw new Error(`composer, ${theme} ${width}px: Latest isn't showing`);
+  if (!got.jumpWidth || got.jumpBottom < 0) throw new Error(`composer, ${theme} ${width}px: Latest isn't showing`);
   if (got.text < got.box * 0.85) throw new Error(`composer, ${theme} ${width}px: a long draft is ${Math.round(got.text)}px wide in a ${Math.round(got.box)}px box`);
   if (got.jumpBottom > got.boxTop) throw new Error(`composer, ${theme} ${width}px: Latest ends at ${Math.round(got.jumpBottom)}px, over the message box at ${Math.round(got.boxTop)}px`);
   if (!(await page.evaluate(() => document.querySelector(".chat-jump").getBoundingClientRect().width))) {
