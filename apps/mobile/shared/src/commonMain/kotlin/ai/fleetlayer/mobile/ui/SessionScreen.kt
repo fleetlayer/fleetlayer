@@ -84,6 +84,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlin.time.Duration.Companion.milliseconds
@@ -562,7 +563,9 @@ private fun JumpButton(shown: Boolean, modifier: Modifier, jump: () -> Unit) {
                 .shadow(4.dp, CircleShape, ambientColor = colours.shadow, spotColor = colours.shadow)
                 .background(colours.bar, CircleShape)
                 .border(0.5.dp, colours.separator.copy(alpha = 0.6f), CircleShape)
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = jump),
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = jump)
+                // Its name for VoiceOver and TalkBack (the chevron alone says nothing), and for the UI tests.
+                .semantics { contentDescription = "Latest"; role = Role.Button },
             contentAlignment = Alignment.Center,
         ) { Symbol(Symbols.chevronDown, colours.label, 8.5.dp) }
     }
