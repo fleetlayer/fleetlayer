@@ -77,6 +77,8 @@ sign-ins and passkeys work without certificates. TLS belongs on a server, in fro
 A new fleet asks you before an agent does something sensitive:
 
 - starting, attaching to, answering or closing a session on another machine (an approval holds 10 minutes);
+- the first message from a session on one machine to a session on another (one approval lets every session on the
+  first message every session on the second for 30 days, renewed while it's used; replies never ask);
 - each slash command typed into a session, and each run of a shared command on another machine (every time, with the
   command in front of you);
 - each agent's first use of a shared tool, a sync, an admin action, a write or a connection to a target (it holds 30

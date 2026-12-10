@@ -20,8 +20,9 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
   check again, and orders a certificate that replaces the old one, which the CA counts as a renewal. To move a
   control plane and keep its account, move `tls.dir` the way you'd move any secret: encrypted, never in the clear.
 - **Its certificate key stays the same across renewals**, so its pin does too: the SHA-256 of the certificate's public
-  key, shown as `tls.pin` in `/healthz`. The QR code `fleetlayer phone` prints through the relay carries it, so the
-  phone can refuse any other server answering for the name, even one with a valid certificate. A control plane that
+  key, shown as `tls.pin` in `/healthz`. The QR code `fleetlayer up` and `fleetlayer phone` print through the relay
+  carries it, so the phone app can refuse any other server answering for the name, even one with a valid certificate
+  (from the app's next update: today's App Store app can't check it). A control plane that
   moved without `tls.dir`, or whose key file was lost, has a new key and pin: phones paired by QR code then need a new
   code. Changing the key on purpose works the same way for now (delete the key file in `tls.dir`, restart, scan again).
 - It answers only for its own names, compared whole and case-insensitively. A connection for any other name, or with

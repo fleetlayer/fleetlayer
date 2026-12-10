@@ -59,7 +59,10 @@ refused, and the agent is told to ask for less.
 (`for: 10m`). It then covers the same session doing the same thing to the same target until it ends. For calls that
 always ask (a 1Password reveal), it covers exactly the same call: the same references, command, folder and reason.
 Only doing the thing spends a `once` approval: a plugin that first checks whether it may (a peek) leaves it in place,
-so looking before acting never asks you twice.
+so looking before acting never asks you twice. For a shared command's run, a tool call through a node's gate and an
+"ask each time" secret, a `once` approval goes only to the call that waited for it, never to another identical one.
+A call that stops waiting withdraws its request, and the control plane withdraws one whose caller went quiet for two
+minutes: approving it then says it's no longer waiting and grants nothing, and the next call asks again.
 
 ## Approving with Touch ID or Face ID
 

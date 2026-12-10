@@ -121,8 +121,11 @@ and that needs the keychain unlocked. A LaunchDaemon, or an SSH session on a Mac
 
 ## 5. Updates
 
-A node installed by the installer checks for a new release every 6 hours (the first check 5 minutes after it starts).
-When there is one, it downloads it, checks it against the release's checksums, unpacks it under `versions/<tag>/`,
+A node installed by the installer checks for a new release about every 6 hours, each node at its own random moment in
+the interval (the first at least 5 minutes after it starts), so machines behind one address don't all ask at once. It
+reads github.com's release pages and download links, not GitHub's API, whose limit nodes behind one address would
+share (a node following main, below, asks the API only when git isn't installed). A failed check is retried within minutes, and once checks have failed for a whole interval, the node says so in
+its heartbeat. When a new release is out, the node downloads it, checks it against the release's checksums, unpacks it under `versions/<tag>/`,
 renames each new binary over the live one, and exits so the service manager starts the new version. Choose how much
 of that it does in node.yaml:
 

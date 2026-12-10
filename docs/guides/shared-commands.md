@@ -125,7 +125,8 @@ script, whole:
 
 A run whose files can't be shown whole (not text, or more than 6000 bytes in all) isn't put to you at all: an
 `ask:` rule refuses it, and the agent is told why. Where the policy allows it without asking, it runs. The audit log
-keeps the same detail without the files' contents. `for: once` approves exactly that run; anything else asks again. A longer hold (`for: 1h`) approves every run of
+keeps the same detail without the files' contents. `for: once` approves exactly that run, the one waiting for it; anything else asks again, and so does a run that
+stopped waiting before you answered. A longer hold (`for: 1h`) approves every run of
 that command for an hour whatever its arguments, and `acl apply` warns about it. For Rack Gateway, the key touch and
 its own dialog are a second approval on the same machine, so you may choose `ask: []` for these commands and approve
 on the laptop alone. That's your call: the Fleetlayer approval is what you can answer from your phone.

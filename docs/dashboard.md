@@ -96,7 +96,7 @@ own address as before:
   desk, from where each question's agent said it can be done and what it needs (Touch ID, 1Password, a passkey, the
   browser; the item marks it), read from its words when the agent didn't say, as the phone reads it. Approvals and
   stopped sessions can be answered anywhere. 1Password and passkeys don't mean the desk. On
-  a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. Type in the filter box above the list (`/` jumps to it, Esc clears it) to narrow it to what has every word you typed, in its title, who asked, or any of its questions and options; the open item stays open while it still matches. **Done** beside Waiting lists what you've answered, done, decided or dismissed, newest first, kept for good: each shows what was asked, your answer and when, and a box to follow it up with the agent in your own words (a session that has ended picks up where it left off). The filter box looks through Done too. In the card: pick an option or write your own words
+  a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. Type in the filter box above the list (`/` jumps to it, Esc clears it) to narrow it to what has every word you typed, in its title, who asked, or any of its questions and options; the open item stays open while it still matches. **Done** beside Waiting lists what you've answered, done, decided or dismissed, newest first, kept for good: each shows what was asked, your answer and when, and a box to follow it up with the agent in your own words (a session that has ended picks up where it left off). The filter box looks through Done too. With nothing waiting, the list's place says "All caught up", how many of your sessions are working (with a link to Sessions) and the last three things you answered, each opening its card to follow up. In the card: pick an option or write your own words
   (Cmd+Enter, or Ctrl+Enter, sends), or Approve and Deny. Every item has a box for anything else you want to tell
   its agent: a question's words are its answer, a prompt's go as "what to do instead", and under a request they go to
   the session that asked as a message it reads next. A step for you to do (`fleetlayer ask --done`) shows its steps
@@ -268,7 +268,7 @@ live view, opens it for the counts alone.
   laptop's sleep can leave a stream that looks open but carries nothing.
 - While the dashboard can't read the fleet from the control plane (a restart or a deploy), pages keep showing its last
   good read for 30 seconds, so a routine restart goes unnoticed. After that a refresh keeps what's on screen and the
-  page shows Reconnecting: Needs you never says "Nothing waiting" because a read failed.
+  page shows Reconnecting: Needs you never says "All caught up" because a read failed.
 - A heartbeat comment every 15 seconds keeps proxies from closing a quiet stream, and the answer carries
   `X-Accel-Buffering: no` and `Cache-Control: no-cache`. A proxy in front must not buffer or compress
   `text/event-stream` (Caddy and Traefik don't by default; nginx needs `proxy_buffering off` unless it honours that
@@ -569,12 +569,12 @@ summaries stay "Sealed" there. The login key's holder sees "Sealed", since nobod
 the control plane whether the dashboard may still read for that person, keeps a yes for five minutes, and the control
 plane audits it as the dashboard reading for them once a day.
 
-## Sealing what people say
+## Encrypting what people say end to end
 
 With `say.seal` added to its grants (`grants: [access.check, transcript.read, say.seal]`) and the policy naming it in
-`act_for_people`, the dashboard's node seals each message a signed-in person sends, with its pictures and files, to
-the session's node, and the control plane passes it on unread ([People's messages](envelopes.md#peoples-messages)). The
-node seals only for a person the control plane says the dashboard may act for, at most 30 messages a minute each, and
+`act_for_people`, the dashboard's node encrypts each message a signed-in person sends, with its pictures and files,
+end to end to the session's node and signs it, and the control plane passes it on unread ([People's messages](envelopes.md#peoples-messages)). The
+node encrypts only for a person the control plane says the dashboard may act for, at most 30 messages a minute each, and
 audits each one. Without the grant, messages go in the clear as before.
 
 ## What it reads

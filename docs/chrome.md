@@ -79,9 +79,10 @@ and that warning is safe to close.
 The panel is your Fleetlayer [dashboard](dashboard.md)'s own session page, shown inside the panel, so everything you
 do there is what you'd do on the dashboard, as you.
 
-- **Signing in is the dashboard's.** The extension keeps no token or key of its own, and your fleet keeps nothing new
-  for it: it stores only the dashboard's address. The panel uses your dashboard sign-in (your passkey, as always), and
-  signing out of the dashboard signs the panel out too.
+- **Signing in is the dashboard's.** The extension keeps no sign-in token or key of its own (only the browser tool
+  token above, which lets agents connect), and your fleet keeps nothing new for it: it stores only the dashboard's
+  address. The panel uses your dashboard sign-in (your passkey, as always), and signing out of the dashboard signs the
+  panel out too.
 - **Who's writing comes from that sign-in,** checked by the dashboard and your fleet, never from anything the page or
   the extension says. A message from the panel is your `attach` on that session, checked and recorded as you, exactly
   like one from the dashboard's message box.
@@ -99,6 +100,9 @@ do there is what you'd do on the dashboard, as you.
   panel which agent it was, for which tab and page; the extension, hearing it from that page alone, checks the tab is
   still on that page and puts it in that session's group: straight away when the session is connected, or in a grey group with its name
   that it takes at its next connection.
+- **Agents get only web pages.** An agent can open web pages (http, https), data and about:blank, never the
+  extension's own pages, Chrome's or another extension's, whose script would have the extension's rights over every tab.
+  A tab that reaches one of those any other way stops being the agent's and leaves its group.
 
 ## Build it from source
 

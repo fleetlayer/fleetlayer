@@ -86,11 +86,11 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Your phone and the dashboard
 
 - [The dashboard: machines, sessions, events and what needs you, live; a question or a request for your approval appears the moment it's asked](dashboard.md#live-updates)
-- [Needs you: every question, step, approval and stopped prompt in one list, filtered by kind or by whether it needs your desk, each with a box to write to its agent, and the next item opened as you answer](dashboard.md#the-pages)
-- [Everything you answered stays: questions, tasks, prompts and approvals, searchable, each still with a box to send its session a follow-up (an ended one resumes with it)](plugins/questions.md#what-you-answered)
+- [Needs you: every question, step, approval and stopped prompt in one list, filtered by kind, by whether it needs your desk or by the words you type, each with a box to write to its agent, and the next item opened as you answer; with nothing waiting, "All caught up" and the last things you answered](dashboard.md#the-pages)
+- [Everything you answered stays, under Done beside Waiting: questions, tasks, prompts and approvals, searchable, each still with a box to send its session a follow-up (an ended one resumes with it)](plugins/questions.md#what-you-answered)
 - [The dashboard's tab shows how many questions and approvals wait for you, on its icon and in its title, even in the background](dashboard.md#the-pages)
 - [A public demo of the dashboard to click around, with a made-up fleet: demo.fleetlayer.ai](https://demo.fleetlayer.ai/)
-- [A page for each session on the dashboard: its conversation as a live chat, read as you, with the pictures its agent shows, a message box that writes as you with pictures and files if you like, its prompts answered in place, and its handoffs](dashboard.md#the-pages)
+- [A page for each session on the dashboard: its conversation as a live chat, read as you, with the pictures its agent shows, a message box that writes as you with pictures and files if you like, its prompts answered in place, its handoffs, and while its agent works, what it's running now](dashboard.md#the-pages)
 - [New sessions started from the dashboard, on the machine with the most room or the one you choose, as you](dashboard.md#who-sees-what)
 - [A view-only dashboard, for people who watch without acting: one setting, and nothing on it can change anything](dashboard.md#set-it-up)
 - [Sessions grouped under project headings, from their folders, on the dashboard and in herdr's sidebar](guides/project-groups.md)
@@ -139,7 +139,9 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 ### Safety
 
-- [Access rules, approvals and a tamper-evident audit log](access-control.md)
+- [Access rules, approvals and a tamper-evident audit log, kept for as long as you choose](access-control.md)
+- [A new fleet asks you once before agents on one machine first message agents on another, and one Allow covers that pair of machines for 30 days](access-control.md#asking-the-person-approval-and-justification)
+- [An approval for one call goes only to the call that asked for it, with the arguments you saw](approvals.md#for-plugins-and-actions-asking-the-person)
 - [Approve with one touch of your passkey from any browser, and take back a long approval (a year's mail filter) before it runs out](approvals.md#taking-an-approval-back)
 - [Every member sets up their own phone or Mac to approve their agents' requests](approvals.md#approving-with-touch-id-or-face-id)
 - [Approve from a device on your own chain (the command line, and the phone app from its next build); on a hosted control plane, only your devices approve, never a token or the operator](device-chains.md#approve-from-a-device-on-your-chain)
@@ -163,6 +165,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Summaries encrypted end to end to your nodes, so the control plane neither reads nor forges them](plugins/summaries.md#sealed-summaries)
 - [Session names encrypted end to end, so the control plane routes messages without reading who they're for](envelopes.md#sealed-session-names)
 - [Message rules for single sessions keep working with names encrypted: the machine each message goes to checks them, signed by an admin](envelopes.md#rules-for-single-sessions)
+- [Messages you type to a session on the dashboard or in a page's chat, encrypted end to end to the session's machine if you choose, so the control plane passes them on unread](envelopes.md#peoples-messages)
 - [Transcripts encrypted end to end to the one reader who asked: a machine of yours, or your phone, which adds itself as a reader of your own machines](envelopes.md#sealed-transcripts)
 - [On a fleet shared by several people, each person's machines encrypt their summaries, names and transcripts only to that person's own machines and devices, starting by themselves when a second person joins](plugins/summaries.md#sealed-summaries)
 - [Machines that don't take a hosted control plane's word for everything: they refuse to rewrite agents' instructions, run a role's hooks or move for good on its say-so](access-control.md#what-an-untrusted-control-plane-cant-make-a-node-do)
@@ -181,7 +184,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Any piece moved to another machine with one command](guides/moving.md)
 - [A control plane behind your own certificate authority (your company's or a home lab's)](manual-setup.md#a-control-plane-for-several-machines)
 - [A control plane that serves HTTPS with a Let's Encrypt certificate of its own, so nothing in front of it reads its traffic](tls.md)
-- [A control plane at home with no public address, reached at an https name of its own through the relay, which passes connections through without opening them](relay.md)
+- [A control plane at home with no public address, reached at an https name of its own through the relay, which passes connections through without opening them, and that watches the public certificate logs for a certificate for its name that isn't its own](relay.md)
 - [Machines recreated from cloud-init, joined with a one-time token](guides/recreated-machines.md)
 - [Machines agents rent from your own Hetzner account when they need them, paused to a snapshot when they're done](plugins/machines.md)
 - [Signed releases that update every node themselves](releasing.md)

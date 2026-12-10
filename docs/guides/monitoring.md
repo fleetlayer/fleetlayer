@@ -71,7 +71,8 @@ On a laptop that runs [`fleetlayer up`](laptop.md), you don't need this: the gat
 
 ## 3. On a laptop: the gateway
 
-`fleetlayer up` starts a gateway with a status page at `http://fleetlayer.localhost:7680`. It is the laptop's monitor.
+`fleetlayer up` starts a gateway with a status page at `http://fleetlayer.localhost:7680` on a fresh setup (on a
+machine that's already set up without one, `fleetlayer up --gateway` adds it). It is the laptop's monitor.
 
 Every 30 seconds it polls each service's health path and asks the node how it is. A service whose plugin stopped
 announcing it counts as down too, so a killed plugin shows before the node restarts it. A check is down after two

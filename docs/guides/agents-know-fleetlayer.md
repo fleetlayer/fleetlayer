@@ -85,7 +85,7 @@ machine](agent-instructions.md)), this block goes in the shared one: it's true e
 | `fleetlayer-cookies` | `plugins/cookies/skill/` | Using a site as you from the command line on a machine without your browser, with cookies copied from your signed-in browser |
 | `fleetlayer-1password` | `plugins/1password/skill/` | 1Password items granted to the machine's role (`op://` references) without a 1Password token, and setting the plugin up |
 | `fleetlayer-egress` | `plugins/egress/skill/` | Network access rules: what a refused connection looks like, asking for a host with a reason, and setting the rules up per role |
-| `fleetlayer-orca` | `plugins/orca/skill/` | Working inside an Orca terminal, a message Orca held back, and putting your Orca agents in the fleet |
+| `fleetlayer-orca` | `plugins/orca/skill/` | Working inside an Orca terminal or chat, a message Orca held back, and putting your Orca agents in the fleet |
 
 Install all of them on every machine, not only on the machines that run each plugin: the browser and the folders are
 used from *other* machines than the one that shares them. A skill for something your fleet doesn't have costs nothing;

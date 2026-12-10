@@ -280,7 +280,7 @@ It hears `person.mentioned` and `person.shared` on the `people` channel, which o
 page's title, is sent as plain text, never as Slack links or mentions. The person is found by `people:` (their Slack
 user mapped to their handle), else by the email address their sign-in vouched for. Each delivery is logged and
 published as `people.delivered` on the `notices` channel (`sent`, `no_slack_user`, `failed`, with the event's
-`eventId`), so a notice nobody received shows in `fleetlayer events notices`, and the [mail
+`eventId`), so a notice nobody received shows in `fleetlayer events --channel notices`, and the [mail
 plugin](mail.md#shares-and-mentions) emails someone the bot couldn't reach. The bot follows each person's choice
 (`routes` on the event, from the dashboard's Notifications): it tells them when their routes for the kind name `slack`
 or they never chose (`default`), and not when they chose email only or nothing. An event without `routes` counts as

@@ -145,7 +145,7 @@ allow:
 ```
 
 The bot finds each person by their Slack user in `people:`, or by the email address they signed in with (the app
-needs the scopes `im:write` and `users:read.email`). Each delivery shows in `fleetlayer events notices`,
+needs the scopes `im:write` and `users:read.email`). Each delivery shows in `fleetlayer events --channel notices`,
 so a notice nobody received doesn't go unnoticed.
 
 To email them as well, set up the [mail plugin](../plugins/mail.md#shares-and-mentions) with `tell_people: true` (and

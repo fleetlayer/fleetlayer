@@ -152,7 +152,8 @@ log; subscribe a session or set the channel's fallback to hear about them).
 ## Routing
 
 - **Messages** between nodes: the control plane forwards `link/send` to the target node as `link/deliver`. A target
-  node that isn't linked answers at once with "node X is offline". Nothing is queued.
+  node that isn't linked answers with "node X is offline", at once unless it answered in the last two minutes (then
+  the control plane waits up to 15 seconds for it to link again, as the top of this page says). Nothing is queued.
 - **Events** (webhooks, plugins' events): stored, then delivered to every subscription on the channel (whole-channel
   subscriptions and those to the event's subject), or to the channel's fallback when none match. A session gets it as a
   message (`link/deliver`), a plugin as `link/event_deliver`. Each event is kept

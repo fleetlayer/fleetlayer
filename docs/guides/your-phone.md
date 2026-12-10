@@ -48,7 +48,8 @@ leaves your settings alone.
 - **"isn't ready yet: its certificate is still on its way"**: the relay's address needs a certificate, which takes a
   minute or two the first time. Run `fleetlayer phone` again in a minute.
 - **"The relay couldn't give this computer an address"**: your computer couldn't reach fleetlayer.link. Check its
-  internet connection and run `fleetlayer up` again.
+  internet connection and run `fleetlayer up` again. If it says the relay has given out all its new names for this
+  week, it names the day one frees up: try again then, or connect this computer with Tailscale.
 - **The app can't connect over Tailscale**: open the Tailscale app on your phone and check it's connected, to the same
   account as your computer.
 
