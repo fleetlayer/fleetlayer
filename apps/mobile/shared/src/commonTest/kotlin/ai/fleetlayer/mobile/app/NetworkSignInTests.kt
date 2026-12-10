@@ -222,7 +222,7 @@ class NetworkSignInTests {
         val refusing = NetworkSignIn(Fetch(plain), NoSheet, "phone") { _, _ -> Fetch(refused, pinned = true) }
         val problem = assertFailsWith<PairProblem> { refusing.pair("https://laptop.example.com:8443", code, listOf(pin)) }
         assertEquals(
-            "This code came from a different computer than the one answering at laptop.example.com:8443. Run fleetlayer phone on your computer and scan the new code.",
+            "This code came from a different computer than the one answering at laptop.example.com:8443. Run fleetlayer phone on that computer again and scan the new code.",
             problem.text,
         )
         assertFalse(problem.final)

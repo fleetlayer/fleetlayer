@@ -143,7 +143,7 @@ class NetworkSignIn(
             throw e
         } catch (_: PinMismatch) {
             // Nothing was sent, so the code isn't used up.
-            throw PairProblem("This code came from a different computer than the one answering at $host. Run fleetlayer phone on your computer and scan the new code.", final = false)
+            throw PairProblem("This code came from a different computer than the one answering at $host. Run fleetlayer phone on that computer again and scan the new code.", final = false)
         } catch (_: Exception) {
             // The code isn't used up when no answer came: trying again may work.
             throw PairProblem("No answer from $host. Check your phone is on your tailnet, then try again.", final = false)

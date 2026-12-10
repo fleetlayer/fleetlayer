@@ -388,10 +388,11 @@ and the code is dropped; no answer keeps it to try again. The code lives only in
 reports or saved state.
 
 When the server answering at the host presents another key than the link's pin, nothing is sent and the code is kept:
-"This code came from a different computer than the one answering at <host>. Run fleetlayer phone on your computer and
-scan the new code." A code for a fleet the phone has pinned to a different key (or one with no pin, for a pinned fleet)
-doesn't ask "Connect to <host>?": it warns "This code is for <host>, but from a different server key. Continue only if
-you just ran fleetlayer phone after moving or rebuilding the computer that runs your fleet.", with Cancel as the button
+"This code came from a different computer than the one answering at <host>. Run fleetlayer phone on that computer
+again and scan the new code." A code for a fleet the phone has pinned to a different key (or one with no pin, for a pinned fleet)
+doesn't ask "Connect to <host>?": it warns "This code is for <host>, but a different computer is
+answering there than the one this phone knows. Continue only if you've just moved or rebuilt that computer and ran
+fleetlayer phone on it.", with Cancel as the button
 and "Connect anyway" as the quiet link. The fleet's old pin stays until the new pairing succeeds. A pinned code for a
 fleet the phone has without a pin asks as before, and pins it.
 

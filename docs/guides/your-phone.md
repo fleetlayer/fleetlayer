@@ -26,8 +26,9 @@ Your phone needs an `https` address for your computer that works from anywhere. 
   says so when no phone is on your tailnet yet.
 - **Where Tailscale isn't installed**, it gets your computer an address from Fleetlayer's relay, such as
   `https://k7m2qx4fpa.fleetlayer.link`. The relay passes each connection on without opening it: your computer holds
-  the certificate, and the relay only sees which address a connection is for. You do trust whoever runs it, as
-  [how the relay works](../relay.md) explains; with Tailscale you depend on nobody else.
+  the certificate, and the relay only sees which address a connection is for. The QR code also tells your phone
+  which key is your computer's, so the relay can't pretend to be it ([how the relay works](../relay.md)); with
+  Tailscale you depend on nobody else.
   `fleetlayer up --no-relay` leaves it out, and removing the relay's block from `control.yaml` later stops it for
   good: `up` remembers either choice.
 
