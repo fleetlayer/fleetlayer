@@ -365,9 +365,8 @@ impl New {
 
     /// As [`New::start`], with a fixed SAS key and transaction: for the vectors.
     fn start_with(target: Target, device: Device, sas: Sas, txn: String) -> Result<(New, Message), Ended> {
-        if !chain::is_id(&target.plane, "fp_")
-            || !chain::is_id(&target.root, "fr_")
-            || !chain::is_person(&target.person)
+        // Either kind of plane ID: one set up by hand (fp_) or from its owner's recovery kit (fk_), as every hosted one is.
+        if !crate::is_plane_id(&target.plane) || !chain::is_id(&target.root, "fr_") || !chain::is_person(&target.person)
         {
             return Err(end(
                 "fleetlayer.bad_link",

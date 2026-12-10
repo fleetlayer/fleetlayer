@@ -632,10 +632,13 @@ fn a_bad_device_or_target_isnt_offered() {
     for t in [
         Target { person: "lee".into(), ..target() },
         Target { plane: "fp_x".into(), ..target() },
+        Target { plane: format!("fr_{}", &PLANE[3..]), ..target() },
         Target { root: "not a root".into(), ..target() },
     ] {
         assert!(New::start(t, new_device()).is_err());
     }
+    // A plane set up from its owner's kit (fk_, every hosted one) is a plane a chain can name too (sc-12187).
+    assert!(New::start(Target { plane: format!("fk_{}", &PLANE[3..]), ..target() }, new_device()).is_ok());
     let (_, start) = New::start(target(), new_device()).unwrap();
     let Message::Start(s) = &start else { panic!() };
     assert!(Existing::started("someone", ed(1).1, s).is_err());

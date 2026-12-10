@@ -546,7 +546,8 @@ class EnrolNew private constructor(
         /** As [start], with a fixed SAS key and transaction: for the vectors. */
         internal fun startWith(target: EnrolTarget, device: ChainDevice, sas: Sas, txn: String, crypto: PlaneRootCrypto): Pair<EnrolNew, EnrolMessage> {
             try {
-                if (!DeviceChain.isId(target.plane, "fp_") || !DeviceChain.isId(target.root, "fr_") || !DeviceChain.isPerson(target.person)) {
+                // Either kind of plane ID: set up by hand (fp_) or from its owner's kit (fk_), as every hosted one is.
+                if (!PlaneRoot.isPlaneId(target.plane) || !DeviceChain.isId(target.root, "fr_") || !DeviceChain.isPerson(target.person)) {
                     throw Enrol.end("fleetlayer.bad_link", "that isn't a plane, a root and a person a chain can name")
                 }
                 Enrol.deviceOk(device, crypto)
