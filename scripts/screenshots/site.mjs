@@ -21,6 +21,7 @@ const widths = [
 const parts = [
   ["hero-field", "[data-field=top]"],
   ["start", ".sec--start"],
+  ["waitlist", "#waitlist"],
 ];
 
 mkdirSync(out, { recursive: true });
