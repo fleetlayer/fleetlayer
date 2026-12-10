@@ -153,26 +153,41 @@ final class ShotsTests: XCTestCase {
         var missed: [String] = []
         for screen in Self.screens where only?.contains(screen.name) ?? true {
             for theme in ["light", "dark"] {
-                let app = XCUIApplication()
-                // One language and time zone, so the times read as the Android app's pictures do (9:41 in California).
-                app.launchEnvironment["TZ"] = "America/Los_Angeles"
-                app.launchArguments = ["-demo", "-plain", "-frozen", "-demoTheme", theme, "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
-                    + (screen.large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"] : [])
-                    + screen.arguments
-                app.launch()
-                guard Self.find(app, screen.shows).waitForExistence(timeout: 20) else {
-                    missed.append("\(screen.name)-\(theme): no \"\(screen.shows)\"")
-                    app.terminate()
-                    continue
+                // A screen that came up and went again before its picture (CI's New Session sheet, build 3843, gone
+                // back to the Sessions list) is taken again, once; then it's missed, never kept as the wrong screen.
+                var problem: String? = "not tried"
+                for _ in 0..<2 where problem != nil {
+                    let app = XCUIApplication()
+                    // One language and time zone, so the times read as the Android app's pictures do (9:41 in California).
+                    app.launchEnvironment["TZ"] = "America/Los_Angeles"
+                    app.launchArguments = ["-demo", "-plain", "-frozen", "-demoTheme", theme, "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+                        + (screen.large ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"] : [])
+                        + screen.arguments
+                    app.launch()
+                    defer { app.terminate() }
+                    guard Self.find(app, screen.shows).waitForExistence(timeout: 20) else {
+                        problem = "no \"\(screen.shows)\""
+                        continue
+                    }
+                    Self.settle(app, Self.find(app, screen.shows))
+                    if let caption = screen.picture { _ = Self.find(app, caption).waitForExistence(timeout: 20) }
+                    screen.then?(app)
+                    // A beat for scrolling and transitions to settle.
+                    Thread.sleep(forTimeInterval: 1.5)
+                    // Still the screen it's meant to be: its words on the screen now, not only when it first came up.
+                    // (A `then` moves on to another screen and checks that one itself.)
+                    if screen.then == nil {
+                        let words = Self.find(app, screen.shows)
+                        guard words.exists, app.windows.firstMatch.frame.intersects(words.frame) else {
+                            problem = "\"\(screen.shows)\" went before its picture"
+                            continue
+                        }
+                    }
+                    let file = URL(fileURLWithPath: folder).appendingPathComponent("\(screen.name)-\(theme).png")
+                    try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
+                    problem = nil
                 }
-                Self.settle(app, Self.find(app, screen.shows))
-                if let caption = screen.picture { _ = Self.find(app, caption).waitForExistence(timeout: 20) }
-                screen.then?(app)
-                // A beat for scrolling and transitions to settle.
-                Thread.sleep(forTimeInterval: 1.5)
-                let file = URL(fileURLWithPath: folder).appendingPathComponent("\(screen.name)-\(theme).png")
-                try XCUIScreen.main.screenshot().pngRepresentation.write(to: file)
-                app.terminate()
+                if let problem { missed.append("\(screen.name)-\(theme): \(problem)") }
             }
         }
         XCTAssert(missed.isEmpty, "screens that didn't open: \(missed.joined(separator: "; "))")
