@@ -111,6 +111,38 @@ impl Done {
             .unwrap_or_else(|| format!("{} from {}", self.kind_word(), self.session_name))
     }
 
+    /// The title as the page shows it: a sealed row's session ID is set in mono.
+    fn title_html(&self) -> String {
+        if self.sealed && self.title.is_none() {
+            return format!(r#"{} from <span class="mono">{}</span>"#, self.kind_word(), esc(&self.session_name));
+        }
+        esc(&self.title())
+    }
+
+    /// Who asked, as every row says it; a sealed row's session is its short ID, in mono.
+    fn who_html(&self) -> String {
+        if !self.sealed {
+            return asker_title(&self.who());
+        }
+        format!(
+            r#"<span class="named"><span class="nm mono">{}</span> <span class="on">on <span class="mach">{}</span></span></span>"#,
+            esc(&self.session_name),
+            esc(&self.node)
+        )
+    }
+
+    /// Its kind's icon, as the waiting list draws it (craftsman, 10 Dec: Done's rows kept one tick for all, the
+    /// tasks' icon), on a quiet tile: the Done tab already says they're answered.
+    fn tile(&self) -> String {
+        let name = match self.kind.as_str() {
+            "task" | "page" => "circle-check",
+            "approval" => "key",
+            "prompt" if self.asked["kind"] == "permission" => "hand-stop",
+            _ => "help-circle",
+        };
+        views::tile(name, "")
+    }
+
     /// What the filter box matches: the title, who asked, what was asked and the answer, in lower case.
     pub fn find(&self) -> String {
         let mut o = vec![self.title(), self.who()];
@@ -124,7 +156,7 @@ impl Done {
         o.join(" ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     }
 
-    /// The list's row: a quiet tick, the title and who asked (no time, as no row has one: the card says when).
+    /// The list's row: its kind's icon, quiet, the title and who asked (no time, as no row has one: the card says when).
     pub fn row(&self, current: bool, shown: bool) -> String {
         format!(
             r#"<a class="todo-row is-done" role="listitem" data-find="{}" href="/needs-you?item={}" data-kind="{}" data-needs="" data-view="done"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}</span></span>{}</a>"#,
@@ -133,16 +165,16 @@ impl Done {
             self.filter_kind().key(),
             if current { r#" aria-current="true""# } else { "" },
             if shown { "" } else { " hidden" },
-            views::tile("circle-check", ""),
-            esc(&self.title()),
-            asker_title(&self.who()),
+            self.tile(),
+            self.title_html(),
+            self.who_html(),
             icon("chevron-right"),
         )
     }
 
     /// The card: what was asked and the answer, when and from where, then the box that follows it up.
     pub fn card(&self, can: Result<(), &str>, c: &Ctx) -> String {
-        let mut o = format!(r#"<div class="todo-from"><span>{}</span>"#, asker_title(&self.who()));
+        let mut o = format!(r#"<div class="todo-from"><span>{}</span>"#, self.who_html());
         if !self.ended {
             let _ = write!(
                 o,
@@ -151,7 +183,7 @@ impl Done {
                 esc(&enc(&self.session_id))
             );
         }
-        let _ = write!(o, r#"</div><section class="todo-done"><h2>{}</h2>"#, esc(&self.title()));
+        let _ = write!(o, r#"</div><section class="todo-done"><h2>{}</h2>"#, self.title_html());
         if self.sealed {
             o.push_str(r#"<p class="todo-done-sealed">Its words are sealed to your devices.</p>"#);
         } else {

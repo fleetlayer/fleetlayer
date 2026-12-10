@@ -197,7 +197,13 @@ fn done_shows_what_was_asked_and_answered() {
     // Done: the newest open, its card sealed; the other's card has the question, his choice, his words and when.
     let o = page(&[], Some(&done), None, Filter { done: true, ..Filter::default() }, Ok(()), &c);
     assert!(o.contains(r#"data-view="done" aria-current="true">"#), "{o}");
-    assert!(o.contains("Request from b2c3d4e5"), "a sealed row is its kind and its session's short ID: {o}");
+    assert!(
+        o.contains(r#"Request from <span class="mono">b2c3d4e5</span>"#),
+        "a sealed row is its kind and its session's short ID: {o}"
+    );
+    assert!(o.contains(r#"<span class="nm mono">b2c3d4e5</span>"#), "{o}");
+    // Each row keeps its kind's icon (craftsman): a question's, a request's.
+    assert!(o.contains(r#"data-view="done" aria-current="true"><span class="tile">"#), "{o}");
     assert!(o.contains("Its words are sealed to your devices."), "{o}");
     assert!(!o.contains(r#"href="/sessions/w/b2c3d4e5f6""#), "no Open session for one that has ended: {o}");
     assert!(o.contains("Follow up: it picks up where it left off"), "{o}");
