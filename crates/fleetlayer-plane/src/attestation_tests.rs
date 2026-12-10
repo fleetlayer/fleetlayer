@@ -1308,6 +1308,19 @@ mod chains {
         let mut extra = json;
         extra["attestation"]["receipt"] = json!("AA");
         assert!(serde_json::from_value::<Link>(extra).is_err());
+        // Both formats, through serde's internally tagged enum, which is where unknown fields slip by.
+        let android = serde_json::to_value(&links[0]).unwrap();
+        assert_eq!(serde_json::from_value::<Link>(android.clone()).unwrap(), links[0]);
+        let mut extra = android;
+        extra["attestation"]["challenge"] = json!("AA");
+        assert!(serde_json::from_value::<Link>(extra).is_err());
+        for bad in [
+            r#"{"format": "android-key", "chain": ["AA"], "extra": 1}"#,
+            r#"{"format": "apple-app-attest", "object": "AA", "keyId": "AQ", "extra": 1}"#,
+            r#"{"format": "something-else", "chain": ["AA"]}"#,
+        ] {
+            assert!(serde_json::from_str::<Attestation>(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

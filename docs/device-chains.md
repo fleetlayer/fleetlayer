@@ -380,6 +380,11 @@ every verifier works out for itself from the chain, its own pins and Google's re
 only while every certificate in it is valid at the plane's own clock, so a link dated in the past can't bring in an
 expired one; one it drops leaves the device unconfirmed, and the link is taken all the same.
 
+Who checks what: a certificate's expiry is enforced by the control plane, at its own clock, when it takes the link. A
+verifier replaying the chain later checks each certificate at the link's `at`, which the signer chose, so on its own
+that check proves only that the certificates were valid at the time the signer claimed. Revocation is the verifier's
+own: it checks every Android certificate against the newest revocation list it holds.
+
 Signing in uses its own header, so a sign-in signature can't be taken for a link:
 
 ```
