@@ -10,6 +10,7 @@ import ai.fleetlayer.mobile.core.FORM_ENDED_MARK
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.TodoAction
+import ai.fleetlayer.mobile.core.DoneItem
 import ai.fleetlayer.mobile.core.TodoItem
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -62,19 +63,43 @@ import kotlinx.coroutines.launch
  * a tap opens the whole of it. Away from the desk, what needs the desk folds into one row; what's snoozed is one more.
  */
 @Composable
-fun TodoScreen(open: (TodoItem) -> Unit) {
+fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, openSessions: () -> Unit = {}) {
     val model = LocalModel.current
     val todos = model.todos
     val groups = todos?.groups() ?: TodoGroups(emptyList(), emptyList(), emptyList())
     var deskShown by rememberSaveable { mutableStateOf(false) }
     var snoozedShown by rememberSaveable { mutableStateOf(false) }
+    // What the person answered, beside what's waiting (sc-12075): only from a control plane that keeps it.
+    val done = todos?.done
+    var showDone by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
         TopTitle("Needs you")
+        if (done != null) {
+            Segmented(
+                listOf("Waiting" to false, "Done" to true),
+                showDone,
+                { showDone = it },
+                Modifier.fillMaxWidth().padding(horizontal = Measure.cardSide).padding(bottom = 12.dp),
+            )
+        }
+        if (showDone && done != null) {
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val list = rememberLazyListState()
+                ScrollsToTop(list)
+                LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
+                    doneRows(done, openDone)
+                }
+                ScrollBar(list, bottom = LocalBottomClearance.current)
+                if (done.isEmpty()) Empty("Nothing answered yet")
+            }
+            return@Column
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val list = rememberLazyListState()
             ScrollsToTop(list)
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
-                todos?.freshNote()?.let { note ->
+                // With nothing waiting, the empty state says it instead.
+                todos?.freshNote()?.takeIf { !groups.isEmpty }?.let { note ->
                     item("note") { Notice(NoticeKind.INFO, note.line, Modifier.padding(horizontal = Measure.cardSide).padding(bottom = 14.dp)) }
                 }
                 todoRows("list", groups.list, open)
@@ -92,7 +117,9 @@ fun TodoScreen(open: (TodoItem) -> Unit) {
                 }
             }
             ScrollBar(list, bottom = LocalBottomClearance.current)
-            if (todos?.loaded == true && groups.isEmpty) Empty("All caught up")
+            if (todos?.loaded == true && groups.isEmpty) {
+                CaughtUp(model.fleet.sessions, done, todos.freshNote()?.line, openSessions, openDone, allDone = { showDone = true })
+            }
         }
     }
 }

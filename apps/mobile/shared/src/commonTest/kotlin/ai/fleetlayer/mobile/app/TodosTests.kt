@@ -2,6 +2,9 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.DoneItem
+import ai.fleetlayer.mobile.core.Session
+import ai.fleetlayer.mobile.core.Status
 import ai.fleetlayer.mobile.core.TodoAction
 import ai.fleetlayer.mobile.core.TodoActed
 import ai.fleetlayer.mobile.core.TodoItem
@@ -11,6 +14,7 @@ import ai.fleetlayer.mobile.core.TransportResponse
 import ai.fleetlayer.mobile.demo.DemoOptions
 import ai.fleetlayer.mobile.demo.DemoServer
 import ai.fleetlayer.mobile.demo.DemoTransport
+import ai.fleetlayer.mobile.ui.sessionsLine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -39,7 +43,8 @@ private class Gate(private val inner: Transport) : Transport {
     override suspend fun send(request: APIRequest): TransportResponse {
         if (offline) throw IllegalStateException("no connection")
         val path = "/" + request.path.trimStart('/')
-        if (path.startsWith("/v1/todo/")) {
+        // Actions only: reading what was answered (`GET /v1/todo/done`) goes through.
+        if (path.startsWith("/v1/todo/") && request.method != "GET") {
             hold?.await()
             refuse?.let { return TransportResponse(403, """{"error":"forbidden","message":"$it"}""".encodeToByteArray()) }
             acted += "${request.method} $path"
@@ -315,5 +320,70 @@ class PushOpenTodoTests {
             "The new VPS needs a deploy key:" to "1. Create it\n2. Paste it",
             ai.fleetlayer.mobile.ui.titleParts("The new VPS needs a deploy key:\n1. Create it\n2. Paste it\n"),
         )
+    }
+
+    @Test
+    fun whatWasAnsweredIsReadWithTheListNewestFirst() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false, caughtUp = true), backgroundScope)
+        val todos = Todos(backgroundScope, Client(Gate(DemoTransport(server, DemoOptions.ADDRESS))), MemoryStore(), approver = { null }) { 1_796_100_000_000 }
+        todos.refresh()
+        assertTrue(todos.list.items.isEmpty())
+        val done = assertNotNull(todos.done)
+        assertEquals(listOf("d_quickstart", "d_rotate", "d_notes", "d_empty"), done.map { it.id })
+        val question = done[0]
+        assertEquals("docs on server", question.who)
+        assertEquals("Answered from your phone", question.outcome + question.viaWords)
+        assertEquals(
+            listOf(DoneItem.Exchange("Which setup should the quick start lead with?", listOf("Everything on a Mac"), "Mention the home server right after it.")),
+            question.exchange,
+        )
+        assertEquals("Approved", done[2].outcome)
+        assertEquals(listOf(DoneItem.Exchange("release on studio wants to read release-notes.md on your laptop")), done[2].exchange)
+        assertEquals("Dismissed", done[3].outcome)
+        assertTrue(done[3].ended)
+    }
+
+    @Test
+    fun aFollowUpIsSentToTheSessionAndARefusalSaysWhy() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false, caughtUp = true), backgroundScope)
+        val gate = Gate(DemoTransport(server, DemoOptions.ADDRESS))
+        val todos = Todos(backgroundScope, Client(gate), MemoryStore(), approver = { null }) { 1_796_100_000_000 }
+        todos.refresh()
+        val item = assertNotNull(todos.done).first()
+        assertNull(todos.followUp(item, "  And the VPS after that.  ", "k1"))
+        assertTrue("POST /v1/todo/done/d_quickstart/note" in gate.acted)
+        gate.refuse = "That session belongs to Dana."
+        assertEquals("That session belongs to Dana.", todos.followUp(item, "Again", "k2"))
+        gate.refuse = null
+        gate.offline = true
+        assertEquals(TODO_UNREACHED, todos.followUp(item, "Again", "k3"))
+    }
+
+    @Test
+    fun aControlPlaneWithoutTheHistoryHasNoDoneList() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false), backgroundScope)
+        val gate = Gate(DemoTransport(server, DemoOptions.ADDRESS))
+        val missing = object : Transport {
+            override suspend fun send(request: APIRequest): TransportResponse =
+                if (request.path.trimStart('/') == "v1/todo/done") TransportResponse(404, """{"error":"not_found","message":"Not found."}""".encodeToByteArray()) else gate.send(request)
+        }
+        val todos = Todos(backgroundScope, Client(missing), MemoryStore(), approver = { null }) { 1_796_100_000_000 }
+        todos.refresh()
+        assertTrue(todos.list.items.isNotEmpty())
+        assertNull(todos.done)
+    }
+
+    @Test
+    fun theLineUnderAllCaughtUpCountsTheSessionsAtWork() {
+        fun session(tab: String, status: Status, ended: Boolean = false) = Session(node = "server", sessionId = "$tab-1", tab = tab, status = status, ended = ended)
+        assertNull(sessionsLine(emptyList()))
+        assertEquals(true to "Your one session is working", sessionsLine(listOf(session("a", Status.WORKING))))
+        assertEquals(false to "Your one session isn't working right now", sessionsLine(listOf(session("a", Status.IDLE), session("gone", Status.WORKING, ended = true))))
+        assertEquals(false to "None of your 3 sessions is working right now", sessionsLine(List(3) { session("s$it", Status.IDLE) }))
+        assertEquals(
+            true to "2 of your 9 sessions are working",
+            sessionsLine(List(9) { session("s$it", if (it < 2) Status.WORKING else Status.BLOCKED) }),
+        )
+        assertEquals(true to "1 of your 2 sessions is working", sessionsLine(listOf(session("a", Status.WORKING), session("b", Status.DONE))))
     }
 }

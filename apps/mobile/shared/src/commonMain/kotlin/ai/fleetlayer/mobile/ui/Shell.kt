@@ -102,6 +102,9 @@ sealed interface Route {
     /** `ready`: opened as the next item after an answer, its box taking the keyboard. */
     data class Todo(val id: String, val ready: Boolean = false) : Route
 
+    /** Something the person answered, by its row's ID in the history (sc-12075). */
+    data class Done(val id: String) : Route
+
     /** Settings' pages. */
     data object Marks : Route
     data class MarkColour(val mark: StatusMark) : Route
@@ -370,18 +373,23 @@ private fun Tabs(model: AppModel, start: Start) {
                         Tab.TODO -> NavigationStack(
                             todo,
                             root = {
-                                TodoScreen(open = { item ->
-                                    when {
-                                        item.kind == TodoItem.Kind.APPROVAL -> todo.push(Route.Approval(item.id))
-                                        item.kind == TodoItem.Kind.PROMPT -> item.sessionId?.let { todo.push(Route.Conversation(it)) }
-                                        else -> todo.push(Route.Todo(item.id))
-                                    }
-                                })
+                                TodoScreen(
+                                    open = { item ->
+                                        when {
+                                            item.kind == TodoItem.Kind.APPROVAL -> todo.push(Route.Approval(item.id))
+                                            item.kind == TodoItem.Kind.PROMPT -> item.sessionId?.let { todo.push(Route.Conversation(it)) }
+                                            else -> todo.push(Route.Todo(item.id))
+                                        }
+                                    },
+                                    openDone = { todo.push(Route.Done(it.id)) },
+                                    openSessions = { chosen = Tab.SESSIONS.number },
+                                )
                             },
                             screen = { route ->
                                 when (route) {
                                     is Route.Approval -> ApprovalScreen(route.id, back = { todo.pop() }, next = followOn(route.id, todo))
                                     is Route.Todo -> TodoItemScreen(route.id, back = { todo.pop() }, next = followOn(route.id, todo), ready = route.ready)
+                                    is Route.Done -> DoneItemScreen(route.id, back = { todo.pop() }, openSession = { todo.push(Route.Conversation(it)) })
                                     is Route.Conversation -> SessionScreen(route.session, back = { todo.pop() })
                                     else -> {}
                                 }

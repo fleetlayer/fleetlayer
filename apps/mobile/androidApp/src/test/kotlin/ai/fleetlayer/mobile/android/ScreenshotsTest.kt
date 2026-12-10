@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -94,6 +95,17 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // A step whose session has ended: the line says Done resumes it, and the box has no send of its own.
             "needs-you-ended" to Screen(listOf("-demoPage", "todo:form:server:support-1:t-4"), "answering resumes it"),
             "needs-you-question" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer"),
+            // Nothing waiting (sc-12075): the nine squares all green, how many sessions are at work, and what was
+            // answered lately; then Done's list, and one answered question opened with its follow-up box.
+            "needs-you-caught-up" to Screen(listOf("-demoCaughtUp", "-place.tab", "5"), "Answered lately"),
+            "needs-you-done" to Screen(listOf("-demoCaughtUp", "-place.tab", "5"), "Answered lately") {
+                onNodeWithText("Done").performClick()
+                waitForIdle()
+            },
+            "needs-you-answered" to Screen(listOf("-demoCaughtUp", "-place.tab", "5"), "Answered lately") {
+                onAllNodesWithText("Which setup should the quick start lead with?").onFirst().performClick()
+                waitForIdle()
+            },
             // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),
