@@ -525,6 +525,8 @@ opener_.proc.kill();
   const call = (name, args) => intruder.rpc('tools/call', { name, arguments: args });
   const failed = r => !!r.error || !!r.result?.isError;
   const hasExtensionRights = async () => JSON.stringify((await call('browser_evaluate', { function: '() => typeof chrome?.debugger' })).result ?? '').includes('object');
+  // The frame is added after the tab is already the agent's, so the frame tree check and the events (an
+  // out-of-process frame's address shows only in its Target events) are both what's tested.
   // From the blank tab a client is given, whose page Chrome reports with the extension as its precursor origin: a frame
   // on the side panel's page, and a navigation there, by script. Every frame the agent can reach must lack the
   // extension's rights, whether Chrome blocks the load or the extension lets go of the tab.

@@ -60,6 +60,8 @@ export class OwnedTab {
   async sendCommand(cdpSessionId: string | undefined, method: string, params?: { [key: string]: unknown }): Promise<unknown> {
     await this._refuseOwnPage();
     // Its frames too, at any depth: a frame on one of the pages taints the whole tab, whichever session the command is for.
+    // It fails open (no answer, no check), and the top-level tree may not list an out-of-process frame's address: for
+    // those, the events hold (Page.frameNavigated, Target.attachedToTarget and targetInfoChanged taint the tab first).
     const frames = await chrome.debugger.sendCommand({ tabId: this.tabId }, 'Page.getFrameTree').catch(() => undefined) as { frameTree?: Parameters<typeof frameTreeHasOwnPage>[0] } | undefined;
     if (frameTreeHasOwnPage(frames?.frameTree)) {
       this.onOwnPage?.();
