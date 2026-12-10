@@ -688,7 +688,8 @@ mod page_tests {
     #[test]
     fn days_follow_the_zone_given_not_the_machines() {
         let utc = jiff::tz::TimeZone::UTC;
-        let auckland = jiff::tz::TimeZone::get("Pacific/Auckland").unwrap();
+        // Auckland in summer, as a fixed offset: no tzdata needed on the machine running the test.
+        let auckland = jiff::tz::TimeZone::fixed(jiff::tz::offset(13));
         // 3 Dec 10:00 UTC, two hours before NOW: the same day in UTC; in Auckland it's 3 Dec 23:00, and NOW is 4 Dec.
         let morning = NOW - 2 * 3_600_000;
         assert_eq!(day(morning, NOW, &utc), "today");
