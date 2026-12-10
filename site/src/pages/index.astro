@@ -5,7 +5,8 @@
 import Marketing from "../layouts/Marketing.astro";
 import Picture from "../components/Picture.astro";
 import { visualci } from "../shots";
-import { site, appStore, googlePlay } from "../../site.config.mjs";
+import StoreBadges from "../components/StoreBadges.astro";
+import { site } from "../../site.config.mjs";
 import "../styles/front.css";
 
 const title = "Fleetlayer: manage your AI agents across every machine";
@@ -227,11 +228,8 @@ const archLayouts = [
           <p>
             Read every conversation and reply from anywhere. When an agent has a question, it reaches your phone.
           </p>
-          <div class="ctas">
-            <a class="btn btn--primary" href={appStore}>Get it on the App Store</a>
-            <a class="btn btn--quiet" href="/phone/">More about the app</a>
-          </div>
-          <p class="proof">Free. It connects to your own Fleetlayer. Also on <a href={googlePlay}>Google Play</a>.</p>
+          <StoreBadges class="ctas" />
+          <p class="proof">Free. It connects to your own Fleetlayer. <a href="/phone/">More about the app <span aria-hidden="true">→</span></a></p>
         </div>
         <div class="trio">
           {screens.map((s) => (

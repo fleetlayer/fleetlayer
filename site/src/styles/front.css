@@ -574,6 +574,10 @@
 .front .sec--phone .ctas {
   margin-top: 8px;
 }
+/* "More about the app" stays in one piece: on a phone it moves to its own line. */
+.front .sec--phone .proof a {
+  white-space: nowrap;
+}
 .front .trio {
   position: relative;
   margin: 64px auto 24px;
