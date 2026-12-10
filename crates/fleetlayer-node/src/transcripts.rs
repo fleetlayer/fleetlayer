@@ -48,6 +48,10 @@ async fn transcript_of(node: &Node, name: &str, range: &TranscriptRange) -> Resu
             // Listed only by its session manager (its harness plugin doesn't list it: an older Claude Code with no
             // messaging socket, sc-11938): its transcript is still the harness's to find by its ID.
             let Some(plugin_name) = session.harness_plugin.clone() else {
+                // Only by a real ID: never a pane's placeholder (`@<pane>`) asked of every plugin.
+                if !is_session_id(&id) {
+                    return Err(none());
+                }
                 let v = ask_harnesses(node, ext::method::HARNESS_TRANSCRIPT, &ask(&id)).await.ok_or_else(none)?;
                 return found(id, v);
             };
@@ -281,6 +285,9 @@ async fn subagents_here(node: &Node, name: &str) -> Result<TranscriptChunk, RpcE
             let question = ask(&id);
             // Listed only by its session manager: asked by its ID, as its transcript is (sc-11938).
             let Some(plugin_name) = session.harness_plugin.clone() else {
+                if !is_session_id(&id) {
+                    return Err(none());
+                }
                 let v = ask_harnesses(node, ext::method::HARNESS_SUBAGENTS, &question).await.ok_or_else(none)?;
                 return subagents_chunk(
                     node,

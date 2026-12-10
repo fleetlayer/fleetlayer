@@ -67,10 +67,10 @@ async fn a_session_only_its_manager_lists_still_has_its_transcript_read() {
     let data = base64::engine::general_purpose::STANDARD.decode(read.data).unwrap();
     assert!(String::from_utf8(data).unwrap().contains("look around"));
 
-    // A session nobody knows the transcript of is still refused, as before.
+    // A pane with no session ID yet (its placeholder) is refused as before, and never asked of the plugins.
     let other = ext::SessionMeta { address: Some("w1:p3".into()), tab: Some("shell".into()), ..meta };
     let info = fleetlayer_protocol::acp::SessionInfo {
-        session_id: "c0ffee00-0000-4000-8000-000000000000".into(),
+        session_id: "@w1:p3".into(),
         cwd: None,
         title: None,
         updated_at: None,
