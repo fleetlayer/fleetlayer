@@ -2398,7 +2398,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Down => return up::down(),
         Command::Admin { args } => return admin::run(args),
         Command::Help { all, command } => return help::help(*all, command),
-        Command::Phone { token, control_port } => return phone::phone(*token, *control_port),
+        Command::Phone { token, control_port } => return phone::phone(*token, *control_port).await,
         Command::Contracts => return contracts(cli.json),
         Command::Plane { .. } => {
             let Command::Plane { command } = cli.command else { unreachable!() };

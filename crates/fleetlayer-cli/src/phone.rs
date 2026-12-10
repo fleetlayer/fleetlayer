@@ -227,7 +227,7 @@ pub fn print(machine: &str, reach: &Reach, code: Option<&str>) -> anyhow::Result
 }
 
 /// `fleetlayer phone`: a new code for the phone, on the machine whose control plane `up` started.
-pub fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
+pub async fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
     let db = up::state_dir().join("control/control.db");
     anyhow::ensure!(
         db.exists(),
@@ -239,7 +239,8 @@ pub fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
     let yaml = std::fs::read_to_string(up::config_dir().join("control.yaml")).unwrap_or_default();
     let reach = match relay_address(&yaml) {
         // Waiting for the tunnel and the certificate, as `up` does: the link needs the certificate's pin.
-        Some(addr) => tokio::runtime::Runtime::new()?.block_on(wait_for_relay(control_port, &addr)),
+        // Awaited, never block_on: the CLI's main already runs a runtime, and a second one panics.
+        Some(addr) => wait_for_relay(control_port, &addr).await,
         None => reach(control_port, false),
     };
     if token {
