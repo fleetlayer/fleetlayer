@@ -17,6 +17,6 @@ dir=${2:-$(mktemp -d)}
 mkdir -p "$dir"
 gh release download "$tag" --repo "$repo" --dir "$dir" --clobber --pattern "$name.tar.gz" --pattern SHA256SUMS >&2
 (cd "$dir" && grep " $name.tar.gz\$" SHA256SUMS | sha256sum -c >&2)
-gh attestation verify "$dir/$name.tar.gz" --repo "$repo" >&2
+gh attestation verify "$dir/$name.tar.gz" --repo "$repo" --signer-workflow "$repo/.github/workflows/release.yml" >&2
 tar -C "$dir" -xzf "$dir/$name.tar.gz"
 echo "$dir/$name"
