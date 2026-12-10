@@ -103,7 +103,10 @@ own address as before:
   numbered and one **Done** that answers at once, with the box beside it. Only what's for you is listed (a question `--to` someone
   else isn't), and an answer goes as you, checked by the control plane and the asking node like the phone's. Answered
   ones leave the list and the next one below opens. Your place stays put: coming back to the tab, a live update or one
-  answered elsewhere never jumps you back to the first, and what you've typed stays in its box. A session's page shows its questions at the end of its conversation
+  answered elsewhere never jumps you back to the first, and what you've typed stays in its box. An answer you're typing
+  is kept in this browser as you type, so it's back after a reload and carries into a new version of the same question.
+  If the agent withdraws the question while you're typing, the card stays with your words and says so: send them to the
+  session as a message, copy them, or discard them. A session's page shows its questions at the end of its conversation
   too, and Sessions marks a session that has one. `/questions` and `/approvals` lead here.
 
   A question outlives its session: when the session ends, closes or its machine restarts, the question stays on the

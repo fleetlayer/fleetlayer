@@ -1150,3 +1150,14 @@ button.link:focus-visible { outline: 2px solid var(--color-focus); outline-offse
 .caught-up-all { display: inline-flex; align-items: center; gap: 0.25rem; justify-self: start; padding-top: 0.625rem; border-top: 1px solid var(--color-rule); width: 100%; font-size: var(--text-sm); color: var(--color-ink-2); text-decoration: none; }
 .caught-up-all:hover { color: var(--color-ink); }
 .caught-up-all svg.i { width: 0.875rem; height: 0.875rem; }
+
+/* A question withdrawn under someone typing an answer (sc-12196): the card stays with their words, quieter, and what
+   they can do with them below. */
+.q-form.is-withdrawn { border-left-color: var(--color-rule-2); }
+.q-form.is-withdrawn .prompt-option { opacity: 0.7; }
+.q-withdrawn { display: grid; gap: var(--space-xs); margin-top: var(--space-sm); padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); }
+.q-withdrawn-note { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+.q-withdrawn-actions { display: flex; flex-wrap: wrap; gap: var(--space-xs); }
+.q-withdrawn-said { margin: 0; font-size: var(--text-xs); color: var(--color-ink-3); }
+.q-withdrawn-said:empty { display: none; }
+.q-withdrawn-said.is-bad { color: var(--color-bad); }

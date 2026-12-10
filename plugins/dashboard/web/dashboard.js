@@ -410,6 +410,101 @@ if (todoOn()) {
   });
 }
 
+// What a person has typed or chosen in a question card, and the draft kept of it in this browser (sc-12196), by the
+// question whatever its version (`data-form`), so a reload, a new version or a lost connection never loses it. Cleared
+// when the answer goes; sign-out clears every draft.
+const qDraftKey = (card) => card?.dataset.form && `fleetlayer-draft:q:${card.dataset.form}`;
+function qWords(card) {
+  return [...card.querySelectorAll("textarea")].some((t) => t.value.trim());
+}
+function qSaveDraft(card) {
+  const key = qDraftKey(card);
+  if (!key) return;
+  const text = {};
+  card.querySelectorAll("textarea[name]").forEach((t) => { if (t.value.trim()) text[t.name] = t.value; });
+  const picked = [...card.querySelectorAll("input:checked")].map((i) => `${i.name}=${i.value}`);
+  try {
+    if (Object.keys(text).length) localStorage.setItem(key, JSON.stringify({ text, picked }));
+    else localStorage.removeItem(key);
+  } catch { /* private mode */ }
+}
+function qRestoreDraft(card) {
+  const key = qDraftKey(card);
+  if (!key || qWords(card)) return false;
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(key) || "null"); } catch { /* none */ }
+  if (!d || !d.text) return false;
+  let any = false;
+  for (const [name, value] of Object.entries(d.text)) {
+    const t = card.querySelector(`textarea[name="${CSS.escape(name)}"]`);
+    if (t && !t.value) { t.value = value; any = true; }
+  }
+  for (const pick of d.picked || []) {
+    const [name, value] = pick.split("=");
+    const i = card.querySelector(`input[name="${CSS.escape(name)}"][value="${CSS.escape(value || "")}"]`);
+    if (i) i.checked = true;
+  }
+  return any;
+}
+const qClearDraft = (card) => { const key = qDraftKey(card); if (key) try { localStorage.removeItem(key); } catch { /* private mode */ } };
+// His answer as words to send or copy: each question and what he gave it.
+function qAnswerText(card) {
+  const parts = [];
+  card.querySelectorAll("fieldset[data-q]").forEach((q) => {
+    const asked = q.querySelector(".prompt-q")?.textContent.trim() || "";
+    const picked = [...q.querySelectorAll("input:checked")].map((i) => i.closest("label")?.querySelector(".prompt-label")?.textContent.trim()).filter(Boolean);
+    const own = [...q.querySelectorAll("textarea")].map((t) => t.value.trim()).filter(Boolean);
+    const said = [...picked, ...own].join("\n");
+    if (said) parts.push(asked ? `${asked}\n${said}` : said);
+  });
+  const title = card.querySelector(".prompt-head")?.textContent.trim();
+  return `${title ? `My answer to "${title}", which you withdrew` : "My answer to the question you withdrew"}:\n\n${parts.join("\n\n")}`;
+}
+// The card of a question withdrawn under him: his words stay, its own Send and Dismiss go (the question is gone), and
+// in their place what he can do with them: send them to the session as a message, copy them, or let them go.
+function qWithdrawn(card) {
+  if (card.classList.contains("is-withdrawn")) return;
+  card.classList.add("is-withdrawn");
+  card.dataset.keep = `withdrawn:${card.dataset.keep}`;
+  card.dataset.dirty = "1";
+  const f = card.querySelector("form");
+  if (f) {
+    f.classList.remove("q-answer");
+    f.removeAttribute("action");
+    f.querySelectorAll('button[type="submit"]').forEach((b) => b.remove());
+    f.querySelector(".prompt-send")?.remove();
+  }
+  // Nothing to answer any more, so nothing about answering (an ended session's "answering resumes it").
+  card.querySelectorAll(".q-ended").forEach((n) => n.remove());
+  const asker = card.dataset.asker || "The session";
+  const bar = document.createElement("div");
+  bar.className = "q-withdrawn";
+  const note = document.createElement("p");
+  note.className = "q-withdrawn-note";
+  note.setAttribute("role", "status");
+  note.textContent = `${asker} withdrew this question. Your answer is still here.`;
+  const actions = document.createElement("div");
+  actions.className = "q-withdrawn-actions";
+  const button = (cls, attr, words) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `btn btn-sm ${cls}`;
+    b.setAttribute(attr, "");
+    b.textContent = words;
+    return b;
+  };
+  actions.append(
+    button("btn-primary", "data-w-send", `Send it to ${asker} as a message`),
+    button("", "data-w-copy", "Copy"),
+    button("btn-ghost", "data-w-discard", "Discard"),
+  );
+  const said = document.createElement("p");
+  said.className = "q-withdrawn-said";
+  said.setAttribute("aria-live", "polite");
+  bar.append(note, actions, said);
+  card.append(bar);
+}
+
 function swapKeeping(target, html) {
   const kept = new Map();
   const active = document.activeElement;
@@ -421,12 +516,28 @@ function swapKeeping(target, html) {
   const pinned = target.querySelector(":scope > .signed-out-wrap");
   // Lists and panes that scroll on their own (Needs you's) keep where they were.
   const scrolled = [...target.querySelectorAll(".todo-list, .todo-pane")].map((el) => [el.className.split(" ")[0], el.scrollTop]);
+  const inPane = new Set([...kept.values()].filter((el) => el.closest(".todo-pane")));
   target.innerHTML = html;
   scrolled.forEach(([cls, top]) => { const el = target.querySelector(`.${cls}`); if (el) el.scrollTop = top; });
   if (pinned) target.prepend(pinned);
   kept.forEach((el, key) => {
     const fresh = [...target.querySelectorAll("[data-keep]")].find((n) => n.dataset.keep === key);
-    if (fresh) fresh.replaceWith(el);
+    if (fresh) {
+      fresh.replaceWith(el);
+      return;
+    }
+    // A question card with his words in it whose question went (withdrawn, or the session asked a new one): the card
+    // stays, with his words, saying so (sc-12196: a long answer vanished with its question). A new version of the same
+    // question is no reason: its card starts with what he'd typed (the draft, below).
+    const form = el.dataset.form;
+    const again = form && [...target.querySelectorAll(".q-form[data-form]")].some((n) => n.dataset.form === form);
+    if (!again && (el.classList.contains("is-withdrawn") || (el.matches(".q-form") && qWords(el)))) {
+      qWithdrawn(el);
+      const home = (inPane.has(el) && target.querySelector(".todo-pane")) || target.querySelector(".todo-pane, #chat-forms") || target;
+      home.prepend(el);
+      // His words shown whole, however long (measured once it's back on the page).
+      el.querySelectorAll("textarea").forEach((t) => { if (t.value) { t.style.height = "auto"; t.style.height = `${t.scrollHeight + 2}px`; } });
+    }
   });
   // Taking the card out and putting it back loses the focus: give it back, caret and all.
   if (active && active !== document.activeElement && target.contains(active)) {
@@ -1484,7 +1595,15 @@ document.addEventListener("submit", (e) => {
       (q) => q.querySelector("input:checked") || [...q.querySelectorAll("textarea")].some((t) => t.value.trim()),
     );
   };
-  const all = () => document.querySelectorAll("form.q-answer").forEach(ready);
+  const all = () => document.querySelectorAll("form.q-answer").forEach((f) => {
+    // The draft of an answer typed here before (a reload, a new version of the question): back in its boxes once.
+    const card = f.closest(".q-form");
+    if (card && !card.dataset.drafted) {
+      card.dataset.drafted = "1";
+      if (qRestoreDraft(card)) card.dataset.dirty = "1";
+    }
+    ready(f);
+  });
   all();
   new MutationObserver(all).observe(document.body, { childList: true, subtree: true });
 
@@ -1493,7 +1612,10 @@ document.addEventListener("submit", (e) => {
     const keep = e.target.closest("[data-keep]");
     if (!f || !keep) return;
     keep.dataset.dirty = "1";
-    if (!f.matches("form.q-answer")) return;
+    if (!f.matches("form.q-answer")) {
+      if (keep.classList.contains("is-withdrawn")) qSaveDraft(keep);
+      return;
+    }
     const q = e.target.closest("fieldset[data-q]");
     if (q && e.target.matches("textarea") && e.target.value.trim()) {
       q.querySelectorAll('input[type="radio"]').forEach((r) => { r.checked = false; });
@@ -1501,9 +1623,51 @@ document.addEventListener("submit", (e) => {
       q.querySelectorAll("textarea").forEach((t) => { t.value = ""; });
     }
     ready(f);
+    qSaveDraft(f.closest(".q-form"));
   };
   document.addEventListener("input", touched);
   document.addEventListener("change", touched);
+
+  // A withdrawn question's card (qWithdrawn): send his answer to the session as a message, copy it, or let it go.
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest?.("[data-w-send], [data-w-copy], [data-w-discard]");
+    const card = b?.closest(".is-withdrawn");
+    if (!card) return;
+    const said = card.querySelector(".q-withdrawn-said");
+    const tell = (ok, words) => { said.textContent = words; said.classList.toggle("is-bad", !ok); };
+    if (b.hasAttribute("data-w-discard")) {
+      qClearDraft(card);
+      card.remove();
+      return;
+    }
+    const text = qAnswerText(card);
+    if (b.hasAttribute("data-w-copy")) {
+      try { await navigator.clipboard.writeText(text); tell(true, "Copied."); } catch { tell(false, "Couldn't copy: select the words and copy them yourself."); }
+      return;
+    }
+    if (b.classList.contains("is-busy")) return;
+    b.classList.add("is-busy");
+    tell(true, "");
+    const csrf = card.querySelector('input[name="csrf"]')?.value || document.querySelector('input[name="csrf"]')?.value || "";
+    try {
+      const res = await fetch(card.dataset.say, { method: "POST", body: new URLSearchParams({ csrf, text }), credentials: "same-origin", headers: { Accept: "application/json" } });
+      const data = await res.json().catch(() => ({ ok: false }));
+      if (data.ok) {
+        qClearDraft(card);
+        card.querySelector("form")?.remove();
+        card.querySelector(".q-withdrawn-actions")?.remove();
+        card.querySelector(".q-withdrawn-note").textContent = `Sent to ${card.dataset.asker || "the session"} as a message.`;
+        delete card.dataset.dirty;
+        setTimeout(() => card.remove(), 6000);
+      } else {
+        tell(false, data.words || "That didn't go through: try again, or copy your answer.");
+      }
+    } catch {
+      tell(false, "That didn't go through: check your connection, or copy your answer.");
+    } finally {
+      b.classList.remove("is-busy");
+    }
+  });
   // Cmd+Enter (Ctrl+Enter off a Mac) sends the answer being typed (Nathan, 7 Dec); plain Enter stays a new line.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
@@ -1648,6 +1812,7 @@ document.addEventListener("submit", (e) => {
         // Answered: it goes at once (Nathan, 7 Dec: it used to sit there until the next live update), and the counts
         // that named it go down.
         if (keep) delete keep.dataset.dirty;
+        qClearDraft(card);
         // What the control plane said of it (its session had ended and was resumed with it) stays in its place.
         if (note) {
           f.remove();
