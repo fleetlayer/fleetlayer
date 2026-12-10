@@ -1189,6 +1189,7 @@ pub struct SealedCopy {
     pub sealed: String,
 }
 
+pub use crate::sealed_say::*;
 pub use crate::secret_put::*;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1512,6 +1513,9 @@ pub struct SaySpeaker {
     pub name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub via: String,
+    /// The person's ID (`p_…`), which a sealed say's signer is checked against (sc-10486).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
 }
 
 /// What a session start or resume asks for, wherever it runs.
@@ -2178,6 +2182,11 @@ pub enum SessionAction {
         /// node keeps it to name them on the message's timeline item (`speaker`), inside the seal (sc-10441).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speaker: Option<SaySpeaker>,
+        /// The person's words sealed to this node ([`SignedSay`] in a nested seal, base64), sc-10486: then `text`,
+        /// `images` and `files` are empty, the plane hasn't read any of it, and the node opens and checks it and
+        /// writes the line naming the speaker itself.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<String>,
     },
     /// Stop its turn the way the person's Esc does: one press of its interrupt key, only while it's working, never
     /// while a prompt, menu or dialog shows (Esc would answer it) or someone is typing in it. A message the session's

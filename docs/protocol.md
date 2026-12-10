@@ -867,6 +867,10 @@ enrolled with its token) are removed with it, however it goes. With it:
   - `ifStatusChangedAt` (the session's `statusChangedAt` as the app last saw it): said only if the session hasn't
     changed status since, else 409 `{"error": "moved_on", "statusChangedAt": …}`. Apps leave it out now: a session
     that works queues what's said, as Claude Code does what the person types ahead.
+  - `sealed` (base64): the words, pictures and files sealed to the session's node and signed by the person's device
+    ([People's messages](envelopes.md#peoples-messages)), with `text`, `images` and `files` left out and `messageId`
+    given. The plane passes it on unread (`sealed` on the link's `Say`, with `speaker` naming who it is) and audits
+    only its size; at most 12 MB.
 - `POST /v1/sessions/withdraw` `{to, messageId}` gives up a message of theirs that a say typed and left in the box:
   the node takes its text back out (only while the box holds exactly that text), and the ID is never sent again.
   `{done}`: `withdrawn`, `gone` (not in the box any more: sent or cleared in the terminal) or `nothing`; 409

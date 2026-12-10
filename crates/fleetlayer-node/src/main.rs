@@ -70,6 +70,7 @@ mod seal_devices;
 mod sealed;
 mod sealed_directory;
 mod sealed_names;
+mod sealed_say;
 mod sealed_transcripts;
 mod secret_put;
 mod secrets;
@@ -538,6 +539,9 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
     }
     if cfg.names.sealed {
         crate::sealed_names::seal_by_config(&node);
+    }
+    if cfg.says.sealed {
+        crate::sealed_say::seal_by_config();
     }
     restart_needed::at_start(&node);
     for p in &node.plugins {

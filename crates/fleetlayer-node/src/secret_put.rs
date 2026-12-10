@@ -477,6 +477,18 @@ pub(crate) fn check_device(
     tenant: &str,
     signed: &SignedPut,
 ) -> Result<(), String> {
+    check_device_sig(device, pin, tenant, &l::device_put_message(signed.body.as_bytes()), &signed.sig)
+}
+
+/// A device's signature `sig` (base64url) over `message`, against its key as the sign-in service pins it (`pin`), for
+/// the person it names, in this node's `tenant`: a put's ([`check_device`]) or a sealed say's (`crate::sealed_say`).
+pub(crate) fn check_device_sig(
+    device: &DeviceSigner,
+    pin: &crate::openbao::Pin,
+    tenant: &str,
+    message: &[u8],
+    sig: &str,
+) -> Result<(), String> {
     use base64::Engine;
     if pin.tenant != tenant {
         return Err("the device's key is pinned in another fleet than this node's".into());
@@ -489,10 +501,10 @@ pub(crate) fn check_device(
         .map_err(|_| "the sign-in service's key for the device isn't base64".to_string())?;
     let admin = fleetlayer_plane::root::Admin::new(fleetlayer_plane::root::Alg::ES256, &key)?;
     let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(&signed.sig)
+        .decode(sig)
         .map_err(|_| "the device's signature isn't base64url".to_string())?;
     admin
-        .verifies(&l::device_put_message(signed.body.as_bytes()), &sig)
+        .verifies(message, &sig)
         .map_err(|_| "the device's signature doesn't match its key at the sign-in service".to_string())
 }
 

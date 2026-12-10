@@ -263,6 +263,7 @@ mod tests {
             images: vec![],
             files: vec![],
             speaker: None,
+            sealed: None,
         };
         let serve = l::SessionActServe { session: "api".into(), action, caller: "person:p1".into() };
         let said = tokio::spawn(async move {

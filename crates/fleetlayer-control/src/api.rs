@@ -2732,6 +2732,10 @@ pub struct PostSay {
     /// person wrote the message).
     #[serde(default, rename = "ifStatusChangedAt")]
     if_status_changed_at: Option<String>,
+    /// The words, pictures and files sealed to the session's node (sc-10486, `docs/envelopes.md`): then `text`,
+    /// `images` and `files` are empty, and this plane never reads them.
+    #[serde(default)]
+    sealed: Option<String>,
 }
 
 /// From a device: the session moved on since the message was written (409, with where it is now).
@@ -2867,11 +2871,12 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
         Some(_) => s.page.clone().filter(|p| crate::shares::is_page(p)),
         None => None,
     };
-    let (app2, to, text, images, files) = (app.clone(), s.to.clone(), s.text.clone(), s.images, s.files);
+    let (app2, to, text, images, files, sealed) =
+        (app.clone(), s.to.clone(), s.text.clone(), s.images, s.files, s.sealed);
     let task = tokio::spawn(async move {
         // The node keeps a message's ID with what a say left in the box: one person's IDs never meet another's.
         let node_id = id.as_ref().map(|id| format!("{person}/{id}"));
-        let done = crate::route::say_as_person_via(
+        let done = crate::route::say_as_person_sealed(
             &app2,
             &tenant,
             &who,
@@ -2882,6 +2887,7 @@ pub(crate) async fn say_posted(app: Arc<App>, headers: HeaderMap, s: PostSay) ->
             files,
             via.as_deref(),
             page.as_deref(),
+            sealed,
         )
         .await;
         if let Some(id) = id
@@ -3595,6 +3601,7 @@ mod tests {
             page: page.map(str::to_string),
             message_id: None,
             if_status_changed_at: None,
+            sealed: None,
         };
         let e = say_posted(app.clone(), h.clone(), say(None)).await.unwrap_err();
         assert!(e.0 == StatusCode::FORBIDDEN && e.1.contains("only from a page's chat"), "{}", e.1);
