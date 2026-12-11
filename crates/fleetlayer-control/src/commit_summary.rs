@@ -101,7 +101,12 @@ pub async fn summary(
             results.push(e);
         }
     }
-    let list = outcomes(&results);
+    let mut list = outcomes(&results);
+    // A CircleCI workflow that waits at an approval job after a job failed never reports: its failed jobs are failures
+    // of the commit all the same (sc-12555).
+    for job in db::failed_jobs_of_pending(&app.db, tenant, channel, repo, sha).await? {
+        list.push(Outcome { workflow: job, conclusion: "failed".into(), branch: None, at: db::now_ms() });
+    }
     let first_cancel = list.iter().filter(|o| cancelled(&o.conclusion)).min_by_key(|o| o.at);
     let newer = match first_cancel {
         Some(o) => match &o.branch {

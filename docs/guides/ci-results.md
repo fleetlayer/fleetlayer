@@ -319,7 +319,14 @@ workflows it continued into, however long the first of them takes, and the summa
 that time, the session is told what it still waited for and checks CircleCI itself, once. CircleCI sends nothing while
 a workflow waits for an approval job (a hold before a deploy, say), not even when every job before it has passed, so
 when only CircleCI's workflows are left and nothing failed, that message says so: nothing failed, and the workflow is
-most likely on hold for an approval. A pipeline that always ends at a hold settles sooner with a shorter `--within`. A setup workflow with
+most likely on hold for an approval.
+
+A workflow can also reach its approval job after some of its jobs failed, and then it never reports either. So each
+failed job reaches the commit's subscribers at once, as a failure that names the job and its workflow. When the
+subscription ends, a failed job of a workflow that hasn't reported makes the commit failing, never "nothing failed":
+the deadline's message names the failed jobs, and so does the summary after the pipeline settles. A job that failed
+and then passed on a retry doesn't count once its workflow reports success. This needs the webhook's **Job completed**
+event: with **Workflow completed** alone, such a failure reaches nobody until someone looks. A pipeline that always ends at a hold settles sooner with a shorter `--within`. A setup workflow with
 another name is taken for an ordinary workflow, so the summary would come 15 minutes after it: rename it to one of
 those. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with
 the events **Workflow completed** and **Job completed**.
