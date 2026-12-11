@@ -262,8 +262,8 @@ pub fn on_another_node(who: &str, target: &str) -> bool {
 /// Fleetlayer's default `ask:` when a policy leaves it out: on by default, the safe start for a fleet you don't know
 /// yet. A fleet of autonomous agents writes `ask: []`.
 ///
-/// The hosted service sums these rules up in one line on a plane's card before its owner signs a policy of their own
-/// (fleetlayer-cloud, `DEFAULT_RULES` in `frontend/src/components/PlaneRules.tsx`): a change here changes that line.
+/// The hosted service sums these rules up in one line on a plane's card, before its owner signs a policy of their own:
+/// a change here changes that line.
 pub fn default_ask() -> Vec<AskRule> {
     let rule = |can: &[&str], hold: &str| AskRule {
         who: OneOrMany::One("*".into()),
