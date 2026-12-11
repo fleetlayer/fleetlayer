@@ -10,6 +10,7 @@ import ai.fleetlayer.mobile.core.ApproverSignature
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Decided
 import ai.fleetlayer.mobile.core.ListedApproval
+import ai.fleetlayer.mobile.core.MessagesKeyAdds
 import ai.fleetlayer.mobile.core.OtherFleet
 import ai.fleetlayer.mobile.core.SealKeyAdds
 import ai.fleetlayer.mobile.core.SecretPuts
@@ -227,6 +228,13 @@ class Approver(
      */
     suspend fun signSealKey(body: String, reason: String): ByteArray =
         signer.sign(SealKeyAdds.message(body), ApproverKeyKind.SIGN, reason)
+
+    /**
+     * Vouches for this phone's messages key (sc-10486 stage 3) with the key that approves, after her face or finger, under
+     * the messages-key domain ([MessagesKeyAdds.message]) only: the one prompt that lets her messages be signed without one.
+     */
+    suspend fun signMessagesKey(body: ByteArray, reason: String): ByteArray =
+        signer.sign(MessagesKeyAdds.message(body), ApproverKeyKind.SIGN, reason)
 
     /** Approves (with the person's face or finger, showing `reason`) or refuses (no prompt) the request as it was fetched. */
     override suspend fun decide(fetched: ApprovalAnswer, approve: Boolean, reason: String): Decided {

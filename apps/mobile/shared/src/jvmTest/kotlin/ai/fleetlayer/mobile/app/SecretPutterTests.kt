@@ -4,22 +4,15 @@ import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.ApproverFleet
 import ai.fleetlayer.mobile.core.BouncyCastlePlaneRootCrypto
 import ai.fleetlayer.mobile.core.Client
-import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.SecretPutAnswer
 import ai.fleetlayer.mobile.core.SecretPutProblem
 import ai.fleetlayer.mobile.core.SecretPuts
 import ai.fleetlayer.mobile.core.Transport
 import ai.fleetlayer.mobile.core.TransportResponse
 import ai.fleetlayer.mobile.core.platformNodeSealer
-import ai.fleetlayer.mobile.push.AgePqIdentity
-import ai.fleetlayer.mobile.push.Bech32
-import ai.fleetlayer.mobile.push.chacha
-import ai.fleetlayer.mobile.push.hkdf
-import ai.fleetlayer.mobile.push.openAge
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
 import java.security.PublicKey
-import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
@@ -34,7 +27,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import org.bouncycastle.math.ec.rfc7748.X25519
 
 /**
  * The phone's put end to end with real keys (sc-10401): a node's binding at a sign-in service, the approver key's
@@ -42,14 +34,8 @@ import org.bouncycastle.math.ec.rfc7748.X25519
  */
 class SecretPutterTests {
     private val crypto = BouncyCastlePlaneRootCrypto
-    private val random = SecureRandom()
-
-    // The node: its workload key (Ed25519) and its two sealing keys.
-    private val workloadSeed = ByteArray(32).also(random::nextBytes)
-    private val workloadPublic = crypto.ed25519Public(workloadSeed)
-    private val pq = AgePqIdentity.generate()
-    private val xSecret = ByteArray(32).also(random::nextBytes)
-    private val xPublic = ByteArray(32).also { X25519.scalarMultBase(xSecret, 0, it, 0) }
+    private val keys = SealedNode()
+    private val random = keys.random
 
     // The phone's approver key that signs (P-256).
     private val approverKeys = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
@@ -57,16 +43,9 @@ class SecretPutterTests {
     private fun binding(
         tenant: String = "t_acme",
         node: String = "mac",
-        seed: ByteArray = workloadSeed,
-        kid: String = SecretPuts.fingerprint(workloadPublic),
-    ): String {
-        val body = PlaneRoot.base64url(
-            """{"tenant":"$tenant","node":"$node","kid":"$kid","x25519":"${Bech32.encode("age", xPublic)}","pq":"${pq.recipient}","at":1}""".encodeToByteArray(),
-        )
-        val sig = crypto.ed25519Sign(seed, "fleetlayer node sealing keys v1\n$body".encodeToByteArray())
-        return """{"binding":{"tenant":"$tenant","node":"$node","kid":"$kid","publicKey":"${PlaneRoot.base64url(workloadPublic)}",""" +
-            """"binding":"$body","signature":"${PlaneRoot.base64url(sig)}"}}"""
-    }
+        seed: ByteArray = keys.workloadSeed,
+        kid: String? = null,
+    ): String = if (kid == null) keys.binding(tenant, node, seed) else keys.binding(tenant, node, seed, kid)
 
     private class Issuer(var nodeKeys: String) : IssuerReads {
         val asked = mutableListOf<String>()
@@ -90,10 +69,7 @@ class SecretPutterTests {
             assertEquals("v1/secrets/put", request.path)
             val r = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
             this.request = r
-            val file = dearmor(r["sealed"]!!.jsonPrimitive.content)
-            assertNull(pq.open(file), "the post-quantum key alone opens nothing")
-            val inner = openAge(file) { args, body -> unwrapX25519(args, body) }!!
-            val signed = Json.parseToJsonElement(pq.open(inner)!!.decodeToString()).jsonObject
+            val signed = Json.parseToJsonElement(keys.open(r["sealed"]!!.jsonPrimitive.content).decodeToString()).jsonObject
             val body = signed["body"]!!.jsonPrimitive.content
             val sig = Base64.getUrlDecoder().decode(signed["sig"]!!.jsonPrimitive.content)
             val ok = Signature.getInstance("SHA256withECDSA").run {
@@ -113,16 +89,6 @@ class SecretPutterTests {
             return TransportResponse(200, """{"ok":true,"receipt":"$receipt","told":true}""".encodeToByteArray())
         }
     }
-
-    private fun unwrapX25519(args: List<String>, body: ByteArray): ByteArray? {
-        if (args.size != 2 || args[0] != "X25519") return null
-        val share = Base64.getDecoder().decode(args[1])
-        val shared = ByteArray(32).also { X25519.scalarMult(xSecret, 0, share, 0, it, 0) }
-        return chacha(hkdf(share + xPublic, shared, "age-encryption.org/v1/X25519".encodeToByteArray(), 32), ByteArray(12), body, decrypt = true)
-    }
-
-    private fun dearmor(s: String): ByteArray =
-        Base64.getDecoder().decode(s.lines().filter { it.isNotEmpty() && !it.startsWith("-----") }.joinToString(""))
 
     private class P256Signer(private val key: PrivateKey) : ApprovalSigner {
         val reasons = mutableListOf<Pair<ApproverKeyKind, String>>()
@@ -225,7 +191,7 @@ class SecretPutterTests {
         val approver = Approver(Client<Transport>(Node(approverKeys.public)), P256Signer(approverKeys.private), "apk_1", ApproverFleet("default", "Fleet", "https://signin.example/"))
         val issuer = Issuer(binding())
         val keys = IssuerSenderKeys(issuer, { approver }, crypto)
-        kotlin.test.assertContentEquals(workloadPublic, keys.of("mac"))
+        kotlin.test.assertContentEquals(this@SecretPutterTests.keys.workloadPublic, keys.of("mac"))
         assertEquals(listOf("https://signin.example/workload/approver_keys/apk_1", "https://signin.example/workload/node_keys/t_acme/mac"), issuer.asked)
         assertNull(keys.of("pi"), "no binding there")
         assertNull(keys.of("../mac"), "not a node's name")

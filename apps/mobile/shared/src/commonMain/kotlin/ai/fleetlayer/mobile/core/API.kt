@@ -121,13 +121,26 @@ class APIRequest(
          * Sends a message from the outbox. Its ID means it's typed at most once however often this is sent. `images`
          * and `files` are the message's pictures and files, read from the phone's storage for this try.
          */
-        fun say(message: OutboxMessage, images: List<SayImage> = emptyList(), files: List<SayFile> = emptyList()): APIRequest {
+        fun say(
+            message: OutboxMessage,
+            images: List<SayImage> = emptyList(),
+            files: List<SayFile> = emptyList(),
+            sealed: String? = null,
+        ): APIRequest {
             // No condition on the session's state: a working session queues what's said to it.
-            val body = jsonObjectOf(
-                "to" to message.to.json, "text" to message.text.json, "from" to "the phone".json,
-                "messageId" to message.id.json, "images" to images.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { it.toJson() }) },
-                "files" to files.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { it.toJson() }) },
-            )
+            val body = if (sealed != null) {
+                // Sealed to the session's node (sc-10486): the words, pictures and files go only inside it.
+                jsonObjectOf(
+                    "to" to message.to.json, "text" to "".json, "from" to "the phone".json,
+                    "messageId" to message.id.json, "sealed" to sealed.json,
+                )
+            } else {
+                jsonObjectOf(
+                    "to" to message.to.json, "text" to message.text.json, "from" to "the phone".json,
+                    "messageId" to message.id.json, "images" to images.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { it.toJson() }) },
+                    "files" to files.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { it.toJson() }) },
+                )
+            }
             return APIRequest(method = "POST", path = "v1/sessions/say", body = requestBody(body))
         }
 
@@ -514,9 +527,14 @@ class Client<T : Transport>(val transport: T) {
     }
 
     /** One try at sending an outbox message. Never throws: every way it can go is an outcome the outbox records. */
-    suspend fun say(message: OutboxMessage, images: List<SayImage> = emptyList(), files: List<SayFile> = emptyList()): SendOutcome {
+    suspend fun say(
+        message: OutboxMessage,
+        images: List<SayImage> = emptyList(),
+        files: List<SayFile> = emptyList(),
+        sealed: String? = null,
+    ): SendOutcome {
         val answer = try {
-            transport.send(APIRequest.say(message, images, files))
+            transport.send(APIRequest.say(message, images, files, sealed))
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {

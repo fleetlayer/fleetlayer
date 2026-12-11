@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.app.picturesOffered
 import ai.fleetlayer.mobile.core.AttachLimits
@@ -227,9 +228,12 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
             }
         else -> null
     }
+    // Whether this message goes sealed, in the clear, or not at all (sc-10486): one that can't go can't be sent.
+    val sealMark = model.sealMark(session)
     val sendable = when {
         // An ended session: what's typed stays, and goes elsewhere from the bar above.
         closed -> false
+        sealMark is SealMark.Blocked -> false
         reading > 0 -> false
         tooMany != null -> false
         attached.isEmpty() && files.isEmpty() -> trouble == null && draft.isNotEmpty()
@@ -251,6 +255,14 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
                 if (takesText && !closed) MiniButton("Send as a file", enabled = reading == 0) { sendAsFile() }
             }
             length != null -> Txt(length, Type.caption.copy(fontFeatureSettings = "tnum"), colours.secondary, Modifier.padding(horizontal = 20.dp))
+        }
+        // This phone seals what it sends where it can (sc-10486): one going in the clear is said while it's written.
+        if (draft.isNotEmpty() && !closed) {
+            when (val mark = sealMark) {
+                is SealMark.Clear -> Txt(clearNote(mark.node), Type.caption, colours.secondary, Modifier.padding(horizontal = 20.dp))
+                is SealMark.Blocked -> Txt(blockedNote(mark.node), Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
+                SealMark.Sealed, null -> {}
+            }
         }
         if (attached.isNotEmpty() || files.isNotEmpty() || reading > 0) {
             Row(
@@ -475,3 +487,10 @@ internal fun explain(problem: SayProblem): String = when (problem) {
     SayProblem.UnsayableCharacter -> "It holds a character that can't be typed."
     is SayProblem.CommandLine -> "Line ${problem.line} starts with / or !, which would run as a command."
 }
+
+/** Said under a message being written that will go in the clear: `node` doesn't take sealed messages, or null for this phone. */
+internal fun clearNote(node: String?) = "Not sealed: your fleet's server can read this message. " +
+    if (node != null) "$node doesn't take sealed messages yet." else "This phone can't seal messages right now."
+
+/** Said under a message being written to a machine sealed to before that can't be sealed to now: it won't be sent. */
+internal fun blockedNote(node: String) = "This won't be sent. Messages to $node are always sealed, and sealing isn't working right now."

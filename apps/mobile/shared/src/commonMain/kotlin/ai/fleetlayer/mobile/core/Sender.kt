@@ -26,6 +26,9 @@ import kotlinx.serialization.json.JsonPrimitive
 class Sender<T : Transport>(private val client: Client<T>, outbox: Outbox, private val save: suspend (Outbox) -> Unit) {
     private val mutex = Mutex()
 
+    /** Seals each message for its session's node before it's sent (sc-10486); null sends them in the clear. */
+    var sealing: SaySealing? = null
+
     /** Messages that were on their way when the app closed go again under their own IDs. */
     private val box: Outbox = outbox.copy().also { it.recover() }
 
@@ -128,7 +131,12 @@ class Sender<T : Transport>(private val client: Client<T>, outbox: Outbox, priva
                 val outcome = when {
                     pictures == null -> SendOutcome.Refused("A picture of this message is no longer on the phone.")
                     files == null -> SendOutcome.Refused("A file of this message is no longer on the phone.")
-                    else -> client.say(message, pictures, files)
+                    else -> when (val sealing = sealing?.seal(message, pictures, files) ?: Sealing.Clear) {
+                        is Sealing.Sealed -> client.say(message, sealed = sealing.sealed)
+                        Sealing.Clear -> client.say(message, pictures, files)
+                        is Sealing.Refused -> SendOutcome.Refused(sealing.why)
+                        is Sealing.TryLater -> SendOutcome.TryLater(sealing.why)
+                    }
                 }
                 mutex.withLock {
                     tries = (tries + SayTry(message.id, message.to, began, Clock.System.now() - began, outcome.description)).takeLast(60)
