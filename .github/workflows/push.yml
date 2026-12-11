@@ -106,6 +106,18 @@ jobs:
           cosign verify "$IMAGE" --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             --certificate-identity "https://github.com/${{ github.repository }}/.github/workflows/push.yml@${GITHUB_REF}" > /dev/null
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_1
+        # Sigstore may fail an upload while degraded: one more try a minute later (11 Dec 2026).
+        continue-on-error: true
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-push
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+      - name: Wait a minute before attesting again
+        if: steps.attest_1.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_1.outcome == 'failure'
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-push
           subject-digest: ${{ steps.build.outputs.digest }}
