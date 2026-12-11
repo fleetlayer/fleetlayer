@@ -1,6 +1,14 @@
 package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.SayFile
+import ai.fleetlayer.mobile.core.SayImage
+import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.SealedSays
+import ai.fleetlayer.mobile.core.Sealing
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.SessionForm
@@ -477,6 +485,60 @@ class ChatsTests {
         assertNull(chats.answerForm(docs, form, answers))
         // Another device's answer, or a second one from here, is told who answered first.
         assertEquals("Answered by dana from Dana's iPhone.", chats.answerForm(docs, form, answers))
+    }
+
+    /** Records the form answers posted, and passes everything on. */
+    private class Answers(private val inner: Transport) : Transport {
+        val posted = mutableListOf<kotlinx.serialization.json.JsonObject>()
+        override suspend fun send(request: APIRequest): TransportResponse {
+            if (request.path.endsWith("form-answer")) {
+                posted += kotlinx.serialization.json.Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+            }
+            return inner.send(request)
+        }
+    }
+
+    /** Seals every answer as `answer` says, keeping what it was asked. */
+    private class AnswerSeals(var answer: Sealing) : SaySealing {
+        val asked = mutableListOf<List<Any>>()
+        override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing = answer
+        override suspend fun sealAnswer(to: String, id: String, text: String, chosen: List<Int>): Sealing {
+            asked += listOf(to, id, text, chosen)
+            return answer
+        }
+    }
+
+    /**
+     * Answers to a machine that takes sealed messages go sealed, each with its words and choice, under the ID naming its
+     * form, version and question (sc-12477), sealed as they're sent; nothing goes when sealing says no.
+     */
+    @Test
+    fun answersAreSealedWithTheirChoicesWhenTheyGo() = runTest {
+        var answers: Answers? = null
+        val model = model(options = options.copy(extras = true), transport = { Answers(it).also { a -> answers = a } })
+        val chats = model.chats()
+        val seals = AnswerSeals(Sealing.Refused("Not sent. This phone couldn't seal the message."))
+        chats.sealing = seals
+        val docs = model.tab("docs")
+        val form = chats.forms(docs).single()
+        val given = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = " Pricing "))
+
+        assertEquals("Not sent. This phone couldn't seal the message.", chats.answerForm(docs, form, given))
+        assertTrue(assertNotNull(answers).posted.isEmpty(), "nothing goes")
+        chats.dropQueuedForm(docs, form)
+
+        seals.answer = Sealing.Sealed("ENVELOPE")
+        seals.asked.clear()
+        assertNull(chats.answerForm(docs, form, given))
+        assertEquals(
+            listOf(
+                listOf(docs.address, SealedSays.answerId(form.id, form.version, 0), "", listOf(0)),
+                listOf(docs.address, SealedSays.answerId(form.id, form.version, 1), "Pricing", emptyList<Int>()),
+            ),
+            seals.asked,
+        )
+        val sent = assertNotNull(answers).posted.single()["answers"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf(setOf("chosen", "sealed"), setOf("sealed")), sent.map { it.keys })
     }
 
     @Test

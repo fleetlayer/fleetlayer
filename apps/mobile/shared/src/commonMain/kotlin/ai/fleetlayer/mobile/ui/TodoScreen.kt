@@ -1,8 +1,8 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.PromptForm
-import ai.fleetlayer.mobile.app.TODO_DONE_RESUME_ASK
 import ai.fleetlayer.mobile.app.TODO_UNREACHED
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.app.TodoGroups
 import ai.fleetlayer.mobile.app.TodoState
 import ai.fleetlayer.mobile.app.Todos
@@ -248,8 +248,6 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     var tapped by remember(id) { mutableStateOf<Int?>(null) }
     var dismissing by remember(id) { mutableStateOf(false) }
     var problem by remember(id) { mutableStateOf<String?>(null) }
-    // Told its session has ended and that resuming sends the note unsealed: the next Done resumes it (sc-12455).
-    var resume by remember(id) { mutableStateOf(false) }
     val state = todos.state(id)
     val pending = todos.pending(id)
     val busy = answering || dismissing || state == TodoState.Sending || state == TodoState.Unreached
@@ -274,16 +272,9 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     fun act(action: TodoAction, leaves: Boolean) {
         problem = null
         scope.launch {
-            // Done takes the note itself (sealed first where the box's line said nothing); anything else that ends or
-            // hides the item sends it first.
-            if (action is TodoAction.Done) {
-                val said = todos.done(id, action.text, noteKey, resume)
-                resume = said == TODO_DONE_RESUME_ASK
-                if (resume) problem = said
-                if (said == null && leaves) leave()
-                return@launch
-            }
-            if (note.isNotBlank() && !item.ended) {
+            // Done carries the note itself (sealed to the machine as the step's answer where it takes sealed messages);
+            // anything else that ends or hides the item sends it first.
+            if (note.isNotBlank() && action !is TodoAction.Done && !item.ended) {
                 if (todos.act(TodoAction.Note(id, note.trim(), noteKey)) != null) return@launch
                 note = ""
             }
@@ -355,10 +346,10 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                         TextLink("Cancel", enabled = true) { todos.cancel(id) }
                     }
                     state is TodoState.Refused -> Notice(NoticeKind.ERROR, state.why)
-                    problem != null -> Notice(if (problem == TODO_DONE_RESUME_ASK) NoticeKind.WARNING else NoticeKind.ERROR, problem!!)
+                    problem != null -> Notice(NoticeKind.ERROR, problem!!)
                 }
                 if (form != null && answers != null) {
-                    FormBody(item, form, answers, enabled = !busy, tapped = tapped) { pick -> answer(listOf(PromptAnswer(pick = pick)), pick) }
+                    FormBody(item, form, answers, enabled = !busy, tapped = tapped, mark = todos.noteMark(id)) { pick -> answer(listOf(PromptAnswer(pick = pick)), pick) }
                 }
                 item.page?.url?.let { url ->
                     val uri = LocalUriHandler.current
@@ -386,8 +377,9 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                             }
                         },
                     ) { note = it }
-                    // Said as for a message (sc-12455): a note that will go unsealed, or won't go at all.
-                    if (note.isNotBlank() && !item.ended) SealLine(todos.noteMark(id))
+                    // Said as for a message (sc-12455): a note that will go unsealed, or won't go at all. Done seals it
+                    // as the step's answer even to an ended session (sc-12477).
+                    if (note.isNotBlank()) SealLine(todos.noteMark(id))
                 }
                 Spacer(Modifier.height(4.dp))
                 // A choice that answers on a tap leaves Send answer to typed words: shown once there are some.
@@ -466,7 +458,7 @@ private fun ButtonLabel(title: String, ink: Color, spinning: Boolean, said: Stri
 
 /** A question's or a step's words, each beside the bar that marks them as the agent's, with a question's choices. */
 @Composable
-private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, enabled: Boolean, tapped: Int?, onTap: (Int) -> Unit) {
+private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, enabled: Boolean, tapped: Int?, mark: SealMark?, onTap: (Int) -> Unit) {
     val several = form.questions.size > 1
     form.questions.forEachIndexed { q, question ->
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -486,6 +478,8 @@ private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, ena
                 // Every question has a box to write in (Nathan, 9 Dec).
                 val placeholder = if (question.kind == SessionForm.Kind.TEXT) "Your answer" else "Or write your own"
                 WordsField(placeholder, answers.typed(q), answers.typing(q), enabled, lines = WORDS_LINES) { answers.type(q, it) }
+                // Said as for a message (sc-12477): words that will go unsealed, or won't go at all.
+                if (answers.typed(q).isNotBlank()) SealLine(mark)
             }
         }
     }

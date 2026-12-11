@@ -849,6 +849,8 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                     else -> "Or write your own"
                 }
                 WordsField(placeholder, answers.typed(q), answers.typing(q), open, lines = WORDS_LINES) { answers.type(q, it) }
+                // Said as for a message (sc-12477): words that will go unsealed, or won't go at all.
+                if (answers.typed(q).isNotBlank()) SealLine(chats.sealing?.mark(session.address))
             }
         }
         // A question that answers on a tap shows Send only for typed words.

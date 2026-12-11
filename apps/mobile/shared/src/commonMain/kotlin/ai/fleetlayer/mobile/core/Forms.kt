@@ -142,9 +142,12 @@ data class SessionForm(
     }
 }
 
-/** One question's answer: the options chosen, by their place in the form, and the person's own words. */
-data class FormAnswer(val chosen: List<Int>? = null, val text: String? = null) {
-    fun toJson(): JsonElement = jsonObjectOf("chosen" to chosen.jsonNumbers, "text" to text.json)
+/**
+ * One question's answer: the options chosen, by their place in the form, and the person's own words; or, as it's sent
+ * to a machine that takes sealed messages, the words and the same choice sealed to it (`sealed`, sc-12477), never kept.
+ */
+data class FormAnswer(val chosen: List<Int>? = null, val text: String? = null, val sealed: String? = null) {
+    fun toJson(): JsonElement = jsonObjectOf("chosen" to chosen.jsonNumbers, "text" to text.json, "sealed" to sealed.json)
 
     companion object {
         fun fromJson(json: JsonElement): FormAnswer {

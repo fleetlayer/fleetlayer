@@ -236,6 +236,10 @@ suspend fun <T : Transport> Client<T>.act(action: TodoAction): TodoActed = TodoA
 fun APIRequest.Companion.todoNoteSealed(item: String, sealed: String, messageId: String, key: String): APIRequest =
     APIRequest(method = "POST", path = "v1/todo/${item.pathSegment()}/note", body = requestBody(jsonObjectOf("sealed" to sealed.json, "messageId" to messageId.json, "key" to key.json)))
 
+/** Done on `item` with the person's words sealed to its session's machine as the first step's answer (sc-12477). */
+fun APIRequest.Companion.todoDoneSealed(item: String, sealed: String): APIRequest =
+    APIRequest(method = "POST", path = "v1/todo/${item.pathSegment()}/done", body = requestBody(jsonObjectOf("sealed" to sealed.json)))
+
 /**
  * What the control plane said about an action it answered: whether it was taken (`ok`; Done on a question that
  * changed meanwhile isn't), why not (`words`), and its note about it, such as an ended session resumed (`note`).

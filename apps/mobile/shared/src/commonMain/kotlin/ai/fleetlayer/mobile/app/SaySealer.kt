@@ -83,9 +83,16 @@ class SaySealer(
     /** The person turned the one prompt down this run: not asked again until the app starts again. */
     private var declined = false
 
-    override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing {
-        val t = target(message.to)
-        val node = t?.node ?: message.to.substringAfterLast('@')
+    override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing =
+        sealed(message.to) { node, session, person, at -> SealedSays.body(node, session, message.id, person, at, message.text, images, files) }
+
+    override suspend fun sealAnswer(to: String, id: String, text: String, chosen: List<Int>): Sealing =
+        sealed(to) { node, session, person, at -> SealedSays.answerBody(node, session, id, person, at, text, chosen) }
+
+    /** What `body` builds (from the node, the session's ID, the person and now), signed and sealed for session `to`. */
+    private suspend fun sealed(to: String, body: (node: String, session: String, person: String, at: Long) -> String): Sealing {
+        val t = target(to)
+        val node = t?.node ?: to.substringAfterLast('@')
         val sealedBefore = sealedTo.has(node)
         val notSealed = { why: String -> if (sealedBefore) Sealing.Refused(why) else Sealing.Clear }
         val approver = approver() ?: return notSealed(NO_APPROVER)
@@ -98,7 +105,7 @@ class SaySealer(
             val keys = read(issuer, "workload/node_keys/${pin.tenant}/$node")?.let { SecretPuts.nodeKeys(it, pin.tenant, node, crypto) }
                 ?: return notSealed(downgrade(node))
             if (!vouched(issuer, pin.tenant, pin.person, approver, askAgain = sealedBefore)) return notSealed(NOT_SET_UP)
-            val body = SealedSays.body(node, t.session, message.id, pin.person, now(), message.text, images, files)
+            val body = body(node, t.session, pin.person, now())
             val sig = key.signSay(body)
             val sealed = sealer.nested(keys.x25519, keys.pq, SealedSays.signed(body, sig, pin.person, approver.keyID))
                 ?: return notSealed(CANT_SEAL)
