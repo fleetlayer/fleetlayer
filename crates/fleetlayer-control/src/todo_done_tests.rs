@@ -195,3 +195,34 @@ async fn a_follow_up_key_is_claimed_once_and_given_back_on_failure() {
     unclaim(&app, "p", "d_1", "k").await.unwrap();
     assert!(claim(&app, "p", "d_1", "k").await.unwrap(), "given back after a failed resume");
 }
+
+/// A sealed follow-up to a session that has ended is refused, sending nothing: resuming would take the words in the
+/// clear, which only the person decides (sc-12455). A sealed one needs the message ID sealed in it. Each row says what
+/// a follow-up's words follow, so a client that seals writes it as this plane would.
+#[tokio::test]
+async fn a_sealed_follow_up_never_resumes_an_ended_session() {
+    let app = app().await;
+    let sam = join(&app, "sam").await;
+    let (_, device) = crate::devices::add(&app.db, DEFAULT_TENANT, &sam, "Sam's phone", None, "test").await.unwrap();
+    record_sealed(&app, DEFAULT_TENANT, done(&sam, "Which database?", "x"), false).await;
+    let id: String = sqlx::query_scalar("SELECT id FROM todo_done").fetch_one(&app.db).await.unwrap();
+    let follow = |body: Value| {
+        let (app, device, id) = (app.clone(), device.clone(), id.clone());
+        let f: FollowUp = serde_json::from_value(body).unwrap();
+        async move { post_followup(State(app), bearer(&device), Path(id), Json(f)).await }
+    };
+    // The session isn't running (the plane has no record of it): ended.
+    let (status, body) = follow(json!({"sealed": "AAAA", "messageId": "m-12345678", "key": "k1"})).await.unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT);
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["error"], "ended");
+    assert!(body["message"].as_str().unwrap().starts_with("this session has ended"), "{body}");
+    let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM todo_done_followups").fetch_one(&app.db).await.unwrap();
+    assert_eq!(claimed, 0, "nothing resumed, no key used");
+    assert!(crate::todo::sealed_note("9be4@workers", "AAAA", None).is_err(), "a sealed note names its message ID");
+
+    let rows = rows(&app, DEFAULT_TENANT, &sam, &DoneQuery::default()).await.unwrap();
+    let prefix = rows[0]["followUpPrefix"].as_str().unwrap();
+    assert!(prefix.starts_with("A follow-up on your question q_1 (\"Which database?\"), answered "), "{prefix}");
+    assert!(prefix.ends_with(": "), "{prefix}");
+}

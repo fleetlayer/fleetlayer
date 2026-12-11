@@ -124,6 +124,8 @@ pub(crate) async fn list(app: &App, headers: &HeaderMap, person: &str) -> Result
             count += 1;
         }
         i["snooze"] = snooze;
+        // What a note's words follow, so a client that seals a note writes it as this plane would (sc-12455).
+        i["notePrefix"] = json!(note_prefix(i));
     }
     Ok(json!({"count": count, "presence": presence(app, &handle, now).await, "items": items}))
 }
@@ -413,10 +415,46 @@ fn already() -> ApiResult {
 
 #[derive(Debug, serde::Deserialize)]
 pub struct Note {
+    /// The person's words, which this plane frames ("A note on …"). Empty with `sealed`.
+    #[serde(default)]
     text: String,
     /// The client's own ID for this note: a retry with the same key isn't delivered twice.
     #[serde(default)]
     key: Option<String>,
+    /// The whole note, framed by the client and sealed to the session's node (sc-12455): this plane passes it on
+    /// unread, under `messageId`, the ID sealed inside it.
+    #[serde(default)]
+    sealed: Option<String>,
+    #[serde(default, rename = "messageId")]
+    message_id: Option<String>,
+}
+
+/// What a note on `item` starts with, before the person's words: "A note on your question X (\"title\"): ".
+fn note_prefix(item: &Value) -> String {
+    let about = match item["kind"].as_str() {
+        Some("approval") => format!("your request \"{}\"", item["title"].as_str().unwrap_or_default()),
+        Some("prompt") => "what you're waiting on".to_string(),
+        _ => format!(
+            "your question {} (\"{}\")",
+            item["form"]["id"].as_str().unwrap_or_default(),
+            item["title"].as_str().unwrap_or_default()
+        ),
+    };
+    format!("A note on {about}: ")
+}
+
+/// A say of a note sealed by the client (sc-12455): to `to`, its words only inside `sealed`, under the message ID sealed
+/// with them (which also keeps a retry to one delivery).
+pub(crate) fn sealed_note(
+    to: &str,
+    sealed: &str,
+    message_id: Option<&str>,
+) -> Result<crate::api::PostSay, (StatusCode, String)> {
+    let Some(id) = message_id else {
+        return Err((StatusCode::BAD_REQUEST, "a sealed note needs the messageId sealed in it".into()));
+    };
+    let say = json!({"to": to, "sealed": sealed, "messageId": id});
+    serde_json::from_value(say).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))
 }
 
 /// `POST /v1/todo/<id>/note` `{text, key}`: the person's words to the session that owns the item, deciding nothing.
@@ -431,7 +469,7 @@ pub async fn post_note(
         return Err(bad_id(&id));
     }
     let text = n.text.trim();
-    if text.is_empty() {
+    if n.sealed.is_none() && text.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "the note is empty".into()));
     }
     if text.chars().count() > MAX_NOTE {
@@ -453,16 +491,13 @@ pub async fn post_note(
             "its session has ended: answer the question to resume it, with your note in your own words".into(),
         ));
     }
-    let about = match item["kind"].as_str() {
-        Some("approval") => format!("your request \"{}\"", item["title"].as_str().unwrap_or_default()),
-        Some("prompt") => "what you're waiting on".to_string(),
-        _ => format!(
-            "your question {} (\"{}\")",
-            item["form"]["id"].as_str().unwrap_or_default(),
-            item["title"].as_str().unwrap_or_default()
-        ),
-    };
-    let words = format!("A note on {about}: {text}");
+    if let Some(sealed) = &n.sealed {
+        let say = sealed_note(&to, sealed, n.message_id.as_deref())?;
+        let mut out = crate::api::say_posted(app.clone(), headers.clone(), say).await?.0;
+        out["ok"] = json!(true);
+        return Ok(Json(out));
+    }
+    let words = format!("{}{text}", note_prefix(&item));
     // A key the client chose becomes the say's message ID, so a retry is delivered once.
     let message_id = n.key.as_deref().map(|k| format!("todo-{}", crate::fleet_view::etag(&json!([id, k]))));
     let say = json!({"to": to, "text": words, "messageId": message_id});

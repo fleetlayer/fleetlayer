@@ -20,7 +20,7 @@ use crate::model::{Cache, Source};
 use crate::views::{self, Ctx, esc};
 use crate::waiting::{Counts, with_counts};
 
-mod act;
+pub(crate) mod act;
 mod approve;
 mod sections;
 mod signin;
@@ -2670,6 +2670,7 @@ mod tests {
     mod approve;
     mod models;
     mod questions;
+    mod sealed_notes;
     use axum::body::Body;
     use axum::http::Request;
     use tower::ServiceExt;
