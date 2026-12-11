@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.TODO_RESUME_ASK
 import ai.fleetlayer.mobile.app.TODO_UNREACHED
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.DoneItem
@@ -220,6 +221,8 @@ fun DoneItemScreen(id: String, back: () -> Unit, openSession: (String) -> Unit) 
     var said by remember(id) { mutableStateOf<Pair<NoticeKind, String>?>(null) }
     // A retry with the same key is sent once; each follow-up sent takes a new one.
     var key by rememberSaveable(id) { mutableStateOf(OutboxMessage.newID()) }
+    // Told its session has ended and that resuming sends the words unsealed: the next Send resumes it (sc-12455).
+    var resume by remember(id) { mutableStateOf(false) }
     Pushed("", back, background = colours.screen) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val scroll = rememberScrollState()
@@ -272,14 +275,16 @@ fun DoneItemScreen(id: String, back: () -> Unit, openSession: (String) -> Unit) 
                         sending = true
                         said = null
                         scope.launch {
-                            val problem = todos.followUp(item, words, key)
+                            val problem = todos.followUp(item, words, key, resume = resume)
                             sending = false
+                            resume = problem == TODO_RESUME_ASK
                             said = when (problem) {
                                 null -> {
                                     words = ""
                                     key = OutboxMessage.newID()
                                     NoticeKind.SUCCESS to "Sent to ${item.sessionName}"
                                 }
+                                TODO_RESUME_ASK -> NoticeKind.WARNING to problem
                                 TODO_UNREACHED -> NoticeKind.WARNING to "Not sent: your fleet couldn't be reached. Try again."
                                 else -> NoticeKind.ERROR to problem
                             }

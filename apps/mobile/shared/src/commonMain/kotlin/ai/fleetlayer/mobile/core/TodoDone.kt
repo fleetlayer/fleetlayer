@@ -35,6 +35,8 @@ data class DoneItem(
     val sessionName: String = "",
     /** Its session has ended: a follow-up resumes it. */
     val ended: Boolean = false,
+    /** What a follow-up's words follow, as the control plane frames one, so a sealed one reads the same (sc-12455). */
+    val followUpPrefix: String? = null,
 ) {
     /** Who asked, as the app names a session's place: `docs on server`. */
     val who: String get() = if (node.isEmpty()) sessionName else "$sessionName on $node"
@@ -126,6 +128,7 @@ data class DoneItem(
                 // A sealed row has no name (a tab is a name): its session's short ID.
                 sessionName = session?.text("name") ?: sessionId.take(8),
                 ended = (session?.get("ended") as? JsonPrimitive)?.booleanOrNull == true,
+                followUpPrefix = o.text("followUpPrefix"),
             )
         }
     }
@@ -139,6 +142,13 @@ fun APIRequest.Companion.todoDone(limit: Int): APIRequest = APIRequest(path = "v
 /** `POST /v1/todo/done/<id>/note`: a follow-up to the session that asked, which resumes it when it has ended. */
 fun APIRequest.Companion.todoFollowUp(id: String, text: String, key: String): APIRequest =
     APIRequest(method = "POST", path = "v1/todo/done/$id/note", body = requestBody(jsonObjectOf("text" to text.json, "key" to key.json)))
+
+/**
+ * A follow-up written whole and sealed to the session's node (sc-12455): the control plane passes it on unread, under
+ * `messageId`, the ID sealed in it. To a session that has ended it answers 409 `ended`, sending nothing.
+ */
+fun APIRequest.Companion.todoFollowUpSealed(id: String, sealed: String, messageId: String, key: String): APIRequest =
+    APIRequest(method = "POST", path = "v1/todo/done/$id/note", body = requestBody(jsonObjectOf("sealed" to sealed.json, "messageId" to messageId.json, "key" to key.json)))
 
 /** The person's newest answered items; null from a control plane that keeps no history (404). */
 suspend fun <T : Transport> Client<T>.todoDone(limit: Int = 50): List<DoneItem>? = try {

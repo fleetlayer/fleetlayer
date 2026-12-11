@@ -545,9 +545,9 @@ class AppModel(
         return secretSenderFor(client, approvals?.approver?.takeIf { approvals.enrolment?.active == true })
     }
 
-    /** Where a message to `to` (`<tab or ID>@<node>`) goes, as the fleet lists it now; null when it isn't listed. */
+    /** Where a message to `to` (`<tab or ID>@<node>`, a follow-up's always the ID) goes, as the fleet lists it now; null when it isn't listed. */
     private fun sealTarget(to: String): SealTarget? {
-        val session = fleet.sessions.firstOrNull { it.address == to } ?: return null
+        val session = fleet.sessions.firstOrNull { it.address == to || "${it.sessionId}@${it.node}" == to } ?: return null
         val node = fleet.nodes.firstOrNull { it.name == session.node }
         return SealTarget(session.node, session.sessionId, node?.linkCapabilities?.contains(SealedSays.CAPABILITY) == true)
     }
@@ -580,7 +580,7 @@ class AppModel(
             chain = chains?.approver(client, account),
         )
         val approving = approvals
-        val waiting = Todos(scope, client, store, approver = { approving?.approver?.takeIf { approving.enrolment?.active == true } }) {
+        val waiting = Todos(scope, client, store, approver = { approving?.approver?.takeIf { approving.enrolment?.active == true } }, sealing = { chats?.sealing }) {
             // The display clock, so a frozen demo's snoozes hold still with its badge.
             ai.fleetlayer.mobile.core.DisplayClock.now.toEpochMilliseconds()
         }

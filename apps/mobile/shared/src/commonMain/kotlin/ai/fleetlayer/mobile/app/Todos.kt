@@ -4,6 +4,13 @@ import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.DoneItem
 import ai.fleetlayer.mobile.core.followUp
+import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.Sealing
+import ai.fleetlayer.mobile.core.todoFollowUpSealed
+import ai.fleetlayer.mobile.core.todoNoteSealed
+import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.TodoActed
 import ai.fleetlayer.mobile.core.todoDone
 import ai.fleetlayer.mobile.core.SayBackoff
 import ai.fleetlayer.mobile.core.TodoAction
@@ -102,6 +109,12 @@ sealed interface TodoState {
 const val TODO_UNREACHED = "Not sent: your fleet couldn't be reached. Trying again."
 
 /**
+ * What a follow-up answers when its session has ended and its machine takes sealed messages (sc-12455): resuming sends
+ * the words unsealed, so it goes only when the person sends it again ([Todos.followUp] with `resume`).
+ */
+const val TODO_RESUME_ASK = "This session has ended. Resuming it sends your note to your fleet's server unsealed, so the server can read it. Tap Send again to resume."
+
+/**
  * The person's Needs you list, read from `GET /v1/todo` and kept current by waiting on it. What the person does is written
  * to the phone first, then sent from this model's own scope (leaving the screen never cancels it), and the item stays
  * where it is, with a spinner, until the control plane takes it: only then does it leave the list or move. Without a
@@ -113,6 +126,8 @@ class Todos(
     private val store: PhoneStore,
     /** The approver whose read signature brings approvals into the list, once this phone approves. */
     private val approver: () -> Approver?,
+    /** Sealing notes and follow-ups to the session's machine, as the fleet's messages are (sc-12455); none where the phone can't. */
+    private val sealing: () -> SaySealing? = { null },
     private val now: () -> Long,
 ) {
     var list: TodoList by mutableStateOf(TodoList())
@@ -267,9 +282,29 @@ class Todos(
      * null once the control plane took it, [TODO_UNREACHED] without a connection, else why it wasn't. Sent from this
      * model's scope, so leaving the screen doesn't cancel it.
      */
-    suspend fun followUp(item: DoneItem, text: String, key: String): String? = scope.async {
+    suspend fun followUp(item: DoneItem, text: String, key: String, resume: Boolean = false): String? = scope.async {
         try {
-            val acted = client.followUp(item.id, text.trim(), key)
+            val words = text.trim()
+            // Sealed to the session's machine where the phone can (sc-12455): written whole, as the plane would frame it.
+            val sealer = sealing()?.takeIf { !resume && item.node.isNotEmpty() && item.sessionId.isNotEmpty() }
+            val sealed = sealer?.seal(
+                OutboxMessage(id = sealedID(key), to = "${item.sessionId}@${item.node}", text = (item.followUpPrefix ?: fallbackPrefix(item)) + words, createdAt = kotlin.time.Instant.fromEpochMilliseconds(now()), ifStatusChangedAt = null),
+                emptyList(),
+                emptyList(),
+            )
+            val acted = when (sealed) {
+                is Sealing.Sealed -> try {
+                    TodoActed.from(client.raw(APIRequest.todoFollowUpSealed(item.id, sealed.sealed, sealedID(key), key)))
+                } catch (e: APIError.Conflict) {
+                    // Its session has ended, the plane says: resuming takes the words unsealed, so only the person's say-so sends them.
+                    if (e.code == "ended") return@async TODO_RESUME_ASK
+                    throw e
+                }
+                // Not listed any more (ended) on a machine sealed to before: the same, the person decides.
+                is Sealing.Refused -> return@async if (sealed.why == SaySealer.NO_SESSION) TODO_RESUME_ASK else sealed.why
+                is Sealing.TryLater -> return@async TODO_UNREACHED
+                Sealing.Clear, null -> client.followUp(item.id, words, key)
+            }
             if (acted.taken) null else acted.words ?: "It wasn't sent."
         } catch (e: CancellationException) {
             throw e
@@ -369,7 +404,17 @@ class Todos(
     }
 
     private suspend fun send(action: TodoAction): Sent = try {
-        val acted = client.act(action)
+        // A note on an item gone from the list: as good as done, as the plane's 404 says, without its words going.
+        if (action is TodoAction.Note && sealing() != null && loaded && list.items.none { it.id == action.item }) return Sent.Taken
+        val acted = when (val sealed = if (action is TodoAction.Note) sealNote(action) else null) {
+            null, Sealing.Clear -> client.act(action)
+            is Sealing.Sealed -> {
+                val n = action as TodoAction.Note
+                TodoActed.from(client.raw(APIRequest.todoNoteSealed(n.item, sealed.sealed, sealedID(n.key), n.key)))
+            }
+            is Sealing.Refused -> return Sent.Refused(sealed.why)
+            is Sealing.TryLater -> return Sent.NoConnection
+        }
         when {
             // Answered but not taken (a question that changed meanwhile): it stays, saying why.
             !acted.taken -> Sent.Refused(acted.words ?: "That didn't go through.")
@@ -388,6 +433,20 @@ class Todos(
             e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> Sent.Refused(e.reason)
             else -> Sent.Refused("That didn't go through.")
         }
+    }
+
+    /**
+     * A note sealed to its session's machine (sc-12455), written whole with the plane's framing: [Sealing.Clear] where
+     * the phone can't seal and never sealed there, null when there's no sealing at all. Before the list has been read
+     * it waits (a note kept from before goes only once the phone knows its item).
+     */
+    private suspend fun sealNote(note: TodoAction.Note): Sealing? {
+        val sealer = sealing() ?: return null
+        if (!loaded) return Sealing.TryLater(TODO_UNREACHED)
+        val item = list.items.firstOrNull { it.id == note.item } ?: return Sealing.TryLater(TODO_UNREACHED)
+        val prefix = item.notePrefix ?: "A note on \"${item.title}\": "
+        val message = OutboxMessage(id = sealedID(note.key), to = item.from.session, text = prefix + note.text.trim(), createdAt = kotlin.time.Instant.fromEpochMilliseconds(now()), ifStatusChangedAt = null)
+        return sealer.seal(message, emptyList(), emptyList())
     }
 
     /** A later snooze replaces an earlier one on the same item; notes each go. */
@@ -466,3 +525,9 @@ data class TodoNote(val from: String?, val text: String, val at: Long) {
 
 /** How long the fleet's note about an answer stays shown, as a conversation shows it. */
 private const val NOTE_SHOWN_MS = 10 * 60 * 1000L
+
+/** The message ID a sealed note or follow-up goes under: the same for every try of it, so the node takes it once. */
+internal fun sealedID(key: String): String = "todo-$key".take(64)
+
+/** What a follow-up's words follow when the plane didn't say: its kind and title. */
+private fun fallbackPrefix(item: DoneItem): String = "A follow-up on \"${item.heading}\": "

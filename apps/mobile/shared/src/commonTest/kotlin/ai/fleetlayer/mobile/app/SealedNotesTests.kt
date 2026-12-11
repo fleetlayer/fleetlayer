@@ -1,0 +1,117 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.SayFile
+import ai.fleetlayer.mobile.core.SayImage
+import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.Sealing
+import ai.fleetlayer.mobile.core.TodoAction
+import ai.fleetlayer.mobile.core.Transport
+import ai.fleetlayer.mobile.core.TransportResponse
+import ai.fleetlayer.mobile.demo.DemoOptions
+import ai.fleetlayer.mobile.demo.DemoServer
+import ai.fleetlayer.mobile.demo.DemoTransport
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Sealing what it's asked to, or answering as set: what it was asked, kept. */
+private class Seals(var answer: (OutboxMessage) -> Sealing = { Sealing.Sealed("ENVELOPE") }) : SaySealing {
+    val asked = mutableListOf<OutboxMessage>()
+
+    override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing {
+        asked += message
+        return answer(message)
+    }
+}
+
+/** The made-up control plane, with Needs you's notes and follow-ups answered here and their bodies kept. */
+private class Notes(private val inner: Transport) : Transport {
+    val posted = mutableListOf<Pair<String, JsonObject>>()
+
+    /** A sealed follow-up's session has ended, as the plane says. */
+    var ended = false
+
+    override suspend fun send(request: APIRequest): TransportResponse {
+        val path = "/" + request.path.trimStart('/')
+        if (request.method == "POST" && path.endsWith("/note")) {
+            val body = Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+            posted += path to body
+            if (ended && "sealed" in body) {
+                return TransportResponse(409, """{"error":"ended","message":"this session has ended: resuming it sends your follow-up as its first prompt"}""".encodeToByteArray())
+            }
+            return TransportResponse(200, """{"ok":true}""".encodeToByteArray())
+        }
+        return inner.send(request)
+    }
+}
+
+/**
+ * Needs you's notes and follow-ups sealed to the session's machine (sc-12455): written whole as the plane frames them,
+ * posted as an envelope with no words, never in the clear where sealing says no, and a session the plane says has ended
+ * resumed only when the person sends it again.
+ */
+class SealedNotesTests {
+    @Test
+    fun aNoteIsSealedWholeAndThePlaneGetsNoWords() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false), backgroundScope)
+        val notes = Notes(DemoTransport(server, DemoOptions.ADDRESS))
+        val seals = Seals()
+        val todos = Todos(backgroundScope, Client(notes), MemoryStore(), approver = { null }, sealing = { seals }) { 1_796_100_000_000 }
+        todos.refresh()
+        val step = "form:server:billing-1:t-1"
+        val item = assertNotNull(todos.item(step))
+        assertNull(todos.act(TodoAction.Note(step, "  Use the new card.  ", "k1")))
+        val sealed = seals.asked.single()
+        assertEquals(item.from.session, sealed.to)
+        assertEquals("todo-k1", sealed.id)
+        assertEquals((item.notePrefix ?: "A note on \"${item.title}\": ") + "Use the new card.", sealed.text)
+        val (path, body) = notes.posted.single()
+        assertEquals("/v1/todo/$step/note", path)
+        assertEquals(setOf("sealed", "messageId", "key"), body.keys)
+        assertEquals("todo-k1", body["messageId"]!!.jsonPrimitive.content)
+
+        // Sealing says no (the machine takes sealed messages, and this one couldn't be): nothing goes, and why shows.
+        seals.answer = { Sealing.Refused("Not sent. This phone couldn't seal the message.") }
+        assertEquals("Not sent. This phone couldn't seal the message.", todos.act(TodoAction.Note(step, "Again", "k2")))
+        assertEquals(1, notes.posted.size)
+        // Where the phone can't seal and never sealed there, the plane frames it, as before.
+        seals.answer = { Sealing.Clear }
+        assertNull(todos.act(TodoAction.Note(step, "Plain", "k3")))
+        assertEquals("Plain", notes.posted.last().second["text"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anEndedSessionIsResumedOnlyWhenTheFollowUpIsSentAgain() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false, caughtUp = true), backgroundScope)
+        val notes = Notes(DemoTransport(server, DemoOptions.ADDRESS))
+        val seals = Seals()
+        val todos = Todos(backgroundScope, Client(notes), MemoryStore(), approver = { null }, sealing = { seals }) { 1_796_100_000_000 }
+        todos.refresh()
+        val item = assertNotNull(todos.done).first()
+        notes.ended = true
+        assertEquals(TODO_RESUME_ASK, todos.followUp(item, "And the VPS after that.", "k1"))
+        assertEquals("${item.sessionId}@${item.node}", seals.asked.single().to)
+        assertEquals(1, notes.posted.size, "the plane's 'ended' is never followed by the words on its own")
+        assertTrue("sealed" in notes.posted.single().second && "text" !in notes.posted.single().second)
+
+        // Sent again: now the words go, to start it.
+        assertNull(todos.followUp(item, "And the VPS after that.", "k1", resume = true))
+        assertEquals("And the VPS after that.", notes.posted.last().second["text"]!!.jsonPrimitive.content)
+        assertEquals(1, seals.asked.size, "not sealed again")
+
+        // Not listed any more, on a machine sealed to before: the person decides too, and nothing goes.
+        seals.answer = { Sealing.Refused(SaySealer.NO_SESSION) }
+        assertEquals(TODO_RESUME_ASK, todos.followUp(item, "More", "k2"))
+        assertEquals(2, notes.posted.size)
+    }
+}
