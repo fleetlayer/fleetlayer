@@ -611,10 +611,13 @@ async fn lease(
             let l = &v["lease"];
             match l["phase"].as_str() {
                 Some("held") => format!(
-                    "Holding {} lease #{} until {} at the latest. Release it when you're done (lease_release). {v}",
+                    "Holding {} lease #{} {}. Release it when you're done (lease_release). {v}",
                     l["kind"].as_str().unwrap_or("?"),
                     l["id"],
-                    l["expiresAt"].as_str().unwrap_or("?")
+                    match l["expiresAt"].as_str() {
+                        Some(t) => format!("until {t} at the latest"),
+                        None => "for as long as this session works".to_string(),
+                    }
                 ),
                 Some("asking") => format!(
                     "Lease #{} waits for approval ({}). A message comes when it starts. {v}",
