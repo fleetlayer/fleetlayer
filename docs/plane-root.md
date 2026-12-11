@@ -116,8 +116,8 @@ give it a key file first. Run `fleetlayer plane root key-log check` on a schedul
 whole log and reports anything the control plane logged late, left out or changed ([the key log's
 monitor](access-control.md#the-key-logs-monitor)).
 
-An admin phone vouches the same way, with its admin key: by itself after it makes the recovery kit or recovers, and
-from **Vouch for the key log** on its Recovery kit screen ([below](#in-the-fleetlayer-app)).
+An admin phone vouches the same way, with its admin key: by itself after it makes the recovery kit or recovers when
+nothing was vouched for before, and from **Vouch for the key log** on its Recovery kit screen ([below](#in-the-fleetlayer-app)).
 
 ## Check it
 
@@ -242,10 +242,13 @@ kit**, for the fleet that's shown:
   ([envelopes](envelopes.md)) to this phone too. On the iPhone it needs iOS 26.
 - **The key log** (on an admin phone): whether one of the fleet key's admins vouches for the control plane's [key
   log](access-control.md#the-key-transparency-log) key, checked from the bindings' signatures. When none does (a fleet
-  whose only admin is a phone, before this version, or after the key log key changed), **Vouch for the key log** signs
-  a binding with this phone's admin key and your face or fingerprint, and sends it: your machines then check signed
-  records against the log. The phone also vouches by itself right after it makes the recovery kit or recovers. Once
-  vouched for, the screen shows the key's ID.
+  whose only admin is a phone, before this version, or after the key log key changed), **Vouch for the key log** asks
+  you to confirm the key's ID, then signs a binding with this phone's admin key and your face or fingerprint, and
+  sends it: your machines then check signed records against the log. Right after it makes the recovery kit or
+  recovers, the phone vouches by itself, but only when nothing was ever vouched for on this fleet key. When the key
+  changed since an earlier binding, the screen shows the old ID and the new one and waits for you: a key log key only
+  changes when whoever runs your control plane changes it, so if they didn't, don't vouch, and ask them. Once vouched
+  for, the screen shows the key's ID.
 - **Recover:** type or paste the kit's code. This phone becomes the only admin, with a new key, and a new kit is shown.
   Any other phone that was an admin sees it's no longer one, and its key is removed.
 - **Browsers** (on an admin phone): the browsers paired with the control plane's view-only dashboard, each with whose it is and

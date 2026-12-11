@@ -350,27 +350,60 @@ class PlaneRootsTests {
         roots.make(plane, "frs_good")
         val state = (roots.standing() as RootStanding.Made).state
         val keyLog = roots.keyLog()
-        assertEquals(KeyLogStanding.NotVouched(LOG_KEY, before = false), keyLog.standing(state))
+        assertEquals(KeyLogStanding.NotVouched(LOG_KEY, previous = null), keyLog.standing(state))
 
-        keyLog.vouch()
-        assertEquals("Vouch for your control plane's key log", hardware.prompts.last())
+        // The first time, as after making the kit, it vouches by itself, naming the key in the prompt
+        assertTrue(keyLog.vouchFirstTime(state))
+        assertEquals("Vouch for key log key 1a2b3c4d", hardware.prompts.last())
         val sent = readJson(server.bindings.single()) { it.asObject() }
         assertEquals(state.root, sent["root"]!!.asString())
         assertEquals(state.admins.single().toJson(), sent["signer"])
         assertEquals(KeyLogStanding.Vouched(LOG_KEY), keyLog.standing(state))
+        assertFalse(keyLog.vouchFirstTime(state))
 
-        // The control plane's key log key changes: the binding was for the old one
-        server.key = LOG_KEY.replace("1a2b3c4d", "4d3c2b1a")
-        assertEquals(KeyLogStanding.NotVouched(server.key, before = true), keyLog.standing(state))
+        // The control plane's key log key changes: shown with the one before, and never vouched for by itself (after a
+        // Recover, say), only by the person asking for that key
+        val changed = LOG_KEY.replace("1a2b3c4d", "4d3c2b1a")
+        server.key = changed
+        assertEquals(KeyLogStanding.NotVouched(changed, previous = LOG_KEY), keyLog.standing(state))
+        val prompts = hardware.prompts.size
+        assertFalse(keyLog.vouchFirstTime(state))
+        assertEquals(prompts, hardware.prompts.size)
+        assertEquals(1, server.bindings.size)
+        // Nor for a key other than the one the person was shown
+        assertContains(problem { keyLog.vouch(LOG_KEY) }, "changed while you looked")
+        keyLog.vouch(changed)
+        assertEquals("Vouch for key log key 4d3c2b1a", hardware.prompts.last())
+        assertEquals(KeyLogStanding.Vouched(changed), keyLog.standing(state))
 
         // A binding with its signature swapped for another's doesn't count, and neither does the unkeyed key
-        server.key = LOG_KEY
-        server.bindings[0] = server.bindings[0].replace(Regex("\"sig\":\"[^\"]+\""), "\"sig\":\"${PlaneRoot.base64url(ByteArray(70))}\"")
+        server.bindings.forEachIndexed { i, b ->
+            server.bindings[i] = b.replace(Regex("\"sig\":\"[^\"]+\""), "\"sig\":\"${PlaneRoot.base64url(ByteArray(70))}\"")
+        }
         assertIs<KeyLogStanding.NotVouched>(keyLog.standing(state))
         server.key = ai.fleetlayer.mobile.core.KeyLog.UNKEYED_KEY
         assertIs<KeyLogStanding.NoKey>(keyLog.standing(state))
-        assertContains(problem { keyLog.vouch() }, "key_log_key_file")
+        assertContains(problem { keyLog.vouch(server.key) }, "key_log_key_file")
+        assertEquals(2, server.bindings.size)
+    }
+
+    @Test
+    fun aPhoneThatRecoversDoesntVouchForAKeyLogKeyThatChanged() = runTest {
+        val server = KeyLogPlane(FakePlane())
+        val firstRoots = roots(server, SoftHardware())
+        val kit = firstRoots.make(plane, "frs_good")
+        assertTrue(firstRoots.keyLog().vouchFirstTime((firstRoots.standing() as RootStanding.Made).state))
+        server.key = LOG_KEY.replace("1a2b3c4d", "4d3c2b1a")
+        // Another phone recovers with the kit: it's the only admin now, the old binding no longer counts, and the key
+        // changed since it was made, so nothing is signed by itself
+        val other = SoftHardware()
+        val roots = roots(server, other, MemoryPreferences())
+        roots.recover(kit.code)
+        val state = (roots.standing() as RootStanding.Made).state
+        assertFalse(roots.keyLog().vouchFirstTime(state))
+        assertTrue(other.prompts.none { it?.startsWith("Vouch") == true })
         assertEquals(1, server.bindings.size)
+        assertEquals(KeyLogStanding.NotVouched(server.key, previous = LOG_KEY), roots.keyLog().standing(state))
     }
 
     @Test

@@ -15,14 +15,18 @@ import ai.fleetlayer.mobile.core.requestBody
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 /** Where the key log's key stands for the fleet key ([KeyLogBinding.standing]). */
 sealed class KeyLogStanding {
     /** One of the fleet key's admins vouches for the key the control plane serves: machines check records against it. */
     data class Vouched(val key: String) : KeyLogStanding()
 
-    /** No admin vouches for the key served now. `before`: one vouched for another key, so it has changed since. */
-    data class NotVouched(val key: String, val before: Boolean) : KeyLogStanding()
+    /**
+     * No admin vouches for the key served now. `previous`: the key the newest binding for this fleet key named, when
+     * there is one: the control plane's key log key has changed since, which only its operator should ever do.
+     */
+    data class NotVouched(val key: String, val previous: String?) : KeyLogStanding()
 
     /** The control plane serves no key of its own (no key_log_key_file), or none at all: nothing to vouch for. */
     data class NoKey(val why: String) : KeyLogStanding()
@@ -47,18 +51,41 @@ class KeyLogBinding(
         val (key, bindings) = served() ?: return KeyLogStanding.NoKey(NO_LOG)
         KeyLog.refusal(key)?.let { return KeyLogStanding.NoKey(it) }
         if (KeyLog.vouched(key, bindings, s, crypto)) return KeyLogStanding.Vouched(key)
-        val before = bindings.any { b -> runCatching { b.asObject().getValue("root").asString() == s.root }.getOrDefault(false) }
-        return KeyLogStanding.NotVouched(key, before)
+        val previous = bindings.mapNotNull { b ->
+            runCatching {
+                val o = b.asObject()
+                if (o.getValue("root").asString() != s.root) return@runCatching null
+                (o.getValue("at") as JsonPrimitive).content.toLong() to o.getValue("key").asString()
+            }.getOrNull()
+        }.maxByOrNull { it.first }?.second
+        return KeyLogStanding.NotVouched(key, previous)
     }
 
-    /** Signs the binding of the key the control plane serves now (asking for the person's face or fingerprint) and sends it. */
-    suspend fun vouch() {
-        val (key, _) = served() ?: throw PlaneRootProblem(NO_LOG)
+    /**
+     * Vouches by itself, as just after making the kit or recovering, only the first time: when nothing was ever bound
+     * for this fleet key, so there's no earlier key to compare with (trust on first use, as the command line's `init`).
+     * A key that changed since another binding is never vouched for without the person seeing both and asking for it:
+     * catching a key nobody chose is what the binding is for. Whether it vouched.
+     */
+    suspend fun vouchFirstTime(s: PlaneRootState): Boolean {
+        val standing = standing(s)
+        if (standing !is KeyLogStanding.NotVouched || standing.previous != null) return false
+        vouch(standing.key)
+        return true
+    }
+
+    /**
+     * Signs the binding of `key`, the one the person was shown (asking for their face or fingerprint), and sends it.
+     * Refused when the control plane serves another key by now: nothing is signed that the person didn't see.
+     */
+    suspend fun vouch(key: String) {
+        val (served, _) = served() ?: throw PlaneRootProblem(NO_LOG)
+        if (served != key) throw PlaneRootProblem("Your control plane's key log key changed while you looked: check it again.")
         KeyLog.refusal(key)?.let { throw PlaneRootProblem(it) }
         val at = now()
         lateinit var signer: PlaneRootAdmin
         lateinit var root: String
-        val signed = roots.signAsAdmin("Vouch for your control plane's key log") { state, kid ->
+        val signed = roots.signAsAdmin("Vouch for key log key ${KeyLog.id(key)}") { state, kid ->
             signer = state.admins.firstOrNull { it.kid == kid } ?: throw PlaneRootProblem("This phone isn't one of your fleet's admin devices.")
             root = state.root
             KeyLog.bytes(root, key, signer, at)

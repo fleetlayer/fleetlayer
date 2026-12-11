@@ -22,6 +22,9 @@ object KeyLog {
      */
     const val UNKEYED_KEY = "fleetlayer-keys-v2/902eae81edb0b367+ca921aae+AcIKoQO5z/VhM16XZFU2HmBxDvL0F8FwKleXbocgTicW"
 
+    /** A key's short ID, its `+<id>+` part (`1a2b3c4d`), as the person is shown it; the whole key if it has none. */
+    fun id(key: String): String = key.split('+').getOrNull(1)?.takeIf { it.isNotEmpty() } ?: key
+
     /** The bytes a binding of `key` to `root` signs. */
     fun bytes(root: String, key: String, signer: PlaneRootAdmin, at: Long): ByteArray =
         (HEADER + listOf("root" to root, "key" to key, "signer" to "${signer.kid} ${signer.alg.name} ${signer.key}", "at" to at.toString())
