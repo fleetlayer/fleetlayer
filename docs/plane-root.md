@@ -107,17 +107,21 @@ fleet key's ID on every device, as above, is what catches that.)
 [envelopes](envelopes.md) can be sealed to this device. If publishing fails, `fleetlayer plane root seal-key --url …`
 sends it again.
 
-`init` and `recover` also vouch, as this admin device, for the key of the control plane's
+`init` also vouches, as this admin device, for the key of the control plane's
 [key transparency log](access-control.md#the-key-transparency-log): nodes take that key only from an admin of the
-fleet key they pin, never from the control plane. Run `fleetlayer plane root key-log --url …` when that fails, when
-the control plane's key log key changes, or when the admin who vouched for it leaves the fleet key: their binding
-stops counting then. It refuses a control plane with no `key_log_key_file`, whose key is derived from a public value:
+fleet key they pin, never from the control plane. A new fleet key has no earlier binding, so that's trust on first
+use. `recover` doesn't vouch: the fleet existed before, and a control plane that changed its log key and hid the
+bindings for the old one would otherwise get your vouch without your seeing the change. Run `fleetlayer plane root
+key-log --url …` after `recover`, when `init`'s vouch fails, when the control plane's key log key changes, or when the
+admin who vouched for it leaves the fleet key: their binding stops counting then. It vouches for the key the control
+plane serves now, so run it only if you, or whoever runs your control plane, chose that key. It refuses a control plane with no `key_log_key_file`, whose key is derived from a public value:
 give it a key file first. Run `fleetlayer plane root key-log check` on a schedule on an admin device too: it reads the
 whole log and reports anything the control plane logged late, left out or changed ([the key log's
 monitor](access-control.md#the-key-logs-monitor)).
 
-An admin phone vouches the same way, with its admin key: by itself after it makes the recovery kit or recovers when
-nothing was vouched for before, and from **Vouch for the key log** on its Recovery kit screen ([below](#in-the-fleetlayer-app)).
+An admin phone vouches the same way, with its admin key: by itself after it makes the recovery kit, when nothing was
+vouched for before, and from **Vouch for the key log** on its Recovery kit screen ([below](#in-the-fleetlayer-app)),
+which is how it vouches after Recover.
 
 ## Check it
 
@@ -246,9 +250,9 @@ kit**, for the fleet that's shown:
   log](access-control.md#the-key-transparency-log) key, checked from the bindings' signatures. When none does (a fleet
   whose only admin is a phone, before this version, or after the key log key changed), **Vouch for the key log** asks
   you to confirm the key's ID, then signs a binding with this phone's admin key and your face or fingerprint, and
-  sends it: your machines then check signed records against the log. Right after it makes the recovery kit or
-  recovers, the phone vouches by itself, but only when nothing was ever vouched for on this fleet key. When the key
-  changed since an earlier binding, the screen shows the old ID and the new one and waits for you: a key log key only
+  sends it: your machines then check signed records against the log. Right after it makes the recovery kit, the phone
+  vouches by itself, but only when nothing was ever vouched for on this fleet key. After Recover it waits for your tap.
+  When the key changed since an earlier binding, the screen shows the old ID and the new one and waits for you: a key log key only
   changes when whoever runs your control plane changes it, so if they didn't, don't vouch, and ask them. Once vouched
   for, the screen shows the key's ID.
 - **Recover:** type or paste the kit's code. This phone becomes the only admin, with a new key, and a new kit is shown.

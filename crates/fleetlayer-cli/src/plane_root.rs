@@ -542,8 +542,14 @@ pub fn open_device_key(sealed: &[u8], passphrase: &str) -> anyhow::Result<(Devic
     Ok((DeviceKeys { sign: Key::from_seed(&seed), seal }, false))
 }
 
-/// Publish this device's sealing key binding. Not fatal: `seal-key` sends it again.
-async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys: &DeviceKeys) {
+/// Publish this device's sealing key binding, and with `vouch` its binding of the key log's key. Neither is fatal:
+/// `seal-key` and `key-log` send them again.
+///
+/// Only `init` vouches by itself: a new fleet key has no earlier binding the control plane could hide, so trusting the
+/// key it serves is trust on first use. After `recover` the fleet existed before, and a control plane that swapped its
+/// log key and stopped serving the old bindings would get this device to vouch for a key nobody chose: catching that is
+/// what the binding is for. So `recover` leaves it to the person, with `key-log`.
+async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys: &DeviceKeys, vouch: bool) {
     let sent = match keys.binding(root, now()) {
         Ok(b) => {
             post(client, &format!("{base}/v1/seal-keys"), None, None, serde_json::to_string(&b).unwrap_or_default())
@@ -555,6 +561,9 @@ async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys:
         eprintln!(
             "fleetlayer: this device's sealing key wasn't published ({e}): run `fleetlayer plane root seal-key --url {base}`"
         );
+    }
+    if !vouch {
+        return;
     }
     if let Err(e) = bind_key_log(client, base, root, keys).await {
         eprintln!(
@@ -1074,7 +1083,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             crate::plane_init::forget_seed(&dir, &base);
             let s = root::check(None, &v1, now()).map_err(|e| anyhow!(e))?;
             let pin = pin_for(&s, &base, Some(admin.kid.clone()));
-            publish_binding(&client, &base, &s.root, &keys).await;
+            publish_binding(&client, &base, &s.root, &keys, true).await;
             write_pins(&dir, &place(read_pins(&dir)?, &base, &id, pin.clone(), repinned))?;
             print_state(&s, Some(&pin), json_out);
             if !json_out {
@@ -1413,13 +1422,16 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             std::fs::rename(&staged, &path)?;
             let s2 = root::check(Some(&s), &v, now().max(s.at)).map_err(|e| anyhow!(e))?;
             let pin = pin_for(&s2, &base, Some(admin.kid.clone()));
-            publish_binding(&client, &base, &s2.root, &keys).await;
+            publish_binding(&client, &base, &s2.root, &keys, false).await;
             write_pins(&dir, &place(read_pins(&dir)?, &base, &id, pin.clone(), false))?;
             print_state(&s2, Some(&pin), json_out);
             if !json_out {
                 println!(
                     "\nThis device is now the control plane's only admin, and the old kit no longer works. The new kit \
-                     is in {}: print it or move it into your password manager, then delete the file.",
+                     is in {}: print it or move it into your password manager, then delete the file.\nThis device \
+                     hasn't vouched for the control plane's key log key: `fleetlayer plane root key-log --url {base}` \
+                     does, for the key it serves now. Run it only if you, or whoever runs your control plane, chose \
+                     that key.",
                     kit_out.display()
                 );
             }

@@ -80,8 +80,10 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
             null
         }
     }
-    // After the kit is made or recovered, this admin phone vouches for the key log at once, as the command line does,
-    // but only the first time: a key that changed since an earlier binding waits for the person to look at it.
+    // After the kit is made, this admin phone vouches for the key log at once, as the command line's `init` does, but only
+    // the first time: a key that changed since an earlier binding waits for the person to look at it. Recover never
+    // vouches by itself (as `recover` doesn't): the fleet existed before, so the control plane could have hidden the
+    // bindings that would show its key changed, and the screen offers Vouch for the key log for the person to tap.
     suspend fun vouchOnceMade() {
         val made = standing as? RootStanding.Made
         if (made?.admin == true) roots?.keyLog()?.vouchFirstTime(made.state)
@@ -191,7 +193,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                     model.rootKit = roots?.recover(recoveryCode)
                     recoveryCode = ""
                     standing = roots?.standing()
-                    vouchOnceMade()
+                    keyLogStanding()
                 }
             },
             dismiss = { recovering = false },
@@ -199,9 +201,9 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
     }
     vouching?.let { v ->
         Confirm(
-            "Vouch for key log key ${KeyLog.id(v.key)}?",
+            if (v.previous != null) "Vouch for the key log's new key?" else "Vouch for key log key ${KeyLog.id(v.key)}?",
             v.previous?.let {
-                "It was ${KeyLog.id(it)}. If you or whoever runs your control plane didn't change it, don't vouch: ask them first."
+                "It replaced ${KeyLog.id(it)}. Vouch only if you or whoever runs your control plane changed it."
             } ?: "Your machines then check signed records against it.",
             "Vouch",
             destructive = v.previous != null,
@@ -224,14 +226,14 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
 @Composable
 private fun KeyLogSection(standing: KeyLogStanding?, enabled: Boolean, vouch: (KeyLogStanding.NotVouched) -> Unit) {
     when (standing) {
-        is KeyLogStanding.Vouched -> FormSection(footer = "Your machines check signed records against it.") {
+        is KeyLogStanding.Vouched -> FormSection(footer = "Your machines check signed records against this key.") {
             row { ValueRow(it, "Key log", KeyLog.id(standing.key), mono = true) }
         }
         is KeyLogStanding.NotVouched -> FormSection(
             footer = if (standing.previous != null) {
-                "Your control plane's key log key changed from ${KeyLog.id(standing.previous)} to ${KeyLog.id(standing.key)} since an admin vouched for it, so your machines don't check records against it. If you or whoever runs it didn't change it, don't vouch: ask them first."
+                "Your control plane's key log key changed from ${KeyLog.id(standing.previous)} to ${KeyLog.id(standing.key)}. Your machines don't check signed records until an admin vouches for the new key."
             } else {
-                "No admin vouches for your control plane's key log yet, so your machines don't check records against it."
+                "Your machines don't check signed records yet. Vouch for the key log to turn that on."
             },
             footerColour = colours.warnInk,
         ) {

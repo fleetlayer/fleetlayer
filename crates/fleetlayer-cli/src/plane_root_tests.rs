@@ -862,7 +862,12 @@ async fn init_then_recover_against_a_plane() {
         kit: Some(from.to_path_buf()),
         kit_out: to.to_path_buf(),
     };
+    let (sealed_before, vouched_before) = (fake.lock().unwrap().bindings.len(), fake.lock().unwrap().key_log.len());
     run_in(&cfg, recover(&kit, &kit2), false, inputs("")).await.unwrap();
+    // It publishes its new sealing key, but leaves vouching for the key log's key to the person (`key-log`): the fleet
+    // existed before, so the control plane could have hidden the bindings that would show its key changed.
+    assert_eq!(fake.lock().unwrap().bindings.len(), sealed_before + 1);
+    assert_eq!(fake.lock().unwrap().key_log.len(), vouched_before);
     let pin2 = read_pins(&cfg).unwrap()[&id].clone();
     assert_eq!((pin2.root.as_str(), pin2.version), (pin.root.as_str(), 2));
     assert_ne!(pin2.device, pin.device);
