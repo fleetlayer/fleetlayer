@@ -381,6 +381,12 @@ list in `other_names` every other name those services answer to: a LAN address, 
 public name if nodes link to it by another. A name is refused whatever the scheme or port, so `http://10.0.0.5:7680`
 counts the same as `https://dash.example`.
 
+That includes an agent's own dev server on the same machine: `http://10.0.0.5:4330` is refused when `10.0.0.5` is one
+of the dashboard's names. A browser keeps cookies by name, not by port, so a page on another port would get your
+dashboard sign-in, and an agent controls whatever runs on that port. Agents open their own servers under a name the
+dashboard never uses, which has a cookie store of its own: `http://10-0-0-5.nip.io:4330`, or a name in your DNS for
+that machine. A dev server that checks the Host header (Vite and Astro do) needs that name in `server.allowedHosts`.
+
 If the node can't reach the control plane when a connection starts, it uses the list it learned last time. If it has
 never learned one, the shared browser doesn't start at all: the agent is told it isn't available, and the node logs
 why. It never runs with only part of the list.
