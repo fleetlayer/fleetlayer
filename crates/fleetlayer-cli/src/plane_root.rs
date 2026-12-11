@@ -130,12 +130,17 @@ pub enum RootCommand {
         url: String,
     },
     /// Vouch for the control plane's key log key. This admin device signs it, and nodes then check records against
-    /// that key transparency log. It's sent after `init` and `recover`; run it again when the control plane's key log key
-    /// changes or the admin who vouched for it leaves the fleet key's admins. Asks for the device's passphrase.
+    /// that key transparency log. `init` sends it by itself; run it after `recover`, when the control plane's key log key
+    /// changes, or when the admin who vouched for it leaves the fleet key's admins. It shows the key's ID, and the key an
+    /// earlier binding named, and asks you to type the ID before it signs a key no binding names yet. Asks for the
+    /// device's passphrase.
     #[command(args_conflicts_with_subcommands = true)]
     KeyLog {
         #[arg(long)]
         url: Option<String>,
+        /// Vouch without asking, for a script: only when you know the key the control plane serves is the one you chose.
+        #[arg(long)]
+        yes: bool,
         #[command(subcommand)]
         action: Option<KeyLogCommand>,
     },
@@ -565,21 +570,50 @@ async fn publish_binding(client: &reqwest::Client, base: &str, root: &str, keys:
     if !vouch {
         return;
     }
-    if let Err(e) = bind_key_log(client, base, root, keys).await {
+    if let Err(e) = bind_key_log(client, base, root, keys, None).await {
         eprintln!(
             "fleetlayer: the plane's key log key wasn't vouched for ({e}): run `fleetlayer plane root key-log --url {base}`"
         );
     }
 }
 
-/// Vouch for the key log key the plane serves, as this admin device. Answers the key.
-async fn bind_key_log(client: &reqwest::Client, base: &str, root: &str, keys: &DeviceKeys) -> anyhow::Result<String> {
+/// The key log key the plane serves, and the key the newest binding for `root` names (any signer's: it shows what was
+/// vouched for before, not whether that still counts).
+async fn served_key_log(client: &reqwest::Client, base: &str, root: &str) -> anyhow::Result<(String, Option<String>)> {
     let url = format!("{base}/.well-known/fleetlayer-key-log");
     let (status, served) = get(client, &url).await?;
     if status != 200 {
         bail!("{url}: {status} {served}");
     }
     let key = served["key"].as_str().ok_or_else(|| anyhow!("{url}: no key in {served}"))?.to_string();
+    let earlier = served["bindings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|b| b["root"].as_str() == Some(root))
+        .max_by_key(|b| b["at"].as_i64().unwrap_or(i64::MIN))
+        .and_then(|b| b["key"].as_str().map(str::to_string));
+    Ok((key, earlier))
+}
+
+/// A key log key's short ID, as the phone shows it: its key hash (`<name>+<hash>+<key>`), or the whole key.
+fn key_log_id(key: &str) -> String {
+    key.split('+').nth(1).filter(|h| !h.is_empty()).unwrap_or(key).to_string()
+}
+
+/// Vouch for the key log key the plane serves, as this admin device. Answers the key. With `expect`, refuses when the
+/// plane serves another key by now: nothing is signed that the person wasn't shown.
+async fn bind_key_log(
+    client: &reqwest::Client,
+    base: &str,
+    root: &str,
+    keys: &DeviceKeys,
+    expect: Option<&str>,
+) -> anyhow::Result<String> {
+    let (key, _) = served_key_log(client, base, root).await?;
+    if expect.is_some_and(|e| e != key) {
+        bail!("your control plane's key log key changed while you looked: run this again");
+    }
     let b = keys.key_log_binding(root, &key, now())?;
     match post(client, &format!("{base}/v1/key-log/bindings"), None, None, serde_json::to_string(&b)?).await {
         Sent::Taken(_) => Ok(key),
@@ -679,6 +713,8 @@ struct Inputs {
     setup_code: Option<String>,
     /// The control plane ID typed to confirm a re-pin.
     repin: Option<String>,
+    /// The key log key's ID typed to confirm vouching for a key no binding names (`key-log`).
+    key_log_id: Option<String>,
     /// How long to wait for the account service to confirm a control plane just set up (`plane_account::WAIT` when
     /// unset).
     account_wait: Option<std::time::Duration>,
@@ -900,6 +936,7 @@ pub async fn run(command: RootCommand, json_out: bool) -> anyhow::Result<()> {
         passphrase: env_passphrase().filter(|_| env_passphrase_unlocks(&command)),
         setup_code: std::env::var("FLEETLAYER_SETUP_CODE").ok(),
         repin: None,
+        key_log_id: None,
         account_wait: None,
         state: Some(crate::up::state_dir()),
     };
@@ -1172,7 +1209,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             let o = crate::key_log_check::check(&dir, &crate::up::state_dir(), &ask, now()).await?;
             std::process::exit(crate::key_log_check::show(&o, json_out));
         }
-        RootCommand::KeyLog { url, action: None } => {
+        RootCommand::KeyLog { url, yes, action: None } => {
             let url = url.ok_or_else(|| anyhow!("--url is needed"))?;
             let base = base_url(&url)?;
             let pins = read_pins(&dir)?;
@@ -1189,8 +1226,27 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             if !s.admins.contains(&admin) {
                 bail!("this device ({}) isn't one of the fleet key's admins any more", admin.kid);
             }
-            let key = bind_key_log(&client, &base, &s.root, &keys).await?;
-            println!("Vouched for the control plane's key log key ({key}).");
+            let (served, earlier) = served_key_log(&client, &base, &s.root).await?;
+            println!("Your control plane's key log key is {}.", key_log_id(&served));
+            match &earlier {
+                Some(old) if *old == served => println!("An earlier binding names the same key."),
+                Some(old) => println!(
+                    "It replaced {}. Vouch only if you or whoever runs your control plane changed it.",
+                    key_log_id(old)
+                ),
+                None => println!("No binding names a key log key for this fleet key yet."),
+            }
+            if earlier.as_ref() != Some(&served) && !yes {
+                let typed = match &inputs.key_log_id {
+                    Some(t) => t.clone(),
+                    None => ask(&format!("Type {} to vouch for the key log's key: ", key_log_id(&served)), false)?,
+                };
+                if typed.trim() != key_log_id(&served) {
+                    bail!("nothing was vouched for: that isn't the key's ID");
+                }
+            }
+            let key = bind_key_log(&client, &base, &s.root, &keys, Some(&served)).await?;
+            println!("Vouched for the control plane's key log key ({}).", key_log_id(&key));
         }
         RootCommand::SignPolicy { url, policy, tenant, on, out, accept_removed_signers, unlogged_root } => {
             use crate::plane_policy::{Kept, Pending, PlaneHead, base, keep, kept};
@@ -1429,9 +1485,8 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
                 println!(
                     "\nThis device is now the control plane's only admin, and the old kit no longer works. The new kit \
                      is in {}: print it or move it into your password manager, then delete the file.\nThis device \
-                     hasn't vouched for the control plane's key log key: `fleetlayer plane root key-log --url {base}` \
-                     does, for the key it serves now. Run it only if you, or whoever runs your control plane, chose \
-                     that key.",
+                     hasn't vouched for the control plane's key log key yet: `fleetlayer plane root key-log --url \
+                     {base}` shows the key and asks you to confirm it.",
                     kit_out.display()
                 );
             }

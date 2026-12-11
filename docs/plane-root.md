@@ -113,8 +113,9 @@ fleet key they pin, never from the control plane. A new fleet key has no earlier
 use. `recover` doesn't vouch: the fleet existed before, and a control plane that changed its log key and hid the
 bindings for the old one would otherwise get your vouch without your seeing the change. Run `fleetlayer plane root
 key-log --url …` after `recover`, when `init`'s vouch fails, when the control plane's key log key changes, or when the
-admin who vouched for it leaves the fleet key: their binding stops counting then. It vouches for the key the control
-plane serves now, so run it only if you, or whoever runs your control plane, chose that key. It refuses a control plane with no `key_log_key_file`, whose key is derived from a public value:
+admin who vouched for it leaves the fleet key: their binding stops counting then. It shows the key's ID and the key an
+earlier binding named. Before it signs a key no binding names, it asks you to type the ID: vouch only if you, or
+whoever runs your control plane, changed it. `--yes` skips the question, for a script. It refuses a control plane with no `key_log_key_file`, whose key is derived from a public value:
 give it a key file first. Run `fleetlayer plane root key-log check` on a schedule on an admin device too: it reads the
 whole log and reports anything the control plane logged late, left out or changed ([the key log's
 monitor](access-control.md#the-key-logs-monitor)).
