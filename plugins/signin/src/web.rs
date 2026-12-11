@@ -1784,7 +1784,7 @@ pub(crate) enum Mark {
 }
 
 impl Mark {
-    fn html(self) -> &'static str {
+    pub(crate) fn html(self) -> &'static str {
         match self {
             Mark::Ok => {
                 "<div class=\"mark is-ok\"><svg class=\"i\" viewBox=\"0 0 24 24\"><path d=\"M5 12.5l4.5 4.5L19 7.5\"/></svg></div>"

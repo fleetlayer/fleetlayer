@@ -287,10 +287,21 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
                const j = await r.json().catch(() => ({{}}));\
                b.disabled = false;\
                if (!r.ok) {{ showMessage('error', j.error || 'That didn\\'t work: reload and try again.'); return; }}\
-               picked.filter(i => j.confirmed.includes(JSON.parse(i.dataset.item).node)).forEach(i => {{ i.checked = false; i.disabled = true; }});\
-               recount(b);\
-               showMessage(j.skipped.length ? 'warning' : 'success', 'Confirmed ' + j.confirmed.length + '.' + (j.skipped.length ? ' Not confirmed: ' + j.skipped.map(s => s.node + ' (' + s.why + ')').join(', ') : ''));\
-             }}));</script>"
+               picked.filter(i => j.confirmed.includes(JSON.parse(i.dataset.item).node)).forEach(i => i.closest('li').remove());\
+               const names = list => list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];\
+               if (!j.skipped.length && !document.querySelector('input[data-for]')) {{\
+                 const card = document.querySelector('.login-card');\
+                 card.innerHTML = '{done_mark}<h1></h1><p></p><p class=\"sub\">You can close this tab.</p>';\
+                 card.querySelector('h1').textContent = j.confirmed.length === 1 ? 'Machine confirmed' : 'Machines confirmed';\
+                 card.querySelector('p').textContent = 'Confirmed ' + names(j.confirmed) + '. ' + (j.confirmed.length === 1 ? 'It signs in' : 'They sign in') + ' with their own keys now.';\
+                 document.title = card.querySelector('h1').textContent;\
+                 return;\
+               }}\
+               document.querySelectorAll('ul.waiting').forEach(ul => {{ if (!ul.children.length) {{ const p = document.createElement('p'); p.textContent = 'No machine is waiting to be confirmed.'; ul.replaceWith(p); }} }});\
+               document.querySelectorAll('[data-tenant]').forEach(x => {{ if (!document.querySelector('input[data-for=\"' + x.dataset.tenant + '\"]')) x.remove(); else recount(x); }});\
+               showMessage(j.skipped.length ? 'warning' : 'success', (j.confirmed.length ? 'Confirmed ' + names(j.confirmed) + '.' : '') + (j.skipped.length ? ' Not confirmed: ' + j.skipped.map(s => s.node + ' (' + s.why + ')').join(', ') : ''));\
+             }}));</script>",
+            done_mark = Mark::Ok.html(),
         ),
     )
 }

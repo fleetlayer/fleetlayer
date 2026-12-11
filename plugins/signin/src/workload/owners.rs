@@ -110,7 +110,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
         let rows: String = ok
             .iter()
             .map(|x| {
-                let item = json!({"kid": x.kid, "owner": x.owner}).to_string();
+                let item = json!({"kid": x.kid, "owner": x.owner, "node": x.node}).to_string();
                 format!(
                     "<li><label><input type=\"checkbox\" checked data-for=\"{}\" data-item=\"{}\"> \
                      <strong>{}</strong> <code>{}</code>: {}</label></li>",
@@ -152,9 +152,19 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
                  body: JSON.stringify({{tenant: b.dataset.tenant, nodes: [...document.querySelectorAll('input[data-for]')]\
                    .filter(i => i.dataset.for === b.dataset.tenant && i.checked).map(i => JSON.parse(i.dataset.item))}})}});\
                const j = await r.json().catch(() => ({{}}));\
-               if (r.ok) {{ showMessage(j.skipped.length ? 'warning' : 'success', 'Recorded ' + j.recorded.length + '.' + (j.skipped.length ? ' Not recorded: ' + j.skipped.map(s => s.node + ' (' + s.why + ')').join(', ') : '')); }}\
-               else {{ b.disabled = false; showMessage('error', j.error || 'That didn\\'t work: reload and try again.'); }}\
-             }}));</script>"
+               if (!r.ok) {{ b.disabled = false; showMessage('error', j.error || 'That didn\\'t work: reload and try again.'); return; }}\
+               if (!j.skipped.length) {{\
+                 const card = document.querySelector('.login-card');\
+                 card.innerHTML = '{done_mark}<h1>Owners recorded</h1><p></p><p class=\"sub\">You can close this tab.</p>';\
+                 card.querySelector('p').textContent = j.recorded.length === 1 ? 'Recorded the owner of 1 machine.' : 'Recorded the owners of ' + j.recorded.length + ' machines.';\
+                 document.title = 'Owners recorded';\
+                 return;\
+               }}\
+               document.querySelectorAll('input[data-for]').forEach(i => {{ if (j.recorded.includes(JSON.parse(i.dataset.item).node)) i.closest('li').remove(); }});\
+               b.disabled = false;\
+               showMessage('warning', (j.recorded.length ? 'Recorded ' + j.recorded.length + '. ' : '') + 'Not recorded: ' + j.skipped.map(s => s.node + ' (' + s.why + ')').join(', '));\
+             }}));</script>",
+            done_mark = Mark::Ok.html(),
         ),
     )
 }

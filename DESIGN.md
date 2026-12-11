@@ -140,6 +140,12 @@ One of each. A new variant needs a reason in its commit, and an entry here.
   ("Starting…"). Past about ten seconds, show progress or what it's waiting for, and a way to stop.
 - **Never claim more than happened.** "Sent" means the other side has it; until then it's "Sending…", and a failure is
   "Not sent", with the reason and Retry. A toast never says "Done" for something that was only queued.
+- **A finished task ends on a done pane.** When the person has done what a screen asked (confirmed, approved,
+  signed, paid), the form goes and the card says what happened, with a done mark: "Machines confirmed. They sign in
+  with their own keys now." Never leave them on the form they finished, with unticked boxes, a disabled button and a
+  green line underneath: that reads as "something's left to do" (Nathan, 11 Dec 2026, the third time). A partial
+  result keeps only what's still to do, says what went through, and why the rest didn't. Each such screen has a test
+  that the done state leaves no form, button or input (`no_action_left` in the sign-in service's tests).
 - **Missing data shows how to get it.** A blank or "—" alone is a dead end: name the one action or command that fills
   it ("No readings yet: they arrive once a session has run").
 - **One place for what needs you.** Questions, steps and approvals collect in one list per surface (the dashboard's
@@ -217,8 +223,8 @@ Run it before calling a screen done, and say in the commit that you did:
 
 1. One idea: the screen's purpose fits in one sentence, and that sentence is its headline.
 2. One primary action, and it's obvious.
-3. The first-run states (empty, one item, loading, error) are designed and in VisualCI, and feedback matches the
-   wait without claiming more than happened.
+3. The first-run states (empty, one item, loading, error) and the done state are designed and in VisualCI, and
+   feedback matches the wait without claiming more than happened.
 4. The words are the reader's: nothing from the "Not" column on a screen a new person sees.
 5. One string on every surface.
 6. Counted: steps, fields, waits and new words are in the commit, and none grew.
