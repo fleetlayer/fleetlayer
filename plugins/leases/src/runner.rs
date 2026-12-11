@@ -369,18 +369,7 @@ impl Authority {
     async fn tell_holder(&self, c: &Change) {
         let (lease, text) = match c {
             // A caller waiting on the call hears it there.
-            Change::Started { lease, in_call: false, .. } if lease.attached == 0 => (
-                lease,
-                format!(
-                    "Your {} lease #{} has started (until {} at the latest): {}. Release it with `fleetlayer lease \
-                     release {}` when you're done.",
-                    lease.kind,
-                    lease.id,
-                    lease.expires_at.map(short).unwrap_or_default(),
-                    lease.reason,
-                    lease.id
-                ),
-            ),
+            Change::Started { lease, in_call: false, .. } if lease.attached == 0 => (lease, started_text(lease)),
             Change::Ended { ended, .. } if ended.why == EndReason::Expired && ended.lease.attached == 0 => {
                 (&ended.lease, expired_text(ended))
             }
@@ -2017,6 +2006,21 @@ const QUEUE_REMIND: SignedDuration = SignedDuration::from_mins(15);
 const QUEUE_HOLD: SignedDuration = SignedDuration::from_secs(5 * 60);
 
 /// What a holder hears when its lease ran into its TTL: how long it was held, that it's gone, and what to do next time.
+/// What a lease's holder is told when it starts. A lease with no end time (one that lasts while its session works)
+/// says so rather than an empty "until"; the reason keeps one full stop (sc-12445).
+pub fn started_text(lease: &crate::engine::Lease) -> String {
+    let until = match lease.expires_at {
+        Some(t) => format!("until {} at the latest", short(t)),
+        None => "while your session works".to_string(),
+    };
+    let reason = lease.reason.trim().trim_end_matches(['.', '!', '?']);
+    format!(
+        "Your {} lease #{} has started ({until}): {reason}. Release it with `fleetlayer lease release {}` when you're \
+         done.",
+        lease.kind, lease.id, lease.id
+    )
+}
+
 pub fn expired_text(ended: &crate::engine::Ended) -> String {
     let lease = &ended.lease;
     let held = lease

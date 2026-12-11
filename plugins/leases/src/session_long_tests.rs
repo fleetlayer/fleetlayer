@@ -7,7 +7,12 @@ use super::*;
 const LONG: &str = "kinds:\n  mail:\n    ttl: session\n    stalled_after: 6h\n    max_ttl: 12h\n";
 
 fn mail(holder: &str) -> Request {
-    Request { kind: "mail".into(), reason: "watching CI for months".into(), holder: holder.into(), ..Default::default() }
+    Request {
+        kind: "mail".into(),
+        reason: "watching CI for months".into(),
+        holder: holder.into(),
+        ..Default::default()
+    }
 }
 
 fn days(d: i64) -> SignedDuration {
@@ -41,7 +46,10 @@ fn a_kind_back_on_a_ttl_gives_its_session_long_leases_one() {
     let l = e.get(a).unwrap();
     assert!(!l.session_long);
     assert_eq!(l.expires_at, Some(t0() + days(2) + SignedDuration::from_hours(3)));
-    assert_eq!(ended(&e.tick(&back, Some(&f), t0() + days(2) + SignedDuration::from_hours(3))), vec![(a, EndReason::Expired)]);
+    assert_eq!(
+        ended(&e.tick(&back, Some(&f), t0() + days(2) + SignedDuration::from_hours(3))),
+        vec![(a, EndReason::Expired)]
+    );
 }
 
 #[test]
@@ -110,4 +118,25 @@ fn a_session_long_lease_shows_it_has_no_end_time() {
     let mut hidden = v.clone();
     runner::hide(&mut hidden);
     assert_eq!(hidden["sessionLong"], true);
+}
+
+#[test]
+fn a_session_long_leases_start_message_says_how_long_it_lasts() {
+    let s = settings::parse(LONG).unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let mut r = mail("coord@agents");
+    r.reason = "watching CI while my session runs.".into();
+    let (a, _) = e.acquire(&s, r, t0()).unwrap();
+    let text = runner::started_text(e.get(a).unwrap());
+    assert!(
+        text.contains("has started (while your session works): watching CI while my session runs. Release"),
+        "{text}"
+    );
+    assert!(!text.contains("..") && !text.contains("until"), "{text}");
+    // One with an end time names it.
+    let mut r = mail("script@agents");
+    r.ttl = Some(SignedDuration::from_hours(1));
+    let (b, _) = e.acquire(&s, r, t0()).unwrap();
+    let text = runner::started_text(e.get(b).unwrap());
+    assert!(text.contains("(until ") && text.contains(" at the latest): watching CI for months. Release"), "{text}");
 }
