@@ -120,15 +120,83 @@ fn silence(tenths: u32) -> Vec<u8> {
     w
 }
 
-fn picture(w: u32, h: u32, label: &str) -> String {
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#e8ecf4"/><rect x="16" y="16" width="{a}" height="24" rx="4" fill="#c5cde0"/><rect x="16" y="56" width="{b}" height="{c}" rx="6" fill="#d6dcea"/><text x="{x}" y="{y}" font-family="Inter Variable, Inter, sans-serif" font-size="16" fill="#5a6378" text-anchor="middle">{label}</text></svg>"##,
-        a = w / 3,
-        b = w - 32,
-        c = h - 72,
-        x = w / 2,
-        y = h / 2 + 20,
-    )
+/// The QA page's pictures: a drawn signing editor (a PDF page with its fields and a signed signature box), wide or
+/// phone-shaped, so the demo's screens show what the page is about instead of a grey box.
+fn picture(w: u32, h: u32) -> String {
+    let phone = w < 600;
+    let mut svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#f3f5f9"/><rect width="{w}" height="48" fill="#fff"/><rect y="47" width="{w}" height="1" fill="#e3e7ef"/><rect x="16" y="14" width="20" height="20" rx="5" fill="#2563eb"/><rect x="46" y="20" width="120" height="8" rx="4" fill="#c9d0dd"/><rect x="{zx}" y="13" width="54" height="22" rx="11" fill="#eef2f8"/><text x="{tx}" y="28" font-family="Inter, sans-serif" font-size="12" fill="#4b5568" text-anchor="middle">125%</text>"##,
+        zx = w - 70,
+        tx = w - 43,
+    );
+    let line = |x: u32, y: u32, len: u32, fill: &str| {
+        format!(r##"<rect x="{x}" y="{y}" width="{len}" height="7" rx="3.5" fill="{fill}"/>"##)
+    };
+    let field = |x: u32, y: u32, fw: u32, text: u32| {
+        format!(
+            r##"<rect x="{x}" y="{y}" width="{fw}" height="32" rx="4" fill="#eef4ff" stroke="#3b82f6" stroke-width="1.5"/><rect x="{tx}" y="{ty}" width="{text}" height="8" rx="4" fill="#9fb5dc"/>"##,
+            tx = x + 12,
+            ty = y + 12,
+        )
+    };
+    // The page: left edge, width, top.
+    let (px, pw, py) = if phone { (16, w - 32, 64) } else { (236, 464, 72) };
+    let ph = h - py - if phone { 16 } else { 24 };
+    svg += &format!(r##"<rect x="{px}" y="{py}" width="{pw}" height="{ph}" rx="3" fill="#fff" stroke="#dde2ea"/>"##);
+    let (ix, iw) = (px + 28, pw - 56);
+    for (i, frac) in [100u32, 92, 96, 58].iter().enumerate() {
+        svg += &line(ix, py + 32 + i as u32 * 18, iw * frac / 100, "#dfe3ea");
+    }
+    let fy = py + 120;
+    svg += &line(ix, fy, 48, "#c3cad6");
+    if phone {
+        svg += &field(ix, fy + 14, iw, 110);
+        svg += &line(ix, fy + 66, 40, "#c3cad6");
+        svg += &field(ix, fy + 80, iw, 70);
+    } else {
+        svg += &field(ix, fy + 14, iw * 62 / 100, 110);
+        svg += &line(ix + iw * 66 / 100, fy, 40, "#c3cad6");
+        svg += &field(ix + iw * 66 / 100, fy + 14, iw * 34 / 100, 64);
+    }
+    let ly = if phone { fy + 136 } else { fy + 70 };
+    // A paragraph, and on a phone a second one after a gap (0).
+    let body: &[u32] =
+        if phone { &[94, 100, 88, 97, 72, 0, 96, 90, 99, 85, 64, 0, 92, 98, 70] } else { &[94, 100, 88, 97, 72] };
+    for (i, frac) in body.iter().enumerate().filter(|(_, f)| **f > 0) {
+        svg += &line(ix, ly + i as u32 * 18, iw * frac / 100, "#dfe3ea");
+    }
+    // The signature box, signed.
+    let sh = if phone { 110 } else { 84 };
+    let sy = py + ph - sh - 28;
+    svg += &line(ix, sy - 16, 64, "#c3cad6");
+    svg += &format!(
+        r##"<rect x="{ix}" y="{sy}" width="{iw}" height="{sh}" rx="4" fill="#fff8e6" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="6 4"/><path d="M{a} {b} c14 -34 26 -34 22 -4 s-10 22 6 4 s18 -30 26 -10 s4 18 18 2 s16 -8 30 -2" fill="none" stroke="#1e3a8a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>"##,
+        a = ix + 28,
+        b = sy + sh - 30,
+    );
+    if !phone {
+        // The fields list on the left and the selected field's settings on the right.
+        svg += r##"<rect y="48" width="200" height="492" fill="#fff"/><rect x="199" y="48" width="1" height="492" fill="#e3e7ef"/><rect x="12" y="60" width="176" height="30" rx="6" fill="#eaf1fe"/>"##;
+        for i in 0..5u32 {
+            let y = 68 + i * 38;
+            svg += &format!(r##"<rect x="22" y="{y}" width="14" height="14" rx="3" fill="#dbe4f5"/>"##);
+            svg += &line(46, y + 4, [96, 70, 110, 84, 60][i as usize], "#d5dbe6");
+        }
+        svg += &format!(
+            r##"<rect x="{x}" y="48" width="220" height="492" fill="#fff"/><rect x="{x}" y="48" width="1" height="492" fill="#e3e7ef"/>"##,
+            x = w - 220
+        );
+        for i in 0..4u32 {
+            let y = 76 + i * 56;
+            svg += &line(w - 200, y, 56, "#c3cad6");
+            svg += &format!(
+                r##"<rect x="{x}" y="{y2}" width="180" height="28" rx="5" fill="#f3f5f9" stroke="#e3e7ef"/>"##,
+                x = w - 200,
+                y2 = y + 14
+            );
+        }
+    }
+    svg + "</svg>"
 }
 
 /// Writes the demo's space under `root` and its history under `state`, as of fixed dates.
@@ -138,12 +206,12 @@ pub fn make(root: &Path, state: &Path) -> anyhow::Result<history::History> {
     std::fs::write(space.join(space::MARKER), "")?;
     let qa = space.join("2026-11-28-signing-qa");
     std::fs::create_dir_all(qa.join("img"))?;
-    std::fs::write(qa.join("img/desktop.svg"), picture(960, 540, "Desktop"))?;
+    std::fs::write(qa.join("img/desktop.svg"), picture(960, 540))?;
     let h = history::History::new(state)?;
     let rec = |dir: &Path, folder: &str, who: &str, at: &str| h.record_at("demo", folder, dir, who, at);
     std::fs::write(qa.join("index.md"), QA_V1)?;
     rec(&qa, "2026-11-28-signing-qa", "disk", "2026-11-28T09:12:00Z")?;
-    std::fs::write(qa.join("img/phone.svg"), picture(390, 844, "Phone"))?;
+    std::fs::write(qa.join("img/phone.svg"), picture(390, 844))?;
     std::fs::write(qa.join("index.md"), QA_V2)?;
     rec(&qa, "2026-11-28-signing-qa", "disk", "2026-11-28T15:40:00Z")?;
     std::fs::write(qa.join("index.md"), QA_V3)?;

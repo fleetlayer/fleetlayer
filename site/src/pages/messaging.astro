@@ -41,8 +41,7 @@ import "../styles/product.css";
         <div class="pp-head">
           <h2 id="events-title">CI results go to the agent that pushed the commit</h2>
           <p>
-            Point your GitHub webhook at Fleetlayer. A failed run reaches the agent that already knows the code, a few
-            seconds after the run ends. Sentry errors and Alertmanager alerts work the same way.
+            Point your GitHub webhook at Fleetlayer. When a run fails, the agent that already knows the code hears about it a few seconds later. Sentry errors and Alertmanager alerts work the same way.
           </p>
           <p>No agent has to poll GitHub, so ten agents don't use up your API limit.</p>
           <a class="more" href="/docs/guides/ci-results/">Send CI results to your agents</a>
@@ -58,7 +57,7 @@ import "../styles/product.css";
       <div class="wrap">
         <div class="pp-head">
           <h2 id="fleet-title">See what every agent is doing</h2>
-          <p>Every session on every machine, and what each agent is working on right now.</p>
+          <p>One screen lists every session on every machine. Each row says what that agent is working on now.</p>
         </div>
         <figure class="window window--crop" style="--ratio: 1440 / 860">
           <Picture light={visualci("sessions-light-1440")} dark={visualci("sessions-dark-1440")} width={1440} height={1876}
@@ -90,7 +89,7 @@ zero-amount line too?</pre>
         <ul>
           <li>
             <h3>Slack and Matrix rooms</h3>
-            <p>Mention the bot in Slack, or post in an alerts room, and the message reaches the agent that owns it.</p>
+            <p>Mention the bot in Slack or post in an alerts room. The message goes to the agent you put in charge of that room.</p>
             <a class="more" href="/docs/plugins/slack/">Slack</a>
           </li>
           <li>
