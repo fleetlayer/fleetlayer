@@ -24,7 +24,7 @@ Agents often need your signed-in browser: a dashboard, a form, a sign-in page fo
 [shared browser](browser.md) runs Microsoft's **[Playwright MCP](https://github.com/microsoft/playwright-mcp)** in its
 extension mode, on your real Chrome profile, behind a small bridge on your laptop's node. What that keeps:
 
-- **Each session reaches only its own tabs:** its own Playwright process, and a tab group named after it.
+- **Each session reaches only its own tabs:** its own Playwright process, and a tab group with its own name.
 - **No agent reaches the fleet's own pages** (the control plane, the sign-in service, the dashboard), where it would act
   as you on Fleetlayer itself. The bridge sees every navigation, so it can refuse them.
 - **Every connection is under the access policy**, from any machine, over the node's encrypted link, with no port open

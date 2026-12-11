@@ -1,7 +1,7 @@
 # Fleetlayer for Chrome
 
-Fleetlayer's Chrome extension: your agents work in your own Chrome, each session in a tab group named after it. A fork
-of Microsoft's [Playwright Extension](https://github.com/microsoft/playwright/tree/main/packages/extension), taken from
+Fleetlayer's Chrome extension lets your AI agents use your own Chrome. Each session's tabs go in a tab group with the
+session's name. It's a fork of Microsoft's [Playwright Extension](https://github.com/microsoft/playwright/tree/main/packages/extension), taken from
 microsoft/playwright at `5c5b53596461a77ffcd50de8bd50e61eb3202afe`. Installing and using it: [docs/chrome.md](../../docs/chrome.md).
 
 - **The same ID as Microsoft's.** Playwright MCP opens the extension by an ID written into Playwright, so the manifest

@@ -195,7 +195,7 @@ claude mcp add browser -- fleetlayer mcp browser@laptop
 ```
 
 Or, in any other harness's MCP settings, the command `fleetlayer mcp` with the argument `browser@laptop`. The session
-sees Playwright MCP's tools, minus the denied ones, and its tabs open in a tab group named after it.
+sees Playwright MCP's tools, minus the denied ones. Its tabs open in a tab group with the session's name.
 
 A call that gets no answer within 120 seconds is answered with an error ("browser@laptop didn't answer within 120s (the
 machine may be asleep, or its node restarting)"), and the next call works as usual; a stream that has heard nothing for
@@ -452,8 +452,9 @@ lift this, and the extension refuses its own pages to agents as well.
 
 ## Leftover tabs
 
-Each session's tabs live in a tab group named after it, and close when the session calls `browser_close`, ten minutes
-(`reattach_secs`) after its connection ended for good, or when the laptop's node stops while the session is idle. A
+Each session's tabs live in a tab group with the session's name. They close when the session calls `browser_close`,
+ten minutes (`reattach_secs`) after its connection ended for good, or when the laptop's node stops while the session
+is idle. A
 rollout or a restart of the control plane or of either node doesn't close them: the session comes back to the same
 tabs when its link does.
 

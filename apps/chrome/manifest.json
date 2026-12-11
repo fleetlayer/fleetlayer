@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Fleetlayer for Chrome",
   "version": "0.6.0.2",
-  "description": "Lets your Fleetlayer agents work in your own Chrome, each in a tab group named after it.",
+  "description": "Share your browser with your AI agents. Each agent gets its own tab group and a chat in the side panel.",
   "permissions": [
     "debugger",
     "tabs",
