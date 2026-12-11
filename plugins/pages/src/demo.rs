@@ -80,6 +80,38 @@ What's in this month's release, in plain words.
 | Exports in bulk | Admins |
 ";
 
+const VOICES: &str = "---
+chat: off
+---
+# Narration voices
+
+Two voices for the explainer's narration: play each and pick one.
+
+![Calm, a little slower](voices/calm.wav)
+![Bright, a little faster](voices/bright.wav)
+";
+
+/// A silent WAV of `tenths` tenths of a second (8 kHz, 8-bit, mono): a player shows its real length, and the bytes
+/// are the same every time.
+fn silence(tenths: u32) -> Vec<u8> {
+    let samples = 800 * tenths;
+    let mut w = Vec::with_capacity(44 + samples as usize);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + samples).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // mono
+    w.extend_from_slice(&8000u32.to_le_bytes());
+    w.extend_from_slice(&8000u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&8u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&samples.to_le_bytes());
+    w.resize(44 + samples as usize, 128);
+    w
+}
+
 fn picture(w: u32, h: u32, label: &str) -> String {
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}" fill="#e8ecf4"/><rect x="16" y="16" width="{a}" height="24" rx="4" fill="#c5cde0"/><rect x="16" y="56" width="{b}" height="{c}" rx="6" fill="#d6dcea"/><text x="{x}" y="{y}" font-family="Inter Variable, Inter, sans-serif" font-size="16" fill="#5a6378" text-anchor="middle">{label}</text></svg>"##,
@@ -112,6 +144,12 @@ pub fn make(root: &Path, state: &Path) -> anyhow::Result<history::History> {
     std::fs::create_dir_all(&notes)?;
     std::fs::write(notes.join("index.md"), NOTES)?;
     rec(&notes, "2026-11-27-release-notes", "disk", "2026-11-27T08:00:00Z")?;
+    let voices = space.join("2026-11-26-narration-voices");
+    std::fs::create_dir_all(voices.join("voices"))?;
+    std::fs::write(voices.join("voices/calm.wav"), silence(84))?;
+    std::fs::write(voices.join("voices/bright.wav"), silence(61))?;
+    std::fs::write(voices.join("index.md"), VOICES)?;
+    rec(&voices, "2026-11-26-narration-voices", "disk", "2026-11-26T16:30:00Z")?;
     Ok(h)
 }
 
@@ -232,5 +270,8 @@ mod tests {
         assert_eq!(va, hb.versions("demo", "2026-11-28-signing-qa"));
         assert_eq!(va.len(), 3);
         assert_eq!(va[2].who, "person:sam");
+        // The voices page's samples are real WAV files a player can read: 8.4 s of silence.
+        let wav = std::fs::read(a.path().join("v/demo/2026-11-26-narration-voices/voices/calm.wav")).unwrap();
+        assert_eq!((&wav[..4], &wav[8..12], wav.len()), (&b"RIFF"[..], &b"WAVE"[..], 44 + 8000 * 84 / 10));
     }
 }

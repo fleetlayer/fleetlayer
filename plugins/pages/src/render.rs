@@ -265,7 +265,45 @@ pub(crate) fn only_images(events: &[Event]) -> Option<Vec<Img>> {
     (!imgs.is_empty()).then_some(imgs)
 }
 
+/// What a file plays as, by its extension: an image line pointing at one becomes a player.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Media {
+    Audio,
+    Video,
+}
+
+pub(crate) fn media_kind(src: &str) -> Option<Media> {
+    let path = src.split(['?', '#']).next().unwrap_or(src);
+    let (_, ext) = path.rsplit_once('.')?;
+    match ext.to_ascii_lowercase().as_str() {
+        "mp3" | "m4a" | "aac" | "wav" | "ogg" | "oga" | "opus" | "flac" => Some(Media::Audio),
+        "mp4" | "webm" | "mov" | "m4v" => Some(Media::Video),
+        _ => None,
+    }
+}
+
+/// A player for an audio or video file: its controls only, never playing by itself, loading only its length until
+/// it's played. An audio file's caption is its label, above it, so a column of them reads as a list to pick from.
+fn player(img: &Img, kind: Media) -> String {
+    let src = esc(&img.src);
+    let title = if img.title.is_empty() { String::new() } else { format!(r#" title="{}""#, esc(&img.title)) };
+    let label = if img.alt.is_empty() { String::new() } else { format!(r#" aria-label="{}""#, esc(&img.alt)) };
+    let caption =
+        if img.alt.is_empty() { String::new() } else { format!("<figcaption>{}</figcaption>", esc(&img.alt)) };
+    match kind {
+        Media::Audio => format!(
+            r#"<figure class="player">{caption}<audio controls preload="metadata" src="{src}"{label}{title}></audio></figure>"#
+        ),
+        Media::Video => format!(
+            r#"<figure class="single video"><video controls playsinline preload="metadata" src="{src}"{label}{title}></video>{caption}</figure>"#
+        ),
+    }
+}
+
 fn figure(img: &Img, class: &str, sizes: &HashMap<String, (usize, usize)>) -> String {
+    if let Some(kind) = media_kind(&img.src) {
+        return player(img, kind);
+    }
     let title = if img.title.is_empty() { String::new() } else { format!(r#" title="{}""#, esc(&img.title)) };
     let size = sizes.get(&img.src).map_or(String::new(), |(w, h)| format!(r#" width="{w}" height="{h}""#));
     let caption =
@@ -373,6 +411,9 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
     // Each local image's width and height, by the address the page uses for it, so the page reserves its space.
     let mut sizes: HashMap<String, (usize, usize)> = HashMap::new();
     let mut files: HashMap<String, PathBuf> = HashMap::new();
+    // For each open image, whether it was dropped: an image or media file that isn't the page's own (refused,
+    // elsewhere, outside the folder) shows as its caption's text, never as an element or a link to where it points.
+    let mut dropped: Vec<bool> = vec![];
     for (ev, range) in TextMergeWithOffset::new(Parser::new_ext(body_src, options()).into_offset_iter()) {
         no_autolink =
             (no_autolink + usize::from(opens_no_autolink(&ev))).saturating_sub(usize::from(closes_no_autolink(&ev)));
@@ -419,6 +460,7 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
                         if file {
                             files.insert(dest_url.to_string(), rel);
                         }
+                        dropped.push(false);
                         events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
                         ranges.push(range);
                         continue;
@@ -431,7 +473,15 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
                     }
                     Dest::Refused => problems.push(Problem::new(format!("The image {dest_url} isn't allowed."))),
                 }
-                Event::Start(Tag::Image { link_type, dest_url, title, id })
+                let _ = (link_type, title, id);
+                dropped.push(true);
+                continue;
+            }
+            Event::End(TagEnd::Image) => {
+                if dropped.pop().unwrap_or(false) {
+                    continue;
+                }
+                Event::End(TagEnd::Image)
             }
             e => e,
         };
@@ -524,13 +574,21 @@ fn block_html(rest: &[Event], sizes: &HashMap<String, (usize, usize)>) -> String
     let mut body = String::new();
     let mut i = 0;
     let mut pending: Vec<Event> = vec![];
+    let mut in_media = false;
     while i < rest.len() {
         if let Event::Start(Tag::Paragraph) = &rest[i]
             && let Some(len) = rest[i..].iter().position(|e| matches!(e, Event::End(TagEnd::Paragraph)))
             && let Some(imgs) = only_images(&rest[i + 1..i + len])
         {
             pulldown_cmark::html::push_html(&mut body, pending.drain(..));
-            if imgs.len() == 1 {
+            if imgs.iter().all(|m| media_kind(&m.src) == Some(Media::Audio)) {
+                // Audio lines together: a column of labelled players, not a gallery.
+                body.push_str(r#"<div class="players">"#);
+                for img in &imgs {
+                    body.push_str(&figure(img, "player", sizes));
+                }
+                body.push_str("</div>");
+            } else if imgs.len() == 1 {
                 body.push_str(&figure(&imgs[0], "single", sizes));
             } else {
                 body.push_str(r#"<div class="gallery">"#);
@@ -543,8 +601,17 @@ fn block_html(rest: &[Event], sizes: &HashMap<String, (usize, usize)>) -> String
             i += len + 1;
             continue;
         }
-        // An image inside a sentence: a lightbox link around it too.
+        // An image inside a sentence: a lightbox link around it too. Audio or video there is a link to its file, its
+        // caption the link's text: no player in the middle of a sentence.
         match &rest[i] {
+            Event::Start(Tag::Image { dest_url, .. }) if media_kind(dest_url).is_some() => {
+                pending.push(Event::InlineHtml(CowStr::from(format!(r#"<a href="{}">"#, esc(dest_url)))));
+                in_media = true;
+            }
+            Event::End(TagEnd::Image) if in_media => {
+                pending.push(Event::InlineHtml(CowStr::Borrowed("</a>")));
+                in_media = false;
+            }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 pending.push(Event::InlineHtml(CowStr::from(format!(r#"<a class="lb" href="{}">"#, esc(dest_url)))));
                 pending.push(rest[i].clone());
@@ -990,6 +1057,54 @@ mod tests {
         let r = md("# T\n\n## Straight to a heading\n");
         assert!(r.summary.is_none());
         assert!(r.problems.iter().any(|p| p.message.contains("summary")));
+    }
+
+    /// An image line pointing at audio or video plays in place: audio lines together are a column of labelled
+    /// players, a video is a figure, neither plays by itself, and inside a sentence either is a plain link (sc-12387).
+    #[test]
+    fn audio_and_video_lines_become_players() {
+        let d = space();
+        for f in ["calm.mp3", "bright.m4a", "demo.mp4"] {
+            std::fs::write(d.path().join("p").join(f), b"x").unwrap();
+        }
+        let src = "# Voices\n\nPick one.\n\n![Calm & slow](calm.mp3)\n![Bright](bright.m4a)\n\n\
+            ![The demo](demo.mp4)\n\nOr hear [it](calm.mp3) and ![this one](bright.m4a) inline.\n";
+        let r = markdown(src, d.path(), Path::new("p"));
+        assert!(r.problems.is_empty(), "{:?}", r.problems);
+        let b = &r.body;
+        assert!(b.contains(r#"<div data-src="#) && b.contains(r#" class="players"><figure class="player"><figcaption>Calm &amp; slow</figcaption><audio controls preload="metadata" src="calm.mp3?v="#), "{b}");
+        assert_eq!(b.matches("<audio controls").count(), 2, "{b}");
+        assert!(b.contains(r#"aria-label="Bright""#), "{b}");
+        assert!(
+            b.contains(r#"<figure data-src="#)
+                && b.contains(
+                    r#" class="single video"><video controls playsinline preload="metadata" src="demo.mp4?v="#
+                ),
+            "{b}"
+        );
+        assert!(b.contains("<figcaption>The demo</figcaption></figure>"), "{b}");
+        assert!(!b.contains("autoplay") && !b.contains("<img"), "{b}");
+        assert!(b.contains(r#" and <a href="bright.m4a?v="#) && b.contains(r#"">this one</a> inline."#), "{b}");
+        assert_eq!(media_kind("clip.MOV?v=3"), Some(Media::Video));
+        // One that isn't the page's own is its caption's text: no player, no image, no link to where it points.
+        for dest in ["javascript:alert(1)", "https://example.com/a.mp3", "../../outside.mp3", "/etc/a.jpg"] {
+            let r = markdown(
+                &format!("# T\n\nS.\n\nHear ![the clip]({dest}) now.\n\n![Alone]({dest})\n"),
+                d.path(),
+                Path::new("p"),
+            );
+            assert!(!r.problems.is_empty(), "{dest}");
+            assert!(
+                !r.body.contains(dest)
+                    && !r.body.contains("<a ")
+                    && !r.body.contains("<audio")
+                    && !r.body.contains("<img"),
+                "{dest}: {}",
+                r.body
+            );
+            assert!(r.body.contains("Hear the clip now.") && r.body.contains("Alone"), "{dest}: {}", r.body);
+        }
+        assert_eq!(media_kind("a.jpg"), None);
     }
 
     #[test]

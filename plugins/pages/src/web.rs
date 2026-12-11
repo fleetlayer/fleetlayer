@@ -179,7 +179,7 @@ impl App {
 static CSP: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "default-src 'none'; script-src 'self'; style-src 'self' {}; style-src-attr 'unsafe-inline'; img-src 'self' blob:; \
-        font-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+        font-src 'self'; media-src 'self'; connect-src 'self'; frame-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
         *fleetlayer_web::STYLE_SRC
     )
 });
@@ -2254,8 +2254,15 @@ pub(crate) fn content_type(path: &Path) -> &'static str {
         "ico" => "image/x-icon",
         "xml" => "application/xml",
         "pdf" => "application/pdf",
-        "mp4" => "video/mp4",
+        "mp4" | "m4v" => "video/mp4",
         "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
         "woff2" => "font/woff2",
         "woff" => "font/woff",
         "ttf" => "font/ttf",
@@ -2621,6 +2628,32 @@ pub(crate) mod tests {
         let r = router(app.clone()).oneshot(req).await.unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
         assert!(std::fs::read_to_string(page.join("index.md")).unwrap().contains("now"), "not restored");
+    }
+
+    /// A page with an audio line plays it in place: the player is on the page, the page's policy lets it load the
+    /// file, and the file comes as audio, a range at a time (sc-12387).
+    #[tokio::test]
+    async fn a_page_plays_its_audio_in_place() {
+        let (app, d) = app();
+        let sid = signed_in(&app).await;
+        let page = d.path().join("2026-11-27-qa");
+        std::fs::write(page.join("index.md"), "# Voices\n\nPick one.\n\n![Calm](calm.mp3)\n").unwrap();
+        std::fs::write(page.join("calm.mp3"), b"0123456789").unwrap();
+        let r = get(&app, "/personal/2026-11-27-qa/", Some(&sid)).await;
+        let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
+        assert!(csp.contains("media-src 'self'"), "{csp}");
+        let b = body(r).await;
+        assert!(b.contains(r#"<audio controls preload="metadata" src="calm.mp3?v="#), "{b}");
+        let mut req = Request::get("/personal/2026-11-27-qa/calm.mp3")
+            .header(header::COOKIE, format!("{}={sid}", auth::COOKIE))
+            .header(header::RANGE, "bytes=2-5")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))));
+        let r = router(app.clone()).oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "audio/mpeg");
+        assert_eq!(body(r).await, "2345");
     }
 
     #[tokio::test]

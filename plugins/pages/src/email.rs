@@ -212,7 +212,13 @@ impl Builder<'_> {
 
     /// An image as the email shows it: inside it at the column's width, or a link to it on the page.
     fn image(&mut self, src: &str, alt: &str) -> String {
-        match self.attach(src) {
+        // Audio and video play on the page: an email gets a link to it, never the file attached.
+        let attached = if crate::render::media_kind(src).is_some() {
+            Err("it plays on the page".to_string())
+        } else {
+            self.attach(src)
+        };
+        match attached {
             Ok(cid) => {
                 let (w, h) = self.sizes.get(src).copied().unwrap_or((COLUMN, 0));
                 let width = w.min(COLUMN);

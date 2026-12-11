@@ -60,6 +60,11 @@ What this shows, from when and from where, in one paragraph: this paragraph is t
   between them) make a **gallery**; tall images (phone screenshots) get narrower columns. An image in a paragraph of
   its own is shown at its own size, up to the page's width. An image inside a sentence stays inline. Every image opens
   in a lightbox (arrow keys move between the page's images, Escape closes); without scripts it opens the file.
+- **Audio and video:** the same line with a sound or video file plays it in place: `![Calm voice](voices/calm.mp3)`
+  is a player with its caption as the label, and audio lines together make a column of labelled players to pick from.
+  `![The demo](demo.mp4)` is a video with its controls, sized like an image. Neither plays by itself. Audio is mp3,
+  m4a, aac, wav, ogg, opus or flac; video is mp4, webm, mov or m4v. Inside a sentence either is a link to its file, and
+  a page sent as an email links to them.
 - **Callouts:** a block quote that starts with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`
   (GitHub's alerts). A plain block quote is a plain box.
 - **Tables, lists, task lists, code blocks, strikethrough and footnotes** are ordinary GitHub-flavoured Markdown.

@@ -120,6 +120,11 @@ try {
       await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
       const p = await context.newPage();
       p.setDefaultTimeout(20000);
+      // A page of audio lines: a column of labelled players (sc-12387), each showing its length once it's read it.
+      await p.goto(base + "/demo/2026-11-26-narration-voices/", { waitUntil: "load" });
+      await p.waitForSelector('#live[data-state="on"]');
+      await p.waitForFunction(() => [...document.querySelectorAll("audio")].every((a) => a.readyState >= 1));
+      await shot(p, "media", theme, width);
       // Not "networkidle": a page keeps its live-update stream open. Its badge says when that's connected.
       await p.goto(base + page, { waitUntil: "load" });
       await p.waitForSelector('#live[data-state="on"]');
