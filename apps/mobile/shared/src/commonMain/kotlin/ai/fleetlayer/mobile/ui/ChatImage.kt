@@ -192,6 +192,13 @@ fun ChatImage(session: Session, agent: String?, item: ItemID, shown: ShownImage)
                         .clip(shape)
                         .clickable(remember { MutableInteractionSource() }, indication = null) { open = true },
                 )
+                // Inside the picture's own box, so opening it adds nothing to the column around it (sc-12545).
+                if (open) {
+                    // The chat's small picture at once, a sharper one for zooming when it's ready.
+                    var large by remember { mutableStateOf<ImageBitmap?>(null) }
+                    LaunchedEffect(Unit) { large = ImageShelf.bytes(key)?.let { drawPicture(it, 4096) } }
+                    ImageLook(large ?: current, from = place.rect, corner = 12.dp, close = { open = false })
+                }
             }
         } else {
             Box(Modifier.fillMaxWidth().height(220.dp).background(colours.fillQuaternary, shape), contentAlignment = Alignment.Center) {
@@ -209,13 +216,6 @@ fun ChatImage(session: Session, agent: String?, item: ItemID, shown: ShownImage)
             }
         }
         if (shown.caption.isNotEmpty()) Txt(shown.caption, Type.caption, colours.secondary)
-    }
-    val current = image
-    if (open && current != null) {
-        // The chat's small picture at once, a sharper one for zooming when it's ready.
-        var large by remember { mutableStateOf<ImageBitmap?>(null) }
-        LaunchedEffect(Unit) { large = ImageShelf.bytes(key)?.let { drawPicture(it, 4096) } }
-        ImageLook(large ?: current, from = place.rect, corner = 12.dp, close = { open = false })
     }
 }
 
@@ -405,12 +405,14 @@ fun OutgoingThumb(name: String, side: Dp = 64.dp, opens: Boolean = false) {
             .then(if (opens) Modifier.clickable(remember { MutableInteractionSource() }, indication = null) { if (image != null) open = true } else Modifier),
     ) {
         image?.let { Image(it, contentDescription = "Picture", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-    }
-    val current = image
-    if (open && current != null) {
-        var large by remember { mutableStateOf<ImageBitmap?>(null) }
-        LaunchedEffect(Unit) { large = chats.pictures.read(name)?.let { drawPicture(it, 4096) } }
-        ImageLook(large ?: current, from = place.rect, corner = 10.dp, close = { open = false })
+        // Inside the thumbnail's own box: beside it, the popup would be one more child of the row of pictures, whose
+        // gap before it moved them all as it opened (sc-12545).
+        val current = image
+        if (open && current != null) {
+            var large by remember { mutableStateOf<ImageBitmap?>(null) }
+            LaunchedEffect(Unit) { large = chats.pictures.read(name)?.let { drawPicture(it, 4096) } }
+            ImageLook(large ?: current, from = place.rect, corner = 10.dp, close = { open = false })
+        }
     }
 }
 

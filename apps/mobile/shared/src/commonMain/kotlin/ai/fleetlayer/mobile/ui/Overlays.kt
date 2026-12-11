@@ -78,15 +78,36 @@ enum class MenuPlace {
 
     /** Over it, ending at its trailing edge. */
     ABOVE_END,
+
+    /** Over it, centred on it (the point a finger is held on), or under it where there's no room above. */
+    ABOVE_CENTRE,
 }
 
 /** Places a menu against its anchor, kept inside the window and clear of its status bar and home indicator. */
-private class MenuPosition(private val place: MenuPlace, private val gap: Int, private val top: Int, private val bottom: Int) : PopupPositionProvider {
+private class MenuPosition(
+    private val place: MenuPlace,
+    private val gap: Int,
+    private val finger: Int,
+    private val top: Int,
+    private val bottom: Int,
+) : PopupPositionProvider {
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
         val end = place == MenuPlace.BELOW_END || place == MenuPlace.ABOVE_END
-        val above = place == MenuPlace.ABOVE || place == MenuPlace.ABOVE_END
-        val x = if (end) anchorBounds.right - popupContentSize.width else anchorBounds.left
-        val y = if (above) anchorBounds.top - popupContentSize.height - gap else anchorBounds.bottom + gap
+        val above = place == MenuPlace.ABOVE || place == MenuPlace.ABOVE_END || place == MenuPlace.ABOVE_CENTRE
+        val x = when {
+            place == MenuPlace.ABOVE_CENTRE -> anchorBounds.center.x - popupContentSize.width / 2
+            end -> anchorBounds.right - popupContentSize.width
+            else -> anchorBounds.left
+        }
+        // Over a finger, clear of the fingertip as well (sc-12538).
+        val clear = if (place == MenuPlace.ABOVE_CENTRE) finger else gap
+        val over = anchorBounds.top - popupContentSize.height - clear
+        val y = when {
+            !above -> anchorBounds.bottom + gap
+            // No room over the finger: under it, so the menu never covers where it was held.
+            place == MenuPlace.ABOVE_CENTRE && over < top -> anchorBounds.bottom + clear
+            else -> over
+        }
         return IntOffset(
             x.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
             y.coerceIn(top, maxOf(top, windowSize.height - bottom - popupContentSize.height)),
@@ -99,6 +120,7 @@ private class MenuPosition(private val place: MenuPlace, private val gap: Int, p
 fun Menu(items: List<MenuItem>, dismiss: () -> Unit, place: MenuPlace? = null) {
     val density = LocalDensity.current
     val gap = with(density) { 8.dp.roundToPx() }
+    val finger = with(density) { 36.dp.roundToPx() }
     // A long menu scrolls inside the window, clear of the status bar and the home indicator, rather than running off it.
     val insetTop = androidx.compose.foundation.layout.WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp
     val insetBottom = androidx.compose.foundation.layout.WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 8.dp
@@ -106,7 +128,7 @@ fun Menu(items: List<MenuItem>, dismiss: () -> Unit, place: MenuPlace? = null) {
     val tallest = with(density) { window.height.toDp() } - insetTop - insetBottom
     val top = with(density) { insetTop.roundToPx() }
     val bottom = with(density) { insetBottom.roundToPx() }
-    val position = remember(place, gap, top, bottom) { place?.let { MenuPosition(it, gap, top, bottom) } }
+    val position = remember(place, gap, finger, top, bottom) { place?.let { MenuPosition(it, gap, finger, top, bottom) } }
     val shape = RoundedCornerShape(22.dp)
     val card: @Composable () -> Unit = {
         Column(

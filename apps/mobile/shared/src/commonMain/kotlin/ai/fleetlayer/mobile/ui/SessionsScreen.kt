@@ -1,5 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import ai.fleetlayer.mobile.app.Link
 import ai.fleetlayer.mobile.app.Reach
@@ -671,6 +673,9 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
         colours.gray,
     ) { model.mark(session, muted = !session.mark.muted) }
     var menu by remember { mutableStateOf(false) }
+    // Where the finger was held, in the row: the menu opens over it.
+    var heldAt by remember { mutableStateOf(Offset.Zero) }
+    val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val drag = remember { Animatable(0f) }
@@ -718,7 +723,8 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
             Modifier
                 .offset { IntOffset(drag.value.roundToInt(), 0) }
                 .fillMaxWidth()
-                .background(if (pressed) pressedColour() else colours.card)
+                // The highlight goes as the menu opens, though the finger is still down (sc-12538).
+                .background(if (pressed && !menu) pressedColour() else colours.card)
                 .pointerInput(leading != null) {
                     detectHorizontalDragGestures(
                         onDragEnd = {
@@ -756,8 +762,9 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
                         open(session.id)
                     }
                 }
-                // A long press: the menu, or in Custom grouping a drag onto another group (the menu when it's let go
-                // without moving). Inside the tap, so it takes the release from it.
+                // A long press: a tap and the menu over the finger while it's still down (sc-12538). In Custom
+                // grouping, moving on from there closes the menu and drags the row onto another group, as a context
+                // menu does. Inside the tap, so it takes the release from it.
                 .pointerInput(custom, session.id) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -771,19 +778,23 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
                             true
                         }
                         if (early != null) return@awaitEachGesture
-                        if (custom) lifting.begin(session, bounds, bounds.topLeft + down.position)
-                        var moved = false
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        heldAt = down.position
+                        menu = true
+                        var lifted = false
                         while (true) {
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
                             change.consume()
                             if (!change.pressed) break
-                            if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
-                            if (custom) lifting.move(bounds.topLeft + change.position)
+                            if (custom && !lifted && (change.position - down.position).getDistance() > viewConfiguration.touchSlop) {
+                                menu = false
+                                lifted = true
+                                lifting.begin(session, bounds, bounds.topLeft + down.position)
+                            }
+                            if (lifted) lifting.move(bounds.topLeft + change.position)
                         }
-                        val target = if (custom) lifting.end() else null
-                        if (!moved) {
-                            menu = true
-                        } else if (target != null && model.view.group(session.address)?.id != target.group) {
+                        val target = if (lifted) lifting.end() else null
+                        if (target != null && model.view.group(session.address)?.id != target.group) {
                             model.changeView { it.moved(session.address, target.group) }
                         }
                     }
@@ -807,7 +818,10 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
                     if (current != null) add(MenuItem("Ungrouped") { model.changeView { it.moved(address, null) } })
                 }
             }
-            Menu(items, dismiss = { menu = false })
+            // A point where the finger was held, for the menu to open over.
+            Box(Modifier.offset { IntOffset(heldAt.x.roundToInt(), heldAt.y.roundToInt()) }.size(1.dp)) {
+                Menu(items, dismiss = { menu = false }, place = MenuPlace.ABOVE_CENTRE)
+            }
         }
     }
 }
