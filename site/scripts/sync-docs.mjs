@@ -21,6 +21,7 @@ import { directoryPages } from "./directory-pages.mjs";
 import { loadPosts, blogDir, postMarkdown } from "./blog.mjs";
 import { renderMermaidSVG } from "beautiful-mermaid";
 import { hasTabs, tabsForSite, tabsForMarkdown } from "./tabs.mjs";
+import { filmsForSite, filmsForMarkdown } from "./films.mjs";
 import { stitchedChangelog } from "./changelog.mjs";
 
 const siteDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -174,7 +175,7 @@ async function main() {
     const description = page.description ?? describe(body);
 
     const where = relative(repoDir, file);
-    const siteBody = tabsForSite(renderDiagrams(rewriteLinks(body, file, pageUrl), where), where);
+    const siteBody = filmsForSite(tabsForSite(renderDiagrams(rewriteLinks(body, file, pageUrl), where), where));
     const front = [
       "---",
       `title: ${JSON.stringify(page.title ?? title)}`,
@@ -192,7 +193,7 @@ async function main() {
     await mkdir(dirname(out), { recursive: true });
     await writeFile(out, front + siteBody);
 
-    const mdBody = tabsForMarkdown(rewriteLinks(body, file, mdUrl), where);
+    const mdBody = filmsForMarkdown(tabsForMarkdown(rewriteLinks(body, file, mdUrl), where));
     const markdown = toMarkdownLinks(`# ${page.title ?? title}\n\n${mdBody}`);
     const mdOut = join(publicDir, `${slug}.md`);
     await mkdir(dirname(mdOut), { recursive: true });
@@ -258,7 +259,7 @@ async function main() {
         ...posts.map((p) => `- [${p.title}](${SITE.url}${postMarkdown(p)}) (${p.date}): ${p.description}`),
       ]
     : [];
-  const homepage = toMarkdownLinks(await readFile(join(siteDir, "src/homepage.md"), "utf8"));
+  const homepage = toMarkdownLinks(filmsForMarkdown(await readFile(join(siteDir, "src/homepage.md"), "utf8")));
   // An uptime check expects llms.txt to start with "# Fleetlayer": tell the homeserver session before changing it.
   const index = [
     `# ${SITE.title}`,

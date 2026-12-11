@@ -4,12 +4,16 @@
 // styles/front.css, scoped to .front.
 import Marketing from "../layouts/Marketing.astro";
 import Picture from "../components/Picture.astro";
+import Film from "../components/Film.astro";
+import { filmHtml } from "../../scripts/films.mjs";
 import { visualci } from "../shots";
 import StoreBadges from "../components/StoreBadges.astro";
 import { site } from "../../site.config.mjs";
 import "../styles/front.css";
 
 const title = "Fleetlayer: manage your AI agents across every machine";
+// The story film's section shows once the film has a YouTube ID (scripts/films.mjs).
+const showFilm = filmHtml("story") !== "";
 // Where the waitlist form posts: the cloud app, in one step. A dev server points PUBLIC_WAITLIST_URL at a dev copy of it.
 const waitlistUrl = import.meta.env.PUBLIC_WAITLIST_URL ?? "https://app.fleetlayer.ai/waitlist/join";
 
@@ -95,6 +99,17 @@ const archLayouts = [
         </div>
       </section>
     </div>
+
+    {showFilm && (
+      <section class="sec sec--film" aria-labelledby="film-title">
+        <div class="wrap">
+          <div class="head head--center">
+            <h2 id="film-title">Your agents can do the work. They just can't reach each other.</h2>
+          </div>
+          <Film film="story" />
+        </div>
+      </section>
+    )}
 
     <section class="sec" aria-labelledby="jobs-title">
       <div class="wrap">

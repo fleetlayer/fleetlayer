@@ -4,6 +4,7 @@ import sitemap from "@astrojs/sitemap";
 import { site, pages, repo, docsBase, privatePages } from "./site.config.mjs";
 import { satteri } from "@astrojs/markdown-satteri";
 import { loadPosts, blogFilesPlugin, feedPath } from "./scripts/blog.mjs";
+import { FILM_SCRIPT } from "./scripts/films.mjs";
 
 // The blog's Atom feed, named in every docs page's head once there's a post (the marketing pages add it themselves).
 const posts = await loadPosts();
@@ -52,6 +53,8 @@ export default defineConfig({
           tag: "script",
           content: `document.addEventListener("DOMContentLoaded",()=>{for(const box of document.querySelectorAll(".fl-tabs")){const tabs=[...box.querySelectorAll(":scope>.fl-tab")];const ids=tabs.map((t)=>t.id);const key="fleetlayer-tab:"+location.pathname;const show=(id,keep)=>{if(!ids.includes(id))return;box.dataset.active=id;for(const t of tabs){t.classList.toggle("is-active",t.id===id);}if(keep){try{localStorage.setItem(key,id)}catch{}}};let saved=null;try{saved=localStorage.getItem(key)}catch{}const target=location.hash.slice(1);if(ids.includes(target))show(target,true);else if(saved)show(saved,false);box.addEventListener("click",(e)=>{const a=e.target.closest(".fl-tab-bar a");if(!a)return;e.preventDefault();const id=a.getAttribute("href").slice(1);show(id,true);history.replaceState(null,"","#"+id);});addEventListener("hashchange",()=>show(location.hash.slice(1),true));}});`,
         },
+        // A doc's films (scripts/films.mjs): YouTube's player replaces the poster only once someone presses play.
+        { tag: "script", content: FILM_SCRIPT },
         {
           tag: "script",
           content:
@@ -60,7 +63,7 @@ export default defineConfig({
       ],
       social: [{ icon: "github", label: "GitHub", href: repo }],
       sidebar: groups,
-      customCss: ["./src/styles/docs.css"],
+      customCss: ["./src/styles/docs.css", "./src/styles/film.css"],
       lastUpdated: false,
       pagination: true,
       // Plain code frames: no drawn terminal window around shell blocks.

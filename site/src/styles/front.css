@@ -328,6 +328,24 @@
 .front .sec--route {
   padding-top: 40px;
 }
+/* The story film, right under the hero: its heading, then the film at the full width of the page. */
+.front .sec--film {
+  padding-top: 72px;
+  padding-bottom: 40px;
+}
+.front .sec--film .head {
+  max-width: 56rem;
+  margin-bottom: 48px;
+}
+.front .sec--film h2 {
+  max-width: 30ch;
+  text-wrap: balance;
+}
+@media (max-width: 640px) {
+  .front .sec--film .head {
+    margin-bottom: 28px;
+  }
+}
 .front .route {
   display: grid;
   grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);

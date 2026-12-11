@@ -1,0 +1,14 @@
+---
+// An explainer film (scripts/films.mjs, which holds the YouTube IDs): the same markup and script as a doc's
+// `<!-- film: … -->` line. Renders nothing while the film has no YouTube ID.
+import { filmHtml, FILM_SCRIPT } from "../../scripts/films.mjs";
+import "../styles/film.css";
+
+interface Props {
+  film: "story" | "everyday" | "technical";
+}
+const html = filmHtml(Astro.props.film);
+---
+
+{html && <Fragment set:html={html} />}
+{html && <script is:inline set:html={FILM_SCRIPT} />}

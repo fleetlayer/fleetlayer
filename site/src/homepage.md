@@ -8,6 +8,10 @@ email. Open source, on hardware you own.
 Free and open source (Apache 2.0): https://github.com/fleetlayer/fleetlayer. Works with herdr, tmux, Rex and Orca, and with
 Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI. Hosted Fleetlayer is on the way: join the waitlist (below).
 
+## Your agents can do the work. They just can't reach each other.
+
+<!-- film: story -->
+
 ## Each agent owns one part of your work
 
 Name a session after its job and leave it running. The one called billing remembers every invoice bug you've fixed, so
