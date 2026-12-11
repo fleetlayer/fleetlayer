@@ -95,7 +95,8 @@ The opening has no sound yet: pick a voice and it goes on next.
 ![Opening shot, first cut](voices/opening.webm)
 ";
 
-/// The opening shot's clip: three seconds of a square crossing a grey screen, 640×360, made with ffmpeg.
+/// The opening shot's clip: three seconds of an indigo square crossing a grey mock screen, 640×360 VP9, made with
+/// ffmpeg (two `color` sources, `drawbox` for the screen, `overlay=x='56+t*140'` for the square).
 const OPENING: &[u8] = include_bytes!("demo-opening.webm");
 
 /// A silent WAV of `tenths` tenths of a second (8 kHz, 8-bit, mono): a player shows its real length, and the bytes

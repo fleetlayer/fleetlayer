@@ -38,6 +38,7 @@ fo = "fo"                    # base64 test vector
 wou = "wou"                  # inside the kit proof's base64 signature vector (kit.rs, PlaneRootTests)
 abd = "abd"                  # "abc" with one letter changed, in tests
 hande = "hande"              # a deliberately misspelt flag, in tests of the flag check
+seeked = "seeked"            # the media element's event when a seek has finished (HTML)
 stauts = "stauts"            # a deliberately misspelt subcommand, in tests of the command check
 summar = "summar"            # a prefix search in tests
 hel = "hel"                  # Hetzner's Helsinki location (hel1)
