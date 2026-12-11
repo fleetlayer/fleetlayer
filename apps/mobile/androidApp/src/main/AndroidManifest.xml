@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
-    <!-- Scanning a browser's pairing code; a phone without a camera pastes it instead. -->
+    <!-- Scanning a browser's pairing code; a phone without a camera pastes it instead. The CAMERA permission alone makes
+         Google Play require a rear camera (android.hardware.camera), which hides the app from most Chromebooks and many
+         tablets: both features are marked optional. -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
     <!-- Browsers that can show the sign-in sheet as a Custom Tab. -->
     <queries>
