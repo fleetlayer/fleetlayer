@@ -120,8 +120,8 @@ impl Sent {
                 "Its session had ended: answering resumed it ({tab}), with your answer as its first message."
             )),
             Sent::Resumed { tab, sealed: true } => Some(format!(
-                "Its session had ended: answering resumed it ({tab}). Your answer stayed sealed: the agent reads it on \
-                 its machine."
+                "Answering resumed {tab}, whose session had ended. Your answer stays sealed until it reaches the \
+                 agent's machine."
             )),
             Sent::Kept { why } => Some(format!(
                 "Its session has ended and couldn't be resumed ({why}). Your answer is kept: the agent gets it if its \
@@ -266,8 +266,11 @@ impl Plugin {
     ) -> Sent {
         let to = to.to_string();
         let Ok(peer) = self.peer() else { return Sent::Later };
+        // Its own session, on this node: never looked for elsewhere, where a bare ID the node no longer lists would
+        // carry the answer through the plane (sc-12477, hosted audit on #470). Not knowing the node yet, it waits.
+        let Some(node) = self.node.get().filter(|n| !n.is_empty()) else { return Sent::Later };
         let m = MessageSend {
-            to: to.clone(),
+            to: own_session(&to, node),
             text: text.clone(),
             untrusted: false,
             subkind: Some("answer".into()),
@@ -545,6 +548,12 @@ impl Handler for Shared {
             _ => Err(RpcError::method_not_found(method)),
         }
     }
+}
+
+/// A question's session as a message's address: `<session ID>@<this node>`, so the node delivers it here or not at
+/// all, never asking the control plane to look on other nodes.
+pub fn own_session(session_id: &str, node: &str) -> String {
+    format!("{session_id}@{node}")
 }
 
 /// The socket the tool's server uses: only this Unix user may connect.

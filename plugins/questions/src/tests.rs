@@ -282,7 +282,10 @@ fn a_sealed_answer_resumes_an_ended_session_without_its_words() {
     // An answer that came in the clear resumes with itself, as before.
     assert_eq!(store::sealed_resume_prompt(s.get("q_2").unwrap()), None);
     let note = crate::Sent::Resumed { tab: "api review".into(), sealed: true }.note().unwrap();
-    assert!(note.contains("stayed sealed") && !note.contains("first message"), "{note}");
+    assert_eq!(
+        note,
+        "Answering resumed api review, whose session had ended. Your answer stays sealed until it reaches the agent's machine."
+    );
 }
 
 #[test]
@@ -352,4 +355,11 @@ fn a_step_reads_as_done_their_words_or_both() {
         assert!(taken.taken, "{taken:?}");
         assert_eq!(store::answer_lines(s.get(&q.form.id).unwrap()), [line]);
     }
+}
+
+/// An answer goes to its own session on this node by `<id>@<node>` (sc-12477): with the node named, one the node no
+/// longer lists is refused here, never looked for on other nodes through the plane with the words in it.
+#[test]
+fn an_answer_is_addressed_to_its_session_on_this_node() {
+    assert_eq!(crate::own_session("s1", "laptop"), "s1@laptop");
 }

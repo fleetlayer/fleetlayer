@@ -136,7 +136,7 @@ const val ANSWER_UNREACHED = "Not sent: your fleet couldn't be reached. Trying a
 const val SEALING_DOWN = "Not sent: sealing isn't working right now."
 
 /** Done with words on a step that has no question to seal them to, on a machine that takes sealed messages (sc-12477). */
-const val STEP_UNSEALABLE = "Not sent: this step can't take sealed words. Send them as a message."
+const val STEP_UNSEALABLE = "Not sent: this step has no question to answer. Send your words to the agent as a message."
 
 /**
  * One fleet's conversations and what the person says in them: following a session's timeline, the outbox and its
