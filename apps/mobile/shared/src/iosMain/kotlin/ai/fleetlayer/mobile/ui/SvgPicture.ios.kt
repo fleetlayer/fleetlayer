@@ -6,6 +6,7 @@ import kotlin.coroutines.resume
 import kotlin.io.encoding.Base64
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.ObjCSignatureOverride
+import kotlinx.cinterop.useContents
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -40,7 +41,10 @@ internal suspend fun drawSvg(svg: ByteArray): ByteArray? = withContext(Dispatche
     val settings = WKWebViewConfiguration()
     settings.defaultWebpagePreferences.allowsContentJavaScript = false
     settings.websiteDataStore = WKWebsiteDataStore.nonPersistentDataStore()
-    val view = WKWebView(frame = CGRectMake(0.0, 0.0, SIDE, SIDE), configuration = settings)
+    // In the middle of the window, clear of its safe areas: at the top, the web view lays its page out below the
+    // status bar's inset, and the strip above photographs as junk (sc-12537).
+    val middle = window.bounds.useContents { (size.height - SIDE) / 2 }.coerceAtLeast(0.0)
+    val view = WKWebView(frame = CGRectMake(0.0, middle, SIDE, SIDE), configuration = settings)
     view.opaque = false
     view.backgroundColor = UIColor.clearColor
     view.scrollView.backgroundColor = UIColor.clearColor
@@ -55,7 +59,7 @@ internal suspend fun drawSvg(svg: ByteArray): ByteArray? = withContext(Dispatche
     view.navigationDelegate = loading
     try {
         val side = SIDE.toInt()
-        val page = """<meta name="viewport" content="width=$side, initial-scale=1"><style>html,body{margin:0;background:transparent}
+        val page = """<meta name="viewport" content="width=$side, initial-scale=1, viewport-fit=cover"><style>html,body{margin:0;background:transparent}
             img{width:${side}px;height:${side}px;object-fit:contain;display:block}</style>
             <img src="data:image/svg+xml;base64,${Base64.Default.encode(svg)}">"""
         val loaded = withTimeoutOrNull(5_000) {

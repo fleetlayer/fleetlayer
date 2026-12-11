@@ -723,7 +723,8 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
             Modifier
                 .offset { IntOffset(drag.value.roundToInt(), 0) }
                 .fillMaxWidth()
-                .background(if (pressed) pressedColour() else colours.card)
+                // The highlight goes as the menu opens, though the finger is still down (sc-12538).
+                .background(if (pressed && !menu) pressedColour() else colours.card)
                 .pointerInput(leading != null) {
                     detectHorizontalDragGestures(
                         onDragEnd = {

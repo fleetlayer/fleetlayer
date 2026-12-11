@@ -3,3 +3,4 @@
   SVG follows there (sc-12537).
 - **Holding a session row opens its menu while your finger is still down,** with a tap you can feel, just above the
   finger. In Custom grouping, moving on from there drags the row to another group (sc-12538).
+- **Opening a picture you sent no longer nudges the other thumbnails beside it** (sc-12545).
