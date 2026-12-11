@@ -268,7 +268,7 @@ if (DASHBOARD) {
   // A dashboard kept from before the extension asked for its site: the panel asks for one more Connect.
   await first.evaluate(() => chrome.storage.local.set({ dashboardUrl: 'http://127.0.0.1:9' }));
   await first.reload();
-  await first.getByText('Click Connect to let Fleetlayer for Chrome reach your dashboard.').waitFor();
+  await first.getByText('This update needs your permission to reach your dashboard. Click Connect to allow it.').waitFor();
   check(await first.getByLabel("Your Fleetlayer dashboard's address").inputValue() === 'http://127.0.0.1:9', 'a dashboard without access asks for Connect again, with its address filled in');
   await shoot(first, 'panel-needs-access', false);
   await first.getByLabel("Your Fleetlayer dashboard's address").fill(DASHBOARD + '/sessions');

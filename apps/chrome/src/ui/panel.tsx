@@ -215,8 +215,8 @@ const SetDashboard: React.FC<{ current?: string, withToken: boolean, needsAccess
       if (granted)
         onSet(origin);
       else
-        setError('Fleetlayer for Chrome needs to reach your dashboard to show your chats. Click Connect and allow it.');
-    }, () => setError('Fleetlayer for Chrome needs to reach your dashboard to show your chats. Click Connect and allow it.'));
+        setError("Chrome didn't allow access to your dashboard. Click Connect and choose Allow.");
+    }, () => setError("Chrome couldn't ask for access to that address. Check it and click Connect again."));
   };
   const [token] = useAuthToken();
   const form = (
@@ -227,7 +227,7 @@ const SetDashboard: React.FC<{ current?: string, withToken: boolean, needsAccess
           aria-invalid={error ? 'true' : undefined} aria-describedby={error ? 'dashboard-error' : undefined}
           onChange={e => { setTyped(e.target.value); setError(undefined); }} />
         {error && <p className='field-error' id='dashboard-error' role='alert'>{error}</p>}
-        {needsAccess && !error && <p className='notice is-info'>Click Connect to let Fleetlayer for Chrome reach your dashboard.</p>}
+        {needsAccess && !error && <p className='notice is-info'>This update needs your permission to reach your dashboard. Click Connect to allow it.</p>}
         <button className={`btn btn-block${withToken ? '' : ' btn-primary'}`} type='submit'>Connect</button>
       </form>
   );
