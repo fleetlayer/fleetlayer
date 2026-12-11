@@ -113,8 +113,8 @@ pub fn pools(trend: &Value) -> BTreeMap<String, Pool> {
         }
         let left_pct = f["left"].as_f64().unwrap_or(0.0) / cap * 100.0;
         let n = f["accounts"].as_u64().unwrap_or(0);
-        let gap = f["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
-        let dry = f["atAvg"].is_object() && gap >= 1.0;
+        let gap = f["outlook"]["gapHours"].as_f64().unwrap_or(0.0);
+        let dry = f["outlook"].is_object() && gap >= 1.0;
         let next_reset = f["nextResetAt"].as_str().map(str::to_string);
         let name = if h == "claude" { "Claude".to_string() } else { h.clone() };
         let line = format!(

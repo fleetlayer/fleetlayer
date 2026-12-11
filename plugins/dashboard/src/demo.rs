@@ -1239,7 +1239,8 @@ fn trend(now: i64) -> Value {
         "now": iso(now), "since": iso(since), "accounts": out_accounts,
         "fleets": {"claude": {"accounts": 3, "capacity": 300.0, "left": left, "ratePerHour": round2(r),
             "avgPerHour": round2(avg), "nextResetAt": iso(now + 20 * hour),
-            "atAvg": match (dry, back) {
+            "pacePerHour": round2(avg), "basis": "the last 3 days' pace",
+            "outlook": match (dry, back) {
                 (Some(d), Some(b)) => {
                     let gap = (b - d) as f64 / hour as f64;
                     json!({"dryAt": iso(d), "backAt": iso(b), "gapHours": round2(gap),
@@ -1247,7 +1248,6 @@ fn trend(now: i64) -> Value {
                 }
                 _ => Value::Null,
             },
-            "atRate": Value::Null,
             "tokensPerHour": (r * tokens_per_pt).round(), "avgTokensPerHour": (avg * tokens_per_pt).round(),
             "costPerHour": round2(r * dollars_per_pt), "avgCostPerHour": round2(avg * dollars_per_pt),
             "apiCostToNextReset": round2(avg * dollars_per_pt * 20.0),
