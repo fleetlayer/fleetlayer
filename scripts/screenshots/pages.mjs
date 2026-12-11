@@ -133,6 +133,10 @@ try {
         v.load();
       }))));
       await p.waitForFunction(() => [...document.querySelectorAll("audio")].every((a) => a.readyState >= 1));
+      // canplaythrough can come before the whole clip is in, and the player's bar draws the buffered part lighter, so
+      // the shot waits until all of it is buffered (pages-media changed between runs on that alone).
+      await p.waitForFunction(() => [...document.querySelectorAll("video")].every((v) =>
+        v.buffered.length === 1 && v.buffered.start(0) === 0 && v.buffered.end(0) >= v.duration - 0.05));
       await p.waitForTimeout(1500);
       await shot(p, "media", theme, width);
       // Not "networkidle": a page keeps its live-update stream open. Its badge says when that's connected.
