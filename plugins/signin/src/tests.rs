@@ -1045,7 +1045,7 @@ async fn through_the_relay_the_link_carries_the_pin_and_without_one_the_page_off
     seen.lock().unwrap().relay = Some(None);
     let r = call(&a, "GET", "/", Some(&cookie), None, "").await;
     assert!(r.text.contains("connecting the fleet with Tailscale"), "{}", r.text);
-    assert!(r.text.contains("in your browser for now: <a href=\"https://dashboard.example.com\">"), "{}", r.text);
+    assert!(r.text.contains("Use your browser for now: <a href=\"https://dashboard.example.com\">"), "{}", r.text);
     for gone in ["mobile:/connect", "<svg class=\"qr\"", "class=\"address\"", "control.example.com"] {
         assert!(!r.text.contains(gone), "{gone}: {}", r.text);
     }
