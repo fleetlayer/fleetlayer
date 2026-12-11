@@ -482,19 +482,18 @@ internal fun explain(problem: SayProblem): String = when (problem) {
     is SayProblem.CommandLine -> "Line ${problem.line} starts with / or !, which would run as a command."
 }
 
-/** Said under a message being written that will go in the clear: `node` doesn't take sealed messages, or null for this phone. */
 /** The line under words being written that says they'll go unsealed, or won't go; nothing when they'll be sealed. */
 @Composable
 internal fun SealLine(mark: SealMark?, modifier: Modifier = Modifier) {
     when (mark) {
-        is SealMark.Clear -> Txt(clearNote(mark.node), Type.caption, colours.secondary, modifier)
-        is SealMark.Blocked -> Txt(blockedNote(mark.node), Type.caption, colours.red, modifier)
+        is SealMark.Clear -> Txt(CLEAR_NOTE, Type.caption, colours.secondary, modifier)
+        is SealMark.Blocked -> Txt(BLOCKED_NOTE, Type.caption, colours.red, modifier)
         SealMark.Sealed, null -> {}
     }
 }
 
-internal fun clearNote(node: String?) = "Not sealed: your fleet's server can read this message. " +
-    if (node != null) "$node doesn't take sealed messages yet." else "This phone can't seal messages right now."
+/** Said under words that will go unsealed. Why (the machine, or this phone) is on the machine's page, where it's fixed. */
+internal const val CLEAR_NOTE = "Not sealed: your fleet's server can read this."
 
-/** Said under a message being written to a machine sealed to before that can't be sealed to now: it won't be sent. */
-internal fun blockedNote(node: String) = "This won't be sent. Messages to $node are always sealed, and sealing isn't working right now."
+/** Said under words to a machine sealed to before that can't be sealed to now: they won't be sent. */
+internal const val BLOCKED_NOTE = "Can't send: sealing isn't working right now."
