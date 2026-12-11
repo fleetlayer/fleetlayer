@@ -13,9 +13,10 @@ use std::time::Duration;
 
 use base64::Engine;
 use fleetlayer_plugin::keys::keys_bytes;
+use fleetlayer_plugin::terminal_stream::Stream;
 use fleetlayer_protocol::ext;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 use crate::orca::{Failure, Orca};
 
@@ -104,11 +105,6 @@ pub fn bracketed(text: &str) -> String {
     format!("\u{1b}[200~{clean}\u{1b}[201~")
 }
 
-async fn emit(out: &mut tokio::io::Stdout, v: Value) -> std::io::Result<()> {
-    out.write_all(format!("{v}\n").as_bytes()).await?;
-    out.flush().await
-}
-
 /// The answer to a key press or paste: `terminal.typed` when it went in, `terminal.error` when it didn't, so the
 /// caller never takes lost input for typed input.
 fn typing_reply(v: &Value, result: Result<(), String>) -> Value {
@@ -130,24 +126,15 @@ fn closing(e: &Failure) -> Option<String> {
 
 pub async fn run(a: Args) -> std::io::Result<()> {
     let b64 = base64::engine::general_purpose::STANDARD;
-    let mut out = tokio::io::stdout();
-    let first = match a.orca.screen(&a.handle).await {
+    let mut out = Stream::default();
+    let mut last = match a.orca.screen(&a.handle).await {
         Ok((rows, _)) => frame(&rows),
         Err(e) => {
             let code = if closing(&e).is_some() { "not_found" } else { "failed" };
-            emit(&mut out, json!({"type": "terminal.error", "message": e.message()})).await?;
-            emit(&mut out, json!({"type": "terminal.closed", "code": code, "reason": e.message()})).await?;
-            return Ok(());
+            return out.refuse(code, e.message()).await;
         }
     };
-    emit(
-        &mut out,
-        json!({"type": "terminal.opened", "mode": a.mode.name(), "width": first.width, "height": first.height, "typed_replies": true}),
-    )
-    .await?;
-    let mut seq = 0u64;
-    emit(&mut out, json!({"type": "terminal.frame", "seq": seq, "full": true, "width": first.width, "height": first.height, "encoding": "ansi", "bytes": b64.encode(&first.bytes)})).await?;
-    let mut last = first;
+    out.open(a.mode.name(), last.width, last.height, b64.encode(&last.bytes)).await?;
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut tick = tokio::time::interval(POLL);
     let typing = a.mode != Mode::Observe;
@@ -156,79 +143,87 @@ pub async fn run(a: Args) -> std::io::Result<()> {
             line = input.next_line() => {
                 let Ok(Some(line)) = line else { break };
                 let v: Value = serde_json::from_str(&line).unwrap_or_default();
-                match v.get("type").and_then(Value::as_str) {
-                    Some("terminal.release") => break,
-                    Some("terminal.input") if a.mode == Mode::Control => {
-                        let data = match (v.get("text").and_then(Value::as_str), v.get("bytes").and_then(Value::as_str)) {
-                            (Some(t), _) => Some(t.to_string()),
-                            (None, Some(b)) => b64.decode(b).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
-                            _ => None,
-                        };
-                        if let Some(data) = data.filter(|d| !d.is_empty())
-                            && let Err(e) = a.orca.write(&a.handle, &data).await
-                        {
-                            tracing::warn!("typing: {}", e.message());
-                        }
-                    }
-                    Some("terminal.keys") if typing => {
-                        let keys = v.get("keys").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
-                        let r = match keys_bytes(keys) {
-                            Ok(bytes) => a.orca.write(&a.handle, &bytes).await.map_err(|e| format!("pressing keys: {}", e.message())),
-                            Err(e) => Err(e),
-                        };
-                        emit(&mut out, typing_reply(&v, r)).await?;
-                    }
-                    Some("terminal.paste") if typing => {
-                        let r = match v.get("text").and_then(Value::as_str) {
-                            Some(t) => a.orca.write(&a.handle, &bracketed(t)).await.map_err(|e| format!("pasting: {}", e.message())),
-                            None => Err("a paste with no text".into()),
-                        };
-                        emit(&mut out, typing_reply(&v, r)).await?;
-                    }
-                    Some("terminal.scrollback") => {
-                        let lines = v.get("lines").and_then(Value::as_u64).unwrap_or(200).clamp(1, SCROLLBACK_MAX);
-                        let id = v.get("id").cloned().unwrap_or(Value::Null);
-                        // Orca keeps what a terminal printed as plain text, so an `ansi` request gets plain text too.
-                        let reply = match a.orca.history(&a.handle, lines).await {
-                            Ok((text, truncated)) => json!({"type": "terminal.scrollback", "text": text, "truncated": truncated, "id": id}),
-                            Err(e) => json!({"type": "terminal.error", "message": e.message(), "id": id}),
-                        };
-                        emit(&mut out, reply).await?;
-                    }
-                    Some("terminal.keys" | "terminal.paste") => {
-                        emit(&mut out, typing_reply(&v, Err("this terminal was opened to watch, not to type".into()))).await?;
-                    }
-                    // The terminal belongs to the person's Orca: it keeps its size.
-                    _ => {}
+                if v.get("type").and_then(Value::as_str) == Some("terminal.release") {
+                    break;
+                }
+                if let Some(reply) = answer(&a, typing, &v).await {
+                    out.emit(reply).await?;
                 }
             }
             _ = tick.tick() => {
                 match a.orca.screen(&a.handle).await {
-                    Ok((_, true)) => {
-                        emit(&mut out, json!({"type": "terminal.closed", "code": "closed", "reason": "the program in the terminal exited"})).await?;
-                        return Ok(());
-                    }
+                    Ok((_, true)) => return out.close("closed", "the program in the terminal exited").await,
                     Ok((rows, false)) => {
                         let now = frame(&rows);
                         if now != last {
-                            seq += 1;
-                            emit(&mut out, json!({"type": "terminal.frame", "seq": seq, "full": true, "width": now.width, "height": now.height, "encoding": "ansi", "bytes": b64.encode(&now.bytes)})).await?;
+                            out.frame(now.width, now.height, b64.encode(&now.bytes)).await?;
                             last = now;
                         }
                     }
                     Err(e) => match closing(&e) {
-                        Some(reason) => {
-                            emit(&mut out, json!({"type": "terminal.closed", "code": "closed", "reason": reason})).await?;
-                            return Ok(());
-                        }
+                        Some(reason) => return out.close("closed", &reason).await,
                         None => tracing::warn!("reading the screen: {}", e.message()),
                     },
                 }
             }
         }
     }
-    emit(&mut out, json!({"type": "terminal.closed", "code": "detached", "reason": "detached"})).await?;
-    Ok(())
+    out.close("detached", "detached").await
+}
+
+/// What the helper does with one line from the node, and its answer, if it has one.
+async fn answer(a: &Args, typing: bool, v: &Value) -> Option<Value> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    match v.get("type").and_then(Value::as_str) {
+        Some("terminal.input") if a.mode == Mode::Control => {
+            let data = match (v.get("text").and_then(Value::as_str), v.get("bytes").and_then(Value::as_str)) {
+                (Some(t), _) => Some(t.to_string()),
+                (None, Some(b)) => b64.decode(b).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+                _ => None,
+            };
+            if let Some(data) = data.filter(|d| !d.is_empty())
+                && let Err(e) = a.orca.write(&a.handle, &data).await
+            {
+                tracing::warn!("typing: {}", e.message());
+            }
+            None
+        }
+        Some("terminal.keys") if typing => {
+            let keys = v.get("keys").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+            let r = match keys_bytes(keys) {
+                Ok(bytes) => {
+                    a.orca.write(&a.handle, &bytes).await.map_err(|e| format!("pressing keys: {}", e.message()))
+                }
+                Err(e) => Err(e),
+            };
+            Some(typing_reply(v, r))
+        }
+        Some("terminal.paste") if typing => {
+            let r = match v.get("text").and_then(Value::as_str) {
+                Some(t) => {
+                    a.orca.write(&a.handle, &bracketed(t)).await.map_err(|e| format!("pasting: {}", e.message()))
+                }
+                None => Err("a paste with no text".into()),
+            };
+            Some(typing_reply(v, r))
+        }
+        Some("terminal.keys" | "terminal.paste") => {
+            Some(typing_reply(v, Err("this terminal was opened to watch, not to type".into())))
+        }
+        Some("terminal.scrollback") => {
+            let lines = v.get("lines").and_then(Value::as_u64).unwrap_or(200).clamp(1, SCROLLBACK_MAX);
+            let id = v.get("id").cloned().unwrap_or(Value::Null);
+            // Orca keeps what a terminal printed as plain text, so an `ansi` request gets plain text too.
+            Some(match a.orca.history(&a.handle, lines).await {
+                Ok((text, truncated)) => {
+                    json!({"type": "terminal.scrollback", "text": text, "truncated": truncated, "id": id})
+                }
+                Err(e) => json!({"type": "terminal.error", "message": e.message(), "id": id}),
+            })
+        }
+        // A resize is ignored: the terminal belongs to the person's Orca and keeps its size.
+        _ => None,
+    }
 }
 
 #[cfg(test)]
