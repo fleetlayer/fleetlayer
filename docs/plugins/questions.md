@@ -155,7 +155,7 @@ The actions, each as the person, safe to repeat (Done on an item that's gone ans
 | | |
 |---|---|
 | `POST /v1/todo/<id>/snooze` `{"until": <ms>}` or `{"desk": true}` | out of the way until then, or until they're at their desk (it moves to the desk row and still counts); the session is told nothing. `DELETE` the same path wakes it. |
-| `POST /v1/todo/<id>/note` `{"text", "key"}` | the person's words to the owning session, deciding nothing; a retry with the same `key` arrives once |
+| `POST /v1/todo/<id>/note` `{"text", "key"}` | the person's words to the owning session, deciding nothing; a retry with the same `key` arrives once. The apps and the dashboard send `{"sealed", "messageId", "key"}` instead: the whole note (the item's `notePrefix`, then the words), encrypted to the session's machine, which the plane passes on unread ([Envelopes](../envelopes.md)) |
 | `POST /v1/todo/<id>/done` `{"text"?}` | a task's or a page's Done, with their words: the apps answer tasks here |
 
 Questions are answered through `POST /v1/sessions/form-answer`, approvals decided through `POST /v1/approvals/<id>`,
@@ -173,7 +173,7 @@ that session as a follow-up in your own words ("A follow-up on your question q_7
 | Call (as the person) | What it does |
 |---|---|
 | `GET /v1/todo/done?limit=100&before=<doneAt>&q=<words>` | `{items}`, newest first, only yours: `id`, `kind` (question, task, page, prompt, approval), `item` (the Needs you ID it was), `title`, `asked`, `answer`, `answerText`, `askedAt`, `doneAt` (milliseconds), `via` (phone, dashboard, terminal), `session {node, sessionId, name, ended}`. `q` matches the title, the answer and the session's name |
-| `POST /v1/todo/done/<id>/note` `{"text", "key"}` | the follow-up; `done: "resumed"` when it resumed an ended session. A retry with the same `key` is sent once |
+| `POST /v1/todo/done/<id>/note` `{"text", "key"}` | the follow-up; `done: "resumed"` when it resumed an ended session. A retry with the same `key` is sent once. Encrypted (`{"sealed", "messageId", "key"}`, the row's `followUpPrefix` then the words), it's passed on unread, and refused with 409 `ended` when the session has ended: resuming would make the words its first prompt, which the plane reads, so the client sends them in the clear only when the person chooses to resume |
 
 From a terminal, `fleetlayer todo done [-q words]` lists your answers to that machine's own sessions, on a machine you
 own: every agent there can run it, so it shows nothing from elsewhere.

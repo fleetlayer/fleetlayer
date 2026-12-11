@@ -96,5 +96,4 @@ readable.
 
 ## What's being built
 
-A hosted control plane ([What's open source](open-source.md#hosted-fleetlayer)), and the Android release of the
-phone app.
+A hosted control plane ([What's open source](open-source.md#hosted-fleetlayer)).

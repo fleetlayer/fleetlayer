@@ -44,13 +44,15 @@ Nothing else: the app has no analytics, no advertising, no tracking and no accou
   with a key in the phone's Android Keystore.
 - Keys in the Secure Enclave on an iPhone, or in the Android Keystore's secure hardware on Android, which never leave
   it:
-  - if you set up approving from the phone, its two approver keys;
+  - if you set up approving from the phone, its two approver keys, and a messages key that signs only the messages
+    the phone encrypts end to end;
   - if the phone is on your device chain (the list of devices that act for you on your fleet), a chain key, which signs
     your approvals and adds or removes your other devices, and a login key, which signs the phone in to your fleet;
   - if the phone keeps your fleet's recovery kit, the fleet's admin key, unlocked with Face ID or your fingerprint each
     time it signs.
 - What the phone checks those against: your fleet's ID and the record of your device chain (its devices' names and
-  public keys), in the app's own files.
+  public keys), in the app's own files. The app's files also list the machines it has encrypted messages to, so it
+  never sends one of them a message unencrypted. That list stays when you sign out.
 - While you make a recovery kit: its recovery seed, kept like the device token until the kit has been shown to you,
   then deleted. The kit itself is shown once, and kept only where you save it.
 - Recent conversations, your settings, and messages still to be sent, in the app's own files. Deleting the app removes

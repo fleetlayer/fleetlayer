@@ -13,9 +13,9 @@ none: no Tailscale, no domain, behind NAT. The relay, `fleetlayer-relay`, gives 
   carries a pin of your control plane's own key, and the app sends its pairing code, and later every request, only to
   a server holding that key ([Pairing from a QR code](guides/phone-app.md#pairing-from-a-qr-code)). A phone that
   added the fleet by typing its address has no pin, so for it you trust whoever runs the relay. Run your own relay, or
-  use Tailscale, to depend on nobody else. Today's App Store app (0.2.0) can't check the pin yet; its next update
-  does. Until then, `fleetlayer phone --token` refuses on a computer reached through the relay, and fleetlayer.ai/connect,
-  opened from that computer's QR code, points to Tailscale.
+  use Tailscale, to depend on nobody else. Today's apps can't check the pin yet: they will once the pairing link
+  reaches them. Until then, `fleetlayer phone --token` refuses on a computer reached through the relay, and
+  fleetlayer.ai/connect, opened from that computer's QR code, points to Tailscale.
 - **A name belongs to a key.** A control plane claims its name with an Ed25519 key it keeps, and only a tunnel signed
   by that key carries the name's connections. There are no accounts. Names are 10 random letters and digits, so they
   never pass for anyone's brand.
@@ -156,8 +156,8 @@ released for being idle. The relay's page names the address abuse reports go to.
 ## Browsers and the relay's operator
 
 The phone app checks the control plane's key, from the pin in the QR code, so whoever runs the relay can't stand in
-for your control plane there (from the app's next update: until then, phones reach a control plane on the relay
-through Tailscale). Browsers can't: through the relay, your dashboard and sign-in pages trust any publicly
+for your control plane there (once the pairing link reaches the apps: until then, phones reach a control plane on the
+relay through Tailscale). Browsers can't: through the relay, your dashboard and sign-in pages trust any publicly
 valid certificate for the name, and the relay's operator controls the name. So each control plane on a relay watches
 Certificate Transparency for its own name:
 

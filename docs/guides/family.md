@@ -17,7 +17,7 @@ What they get:
   sessions, admin or not, and can't type into them. They can't see yours either.
 - **A shared project**, if you're building something together: sessions on a machine your team owns, where you both
   chat and the agent knows who said what.
-- **The Fleetlayer app**, signed in with a passkey: their agents, their questions and approvals, and notifications.
+- **The Fleetlayer app**, signed in with a passkey: their agents, their questions and approvals.
 
 Before you start, you need a fleet with the [sign-in service](sign-in.md) running, at an address on a domain you'll
 keep (passkeys belong to it).
@@ -33,7 +33,7 @@ fleet: https://fleet.example.com        # your control plane's public address
 - **`fleet:`**: the page they land on after making their passkey tells them to install the app and shows this
   address, with an **Open in the Fleetlayer app** button and a QR code. Without it, the page tells them to ask you
   for the address. On a fleet reached through Fleetlayer's relay, the page points to the dashboard and to Tailscale
-  instead, since today's app can't yet check it's really talking to your computer there.
+  instead, since today's apps can't yet check it's really talking to your computer there.
 - **The app** signs in through the service's built-in `mobile` client. Everyone may use it by default; nothing else
   needs a rule.
 
@@ -80,7 +80,7 @@ fleetlayer admin --tenant home invite add --handle sam --role member --node sams
 3. **The app**: the address filled in. They tap **Sign in**, then **Add this device?** on the sign-in service's page, and use their passkey again.
    The app opens on their sessions.
 
-Then the app asks to send notifications. Tell them to allow it: it's how their agents ask them things.
+The app doesn't send notifications yet, so their agents' questions wait in it until they open it.
 
 ### Confirm their machine is theirs
 

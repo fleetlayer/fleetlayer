@@ -47,7 +47,7 @@ What replaces each one:
   account.
 - **Claude in Chrome:** your own Chrome shared through Fleetlayer with Playwright MCP. See [Share your signed-in
   browser with agents on other machines](browser.md).
-- **Remote Control:** Fleetlayer's iPhone app, which reaches every session on every machine ([Every machine on your
+- **Remote Control:** Fleetlayer's phone app, which reaches every session on every machine ([Every machine on your
   phone](phone.md)).
 - **Artifacts:** pages you host yourself (Fleetlayer's [pages](../plugins/pages.md)).
 

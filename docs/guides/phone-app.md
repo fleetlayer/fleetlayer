@@ -1,7 +1,8 @@
 # Building the phone app
 
 Fleetlayer's phone app is one Kotlin Multiplatform project with shared Compose Multiplatform screens, for the iPhone
-and Android alike; it's the iPhone app on the App Store and the Android app on Google Play, both from version 0.2.0. Before it, the apps were SwiftUI on the iPhone and Jetpack Compose on Android, with one Swift core
+and Android alike; it's the iPhone app on the App Store and the Android app on Google Play, both from version 0.2.0 (Google Play now has
+0.3.0). Before it, the apps were SwiftUI on the iPhone and Jetpack Compose on Android, with one Swift core
 underneath, and several of the traps below come from them. Building them turned up the same kind of trap again and
 again: something an agent can't see without a phone in its hand, a SwiftUI default that looks right in a preview and
 breaks in use, or a step of Apple's publishing that nothing warns you about. This page collects them, each as the trap, why it
@@ -417,8 +418,13 @@ reaches fleetlayer.ai's server; the address is a bare host with https implied, a
 or a fragment is refused, as is a link naming `fleet`, `pair` or `pin` twice, or with a `pin` that isn't 43 characters
 of base64url. On a phone with the app the link opens it
 (`applinks:fleetlayer.ai` in the app's entitlements, matched by the site's apple-app-site-association file); on one
-without, the page leads to the App Store and then "Open in Fleetlayer", which rebuilds the app's own link from the
+without, the page leads to both stores and then "Open in Fleetlayer", which rebuilds the app's own link from the
 fragment. The scheme form takes optional `pair=` and `pin=` too.
+
+Android doesn't open the link in the app yet: its manifest has no `https` intent filter for fleetlayer.ai/connect,
+though the site serves `assetlinks.json` when `ANDROID_CERT_SHA256` is set. So on Android the page always opens in the
+browser. "Open in Fleetlayer" stays hidden there too until `appPairs` in `site/src/pages/connect.astro` is turned on,
+which waits for the App Store's app to read pins.
 
 The pin is the SHA-256 of the control plane's TLS key (its certificate's SubjectPublicKeyInfo), base64url without
 padding. The control plane keeps that key when its certificate is renewed, so a certificate someone else got for the

@@ -1,9 +1,9 @@
 # Every machine on your phone
 
-Fleetlayer has its own iPhone app, [Fleetlayer on the App Store](https://apps.apple.com/app/fleetlayer/id6841242922),
-free ([what it does](https://fleetlayer.ai/phone/), [connect it](your-phone.md)). It signs in to your control plane and
-reaches every session on every machine: their conversations, the questions and prompts waiting on you, and approvals
-with Face ID. An Android app is built but not released yet.
+Fleetlayer has its own phone app, free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and
+[Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app) ([what it does](https://fleetlayer.ai/phone/),
+[connect it](your-phone.md)). It signs in to your control plane and reaches every session on every machine: their
+conversations, the questions and prompts waiting on you, and approvals with Face ID or your fingerprint.
 
 This guide is for herdr's own phone app, if you use it and want it to reach every machine too.
 

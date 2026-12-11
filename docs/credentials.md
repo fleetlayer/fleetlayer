@@ -298,8 +298,10 @@ guide](guides/admin-window.md) sets one up.
 
 A webhook address carries a secret in its path, so anyone who has it can send events. The control plane stores only
 its hash, and removes the secret from everything it delivers, even when the sender echoes the address back (GitHub's
-ping does). With a signing secret set, a delivery without a valid signature is refused: GitHub, Sentry and CircleCI
-sign their deliveries, and the endpoint checks whichever signature its sender uses. A leaked address can
+ping does). With a signing secret set, a delivery without a valid signature is refused. GitHub, Sentry and CircleCI
+sign their deliveries, and any other sender can sign by the
+[Standard Webhooks](events.md#webhooks-a-senders-deliveries-as-events) spec. The endpoint checks whichever signature
+its sender uses. A leaked address can
 be replaced without changing anything else ([CI results to the agent that pushed](guides/ci-results.md)).
 
 ## Post-quantum sealing
