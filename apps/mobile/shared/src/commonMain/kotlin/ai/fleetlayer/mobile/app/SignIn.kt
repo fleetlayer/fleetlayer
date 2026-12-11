@@ -296,8 +296,10 @@ class ConnectForm(private val model: AppModel) {
         val pins = invite.pin?.let(::listOf) ?: model.pinsAt(invite.fleet)
         try {
             val token = model.signIn.pair(invite.fleet, code, pins)
-            pairing = null
-            model.connect(invite.fleet, token, pins = pins)
+            // The question stays, its spinner turning, until the fleet is kept (sc-12508): it's what the screen shows,
+            // and the screen's scope runs this, so taking it away first would cancel connecting halfway. The code is
+            // spent either way, so it goes once connecting has answered, and a problem shows on the form.
+            model.connect(invite.fleet, token, pins = pins).also { pairing = null }
         } catch (e: PairProblem) {
             if (e.final) pairing = null
             e.text
