@@ -76,10 +76,26 @@ impl History {
         }
         let url = format!("https://github.com/{REPO}.git");
         if h.dir.join("HEAD").exists() {
-            // A bare clone has no fetch refspec: name main, or only FETCH_HEAD moves.
-            h.git(&["-c", "protocol.file.allow=never", "fetch", "--quiet", &url, "+refs/heads/main:refs/heads/main"])
-                .await?;
-        } else {
+            // From `origin`, the clone's promisor remote, so the fetch keeps its tree:0 filter and git doesn't ask for
+            // trees it never had. Fetching the URL by name did, and failed ("did not send all necessary objects") on
+            // every round once main moved. A bare clone has no fetch refspec: name main, or only FETCH_HEAD moves.
+            let fetched = h
+                .git(&[
+                    "-c",
+                    "protocol.file.allow=never",
+                    "fetch",
+                    "--quiet",
+                    "origin",
+                    "+refs/heads/main:refs/heads/main",
+                ])
+                .await;
+            match fetched {
+                Ok(_) => return Ok(Some(h)),
+                // A clone that can't be fetched into (made by an older node, or damaged) is made again below.
+                Err(e) => tracing::warn!("fetching main's history failed, cloning it again: {e}"),
+            }
+        }
+        {
             let _ = std::fs::remove_dir_all(&h.dir);
             if let Some(parent) = h.dir.parent() {
                 std::fs::create_dir_all(parent)?;
