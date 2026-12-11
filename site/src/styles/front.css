@@ -328,10 +328,10 @@
 .front .sec--route {
   padding-top: 40px;
 }
-/* The story film, right under the hero: its heading, then the film at the full width of the page. */
-.front .sec--film {
+/* The story film, right under the hero: its heading, then the film at the full width of the page. Closer to the
+ * hero than sections are to each other; below it, the usual gap. */
+.front .sec.sec--film {
   padding-top: 72px;
-  padding-bottom: 40px;
 }
 .front .sec--film .head {
   max-width: 56rem;
