@@ -733,7 +733,7 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
                             Box(if (q == 0 && !headed) besideFold else Modifier) { QuestionText(question.question) }
                             for (option in form.options(q)) {
                                 if (form.answersOnTap) {
-                                    ChoiceButton(option, enabled = can && !sending, sending = sending && tapped == option.n) {
+                                    ChoiceButton(option, choiceCards(form.options(q)), enabled = can && !sending, sending = sending && tapped == option.n) {
                                         tapped = option.n
                                         send(listOf(PromptAnswer(pick = option.n)))
                                     }
@@ -830,7 +830,7 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 QuestionText(question.question)
                 for (option in answers.options(q)) {
                     if (answers.answersOnTap) {
-                        ChoiceButton(option, enabled = open, sending = busy && tapped == option.n, recommended = question.recommended == option.n) {
+                        ChoiceButton(option, choiceCards(answers.options(q)), enabled = open, sending = busy && tapped == option.n, recommended = question.recommended == option.n) {
                             tapped = option.n
                             go(form.answers(listOf(PromptAnswer(pick = option.n))))
                         }
@@ -967,11 +967,13 @@ internal fun OptionCard(
 
 /**
  * A choice that answers on its own (one question, one pick): a button, sent on a tap, never a radio to pick and then
- * send (Nathan, 11 Dec: "why not just one tap on Yes, making it a blue button?"). A description or preview goes inside
- * it; while its answer is on its way a spinner takes its words, and the other choices wait.
+ * send (Nathan, 11 Dec: "why not just one tap on Yes, making it a blue button?"). One shape for the whole set
+ * ([choiceCards]): pills when no choice has more to say, left-aligned cards, with the description or preview inside,
+ * when any does, so the set reads as answers to one question. While its answer is on its way a spinner takes its
+ * words, and the other choices wait.
  */
 @Composable
-internal fun ChoiceButton(option: BlockedPrompt.Option, enabled: Boolean, sending: Boolean, recommended: Boolean = false, tap: () -> Unit) {
+internal fun ChoiceButton(option: BlockedPrompt.Option, card: Boolean, enabled: Boolean, sending: Boolean, recommended: Boolean = false, tap: () -> Unit) {
     val ink = Color.White
     val label: @Composable () -> Unit = {
         if (sending) {
@@ -989,8 +991,7 @@ internal fun ChoiceButton(option: BlockedPrompt.Option, enabled: Boolean, sendin
             maxLines = 1,
         )
     }
-    // A label alone is the screen's own button; one with more to say is a card of the same blue.
-    if (option.description == null && option.preview == null) {
+    if (!card) {
         BigButton(enabled = enabled || sending, prominent = true, modifier = Modifier.fillMaxWidth(), go = { if (enabled) tap() }) {
             label()
             if (recommended && !sending) {
@@ -1024,6 +1025,9 @@ internal fun ChoiceButton(option: BlockedPrompt.Option, enabled: Boolean, sendin
         }
     }
 }
+
+/** Whether a question's choices are drawn as cards: any of them has a description or preview to show. */
+internal fun choiceCards(options: List<BlockedPrompt.Option>): Boolean = options.any { it.description != null || it.preview != null }
 
 /** A field for a prompt's typed answer, lit while it's the one chosen. */
 @Composable

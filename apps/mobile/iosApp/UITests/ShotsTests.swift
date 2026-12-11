@@ -105,6 +105,7 @@ final class ShotsTests: XCTestCase {
         Screen(name: "needs-you-question", arguments: ["-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"], shows: "Send answer"),
         // One pick: its choices are buttons, sent on a tap, and no Send answer until there are words (sc-12398).
         Screen(name: "needs-you-choice", arguments: ["-demoExtras", "-demoForm", "one", "-demoPage", "todo:form:server:docs-1:f-1"], shows: "Wait for the screenshots"),
+        Screen(name: "needs-you-yes-no", arguments: ["-demoForm", "yes-no", "-demoPage", "todo:form:server:deploy-1:f-1"], shows: "Run the migration on staging?"),
         // Nothing waiting (sc-12075): the nine squares all green, how many sessions are at work, and what was answered
         // lately; then Done's list, and one answered question opened with its follow-up box.
         Screen(name: "needs-you-caught-up", arguments: ["-demoCaughtUp", "-place.tab", "5"], shows: "Answered lately"),

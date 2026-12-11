@@ -463,7 +463,7 @@ private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, ena
             if (item.kind == TodoItem.Kind.QUESTION) {
                 for (option in answers.options(q)) {
                     if (answers.answersOnTap) {
-                        ChoiceButton(option, enabled = enabled, sending = tapped == option.n, recommended = question.recommended == option.n) { onTap(option.n) }
+                        ChoiceButton(option, choiceCards(answers.options(q)), enabled = enabled, sending = tapped == option.n, recommended = question.recommended == option.n) { onTap(option.n) }
                     } else {
                         OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = enabled, recommended = question.recommended == option.n) {
                             answers.tap(q, option.n)
