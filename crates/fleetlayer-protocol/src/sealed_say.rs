@@ -94,14 +94,40 @@ pub struct SayPlain {
     pub images: Vec<SayImage>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SayFile>,
+    /// An answer's chosen options ([`SayPlain::ANSWER_KIND`]): the node refuses the answer when the ones the plane passes
+    /// on differ, so a plane can't flip a choice beside the person's sealed words (sc-12477).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen: Option<Vec<u32>>,
 }
 
 impl SayPlain {
     pub const KIND: &str = "fleetlayer.say/1";
+    /// A person's answer to one question of a form: its words (maybe none) and its chosen options, with
+    /// [`answer_id`] as its `id` (sc-12477).
+    pub const ANSWER_KIND: &str = "fleetlayer.answer/1";
     /// How old a sealed say may be when it's opened.
     pub const MAX_AGE: i64 = 600_000;
     /// How far ahead of the node's clock its sealing may say it was.
     pub const CLOCK_SLACK: i64 = 60_000;
+}
+
+/// What a long answer ID is hashed under ([`answer_id`]).
+pub const ANSWER_ID_DOMAIN: &[u8] = b"fleetlayer-answer-id/1\0";
+
+/// The ID a sealed answer to question `question` (from 0) of version `version` of form `form_id` is sealed with: the
+/// node builds it again from the answer the plane passes on, so a sealed answer can't be moved to another question,
+/// version or form. `answer:<form>:<version>:<question>` when that's at most 64 characters with no `/`; otherwise the
+/// SHA-256 of it under [`ANSWER_ID_DOMAIN`], in lowercase hex (64 characters, never a `:`).
+pub fn answer_id(form_id: &str, version: u32, question: usize) -> String {
+    use sha2::Digest;
+    let whole = format!("answer:{form_id}:{version}:{question}");
+    if whole.len() <= 64 && !whole.contains('/') {
+        return whole;
+    }
+    let mut h = sha2::Sha256::new();
+    h.update(ANSWER_ID_DOMAIN);
+    h.update(whole.as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl std::fmt::Debug for SayPlain {
@@ -137,4 +163,33 @@ pub struct SaySeal {
     pub images: Vec<SayImage>,
     #[serde(default)]
     pub files: Vec<SayFile>,
+    /// Seal it as an answer ([`SayPlain::ANSWER_KIND`]) with these chosen options, `id` being its [`answer_id`]: no
+    /// pictures or files (sc-12477).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<Vec<u32>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An answer's ID whole while it's short and has no `/`, and otherwise the domain-separated SHA-256 of it: the
+    /// phone builds the same bytes (`SealedAnswersTests` in the app checks these values).
+    #[test]
+    fn an_answer_id_names_its_form_version_and_question() {
+        assert_eq!(answer_id("f-deploy", 2, 0), "answer:f-deploy:2:0");
+        assert_ne!(answer_id("f-deploy", 2, 0), answer_id("f-deploy", 2, 1));
+        assert_ne!(answer_id("f-deploy", 2, 0), answer_id("f-deploy", 3, 0));
+        let long = "q".repeat(60);
+        let hashed = answer_id(&long, 1, 0);
+        assert_eq!(hashed.len(), 64);
+        assert!(hashed.chars().all(|c| c.is_ascii_hexdigit()) && !hashed.contains(':'));
+        assert_ne!(hashed, answer_id(&long, 1, 1));
+        assert_eq!(answer_id("a/b", 1, 0).len(), 64, "never a / in an ID");
+        assert_eq!(
+            answer_id("a/b", 1, 0),
+            "dfe357c495a6ceba78695e981cb412d5ebc7ac7abfb9fe95a9fe314cb4917650",
+            "pinned"
+        );
+    }
 }

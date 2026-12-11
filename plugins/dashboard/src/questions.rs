@@ -348,16 +348,18 @@ pub fn answers(f: &Form, fields: &[(String, String)]) -> Result<Vec<QuestionAnsw
             .map(|(_, v)| v.replace("\r\n", "\n").trim().to_string())
             .filter(|t| !t.is_empty());
         let a = match q.kind {
-            FormKind::Text => QuestionAnswer { chosen: vec![], text },
+            FormKind::Text => QuestionAnswer { chosen: vec![], text, sealed: None },
             // Words written in place of a choice are the answer: the option chosen to start with stays ticked.
-            FormKind::One | FormKind::YesNo if text.is_some() => QuestionAnswer { chosen: vec![], text },
-            FormKind::One | FormKind::YesNo => QuestionAnswer { chosen: picked.into_iter().take(1).collect(), text },
+            FormKind::One | FormKind::YesNo if text.is_some() => QuestionAnswer { chosen: vec![], text, sealed: None },
+            FormKind::One | FormKind::YesNo => {
+                QuestionAnswer { chosen: picked.into_iter().take(1).collect(), text, sealed: None }
+            }
             // Done and their words go together: "done, and it's in the vault".
-            FormKind::Done => QuestionAnswer { chosen: picked.into_iter().take(1).collect(), text },
+            FormKind::Done => QuestionAnswer { chosen: picked.into_iter().take(1).collect(), text, sealed: None },
             FormKind::Many => {
                 let mut chosen = picked;
                 chosen.dedup();
-                QuestionAnswer { chosen, text }
+                QuestionAnswer { chosen, text, sealed: None }
             }
         };
         if a.chosen.is_empty() && a.text.is_none() {

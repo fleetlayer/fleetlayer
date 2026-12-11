@@ -100,7 +100,7 @@ pub async fn session_of(node: &Node, name: &str, form_id: &str) -> Result<Sessio
 
 /// A person's answer to a form on `session` (or its dismissal), from the control plane: the form's plugin decides.
 pub async fn answer(node: &Node, session: &Session, a: Given, caller: &str) -> Result<SessionActed, RpcError> {
-    let Given { form_id, version, answers, by, dismiss } = a;
+    let Given { form_id, version, mut answers, by, dismiss } = a;
     let Some(by) = by else {
         return Err(RpcError::refused("a form's answer names the person who gave it"));
     };
@@ -111,6 +111,18 @@ pub async fn answer(node: &Node, session: &Session, a: Given, caller: &str) -> R
     // A question for one person is theirs alone: the node holds the form, and `by` is the plane's.
     if let Some(to) = form.to.as_deref().filter(|to| *to != by.person) {
         return Err(RpcError::refused(format!("this question is for {to}: only they can answer it")));
+    }
+    // The person's sealed words opened here, before anything reads the answer (sc-12477): the plugin and its agent get
+    // them as if they'd come in the clear.
+    for (i, a) in answers.iter_mut().enumerate() {
+        if let Some(sealed) = a.sealed.take() {
+            if a.text.is_some() {
+                return Err(RpcError::invalid_params("a sealed answer's words go only inside it"));
+            }
+            a.text =
+                crate::sealed_say::open_answer(node, &session.session_id, &form_id, version, i, &a.chosen, &sealed)
+                    .await?;
+        }
     }
     if dismiss {
         if !answers.is_empty() {
