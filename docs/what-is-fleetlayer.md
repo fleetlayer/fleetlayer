@@ -7,6 +7,8 @@ are. Pick the version that fits you.
 
 ## Standard
 
+<!-- film: everyday -->
+
 ### What it is
 
 Someone in your family or at work runs AI agents on their computers. An agent is an AI assistant like Claude or
@@ -58,6 +60,8 @@ away, and nobody can sign in as you without your device.
 If something doesn't work, the person who invited you can see what's set up and fix it.
 
 ## Technical
+
+<!-- film: technical -->
 
 ### What it is
 
