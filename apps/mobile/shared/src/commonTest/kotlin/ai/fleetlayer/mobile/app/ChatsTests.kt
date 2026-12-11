@@ -517,13 +517,13 @@ class ChatsTests {
         var answers: Answers? = null
         val model = model(options = options.copy(extras = true), transport = { Answers(it).also { a -> answers = a } })
         val chats = model.chats()
-        val seals = AnswerSeals(Sealing.Refused("Not sent. This phone couldn't seal the message."))
+        val seals = AnswerSeals(Sealing.Refused("Not sent: this phone couldn't seal it."))
         chats.sealing = seals
         val docs = model.tab("docs")
         val form = chats.forms(docs).single()
         val given = listOf(FormAnswer(chosen = listOf(0)), FormAnswer(text = " Pricing "))
 
-        assertEquals("Not sent. This phone couldn't seal the message.", chats.answerForm(docs, form, given))
+        assertEquals("Not sent: this phone couldn't seal it.", chats.answerForm(docs, form, given))
         assertTrue(assertNotNull(answers).posted.isEmpty(), "nothing goes")
         chats.dropQueuedForm(docs, form)
 

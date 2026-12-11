@@ -190,7 +190,7 @@ class SaySealer(
         const val PROMPT = "Let this phone send sealed messages without asking each time"
         const val NO_APPROVER = "Not sent. This phone can't sign sealed messages any more. Set up approvals again in Settings."
         const val NO_SIGN_IN = "Not sent. Sealed messages need a sign-in service, and this fleet doesn't have one."
-        const val CANT_SEAL = "Not sent. This phone couldn't seal the message."
+        const val CANT_SEAL = "Not sent: this phone couldn't seal it."
         const val NO_SESSION = "Not sent. This session isn't in your fleet any more."
         const val NOT_SET_UP = "Not sent. This phone's key for sealed messages isn't set up yet. Write it again to set it up."
 

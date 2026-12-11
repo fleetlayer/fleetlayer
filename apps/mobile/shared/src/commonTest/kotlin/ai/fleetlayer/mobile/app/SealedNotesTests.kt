@@ -101,8 +101,8 @@ class SealedNotesTests {
         assertEquals("todo-k1", body["messageId"]!!.jsonPrimitive.content)
 
         // Sealing says no (the machine takes sealed messages, and this one couldn't be): nothing goes, and why shows.
-        seals.answer = { Sealing.Refused("Not sent. This phone couldn't seal the message.") }
-        assertEquals("Not sent. This phone couldn't seal the message.", todos.act(TodoAction.Note(step, "Again", "k2")))
+        seals.answer = { Sealing.Refused("Not sent: this phone couldn't seal it.") }
+        assertEquals("Not sent: this phone couldn't seal it.", todos.act(TodoAction.Note(step, "Again", "k2")))
         assertEquals(1, notes.posted.size)
         // Where the phone can't seal and never sealed there, the plane frames it, as before.
         seals.answer = { Sealing.Clear }
@@ -197,8 +197,8 @@ class SealedNotesTests {
         assertEquals(setOf("sealed"), body.keys, "no words in the clear")
 
         // Sealing says no: nothing goes, and why shows.
-        val (refusing, quiet) = phone(Seals { Sealing.Refused("Not sent. This phone couldn't seal the message.") })
-        assertEquals("Not sent. This phone couldn't seal the message.", refusing.act(TodoAction.Done(step, "Again")))
+        val (refusing, quiet) = phone(Seals { Sealing.Refused("Not sent: this phone couldn't seal it.") })
+        assertEquals("Not sent: this phone couldn't seal it.", refusing.act(TodoAction.Done(step, "Again")))
         assertTrue(quiet.posted.isEmpty())
 
         // The machine has never taken sealed messages: the words go as before. Without words, nothing to seal.
