@@ -142,8 +142,8 @@ fun launch(
         senderPins = phone.secrets,
         secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
         issuerReads = issuerReads(fetch),
-        saySealingFor = { account, approver, target ->
-            saySealer(fetch, phone.approverKeys, phone.messagesKeys, preferences, account, { approver()?.let(SealingAs::of) }, target)
+        saySealingFor = { account, approver, target, listed ->
+            saySealer(fetch, phone.approverKeys, phone.messagesKeys, preferences, account, { approver()?.let(SealingAs::of) }, target, listed)
         },
         chains = chains(phone.approverKeys, preferences, phone.secrets) { address ->
             fleetTransport(http, pinnedHttp, Endpoint(address, "", made?.pinsAt(address).orEmpty()))
@@ -375,6 +375,7 @@ private fun saySealer(
     account: Account,
     who: () -> SealingAs?,
     target: (String) -> SealTarget?,
+    listed: () -> Boolean = { true },
 ): SaySealing? {
     if (madeUp(account.address)) return null
     val hardware = hardware ?: return null
@@ -383,7 +384,7 @@ private fun saySealer(
     // Kept where the share sheet can use it too, when the platform has such a place; an older app's goes when it's made.
     val key = messagesHardware?.let { MessagesKey(it, approverTag(account), previous = hardware) } ?: MessagesKey(hardware, approverTag(account))
     return SaySealer(
-        issuerReads(fetch), posts, who, key, platformNodeSealer(), crypto, target, SealedNodes(preferences, account.address),
+        issuerReads(fetch), posts, who, key, platformNodeSealer(), crypto, target, SealedNodes(preferences, account.address), listed,
     ) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
 }
 

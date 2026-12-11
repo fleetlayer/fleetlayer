@@ -391,7 +391,9 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
 
     fun copy(): Outbox = Outbox(messages)
 
+    /** Adds `message`, once: two with one ID would never leave (sending one leaves the other waiting behind it). */
     fun enqueue(message: OutboxMessage) {
+        if (messages.any { it.id == message.id }) return
         messages = messages + message
     }
 
@@ -592,7 +594,8 @@ class Outbox private constructor(messages: List<OutboxMessage>) {
         const val NO_ANSWER = "no answer from your fleet, trying again"
 
         fun fromJson(json: JsonElement): Outbox =
-            Outbox(json.asObject().required("messages") { list -> list.asList { OutboxMessage.fromJson(it) } })
+            // An outbox saved with one ID twice (a shared message taken twice) keeps the first.
+            Outbox(json.asObject().required("messages") { list -> list.asList { OutboxMessage.fromJson(it) } }.distinctBy { it.id })
     }
 
     object Serializer : JsonShapeSerializer<Outbox>("ai.fleetlayer.mobile.core.Outbox", { Outbox.fromJson(it) }, { it.toJson() })

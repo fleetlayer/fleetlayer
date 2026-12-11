@@ -85,6 +85,8 @@ class SaySealer(
     private val crypto: PlaneRootCrypto,
     private val target: (String) -> SealTarget?,
     private val sealedTo: SealedNodes,
+    /** Whether the fleet's list has come in: before it has, a session not found isn't gone, only not heard yet. */
+    private val listed: () -> Boolean = { true },
     /** Unix milliseconds. */
     private val now: () -> Long,
 ) : SaySealing {
@@ -102,7 +104,8 @@ class SaySealer(
         val who = who() ?: return notSealed(NO_APPROVER)
         val issuer = who.issuer?.trimEnd('/')?.takeIf { it.startsWith("https://") } ?: return notSealed(NO_SIGN_IN)
         val sealer = sealer ?: return notSealed(CANT_SEAL)
-        if (t == null) return notSealed(NO_SESSION)
+        // Sent as the app starts, before the fleet has answered (one the share sheet left): it waits for the list.
+        if (t == null) return if (listed()) notSealed(NO_SESSION) else Sealing.TryLater(NOT_LISTED)
         if (!t.takesSealed) return notSealed(downgrade(node))
         return try {
             val pin = SecretPuts.approverPin(read(issuer, "workload/approver_keys/${who.keyID}") ?: return notSealed(NO_APPROVER), who.keyID)
@@ -202,6 +205,9 @@ class SaySealer(
 
         /** Said after "Not delivered yet: " on a message that waits (`onItsWay`). */
         const val UNREACHABLE = "your fleet's sign-in service can't be reached. It will go once the service is back."
+
+        /** Said after "Not delivered yet: " on a message tried before the fleet has answered. */
+        const val NOT_LISTED = "waiting for your fleet"
 
         fun downgrade(node: String) = "Not sent. Your messages to $node are always sealed, and $node isn't offering its keys right now."
     }

@@ -296,6 +296,22 @@ class SaySealerTests {
     }
 
     @Test
+    fun beforeTheFleetHasAnsweredAMessageWaitsForItsList() = runTest {
+        val signIn = SignIn()
+        val prefs = MemoryPreferences()
+        assertIs<Sealing.Sealed>(sealer(signIn, Signer(), prefs).seal(message("m-1"), emptyList(), emptyList()))
+        // The app starting, with a message the share sheet left: the fleet hasn't listed its sessions yet.
+        var listed = false
+        val starting = SaySealer(
+            signIn, signIn, { SealingAs("apk_1", "$ISSUER/") }, MessagesKey(hardware, "tag"), platformNodeSealer(), BouncyCastlePlaneRootCrypto,
+            { null }, SealedNodes(prefs, PLANE), { listed },
+        ) { 1 }
+        assertEquals(Sealing.TryLater(SaySealer.NOT_LISTED), starting.seal(message("m-2"), emptyList(), emptyList()))
+        listed = true
+        assertEquals(Sealing.Refused(SaySealer.NO_SESSION), starting.seal(message("m-2"), emptyList(), emptyList()), "listed, and not there: gone")
+    }
+
+    @Test
     fun makingTheKeyInItsNewPlaceRemovesTheOneInItsOldPlace() = runTest {
         val old = SoftHardware(presenceOnly = false)
         MessagesKey(old, "tag").make()
