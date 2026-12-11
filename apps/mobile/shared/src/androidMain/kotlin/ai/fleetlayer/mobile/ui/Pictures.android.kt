@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.SharedItem
+import ai.fleetlayer.mobile.core.iconType
 import ai.fleetlayer.mobile.core.imageType
 import ai.fleetlayer.mobile.core.pictureLike
 import android.content.ContentResolver
@@ -49,11 +50,26 @@ internal actual suspend fun drawPicture(bytes: ByteArray, side: Int): ImageBitma
 }
 
 actual suspend fun shrinkIcon(bytes: ByteArray): ByteArray? {
-    val bitmap = drawPicture(bytes, 192)?.asAndroidBitmap() ?: return null
+    val bitmap = when (iconType(bytes)) {
+        "ico" -> drawIco(bytes)
+        // A drawing (SVG) needs a web view to draw it, as the iPhone app does: sc-12539.
+        null, "svg" -> null
+        else -> drawPicture(bytes, 192)?.asAndroidBitmap()
+    } ?: return null
     return withContext(Dispatchers.IO) {
         val out = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         out.toByteArray()
+    }
+}
+
+/** A Windows icon at most 192 pixels a side: Android's decoder reads the largest size the file holds. */
+private suspend fun drawIco(bytes: ByteArray): Bitmap? = withContext(Dispatchers.IO) {
+    turn.withLock {
+        val bounds = bounds(bytes) ?: return@withLock null
+        val (w, h) = bounds.outWidth to bounds.outHeight
+        if (w <= 0 || h <= 0 || w > 1_024 || h > 1_024) return@withLock null
+        decode(bytes, w, h, 192)
     }
 }
 

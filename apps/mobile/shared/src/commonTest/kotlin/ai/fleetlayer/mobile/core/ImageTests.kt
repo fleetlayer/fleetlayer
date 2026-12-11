@@ -162,3 +162,43 @@ class PicturesWithAMessageTest {
         assertEquals("hi", message.text)
     }
 }
+
+class IconTypeTest {
+    private fun bytes(vararg b: Int) = ByteArray(b.size) { b[it].toByte() }
+
+    @Test
+    fun aPictureIsItsOwnType() {
+        assertEquals("png", iconType(bytes(0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 1)))
+        assertEquals("jpeg", iconType(bytes(0xFF, 0xD8, 0xFF, 0xE0)))
+    }
+
+    @Test
+    fun aWindowsIconIsIco() {
+        assertEquals("ico", iconType(bytes(0, 0, 1, 0, 3, 0, 16, 16)))
+        // A cursor (type 2), and an icon that says it holds nothing, aren't.
+        assertNull(iconType(bytes(0, 0, 2, 0, 1, 0)))
+        assertNull(iconType(bytes(0, 0, 1, 0, 0, 0)))
+    }
+
+    @Test
+    fun aDrawingIsSvgWhateverComesBeforeIt() {
+        assertEquals("svg", iconType("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"></svg>".encodeToByteArray()))
+        assertEquals(
+            "svg",
+            iconType(
+                "﻿<?xml version=\"1.0\"?>\n<!-- made by hand -->\n<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" \"x\">\n<svg>\n</svg>"
+                    .encodeToByteArray(),
+            ),
+        )
+    }
+
+    @Test
+    fun anythingElseIsntAnIcon() {
+        assertNull(iconType("<!doctype html><html><body>Not found</body></html>".encodeToByteArray()))
+        assertNull(iconType("<svgx></svgx>".encodeToByteArray()))
+        assertNull(iconType("<?xml version=\"1.0\"?><rss></rss>".encodeToByteArray()))
+        assertNull(iconType(ByteArray(0)))
+        // A drawing too big to be an icon.
+        assertNull(iconType(("<svg>" + " ".repeat(SVG_MOST) + "</svg>").encodeToByteArray()))
+    }
+}

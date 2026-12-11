@@ -107,6 +107,39 @@ fun imageType(data: ByteArray): String? {
     return null
 }
 
+/** The most bytes a drawing (SVG) may have to be used as an icon. */
+const val SVG_MOST = 300_000
+
+/**
+ * An icon's type by its first bytes: a picture's ([imageType]), or "ico" for a Windows icon and "svg" for a drawing,
+ * which a website may offer as its icon and nothing else may be.
+ */
+fun iconType(data: ByteArray): String? {
+    imageType(data)?.let { return it }
+    // ICONDIR: reserved 0, type 1, then how many pictures it holds.
+    if (data.size >= 6 && data[0] == 0.toByte() && data[1] == 0.toByte() && data[2] == 1.toByte() && data[3] == 0.toByte()) {
+        val count = (data[4].toInt() and 0xFF) or ((data[5].toInt() and 0xFF) shl 8)
+        if (count in 1..255) return "ico"
+    }
+    if (data.size <= SVG_MOST && svgLike(data)) return "svg"
+    return null
+}
+
+/** Whether the text starts, after any XML declaration, comments and doctype, with an `<svg` element. */
+private fun svgLike(data: ByteArray): Boolean {
+    var rest = data.copyOf(minOf(data.size, 4096)).decodeToString().removePrefix("\uFEFF")
+    while (true) {
+        rest = rest.trimStart()
+        rest = when {
+            rest.startsWith("<?") -> rest.substringAfter("?>", "")
+            rest.startsWith("<!--") -> rest.substringAfter("-->", "")
+            rest.startsWith("<!") -> rest.substringAfter(">", "")
+            else -> break
+        }
+    }
+    return rest.length > 4 && rest.startsWith("<svg") && (rest[4].isWhitespace() || rest[4] == '>' || rest[4] == '/')
+}
+
 /** An image as the fleet sent it. */
 class LoadedImage(val type: String, val data: ByteArray) {
     override fun equals(other: Any?): Boolean = other is LoadedImage && other.type == type && other.data.contentEquals(data)

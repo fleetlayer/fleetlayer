@@ -3,6 +3,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.SharedItem
+import ai.fleetlayer.mobile.core.iconType
 import ai.fleetlayer.mobile.core.imageType
 import ai.fleetlayer.mobile.core.pictureLike
 import androidx.compose.runtime.Composable
@@ -150,14 +151,23 @@ actual suspend fun shrinkPicture(bytes: ByteArray, most: Int): ByteArray? = with
     }
 }
 
-actual suspend fun shrinkIcon(bytes: ByteArray): ByteArray? = withContext(Dispatchers.IO) {
-    if (imageType(bytes) == null) return@withContext null
+actual suspend fun shrinkIcon(bytes: ByteArray): ByteArray? {
+    val kind = iconType(bytes) ?: return null
+    // A drawing becomes a picture first (sc-12537).
+    if (kind == "svg") return drawSvg(bytes)?.takeIf { imageType(it) == "png" }?.let { shrinkIcon(it) }
+    return withContext(Dispatchers.IO) { shrinkIconNow(bytes, kind) }
+}
+
+private suspend fun shrinkIconNow(bytes: ByteArray, kind: String): ByteArray? =
     turn.withLock {
         withSource(bytes, hint = null) { source ->
-            if (CGImageSourceGetCount(source) == 0uL) return@withSource null
-            val (width, height) = pixels(source) ?: return@withSource null
+            val count = CGImageSourceGetCount(source)
+            if (count == 0uL) return@withSource null
+            // A Windows icon holds the same icon at several sizes: the largest is used.
+            val at = if (kind == "ico") (0uL until minOf(count, 64uL)).maxByOrNull { pixels(source, it)?.first ?: 0 } ?: 0uL else 0uL
+            val (width, height) = pixels(source, at) ?: return@withSource null
             if (width <= 0 || height <= 0 || width.toLong() * height > PIXELS_MAX) return@withSource null
-            val image = thumbnail(source, 192) ?: return@withSource null
+            val image = thumbnail(source, 192, at) ?: return@withSource null
             try {
                 UIImagePNGRepresentation(UIImage.imageWithCGImage(image))?.toByteArray()
             } finally {
@@ -165,7 +175,6 @@ actual suspend fun shrinkIcon(bytes: ByteArray): ByteArray? = withContext(Dispat
             }
         }
     }
-}
 
 private fun <T> withSource(bytes: ByteArray, hint: String?, use: (CGImageSourceRef) -> T?): T? {
     if (bytes.isEmpty()) return null
@@ -190,8 +199,8 @@ private fun <T> withSource(bytes: ByteArray, hint: String?, use: (CGImageSourceR
 }
 
 /** An image's size in pixels, as its file says, without decoding it. */
-private fun pixels(source: CGImageSourceRef): Pair<Int, Int>? {
-    val properties: CFDictionaryRef = CGImageSourceCopyPropertiesAtIndex(source, 0uL, null) ?: return null
+private fun pixels(source: CGImageSourceRef, at: ULong = 0uL): Pair<Int, Int>? {
+    val properties: CFDictionaryRef = CGImageSourceCopyPropertiesAtIndex(source, at, null) ?: return null
     try {
         fun number(key: CFStringRef?): Int? {
             val value: CFNumberRef = CFDictionaryGetValue(properties, key)?.reinterpret() ?: return null
@@ -209,7 +218,7 @@ private fun pixels(source: CGImageSourceRef): Pair<Int, Int>? {
 }
 
 /** The image made to fit `side` pixels a side, turned the way its file says, decoded now. */
-private fun thumbnail(source: CGImageSourceRef, side: Int): CGImageRef? {
+private fun thumbnail(source: CGImageSourceRef, side: Int, at: ULong = 0uL): CGImageRef? {
     val number = CFBridgingRetain(NSNumber(int = side))
     val options = dictionary(
         listOf(
@@ -219,7 +228,7 @@ private fun thumbnail(source: CGImageSourceRef, side: Int): CGImageRef? {
             kCGImageSourceThumbnailMaxPixelSize to number,
         ),
     )
-    val image = CGImageSourceCreateThumbnailAtIndex(source, 0uL, options)
+    val image = CGImageSourceCreateThumbnailAtIndex(source, at, options)
     CFRelease(options)
     return image
 }

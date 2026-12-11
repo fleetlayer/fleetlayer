@@ -78,15 +78,28 @@ enum class MenuPlace {
 
     /** Over it, ending at its trailing edge. */
     ABOVE_END,
+
+    /** Over it, centred on it (the point a finger is held on), or under it where there's no room above. */
+    ABOVE_CENTRE,
 }
 
 /** Places a menu against its anchor, kept inside the window and clear of its status bar and home indicator. */
 private class MenuPosition(private val place: MenuPlace, private val gap: Int, private val top: Int, private val bottom: Int) : PopupPositionProvider {
     override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
         val end = place == MenuPlace.BELOW_END || place == MenuPlace.ABOVE_END
-        val above = place == MenuPlace.ABOVE || place == MenuPlace.ABOVE_END
-        val x = if (end) anchorBounds.right - popupContentSize.width else anchorBounds.left
-        val y = if (above) anchorBounds.top - popupContentSize.height - gap else anchorBounds.bottom + gap
+        val above = place == MenuPlace.ABOVE || place == MenuPlace.ABOVE_END || place == MenuPlace.ABOVE_CENTRE
+        val x = when {
+            place == MenuPlace.ABOVE_CENTRE -> anchorBounds.center.x - popupContentSize.width / 2
+            end -> anchorBounds.right - popupContentSize.width
+            else -> anchorBounds.left
+        }
+        val over = anchorBounds.top - popupContentSize.height - gap
+        val y = when {
+            !above -> anchorBounds.bottom + gap
+            // No room over the finger: under it, so the menu never covers where it was held.
+            place == MenuPlace.ABOVE_CENTRE && over < top -> anchorBounds.bottom + gap
+            else -> over
+        }
         return IntOffset(
             x.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
             y.coerceIn(top, maxOf(top, windowSize.height - bottom - popupContentSize.height)),
