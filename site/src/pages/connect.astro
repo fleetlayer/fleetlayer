@@ -1,10 +1,10 @@
 ---
 // Where the QR code `fleetlayer up` prints leads (sc-11018): https://fleetlayer.ai/connect#fleet=<host>&pair=<code>.
 // With the app installed, iOS opens the app on that link (apple-app-site-association) and this page never shows. Without
-// it, this page offers the App Store, then "Open in Fleetlayer", built here from the fragment into the app's own link.
+// it, this page offers both stores, then "Open in Fleetlayer", built here from the fragment into the app's own link.
 // The fragment never leaves the phone: browsers don't send it, and this page has no analytics.
 import Marketing from "../layouts/Marketing.astro";
-import { appStore } from "../../site.config.mjs";
+import StoreBadges from "../components/StoreBadges.astro";
 ---
 
 <Marketing
@@ -24,9 +24,9 @@ import { appStore } from "../../site.config.mjs";
       This computer connects through fleetlayer.link, which the app can pair with from its next update. Until then,
       <a href="/docs/guides/your-phone/">connect it with Tailscale</a>.
     </p>
-    <div class="actions">
-      <a class="btn btn--primary" href={appStore}>Get it on the App Store</a>
-      <a class="btn btn--quiet" data-open hidden href="#">Open in Fleetlayer</a>
+    <StoreBadges class="actions" />
+    <div class="actions" data-open-row hidden>
+      <a class="btn btn--primary" data-open href="#">Open in Fleetlayer</a>
     </div>
     <p class="works" data-when-none hidden>
       This page opens from the QR code <code>fleetlayer up</code> prints on your computer.
@@ -34,7 +34,7 @@ import { appStore } from "../../site.config.mjs";
   </section>
   <script>
     // fleet=<host[:port]>&pair=flp_<32 base32>[&pin=<43 base64url>], as the app reads it (ConnectLink): anything else
-    // offers only the store. The pin (the control plane's certificate key, sc-11359) goes on to the app in its own
+    // offers only the stores. The pin (the control plane's certificate key, sc-11359) goes on to the app in its own
     // link, opened on the phone: like the rest of the fragment, it never reaches a server.
     const fields = new URLSearchParams(location.hash.slice(1));
     const fleet = fields.getAll("fleet");
@@ -61,7 +61,7 @@ import { appStore } from "../../site.config.mjs";
       if (pair.length === 1) link.searchParams.set("pair", pair[0]);
       if (pin.length === 1) link.searchParams.set("pin", pin[0]);
       open.href = link.toString();
-      open.hidden = false;
+      open.closest<HTMLElement>("[data-open-row]")!.hidden = false;
     }
     if (!ok) {
       for (const el of document.querySelectorAll<HTMLElement>("[data-when-code]")) el.hidden = true;
@@ -71,6 +71,10 @@ import { appStore } from "../../site.config.mjs";
 </Marketing>
 
 <style>
+  /* The steps and the open button are shown or hidden by the script above; .actions' display:flex would show them. */
+  .connect [hidden] {
+    display: none;
+  }
   .connect__steps {
     margin: 1.5rem 0 0;
     padding-left: 1.25rem;
