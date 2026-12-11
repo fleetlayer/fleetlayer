@@ -619,7 +619,7 @@ fn commit_run(e: &Event) -> Option<CommitRun> {
 }
 
 /// A CircleCI workflow's UUID as a run ID: its first 60 bits, negative so it never meets a GitHub run's ID.
-fn circleci_run_id(uuid: &str) -> Option<i64> {
+pub(crate) fn circleci_run_id(uuid: &str) -> Option<i64> {
     let hex: String = uuid.chars().filter(char::is_ascii_hexdigit).take(15).collect();
     (hex.len() == 15).then(|| i64::from_str_radix(&hex, 16).ok().map(|n| -n - 1)).flatten()
 }
@@ -647,6 +647,19 @@ fn also_subjects(e: &Event) -> Vec<String> {
     let b = &e.body;
     let s = |k: &str| b.get(k).and_then(Value::as_str);
     let mut out = vec![];
+    // A CircleCI job's result reaches its commit's subscriptions: a job that failed in a workflow still going (one
+    // that then waits at an approval job never completes) is heard at once, not only from the workflow's result
+    // (sc-12555). The reader passes on only failures unless the endpoint says otherwise, and a commit subscription
+    // that gathers its results takes only failures anyway.
+    if e.kind == "circleci.job-completed" {
+        if let (Some(project), Some(sha)) = (s("project"), s("sha")) {
+            let commit = format!("{project}@{sha}");
+            if commit_subject(&commit).is_some() {
+                out.push(commit);
+            }
+        }
+        return out;
+    }
     let Some(repo) = s("repository") else { return out };
     // A subscription to the whole repository (`--subject owner/repo`) hears every event of it
     if e.subject.as_deref() != Some(repo) {
@@ -941,9 +954,14 @@ pub async fn expire_commit_subscriptions(app: &App, now: i64) -> anyhow::Result<
         if target.starts_with("plugin:") {
             continue;
         }
+        // A CircleCI workflow whose jobs failed can still wait at an approval job, and then never reports (sc-12555):
+        // its failed jobs are named, and it's never "nothing failed".
+        let failed = db::failed_jobs_of_pending(&app.db, &tenant, &channel, repo, sha).await?;
         // CircleCI sends nothing while a workflow waits on an approval job (sc-11901): only CircleCI's workflows left,
         // and nothing failed, most likely means a hold, said as such.
-        let held = if db::pending_only_circleci(&app.db, &tenant, &channel, repo, sha).await? {
+        let held = if !failed.is_empty() {
+            Some(failing_text(&channel, repo, sha, &failed, within))
+        } else if db::pending_only_circleci(&app.db, &tenant, &channel, repo, sha).await? {
             let (list, _) = crate::commit_summary::summary(app, &tenant, &channel, repo, sha, &done).await?;
             // At least one result heard: with none, a webhook that's down looks the same, and isn't "nothing failed".
             (!list.is_empty() && list.iter().all(|o| o.conclusion == "success"))
@@ -1003,6 +1021,25 @@ fn held_text(
          (or a job is still running): check it once on CircleCI's page. This subscription has ended; subscribe again \
          (fleetlayer subscribe {channel} --commit {short}) to keep waiting.",
         pending.join(", ")
+    )
+}
+
+/// What a session hears when its commit's subscription ends while CircleCI jobs of a workflow that hasn't reported
+/// have failed (sc-12555): the commit is red, whatever the workflow still waits for.
+fn failing_text(channel: &str, repo: &str, sha: &str, failed: &[String], within: i64) -> String {
+    const NAMED: usize = 10;
+    let short = &sha[..7];
+    let mins = (within / 60).max(1);
+    let mut jobs = failed.iter().take(NAMED).cloned().collect::<Vec<_>>().join(", ");
+    if failed.len() > NAMED {
+        jobs.push_str(&format!(" and {} more", failed.len() - NAMED));
+    }
+    let (n, them) = if failed.len() == 1 { ("A job", "it") } else { ("Jobs", "them") };
+    format!(
+        "{channel} for {repo}@{short} is failing: {n} failed ({jobs}) in a workflow that hadn't finished within {mins} \
+         minutes. A CircleCI workflow can wait at an approval job after a job failed, so don't take the wait for a \
+         pass: fix {them} or rerun {them}. This subscription has ended; subscribe again \
+         (fleetlayer subscribe {channel} --commit {short}) to hear the next result."
     )
 }
 

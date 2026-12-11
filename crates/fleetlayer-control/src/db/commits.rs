@@ -135,6 +135,58 @@ pub async fn pending_only_circleci(
     Ok(pending > 0 && pending == circleci)
 }
 
+/// The CircleCI jobs of the commit that failed in a workflow that hasn't reported its own result, as
+/// `<workflow>/<job>`, oldest first and each once (sc-12555). Such a workflow may never report: one that waits at an
+/// approval job stays pending though its jobs failed. Read from the stored job results of the last [`COMMIT_KEEP_MS`].
+pub async fn failed_jobs_of_pending(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    repo: &str,
+    sha: &str,
+) -> anyhow::Result<Vec<String>> {
+    type Job = (Option<String>, Option<String>, Option<String>, Option<String>);
+    let jobs: Vec<Job> = sqlx::query_as(
+        "SELECT json_extract(body, '$.workflow'), json_extract(body, '$.job'), json_extract(body, '$.workflowId'),
+           json_extract(body, '$.status')
+         FROM events WHERE tenant = ? AND channel = ? AND at >= ? AND kind = 'circleci.job-completed'
+           AND json_extract(body, '$.project') = ? AND json_extract(body, '$.sha') = ?
+         ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(now_ms() - COMMIT_KEEP_MS)
+    .bind(repo)
+    .bind(sha)
+    .fetch_all(db)
+    .await?;
+    let completed: Vec<i64> = sqlx::query_scalar(
+        "SELECT run_id FROM commit_runs
+         WHERE tenant = ? AND channel = ? AND repo = ? AND sha = ? AND run_id < 0 AND status = 'completed'",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(repo)
+    .bind(sha)
+    .fetch_all(db)
+    .await?;
+    let mut out: Vec<String> = vec![];
+    for (workflow, job, id, status) in jobs {
+        if !status.as_deref().is_some_and(|st| crate::readers::CIRCLECI_FAILURES.contains(&st)) {
+            continue;
+        }
+        // A workflow that reported speaks for its jobs: a job that failed and passed on a retry is no failure.
+        if id.as_deref().and_then(crate::hooks::circleci_run_id).is_some_and(|r| completed.contains(&r)) {
+            continue;
+        }
+        let name = format!("{}/{}", workflow.as_deref().unwrap_or("workflow"), job.as_deref().unwrap_or("job"));
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
 /// End the subscriptions to a commit whose runs all completed: each is removed, except those of `keep` (targets its
 /// last result didn't reach), which get the deadline `retry_at` instead. Answers the targets removed.
 pub async fn end_commit_subscriptions(

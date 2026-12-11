@@ -264,3 +264,85 @@ async fn a_first_workflows_job_and_a_filtered_one_arent_waited_for() {
     kept.config.filters = vec!["workflow.name=deploy".into()];
     assert!(job_run(&kept, &job).is_some());
 }
+
+/// Deliver a CircleCI job's result to the endpoint, as its reader reads it.
+async fn deliver_job(app: &Arc<App>, ep: &db::Endpoint, body: &Value) {
+    let mut h = HeaderMap::new();
+    h.insert("circleci-event-type", "job-completed".parse().unwrap());
+    let mut cci = ep.clone();
+    cci.config.reader = Some(Reader::Circleci);
+    for e in read(&cci, &h, &HashMap::new(), body.to_string().as_bytes()) {
+        handle(app.clone(), "default".into(), cci.clone(), e, "circleci webhook".into()).await;
+    }
+}
+
+/// A job of `workflow` (by its ID) that ended `status`, from the fixture `base`.
+fn job_result(base: &str, delivery: &str, workflow: (&str, &str), job: &str, status: &str) -> Value {
+    let mut j = fixture(base);
+    j["id"] = json!(delivery);
+    j["type"] = json!("job-completed");
+    j["workflow"]["id"] = json!(workflow.0);
+    j["workflow"]["name"] = json!(workflow.1);
+    j["workflow"]["status"] = json!("running");
+    j["job"] = json!({"id": delivery, "name": job, "number": 9, "status": status});
+    j
+}
+
+/// A job that fails in a workflow still going (which then waits at an approval job, so never reports) reaches the
+/// commit's subscriber at once, and the deadline names it: never "nothing failed, most likely on hold" (sc-12555).
+#[tokio::test]
+async fn a_failed_job_of_a_workflow_on_hold_is_heard_and_named_at_the_deadline() {
+    let (app, inbox, ep) = fleet().await;
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{SHA}"), "pusher@laptop"), Some(600))
+        .await
+        .unwrap();
+    deliver(&app, &ep, &fixture("circleci-setup-workflow-completed.json")).await;
+    let main = ("6a7b8c9d-0e1f-4a2b-8c3d-4e5f60718293", "test_build_deploy");
+    let base = "circleci-setup-workflow-completed.json";
+    deliver_job(&app, &ep, &job_result(base, "d-rspec", main, "rspec_specs_amd64", "failed")).await;
+    deliver_job(&app, &ep, &job_result(base, "d-image", main, "build_app_image_amd64", "failed")).await;
+    deliver_job(&app, &ep, &job_result(base, "d-lint", main, "lint", "success")).await;
+    let got = taken(&inbox).await;
+    assert_eq!(got.len(), 2, "each failure at once, not the success: {got:?}");
+    assert!(got[0].1.contains("test_build_deploy/rspec_specs_amd64 failed"), "{}", got[0].1);
+
+    let past = db::now_ms() + 601 * 1000;
+    assert_eq!(expire_commit_subscriptions(&app, past).await.unwrap(), 1);
+    let got = taken(&inbox).await;
+    assert_eq!(got.len(), 1, "{got:?}");
+    let t = &got[0].1;
+    assert!(
+        t.contains(
+            "ci for example-org/app@4c9e2b7 is failing: Jobs failed (test_build_deploy/rspec_specs_amd64, \
+             test_build_deploy/build_app_image_amd64) in a workflow that hadn't finished within 10 minutes."
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("nothing failed") && !t.contains("on hold for an approval"), "{t}");
+}
+
+/// A first workflow's failed job, its workflow never reporting: the summary once the pipeline settled names it as a
+/// failure beside what passed; a job of a workflow that reported is in that workflow's own result.
+#[tokio::test]
+async fn the_summary_names_failed_jobs_of_a_workflow_that_never_reported() {
+    let (app, inbox, ep) = fleet().await;
+    let sha = "1dc6aa69429bff4806ad6afe58d3d8f57e25973e";
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{sha}"), "pusher@laptop"), None).await.unwrap();
+    let mut build = fixture("circleci-workflow-completed.json");
+    build["workflow"]["name"] = json!("build");
+    build["workflow"]["status"] = json!("success");
+    let build_id = build["workflow"]["id"].as_str().unwrap().to_string();
+    deliver(&app, &ep, &build).await;
+    let base = "circleci-workflow-completed.json";
+    let deploy = ("5d6e7f80-1a2b-4c3d-8e9f-0a1b2c3d4e5f", "deploy");
+    deliver_job(&app, &ep, &job_result(base, "d-specs", deploy, "specs", "failed")).await;
+    // A failed job of the workflow that reported success (a retried job): already in that result.
+    deliver_job(&app, &ep, &job_result(base, "d-flaky", (&build_id, "build"), "flaky", "failed")).await;
+    assert_eq!(taken(&inbox).await.len(), 2, "both failures at once");
+
+    let settled = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
+    assert_eq!(expire_commit_subscriptions(&app, settled).await.unwrap(), 0);
+    let got = taken(&inbox).await;
+    assert_eq!(got.len(), 1, "the summary: {got:?}");
+    assert!(got[0].1.contains("is done: passed: build; failed: deploy/specs."), "{}", got[0].1);
+}
