@@ -60,7 +60,7 @@ When the week runs low:
 
 ## Chat with any agent from your phone
 
-Your agents keep working while you're away from your desk. Fleetlayer's iPhone app shows every session on every
+Your agents keep working while you're away from your desk. Fleetlayer's phone app shows every session on every
 machine: who needs you, who's working, who's finished. Read a conversation with the tool calls folded away, answer a
 question or a permission prompt, send a photo, or stop an agent that's gone the wrong way. Messages you send while an
 agent works wait their turn, and you can still edit or withdraw them. It's free on the
