@@ -21,6 +21,7 @@ pub mod link;
 pub mod local;
 pub mod mail;
 pub mod mcp;
+pub mod messages_key;
 pub mod names;
 pub mod people_accounts;
 pub mod plain;

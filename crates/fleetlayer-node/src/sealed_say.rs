@@ -6,7 +6,8 @@
 //! - sealed within [`SayPlain::MAX_AGE`], and taken once: its body's hash is claimed in `delivery-ids.json` like a
 //!   sealed address (`deliver::Deliveries`), so a copy the plane kept can't be typed again;
 //! - signed by the person's device, its approver key as the sign-in service pins it now (asked each time, so a removed
-//!   device fails at delivery, not only when it sent); or vouched for by a node (the dashboard's or a page's, which seal
+//!   device fails at delivery, not only when it sent), or its messages key (stage 3), which signs without a prompt and
+//!   counts only through its approver key's vouch, checked here against that pinned key ([`vouched_key`]); or vouched for by a node (the dashboard's or a page's, which seal
 //!   for the person signed in there: [`seal`]) whose sign key its anchor at the sign-in service names, and that may
 //!   speak for that person here: the person's own node, or a node owned as this one is (on a person's node, only for
 //!   her), as summaries are sealed to the dashboard's node.
@@ -182,13 +183,69 @@ async fn device_check(
         return Err("too many sealed messages from phones this minute: try again shortly".into());
     }
     let pin = crate::openbao::pinned_key(&issuer, &device.approver_key).await?;
-    crate::secret_put::check_device_sig(
-        device,
-        &pin,
-        &tenant,
-        &l::device_say_message(signed.body.as_bytes()),
-        &signed.sig,
-    )
+    let message = l::device_say_message(signed.body.as_bytes());
+    match signed.signed_with.as_deref() {
+        None => crate::secret_put::check_device_sig(device, &pin, &tenant, &message, &signed.sig),
+        Some(SignedSay::MESSAGES) => {
+            if !device_ask_allowed(now_ms()) {
+                return Err("too many sealed messages from phones this minute: try again shortly".into());
+            }
+            let vouch = crate::openbao::messages_vouch(&issuer, &device.approver_key).await?;
+            let key = vouched_key(&vouch, &pin, &issuer, &tenant, device)?;
+            verify_es256(&key, &message, &signed.sig)
+                .map_err(|_| "the phone's signature doesn't match its messages key".to_string())
+        }
+        Some(other) => Err(format!("it says it was signed with a key this node doesn't know ({other})")),
+    }
+}
+
+/// The messages key a phone's approver key vouched for, checked here against the approver key the sign-in service pins
+/// (`pin`), never on the sign-in service's word: its signature, and that it's for this fleet (`issuer`, `tenant`), this
+/// person and this approver key, and a key of its own.
+fn vouched_key(
+    vouch: &fleetlayer_protocol::messages_key::Vouch,
+    pin: &crate::openbao::Pin,
+    issuer: &str,
+    tenant: &str,
+    device: &l::DeviceSigner,
+) -> Result<Vec<u8>, String> {
+    use base64::Engine;
+    use fleetlayer_protocol::messages_key::{self as mk, MessagesKeyAdd};
+    let url = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    let body = url.decode(vouch.body.trim_end_matches('=')).map_err(|_| "its messages key's vouch isn't base64url")?;
+    let a: MessagesKeyAdd = serde_json::from_slice(&body).map_err(|_| "its messages key's vouch isn't one")?;
+    a.validate().map_err(|e| format!("its messages key's vouch is malformed: {e}"))?;
+    if pin.tenant != tenant || a.tenant != tenant {
+        return Err("the phone's keys are for another fleet than this node's".into());
+    }
+    if pin.person != device.person || a.person != device.person {
+        return Err("the phone's keys are someone else's than the person the message names".into());
+    }
+    if a.approver_key != device.approver_key {
+        return Err("its messages key was vouched for by another phone".into());
+    }
+    if a.issuer.trim_end_matches('/') != issuer.trim_end_matches('/') {
+        return Err("its messages key was vouched for at another sign-in service".into());
+    }
+    let std = base64::engine::general_purpose::STANDARD;
+    let sign_key = std.decode(&pin.sign_key).map_err(|_| "the sign-in service's key for the phone isn't base64")?;
+    verify_es256(&sign_key, &mk::message(&body), &vouch.sig)
+        .map_err(|_| "its messages key wasn't vouched for by the phone's approver key".to_string())?;
+    let key = std.decode(&a.messages_key).map_err(|_| "its messages key isn't base64")?;
+    if key == sign_key {
+        return Err("its messages key is its approver key".into());
+    }
+    Ok(key)
+}
+
+/// An ES256 signature (`sig`, DER, base64url) by the P-256 key `key` (uncompressed point) over `message`.
+fn verify_es256(key: &[u8], message: &[u8], sig: &str) -> Result<(), String> {
+    use base64::Engine;
+    let admin = fleetlayer_plane::root::Admin::new(fleetlayer_plane::root::Alg::ES256, key)?;
+    let sig = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(sig.trim_end_matches('='))
+        .map_err(|_| "the signature isn't base64url".to_string())?;
+    admin.verifies(message, &sig).map_err(|_| "the signature doesn't match".to_string())
 }
 
 /// A node's word that `plain.person` said it (the dashboard's, a page's): its signature under the say domain, with the
@@ -294,7 +351,13 @@ pub async fn seal(
     drop(plain);
     let key = fleetlayer_secrets::workload::NodeKey::load_or_create(&crate::openbao::key_path(node))
         .map_err(|e| RpcError::refused(format!("this node can't sign a message: {e}")))?;
-    let signed = SignedSay { sig: key.sign_say(body.as_bytes()), body, device: None, node: Some(node.name.clone()) };
+    let signed = SignedSay {
+        sig: key.sign_say(body.as_bytes()),
+        body,
+        device: None,
+        node: Some(node.name.clone()),
+        signed_with: None,
+    };
     let bytes = serde_json::to_vec(&signed).map_err(|e| RpcError::internal(e.to_string()))?;
     let sealed = crate::sync::seal_planned(&target, &plan, &bytes).map_err(|e| RpcError::refused(e.to_string()))?;
     if sealed.len() > l::SEALED_SAY_MAX {

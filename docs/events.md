@@ -287,6 +287,7 @@ address, `null` without one), besides what's listed:
 | `signin.approver_enrolled` | They approved enrolling an approver key with their passkey | `detail` |
 | `signin.workload_key_confirmed`, `signin.workload_key_revoked`, `signin.workload_owner_recorded` | They confirmed or revoked a node's workload key, or recorded its owner | `detail` |
 | `signin.seal_key_added`, `signin.seal_key_removed` | A device of theirs (a phone) was added as a reader of their own machines, or removed | `detail` |
+| `signin.messages_key_set` | A phone of theirs set the key it signs their sealed messages with (a new one replacing the last says so) | `detail` |
 | `signin.workload_admin_added`, `signin.workload_admin_removed` | They changed a fleet's workload admins | `detail` |
 | `approver.activated` | An approver key started deciding requests as them | `id`, `device`, `node`, `usableAt`, `signFingerprint` |
 | `approver.removed` | An approver key stopped deciding: removed, or its enrolment refused | `id`, `device`, `node`, `by` |

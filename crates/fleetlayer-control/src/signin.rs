@@ -226,7 +226,7 @@ pub async fn post_check(
 /// What the sign-in service records: a sign-in, a sign-out, a refusal, a passkey added or removed, an account at an
 /// upstream provider linked or unlinked, a node's workload
 /// key confirmed or revoked or its owner recorded, a person's device added or removed as a reader of her sealed
-/// summaries, a person added to or taken off its list of a fleet's workload admins.
+/// summaries, a phone's messages key set, a person added to or taken off its list of a fleet's workload admins.
 const EVENTS: &[&str] = &[
     "signed_in",
     "signed_out",
@@ -240,6 +240,7 @@ const EVENTS: &[&str] = &[
     "workload_owner_recorded",
     "seal_key_added",
     "seal_key_removed",
+    "messages_key_set",
     "workload_admin_added",
     "workload_admin_removed",
     "approver_enrolled",

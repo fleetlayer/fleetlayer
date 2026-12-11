@@ -34,6 +34,7 @@ use crate::store::now_ms;
 use crate::web::{App, Mark, bad, esc, page, page_with, random};
 
 pub mod devices;
+pub mod messages_keys;
 pub mod owners;
 pub mod puts;
 pub mod waiting;
@@ -161,6 +162,8 @@ pub struct Workload {
     bindings_posted: Mutex<Windows>,
     /// When nodes last asked for a passkey's key (`puts::passkey_key`), overall and per source address.
     passkeys_asked: Mutex<Windows>,
+    /// When the last phones' messages keys came (`messages_keys::post`), overall and per source address.
+    messages_keys_posted: Mutex<Windows>,
     /// Approver devices' public keys, pinned when their person confirmed the fingerprints with their passkey here
     /// (`/stepup`), by the key's ID: what an approval's device signature is checked with, never the control plane's
     /// copy.
@@ -176,6 +179,8 @@ pub struct Workload {
     pub(crate) devices: devices::Store,
     /// The app schemes a device's add may send her back to (`workload: device_callbacks:`).
     pub device_callbacks: Vec<String>,
+    /// Phones' messages keys, vouched for by their approver keys (`messages_keys`, sc-10486 stage 3).
+    pub(crate) messages_keys: messages_keys::Store,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,8 +287,10 @@ impl Workload {
             None => BTreeMap::new(),
         };
         let devices = devices::Store::open(&wdir.join("devices.json"))?;
+        let messages_keys = messages_keys::Store::open(&wdir.join("messages-keys.json"))?;
         Ok(Workload {
             devices,
+            messages_keys,
             device_callbacks: vec!["ai.fleetlayer.mobile".into()],
             keys,
             audiences,
@@ -304,6 +311,7 @@ impl Workload {
             enrolments: Mutex::new(Default::default()),
             bindings_posted: Mutex::new(Default::default()),
             passkeys_asked: Mutex::new(Default::default()),
+            messages_keys_posted: Mutex::new(Default::default()),
         })
     }
 

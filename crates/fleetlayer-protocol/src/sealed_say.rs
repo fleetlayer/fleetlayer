@@ -46,12 +46,26 @@ pub struct SignedSay {
     /// The node that vouches for it, by name: one that hosts the dashboard or pages for the person.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<String>,
+    /// Which of the device's keys signed it: none for its approver key, [`SignedSay::MESSAGES`] for the messages key its
+    /// approver key vouched for (`crate::messages_key`, sc-10486 stage 3). Not signed itself: a say marked with the
+    /// wrong key fails against the other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_with: Option<String>,
+}
+
+impl SignedSay {
+    /// [`SignedSay::signed_with`] for a say signed with the device's messages key.
+    pub const MESSAGES: &str = "messages";
 }
 
 impl std::fmt::Debug for SignedSay {
     /// Never the words.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SignedSay").field("device", &self.device).field("node", &self.node).finish_non_exhaustive()
+        f.debug_struct("SignedSay")
+            .field("device", &self.device)
+            .field("node", &self.node)
+            .field("signed_with", &self.signed_with)
+            .finish_non_exhaustive()
     }
 }
 
