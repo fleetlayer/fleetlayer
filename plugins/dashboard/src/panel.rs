@@ -343,7 +343,13 @@ pub async fn invite_send(
         return fail("That agent isn't running any more. Pick another.");
     };
     let text = invite_words(&url, &title, &outside_token());
-    let body = serde_json::json!({"to": format!("{}@{}", x.session_id, x.node), "text": text, "from": "dashboard"});
+    let mut body = serde_json::json!({
+        "to": format!("{}@{}", x.session_id, x.node), "text": text, "from": "dashboard",
+        "messageId": crate::web::act::new_message_id("dash"),
+    });
+    if let Err(why) = crate::web::act::seal_for(&app, &v, &x.node, &x.session_id, &mut body).await {
+        return fail(&format!("Not invited: {why}."));
+    }
     let sent = match (&app.source, app.acting_as(&v)) {
         (crate::model::Source::Demo(_), _) => Ok(serde_json::Value::Null),
         (crate::model::Source::Control(c), person) => c.post_for("/v1/sessions/say", &body, person).await,

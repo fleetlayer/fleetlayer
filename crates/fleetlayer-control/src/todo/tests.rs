@@ -226,3 +226,15 @@ fn an_approvals_title_says_what_it_asks_without_who() {
     let bare = json!({"id": "ap_2", "from": "session:x@y", "line": "Something else entirely\nmore"});
     assert_eq!(approval_item(&bare)["title"], json!("Something else entirely"));
 }
+
+/// What a note's words follow is the plane's own framing, served with each item so a client that seals a note writes
+/// it the same (sc-12455); a sealed note goes on with no words of the plane's, under the ID sealed in it.
+#[test]
+fn a_note_is_framed_the_same_whoever_writes_it() {
+    let items = session_items(&session(vec![form("q_1", "one", "Which layout?")], Value::Null), "sam");
+    assert_eq!(note_prefix(&items[0]), "A note on your question q_1 (\"Which layout?\"): ");
+    let approval = json!({"kind": "approval", "title": "Read the secret"});
+    assert_eq!(note_prefix(&approval), "A note on your request \"Read the secret\": ");
+    assert!(sealed_note("9be4@workers", "AAAA", Some("m-12345678")).is_ok());
+    assert_eq!(sealed_note("9be4@workers", "AAAA", None).unwrap_err().0, StatusCode::BAD_REQUEST);
+}

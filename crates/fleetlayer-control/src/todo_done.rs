@@ -264,6 +264,14 @@ fn row_json(r: &sqlx::sqlite::SqliteRow, ended: Option<bool>) -> Value {
     if r.get::<i64, _>("sealed") != 0 {
         v["sealed"] = json!(true);
     }
+    // What a follow-up's words follow, so a client that seals one writes it as this plane would (sc-12455).
+    v["followUpPrefix"] = json!(framed(
+        &r.get::<String, _>("kind"),
+        &r.get::<String, _>("item"),
+        r.get::<Option<String>, _>("title").as_deref(),
+        r.get::<i64, _>("done_at"),
+        "",
+    ));
     v
 }
 
@@ -355,10 +363,19 @@ async fn person(app: &App, headers: &HeaderMap) -> Result<String, (StatusCode, S
 
 #[derive(Debug, serde::Deserialize)]
 pub struct FollowUp {
+    /// The person's words, which this plane frames. Empty with `sealed`.
+    #[serde(default)]
     text: String,
     /// The client's own ID for this follow-up: a retry with the same key isn't sent twice.
     #[serde(default)]
     key: Option<String>,
+    /// The whole follow-up, framed by the client and sealed to the session's node (sc-12455): passed on unread to a
+    /// session that's still running. To one that has ended it's refused (409, `ended`): resuming takes the words as
+    /// its first prompt, in the clear, which only the person decides on.
+    #[serde(default)]
+    sealed: Option<String>,
+    #[serde(default, rename = "messageId")]
+    message_id: Option<String>,
 }
 
 /// `POST /v1/todo/done/<id>/note` `{text, key}`: the person's words to the session the row came from, as theirs. A
@@ -371,7 +388,7 @@ pub async fn post_followup(
 ) -> ApiResult {
     let person = person(&app, &headers).await?;
     let text = f.text.trim();
-    if text.is_empty() {
+    if f.sealed.is_none() && text.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "the follow-up is empty".into()));
     }
     if text.chars().count() > MAX_NOTE {
@@ -391,6 +408,21 @@ pub async fn post_followup(
     else {
         return Err((StatusCode::BAD_REQUEST, "this one has no session to tell".into()));
     };
+    let to = format!("{sid}@{node}");
+    if let Some(sealed) = &f.sealed {
+        if ended(&app, DEFAULT_TENANT, &node, &sid).await {
+            let body = json!({
+                "error": "ended",
+                "message": "this session has ended: resuming it sends your follow-up as its first prompt, which your \
+                            fleet's server can read",
+            });
+            return Err((StatusCode::CONFLICT, body.to_string()));
+        }
+        let say = crate::todo::sealed_note(&to, sealed, f.message_id.as_deref())?;
+        let mut out = crate::api::say_posted(app.clone(), headers.clone(), say).await?.0;
+        out["ok"] = json!(true);
+        return Ok(Json(out));
+    }
     let words = framed(
         row.get::<String, _>("kind").as_str(),
         &row.get::<String, _>("item"),
@@ -398,7 +430,6 @@ pub async fn post_followup(
         row.get::<i64, _>("done_at"),
         text,
     );
-    let to = format!("{sid}@{node}");
     if !ended(&app, DEFAULT_TENANT, &node, &sid).await {
         // A key the client chose becomes the say's message ID, so a retry is delivered once.
         let message_id = f.key.as_deref().map(|k| format!("todo-{}", crate::fleet_view::etag(&json!([id, k]))));

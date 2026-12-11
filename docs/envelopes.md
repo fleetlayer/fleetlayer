@@ -501,6 +501,18 @@ dashboard and pages seal theirs once they have the `say.seal` grant; the Fleetla
 every node that agrees `say-messages-key` ([the phone app guide](guides/phone-app.md#sealed-messages)), and once it
 has sealed to a node it never sends that node a message in the clear again.
 
+The dashboard's and pages' node keeps the same rule for its plugins: it remembers each node it has sealed a message to
+(`sealed-say-targets.json` in its state). When a message to one of those can't be sealed, or to a node whose keys it
+has, the plugin sends nothing and says why. Only when nothing shows the session's node takes sealed messages does a
+plugin's message go in the clear. Pages chat waits for a session's ID rather than send without one.
+
+Needs you's notes and follow-ups are sealed too. The control plane serves what a note's words follow (`notePrefix` on
+each item, `followUpPrefix` on each row of the history), so the app or the dashboard writes the whole note, seals it,
+and posts `{sealed, messageId, key}` to `POST /v1/todo/<id>/note` or `POST /v1/todo/done/<id>/note`. The plane checks
+the item is the person's and passes the note on unread. A sealed follow-up to a session the plane says has ended is
+refused (409, `ended`): resuming takes the words as the session's first prompt, which the plane can read, so the
+client sends them only when the person chooses to resume.
+
 ## The API
 
 - `GET /v1/seal-keys`: `{bindings: [...]}`, the current binding of each admin device still in the fleet key. Each is

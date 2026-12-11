@@ -561,10 +561,20 @@ impl Control {
         if !files.is_empty() {
             body["files"] = json!(files);
         }
-        if let (Some(peer), Some(id), Some((_, node))) = (&self.node, session_id, to.rsplit_once('@'))
-            && let Some(sealed) = fleetlayer_plugin::say_seal::seal_say(peer, node, id, sub, "pages", &body).await
-        {
-            fleetlayer_plugin::say_seal::put_sealed(&mut body, sealed);
+        // Sealed by this service's node where it's set up to. Without the session's ID it can't be sealed, so it waits
+        // for the next read of the fleet, which brings the ID, rather than go in the clear (sc-12455). Once sealing
+        // says no for a node that takes sealed messages, nothing goes.
+        if let (Some(peer), Some((_, node))) = (&self.node, to.rsplit_once('@')) {
+            let Some(id) = session_id else {
+                return Said::Later("this session's ID isn't known here yet".into());
+            };
+            match fleetlayer_plugin::say_seal::seal_say(peer, node, id, sub, "pages", &body).await {
+                fleetlayer_plugin::say_seal::Sealing::Sealed(sealed) => {
+                    fleetlayer_plugin::say_seal::put_sealed(&mut body, sealed)
+                }
+                fleetlayer_plugin::say_seal::Sealing::Clear => {}
+                fleetlayer_plugin::say_seal::Sealing::Refused(why) => return Said::Refused(why),
+            }
         }
         match self.post_raw("/v1/sessions/say", sub, &body).await {
             Ok(_) => Said::Sent,

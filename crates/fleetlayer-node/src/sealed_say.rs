@@ -302,6 +302,12 @@ fn may_vouch(
 /// control plane must let the plugin act for them (`act_for_people`), and the session's node must have proven its keys
 /// to this one. Signed with this node's key, recorded in its audit log (who, where and which message, never the words),
 /// and sealed to the session's node only.
+///
+/// When it can't, the error says whether the plugin may send the words in the clear instead (sc-12455): only with
+/// `{"reason": "clear"}`, when nothing shows the session's node takes sealed messages (no keys proven, or the plane
+/// doesn't let the plugin act for the person) and this node has never sealed to it ([`SealedTargets`]). Any other
+/// failure, to a node that has proven its keys or that this node sealed to before, means the plugin sends nothing: a
+/// plane that hides a node's keys can't get the words in the clear.
 pub async fn seal(
     node: &Node,
     plugin: &str,
@@ -317,20 +323,31 @@ pub async fn seal(
     if s.id.is_empty() || s.id.len() > 64 || s.id.contains('/') {
         return Err(bad("its message ID (at most 64 characters, no /)"));
     }
+    let targets = SealedTargets::of(node);
+    let before = targets.has(&s.node);
+    // Nothing shows the target takes sealed messages: the plugin may go clear, unless this node sealed to it before.
+    let unproven = |e: RpcError| if before { always_sealed(&s.node, e) } else { may_go_clear(e) };
     let caller = format!("plugin:{plugin}");
-    crate::sealed::acting_for(node, &caller, &s.for_person).await?;
-    let peer =
-        node.link.peer().await.ok_or_else(|| RpcError::not_here("this node isn't linked to a control plane now"))?;
-    let offered = crate::sync::offered_keys(&peer).await?;
+    crate::sealed::acting_for(node, &caller, &s.for_person).await.map_err(unproven)?;
+    let peer = node
+        .link
+        .peer()
+        .await
+        .ok_or_else(|| RpcError::not_here("this node isn't linked to a control plane now"))
+        .map_err(unproven)?;
+    let offered = crate::sync::offered_keys(&peer).await.map_err(unproven)?;
     let mut results = vec![];
-    let targets = [s.node.clone()];
-    let plans = crate::sync::plan(node, &targets, &offered, &mut results).await?;
+    let wanted = [s.node.clone()];
+    let plans = crate::sync::plan(node, &wanted, &offered, &mut results).await.map_err(unproven)?;
     let now = now_ms();
-    let plans = crate::sync::prove(node, &peer, &format!("{plugin}/say"), now as u64, plans, &mut results).await?;
+    let plans = crate::sync::prove(node, &peer, &format!("{plugin}/say"), now as u64, plans, &mut results)
+        .await
+        .map_err(unproven)?;
     let Some((target, plan)) = plans.into_iter().next() else {
         let why = results.first().and_then(|r| r["error"].as_str()).unwrap_or("refused").to_string();
-        return Err(RpcError::refused(why));
+        return Err(unproven(RpcError::refused(why)));
     };
+    // From here the target has proven its keys: whatever goes wrong, nothing goes in the clear.
     let detail = serde_json::json!({"person": s.for_person, "message": s.id, "plugin": plugin}).to_string();
     if let Err(why) = crate::audit::record(node, "seal", &format!("say:{}@{}", s.session, s.node), &detail).await {
         return Err(RpcError::refused(format!("{} couldn't record this in the audit log: {why}", node.name)));
@@ -365,7 +382,60 @@ pub async fn seal(
             "that message is too big to seal: send fewer or smaller pictures and files",
         ));
     }
+    targets
+        .add(&s.node)
+        .map_err(|e| RpcError::refused(format!("{} couldn't remember sealing to {}: {e}", node.name, s.node)))?;
     Ok(serde_json::json!({"sealed": sealed}))
+}
+
+/// A failure before anything showed the target takes sealed messages, to a node never sealed to: the plugin may send
+/// the words in the clear, as before sealing.
+fn may_go_clear(mut e: RpcError) -> RpcError {
+    e.data = Some(serde_json::json!({"reason": "clear"}));
+    e
+}
+
+/// A failure to seal to a node this one has sealed to before: nothing goes, whatever the plane says the node offers.
+fn always_sealed(target: &str, e: RpcError) -> RpcError {
+    RpcError::refused(format!(
+        "{target} only takes sealed messages, and this one couldn't be sealed ({})",
+        e.message.trim_end_matches('.')
+    ))
+}
+
+/// The nodes this node has sealed a person's message to for its plugins (`sealed-say-targets.json` in its state): once
+/// it has, a plugin's message there is never sent in the clear again (sc-12455), as the phone's `SealedNodes` keeps.
+pub struct SealedTargets {
+    path: std::path::PathBuf,
+}
+
+impl SealedTargets {
+    pub fn of(node: &Node) -> SealedTargets {
+        SealedTargets { path: crate::sync::state_dir(node).join("sealed-say-targets.json") }
+    }
+
+    fn read(&self) -> std::collections::BTreeSet<String> {
+        std::fs::read(&self.path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn has(&self, target: &str) -> bool {
+        self.read().contains(target)
+    }
+
+    pub fn add(&self, target: &str) -> std::io::Result<()> {
+        static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _held = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.read();
+        if !all.insert(target.to_string()) {
+            return Ok(());
+        }
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = self.path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&all).unwrap_or_default())?;
+        std::fs::rename(&tmp, &self.path)
+    }
 }
 
 /// Who to name in front of the words: nobody when the signer owns this node by the sign-in service's word, otherwise
@@ -403,6 +473,24 @@ fn plain_line(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The nodes sealed to are kept across runs, and a failure to seal says whether the plugin may go clear: only
+    /// before any seal to that node, never after (sc-12455).
+    #[test]
+    fn a_node_sealed_to_is_remembered_and_never_gets_the_clear_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = SealedTargets { path: dir.path().join("state/sealed-say-targets.json") };
+        assert!(!t.has("mac"));
+        t.add("mac").unwrap();
+        t.add("mac").unwrap();
+        let again = SealedTargets { path: t.path.clone() };
+        assert!(again.has("mac") && !again.has("pi"));
+        let clear = may_go_clear(RpcError::refused("no keys proven"));
+        assert_eq!(clear.data, Some(serde_json::json!({"reason": "clear"})));
+        let never = always_sealed("mac", RpcError::refused("no keys proven"));
+        assert_eq!(never.data, None, "nothing lets a plugin go clear");
+        assert_eq!(never.message, "mac only takes sealed messages, and this one couldn't be sealed (no keys proven)");
+    }
 
     fn plain(at: i64) -> SayPlain {
         SayPlain {

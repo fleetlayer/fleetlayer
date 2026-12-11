@@ -1502,11 +1502,20 @@ document.addEventListener("submit", (e) => {
         if (data.ok) {
           box.value = "";
           delete f.dataset.dirty;
+          f.querySelector('input[name="resume"]')?.remove();
           say.classList.remove("is-bad");
           say.textContent = "Sent.";
           // A follow-up on something done stays on it: there's no next one to go to.
           if (todoOn() && was && !("stay" in f.dataset)) todoOnward(false, was);
         } else {
+          // The session has ended: the next press of Send resumes it with these words, which the server can read.
+          if (data.resume && !f.querySelector('input[name="resume"]')) {
+            const r = document.createElement("input");
+            r.type = "hidden";
+            r.name = "resume";
+            r.value = "1";
+            f.append(r);
+          }
           failed(data.words || "That didn't go through: try again.");
         }
       }

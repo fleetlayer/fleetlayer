@@ -129,12 +129,17 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
             if !files.is_empty() {
                 b["files"] = Value::Array(files);
             }
-            // As the control plane takes one: 8 to 64 letters, digits, - or _; anything else is left out.
-            if let Some(m) = message_id.as_deref().filter(|m| {
-                (8..=64).contains(&m.len()) && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-            }) {
-                b["messageId"] = Value::String(m.to_string());
-            }
+            // As the control plane takes one: 8 to 64 letters, digits, - or _. The page's own, so a retry is typed
+            // once; one made here otherwise (the form without JavaScript, which never retries), so it can be sealed.
+            let m = message_id
+                .as_deref()
+                .filter(|m| {
+                    (8..=64).contains(&m.len())
+                        && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+                })
+                .map(str::to_string)
+                .unwrap_or_else(|| new_message_id("dash"));
+            b["messageId"] = Value::String(m);
             ("/v1/sessions/say", b)
         }
         Act::Interrupt => ("/v1/sessions/interrupt", serde_json::json!({})),
@@ -146,10 +151,10 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
     body["to"] = Value::String(format!("{id}@{node}"));
     // A signed-in person's words sealed to the session's node by the dashboard's own, where it's set up to (sc-10486):
     // only the envelope and the message ID go to the control plane.
-    if let (Act::Say(..), Source::Control(_), Some(peer), Some(p)) = (&act, &app.source, &app.node, &v.person)
-        && let Some(sealed) = fleetlayer_plugin::say_seal::seal_say(peer, &node, &id, &p.sub, "dashboard", &body).await
+    if matches!(act, Act::Say(..))
+        && let Err(why) = seal_for(&app, &v, &node, &id, &mut body).await
     {
-        fleetlayer_plugin::say_seal::put_sealed(&mut body, sealed);
+        return done(false, format!("Not sent: {why}."));
     }
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(
@@ -175,13 +180,18 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
             }
             // A refusal with words: the option first, then what to do instead, as a message it reads next.
             if let Some(text) = then {
-                let say = serde_json::json!({"to": body["to"], "text": text, "from": "dashboard"});
-                let said = match (&app.source, app.acting_as(&v)) {
-                    (Source::Demo(_), _) => Ok(Value::Null),
-                    (Source::Control(c), person) => c.post_for("/v1/sessions/say", &say, person).await,
-                };
-                if let Err(e) = said {
-                    words = format!("Answered, but what to do instead didn't go: {}", act_refused(&e));
+                let mut say = serde_json::json!({"to": body["to"], "text": text, "from": "dashboard", "messageId": new_message_id("dash")});
+                match seal_for(&app, &v, &node, &id, &mut say).await {
+                    Err(why) => words = format!("Answered. Your note to the agent wasn't sent: {why}."),
+                    Ok(()) => {
+                        let said = match (&app.source, app.acting_as(&v)) {
+                            (Source::Demo(_), _) => Ok(Value::Null),
+                            (Source::Control(c), person) => c.post_for("/v1/sessions/say", &say, person).await,
+                        };
+                        if let Err(e) = said {
+                            words = format!("Answered, but what to do instead didn't go: {}", act_refused(&e));
+                        }
+                    }
                 }
             }
             app.cache.forget().await;
@@ -717,11 +727,35 @@ pub(super) async fn done_note(
     if text.chars().count() > SAY_MAX {
         return said(false, format!("That's too long to send: at most {SAY_MAX} characters."));
     }
-    let mut body = serde_json::json!({"text": text});
-    if let Some(m) = f.get("messageId").filter(|m| {
-        (8..=64).contains(&m.len()) && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
-    }) {
-        body["key"] = Value::String(m.clone());
+    let key = f
+        .get("messageId")
+        .filter(|m| {
+            (8..=64).contains(&m.len()) && m.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+        })
+        .cloned()
+        .unwrap_or_else(|| new_message_id("dash"));
+    // The person pressed Send again after being told the session has ended: their words go in the clear, to start it.
+    let resume = f.get("resume").is_some_and(|r| r == "1");
+    let mut body = serde_json::json!({"text": text, "key": key});
+    let mut sealed = false;
+    // Sealed to the session's node where the dashboard can (sc-12455): the follow-up written whole here, as the control
+    // plane would frame it, so the plane passes it on unread.
+    if !resume && let Source::Control(c) = &app.source {
+        let rows = c.get_for("/v1/todo/done?limit=100", app.acting_as(&v)).await.unwrap_or(Value::Null);
+        let row = rows["items"].as_array().into_iter().flatten().find(|r| r["id"] == serde_json::json!(id));
+        if let Some(r) = row
+            && let (Some(node), Some(sid), Some(prefix)) =
+                (r["session"]["node"].as_str(), r["session"]["sessionId"].as_str(), r["followUpPrefix"].as_str())
+        {
+            let mut say = serde_json::json!({"text": format!("{prefix}{text}"), "messageId": key});
+            if let Err(why) = seal_for(&app, &v, node, sid, &mut say).await {
+                return said(false, format!("Not sent: {why}."));
+            }
+            if say["sealed"].is_string() {
+                body = serde_json::json!({"sealed": say["sealed"], "messageId": key, "key": key});
+                sealed = true;
+            }
+        }
     }
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(serde_json::json!({"done": "said"})),
@@ -729,11 +763,55 @@ pub(super) async fn done_note(
     };
     match answer {
         Ok(a) => {
-            tracing::info!(who = %v.label(), done = %id, "followed up something done from the dashboard");
+            tracing::info!(who = %v.label(), done = %id, sealed, "followed up something done from the dashboard");
             app.cache.forget().await;
             let words = if a["done"] == "resumed" { "Sent: it picks up where it left off." } else { "Sent." };
             said(true, words.into())
         }
+        // Sealed, to a session the control plane says has ended: resuming takes the words in the clear, so only the
+        // person's second press sends them (a plane that lied about it learns nothing without it).
+        Err(Failed::Refused(m)) if sealed && m.starts_with(ENDED) => no_store(
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                axum::Json(serde_json::json!({"ok": false, "resume": true, "words": RESUME_WORDS})),
+            )
+                .into_response(),
+        ),
         Err(e) => said(false, act_refused(&e)),
     }
+}
+
+/// How the control plane's refusal of a sealed follow-up to an ended session starts (`todo_done::post_followup`).
+const ENDED: &str = "this session has ended";
+
+/// What the person is told then: pressing Send again resumes the session with their words, in the clear.
+pub(crate) const RESUME_WORDS: &str = "This session has ended. Resuming it sends your note to your fleet's server \
+                                       unsealed, so the server can read it. Press Send again to resume.";
+
+/// Seal `body` (a `/v1/sessions/say` body with a message ID) to session `id`'s node by the dashboard's own, where it's
+/// set up to (sc-10486): only the envelope and the ID go on. Left in the clear when the dashboard isn't set up to seal
+/// or nothing shows that node takes sealed messages; why not (no full stop), when it takes them and this one couldn't
+/// be sealed: then nothing is sent (sc-12455).
+pub(crate) async fn seal_for(app: &App, v: &Viewer, node: &str, id: &str, body: &mut Value) -> Result<(), String> {
+    let (Source::Control(_), Some(peer), Some(p)) = (&app.source, &app.node, &v.person) else {
+        return Ok(());
+    };
+    match fleetlayer_plugin::say_seal::seal_say(peer, node, id, &p.sub, "dashboard", body).await {
+        fleetlayer_plugin::say_seal::Sealing::Sealed(sealed) => {
+            fleetlayer_plugin::say_seal::put_sealed(body, sealed);
+            Ok(())
+        }
+        fleetlayer_plugin::say_seal::Sealing::Clear => Ok(()),
+        fleetlayer_plugin::say_seal::Sealing::Refused(why) => Err(why.trim_end_matches('.').to_string()),
+    }
+}
+
+/// A new message ID for a say the page gave none (8 to 64 letters, digits, `-` or `_`, as the control plane takes one).
+pub(crate) fn new_message_id(prefix: &str) -> String {
+    let mut b = [0u8; 12];
+    if getrandom::fill(&mut b).is_err() {
+        let t = jiff::Timestamp::now().as_nanosecond() as u128;
+        b.copy_from_slice(&t.to_le_bytes()[..12]);
+    }
+    format!("{prefix}-{}", hex::encode(b))
 }
