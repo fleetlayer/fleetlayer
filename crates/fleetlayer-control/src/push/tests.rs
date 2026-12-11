@@ -51,16 +51,30 @@ fn event(kind: &str, body: Value) -> Event {
 async fn fake_relay(status: StatusCode) -> (String, Arc<StdMutex<Vec<Value>>>) {
     let got = Arc::new(StdMutex::new(Vec::new()));
     let g = got.clone();
-    let router = axum::Router::new().route(
-        "/v1/push",
-        post_route(move |Json(v): Json<Value>| {
-            let g = g.clone();
-            async move {
-                g.lock().unwrap().push(v);
-                (status, Json(json!({})))
-            }
-        }),
-    );
+    let b = got.clone();
+    let router = axum::Router::new()
+        .route(
+            "/v1/push",
+            post_route(move |Json(v): Json<Value>| {
+                let g = g.clone();
+                async move {
+                    g.lock().unwrap().push(v);
+                    (status, Json(json!({})))
+                }
+            }),
+        )
+        // A badge update is recorded with `"badge": true` beside what was sent.
+        .route(
+            "/v1/badge",
+            post_route(move |Json(mut v): Json<Value>| {
+                let b = b.clone();
+                async move {
+                    v["badge"] = json!(true);
+                    b.lock().unwrap().push(v);
+                    (status, Json(json!({})))
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -143,6 +157,7 @@ async fn a_phone_turns_push_on_and_off_with_its_own_token() {
         relay: relay.into(),
         handle: handle.into(),
         recipient: recipient.into(),
+        badge: false,
     };
 
     for (p, why) in [
@@ -180,7 +195,7 @@ async fn an_approval_is_pushed_sealed_to_those_who_decide_it() {
         (&member, "ph_ana", age::pq::Identity::generate().to_public().to_string()),
     ] {
         let (_, token) = crate::devices::add(&app.db, DEFAULT_TENANT, person, "phone", None, "admin").await.unwrap();
-        let p = PutPush { relay: relay.clone(), handle: handle.into(), recipient: key };
+        let p = PutPush { relay: relay.clone(), handle: handle.into(), recipient: key, badge: false };
         let _ = put(State(app.clone()), bearer(&token), Json(p)).await.unwrap();
     }
     let e = event("access.ask", json!({"id": "apr_1", "from": "deploy@mac", "line": "deploy@mac asks to read prod"}));
@@ -205,9 +220,13 @@ async fn a_handle_the_relay_forgot_turns_push_off_for_that_phone() {
     let admin = join(&app, "boss", "admin").await;
     let (device, token) = crate::devices::add(&app.db, DEFAULT_TENANT, &admin, "phone", None, "admin").await.unwrap();
     let key = age::pq::Identity::generate().to_public().to_string();
-    let _ = put(State(app.clone()), bearer(&token), Json(PutPush { relay, handle: "ph_gone".into(), recipient: key }))
-        .await
-        .unwrap();
+    let _ = put(
+        State(app.clone()),
+        bearer(&token),
+        Json(PutPush { relay, handle: "ph_gone".into(), recipient: key, badge: false }),
+    )
+    .await
+    .unwrap();
     notify(&app, DEFAULT_TENANT, &event("access.ask", json!({"id": "apr_1", "line": "x"}))).await;
     assert_eq!(got.lock().unwrap().len(), 1);
     assert!(!is_on(&app, DEFAULT_TENANT, &device).await);
@@ -231,7 +250,7 @@ async fn handles_are_sealed_at_rest_under_the_signers_key_and_one_it_cant_open_i
         let (device, token) =
             crate::devices::add(&app.db, DEFAULT_TENANT, &admin, "phone", None, "admin").await.unwrap();
         let recipient = age::pq::Identity::generate().to_public().to_string();
-        let p = PutPush { relay: relay.clone(), handle: handle.into(), recipient };
+        let p = PutPush { relay: relay.clone(), handle: handle.into(), recipient, badge: false };
         let _ = put(State(app.clone()), bearer(&token), Json(p)).await.unwrap();
         devices.push(device);
     }
@@ -275,7 +294,7 @@ async fn a_key_that_opens_none_of_the_handles_forgets_none() {
     let admin = join(&app, "boss", "admin").await;
     let (device, token) = crate::devices::add(&app.db, DEFAULT_TENANT, &admin, "phone", None, "admin").await.unwrap();
     let recipient = age::pq::Identity::generate().to_public().to_string();
-    let p = PutPush { relay: relay.clone(), handle: "ph_kept".into(), recipient };
+    let p = PutPush { relay: relay.clone(), handle: "ph_kept".into(), recipient, badge: false };
     let _ = put(State(app.clone()), bearer(&token), Json(p)).await.unwrap();
     let key = fleetlayer_plane::storage::derive(&[5; 32], fleetlayer_plane::storage::PUSH_HANDLES).unwrap();
     assert_eq!(seal_stored(&app, &key).await.unwrap(), (1, 0, false));
@@ -398,4 +417,74 @@ fn grease_len(file: &[u8]) -> usize {
         .expect("age greases every header");
     let end = header[start + 3..].find("\n-> ").map(|i| start + 3 + i + 1).unwrap_or(header.len());
     end - start
+}
+
+#[tokio::test]
+async fn a_phone_that_takes_badge_updates_is_told_its_count_when_it_changes() {
+    let app = app().await;
+    let (relay, got) = fake_relay(StatusCode::ACCEPTED).await;
+    let sam = join(&app, "sam", "member").await;
+    let key = age::pq::Identity::generate();
+    let mut devices = vec![];
+    for (handle, badge) in [("ph_new", true), ("ph_old", false)] {
+        let (device, token) = crate::devices::add(&app.db, DEFAULT_TENANT, &sam, handle, None, "admin").await.unwrap();
+        let p = PutPush { relay: relay.clone(), handle: handle.into(), recipient: key.to_public().to_string(), badge };
+        let _ = put(State(app.clone()), bearer(&token), Json(p)).await.unwrap();
+        devices.push(device);
+    }
+
+    // Nothing waits: the phone that asked for badge updates is told 0; the older app's phone never hears.
+    assert_eq!(badge::pass(&app).await, 1);
+    {
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0]["badge"].as_bool(), got[0]["handle"].as_str()), (Some(true), Some("ph_new")));
+        assert_eq!(got[0].as_object().unwrap().len(), 3, "only the handle and the sealed note: {}", got[0]);
+        let note = open(&key, got[0]["sealed"].as_str().unwrap());
+        assert_eq!(
+            (note["v"].as_i64(), note["kind"].as_str(), note["count"].as_i64()),
+            (Some(1), Some("badge"), Some(0))
+        );
+    }
+    // The same count isn't sent again.
+    assert_eq!(badge::pass(&app).await, 0);
+
+    // A notification left the phone at 2 (an item since answered on another screen): the next pass puts it back.
+    badge::record(&app, &devices[0], 2).await;
+    assert_eq!(badge::pass(&app).await, 1);
+    let note = open(&key, got.lock().unwrap()[1]["sealed"].as_str().unwrap());
+    assert_eq!(note["count"], 0);
+
+    // What it was told is kept, so a restart doesn't send it again.
+    let sent: Option<i64> = sqlx::query_scalar("SELECT push_badge_sent FROM devices WHERE id = ?")
+        .bind(&devices[0])
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(sent, Some(0));
+}
+
+#[tokio::test]
+async fn a_relay_from_before_badge_updates_is_tried_again_later() {
+    let app = app().await;
+    let router =
+        axum::Router::new().route("/v1/push", post_route(|| async { (StatusCode::ACCEPTED, Json(json!({}))) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    allow_for_test(&relay);
+    let sam = join(&app, "sam", "member").await;
+    let (device, token) = crate::devices::add(&app.db, DEFAULT_TENANT, &sam, "phone", None, "admin").await.unwrap();
+    let recipient = age::pq::Identity::generate().to_public().to_string();
+    let p = PutPush { relay, handle: "ph_x".into(), recipient, badge: true };
+    let _ = put(State(app.clone()), bearer(&token), Json(p)).await.unwrap();
+
+    assert_eq!(badge::pass(&app).await, 0);
+    let sent: Option<i64> = sqlx::query_scalar("SELECT push_badge_sent FROM devices WHERE id = ?")
+        .bind(&device)
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(sent, None, "nothing recorded, so the next pass tries again");
+    assert!(badge::problems().iter().all(|p| !p.contains("aren't reaching")), "an old relay isn't a failure");
 }

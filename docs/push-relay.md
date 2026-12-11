@@ -19,12 +19,26 @@ yourself.
 Encrypted inside each push is a small JSON note, which only the phone can open. Its fields:
 
 - `v`: 1.
-- `kind`: `blocked`, `question` or `approval`.
+- `kind`: `blocked`, `question`, `approval`, or `badge` for a badge update (below).
 - `title` and `body`: the notification's words.
 - `at`: when it was sent.
 - `count`: the person's [Needs you](plugins/questions.md#needs-you) count, for the app icon's badge.
 - `open`: what a tap opens. It holds the session (`node`, `sessionId`) or the approval (`approval`), and the item's
   Needs you ID (`todo`).
+
+## Keeping the badge right
+
+A notification carries the count when it's sent, but nothing in it can lower the count when you answer something on
+the dashboard or in a terminal. So the control plane also sends **badge updates**. Whenever a person's Needs you count
+changes, each of their phones gets the new number within seconds. That includes a question answered or withdrawn,
+a request decided and a snooze ending. A phone's app has to say, when it turns push on, that it opens badge updates.
+An older app never gets one.
+
+A badge update is a note like the others, `{"v": 1, "kind": "badge", "count": 2, "at": …}`, sealed the same way. The
+control plane sends it to `POST /v1/badge` with `{handle, sealed}` and no other fields. The relay delivers it
+silently: Apple gets a background push (`content-available`, priority 5) and Google a data message at normal
+priority, both collapsed under `badge` so a phone keeps only the newest. The app opens it in the background and sets
+its icon's number. A relay from before badge updates answers 404, and the control plane tries again later.
 
 ## Running it
 

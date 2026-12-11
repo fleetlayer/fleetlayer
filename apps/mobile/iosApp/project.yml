@@ -28,9 +28,9 @@ targets:
   Fleetlayer:
     type: application
     platform: iOS
-    # The opener of push notifications (AgePq.swift) is the notification service's, shared: the app makes the key's
-    # recipient with it.
-    sources: [iosApp, NotificationService/AgePq.swift]
+    # The opener of push notifications (AgePq.swift, PushNote.swift) is the notification service's, shared: the app
+    # makes the key's recipient with it, and opens badge updates in the background (sc-12464).
+    sources: [iosApp, NotificationService/AgePq.swift, NotificationService/PushNote.swift]
     scheme:
       testTargets: [FleetlayerUITests]
     dependencies:
@@ -61,6 +61,8 @@ targets:
         FleetlayerAppGroup: $(APP_GROUP)
         # The sessions opened, donated as messages so the share sheet suggests them (ShareSuggestions.ios.kt).
         NSUserActivityTypes: [INSendMessageIntent]
+        # Badge updates (sc-12464): silent pushes the app opens in the background to set its icon's number.
+        UIBackgroundModes: [remote-notification]
         # Links that open the app on a fleet (ai.fleetlayer.mobile:/connect?fleet=…, ConnectLink.kt). The sign-in
         # sheet's answers come back on the same scheme, inside ASWebAuthenticationSession.
         CFBundleURLTypes:

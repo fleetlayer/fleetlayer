@@ -73,7 +73,9 @@ impl Fcm {
             Ok(t) => t,
             Err(e) => return Outcome::Failed(Blame::Relay, format!("signing in to Firebase: {e}")),
         };
-        let mut android = json!({"priority": if push.urgent { "HIGH" } else { "NORMAL" }, "ttl": "86400s"});
+        // A silent one (a badge update) is a data message like the rest: the app decides what, if anything, shows.
+        let mut android =
+            json!({"priority": if push.urgent && !push.silent { "HIGH" } else { "NORMAL" }, "ttl": "86400s"});
         if let Some(c) = &push.collapse {
             android["collapse_key"] = json!(c);
         }

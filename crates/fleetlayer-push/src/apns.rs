@@ -64,6 +64,9 @@ impl Apns {
         };
         let base = if sandbox { SANDBOX } else { PRODUCTION };
         let (body, kind, priority) = match &push.sealed {
+            // A badge update: the app opens it in the background and sets its icon's number. Apple takes a background
+            // push only at priority 5.
+            Some(sealed) if push.silent => (json!({"aps": {"content-available": 1}, "s": sealed}), "background", "5"),
             Some(sealed) => (
                 json!({
                     "aps": {

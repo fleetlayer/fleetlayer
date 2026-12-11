@@ -587,8 +587,10 @@ class AppModel(
         chats?.sealing = saySealingFor(account, { approving?.approver?.takeIf { approving.enrolment?.active == true } }, ::sealTarget)
         // Needs you starts reading once the fleet has loaded (follow), so a removed device asks nothing more.
         todos = waiting
-        // The app icon's badge follows Needs you while the app is open; pushes set it while it isn't.
-        watching = watching + scope.launch { snapshotFlow { waiting.count }.collect { push?.badge(it) } }
+        // The app icon's badge follows Needs you while the app is open, set again at every read even when the count
+        // didn't change here: a notification may have changed it meanwhile (sc-12464). Badge updates set it while it
+        // isn't open.
+        watching = watching + scope.launch { snapshotFlow { waiting.count to waiting.reads }.collect { push?.badge(it.first) } }
         // Transcript pages and hits a node sealed to this phone open here, with node keys from the sign-in service.
         val reads = issuerReads?.takeIf { reading != null }
         val approvals = approvals
@@ -620,6 +622,8 @@ class AppModel(
     fun resumed() {
         takeShared()
         refreshPush()
+        // What a notification set while the app was away is put right at once; the read that follows corrects the rest.
+        todos?.let { push?.badge(it.count) }
     }
 
     /** The app went to the background, where it may be ended without a word: what's typed is written now. */

@@ -34,6 +34,9 @@ use tokio::sync::mpsc;
 use crate::App;
 use crate::db::DEFAULT_TENANT;
 
+mod badge;
+pub use badge::nudge as nudge_badges;
+
 /// The relay the Fleetlayer apps in the App Store and Google Play register with.
 pub const DEFAULT_RELAY: &str = "https://push.fleetlayer.ai";
 /// The most bytes a notification's plaintext takes, so the sealed push stays within the relay's limit of 3600 base64
@@ -89,11 +92,13 @@ pub fn start(app: Arc<App>) {
     if QUEUE.set(tx).is_err() {
         return;
     }
+    let sender = app.clone();
     tokio::spawn(async move {
         while let Some((tenant, e)) = rx.recv().await {
-            notify(&app, &tenant, &e).await;
+            notify(&sender, &tenant, &e).await;
         }
     });
+    badge::start(app);
 }
 
 /// With a plane signer: ask it for the key handles are sealed under (until it answers), then seal the handles stored
@@ -233,8 +238,15 @@ async fn seal_stored(app: &App, key: &[u8; 32]) -> anyhow::Result<(usize, usize,
     Ok((sealed, cleared, wrong_key))
 }
 
-/// What `/healthz` reports degraded: a signer key that opens none of the handles sealed here.
+/// What `/healthz` reports degraded: a signer key that opens none of the handles sealed here, and badge updates that
+/// stopped or don't get through.
 pub fn problems() -> Vec<String> {
+    let mut out = key_problems();
+    out.extend(badge::problems());
+    out
+}
+
+fn key_problems() -> Vec<String> {
     if WRONG_KEY.load(std::sync::atomic::Ordering::Relaxed) {
         vec![
             "the control plane signer's storage key opens none of the push handles sealed here (its storage.key was \
@@ -246,8 +258,10 @@ pub fn problems() -> Vec<String> {
     }
 }
 
-/// Called for every event published: the ones that tell a person something go to the sender.
+/// Called for every event published: the ones that tell a person something go to the sender, and any may change
+/// someone's Needs you count (a question answered, a request decided), so the badges are looked at again.
 pub fn offer(tenant: &str, e: &Event) {
+    badge::nudge();
     if !wanted(e) {
         return;
     }
@@ -580,6 +594,7 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
     };
     let mut decided: std::collections::HashMap<String, bool> = Default::default();
     let mut texts: std::collections::HashMap<String, Vec<u8>> = Default::default();
+    let mut counts: std::collections::HashMap<String, Option<i64>> = Default::default();
     for (device, person, relay, stored, recipient) in list {
         let handle = match from_store(KEY.get(), tenant, &device, &stored) {
             Stored::Handle(h) => h,
@@ -608,6 +623,7 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
         }
         if !texts.contains_key(&person) {
             let count = crate::todo::count_for(app, &person).await;
+            counts.insert(person.clone(), count);
             texts.insert(person.clone(), plaintext(&Note { count, ..note.clone() }, e.at.as_millisecond()));
         }
         let text = &texts[&person];
@@ -619,7 +635,12 @@ async fn notify(app: &App, tenant: &str, e: &Event) {
             }
         };
         match post(&relay, &handle, sealed, note.collapse.as_deref()).await {
-            Sent::Yes => {}
+            // The notification set the phone's badge to the count it carried.
+            Sent::Yes => {
+                if let Some(Some(c)) = counts.get(&person) {
+                    badge::record(app, &device, *c).await;
+                }
+            }
             Sent::Gone => {
                 tracing::info!(%device, "the push relay forgot this phone's handle: push is off for it until it registers again");
                 if let Err(err) = clear_if(app, tenant, &device, &stored).await {
@@ -675,9 +696,13 @@ pub struct PutPush {
     relay: String,
     handle: String,
     recipient: String,
+    /// The app opens badge updates (`POST /v1/badge` on the relay, sc-12464); an older app doesn't say so.
+    #[serde(default)]
+    badge: bool,
 }
 
-/// `PUT /v1/me/push` `{relay, handle, recipient}`: this device's phone gets push notifications. Only a device's own
+/// `PUT /v1/me/push` `{relay, handle, recipient, badge?}`: this device's phone gets push notifications, and with
+/// `badge` its icon's badge kept to its person's Needs you count. Only a device's own
 /// token: the person's phone registers itself.
 pub async fn put(State(app): State<Arc<App>>, headers: HeaderMap, Json(p): Json<PutPush>) -> ApiResult {
     let d = crate::devices::needed(&app, &headers).await?;
@@ -695,15 +720,21 @@ pub async fn put(State(app): State<Arc<App>>, headers: HeaderMap, Json(p): Json<
         return Err((StatusCode::BAD_REQUEST, "recipient is an age post-quantum recipient (age1pq1…)".to_string()));
     }
     let stored = to_store(DEFAULT_TENANT, &d.id, &p.handle).map_err(internal)?;
-    sqlx::query("UPDATE devices SET push_relay = ?, push_handle = ?, push_recipient = ? WHERE tenant = ? AND id = ?")
-        .bind(&relay)
-        .bind(&stored)
-        .bind(&p.recipient)
-        .bind(DEFAULT_TENANT)
-        .bind(&d.id)
-        .execute(&app.db)
-        .await
-        .map_err(internal)?;
+    sqlx::query(
+        "UPDATE devices SET push_relay = ?, push_handle = ?, push_recipient = ?, push_badges = ?, push_badge_sent = NULL
+         WHERE tenant = ? AND id = ?",
+    )
+    .bind(&relay)
+    .bind(&stored)
+    .bind(&p.recipient)
+    .bind(p.badge)
+    .bind(DEFAULT_TENANT)
+    .bind(&d.id)
+    .execute(&app.db)
+    .await
+    .map_err(internal)?;
+    // Its badge is set to the count now, as it may have been left at any number.
+    badge::nudge();
     Ok(Json(json!({"push": true})))
 }
 
