@@ -148,8 +148,11 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign the checksums
         run: |
+          # Sigstore's log fails some uploads while it's degraded (11 Dec 2026: hours of 500s from Rekor, and every main
+          # build failed at this step): each cosign call gets five tries, 30 s apart and growing.
+          retry() { for n in 1 2 3 4 5; do "$@" && return 0; [ "$n" = 5 ] && return 1; echo "::warning::$1 $2 failed (try $n of 5): trying again in $((n * 30)) s" >&2; sleep $((n * 30)); done; }
           cd dist
-          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          retry cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
             --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/release.yml@$GITHUB_REF" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com

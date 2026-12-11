@@ -234,7 +234,17 @@ jobs:
           sha256sum -- *.tar.gz build.json > SHA256SUMS
           [ "$(grep -c '\.tar\.gz$' SHA256SUMS)" = 4 ] || { echo "not four tarballs" >&2; cat SHA256SUMS >&2; exit 1; }
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_1
+        # Sigstore may fail an upload while degraded: one more try a minute later (11 Dec 2026).
+        continue-on-error: true
         if: steps.recheck.outputs.ok == 'true'
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Wait a minute before attesting again
+        if: steps.recheck.outputs.ok == 'true' && steps.attest_1.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.recheck.outputs.ok == 'true' && steps.attest_1.outcome == 'failure'
         with:
           subject-path: dist/*.tar.gz
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
@@ -244,8 +254,11 @@ jobs:
         if: steps.recheck.outputs.ok == 'true'
         run: |
           set -euo pipefail
+          # Sigstore's log fails some uploads while it's degraded (11 Dec 2026: hours of 500s from Rekor, and every main
+          # build failed at this step): each cosign call gets five tries, 30 s apart and growing.
+          retry() { for n in 1 2 3 4 5; do "$@" && return 0; [ "$n" = 5 ] && return 1; echo "::warning::$1 $2 failed (try $n of 5): trying again in $((n * 30)) s" >&2; sleep $((n * 30)); done; }
           cd dist
-          cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          retry cosign sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
           cosign verify-blob --bundle SHA256SUMS.sigstore.json SHA256SUMS \
             --certificate-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/main-build.yml@refs/heads/main" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
