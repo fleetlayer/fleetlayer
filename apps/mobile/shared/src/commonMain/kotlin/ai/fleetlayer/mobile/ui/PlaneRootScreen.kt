@@ -201,10 +201,10 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
     }
     vouching?.let { v ->
         Confirm(
-            if (v.previous != null) "Vouch for the key log's new key?" else "Vouch for key log key ${KeyLog.id(v.key)}?",
+            if (v.previous != null) "Vouch for the key log's new key?" else "Vouch for the key log's key ${KeyLog.id(v.key)}?",
             v.previous?.let {
                 "It replaced ${KeyLog.id(it)}. Vouch only if you or whoever runs your control plane changed it."
-            } ?: "Your machines then check signed records against it.",
+            } ?: "Your machines then check signed records against this key.",
             "Vouch",
             destructive = v.previous != null,
             act = {
@@ -231,7 +231,7 @@ private fun KeyLogSection(standing: KeyLogStanding?, enabled: Boolean, vouch: (K
         }
         is KeyLogStanding.NotVouched -> FormSection(
             footer = if (standing.previous != null) {
-                "Your control plane's key log key changed from ${KeyLog.id(standing.previous)} to ${KeyLog.id(standing.key)}. Your machines don't check signed records until an admin vouches for the new key."
+                "The key log's key changed from ${KeyLog.id(standing.previous)} to ${KeyLog.id(standing.key)}. Your machines don't check signed records until an admin vouches for the new key."
             } else {
                 "Your machines don't check signed records yet. Vouch for the key log to turn that on."
             },
