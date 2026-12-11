@@ -1730,7 +1730,7 @@ signin.restore();
 {
   const invited = document.querySelector("body.framed [data-invited]");
   // Only to Fleetlayer for Chrome (src/panel.rs's EXTENSION_IDS): the store's build has an ID of its own (sc-12065).
-  const EXTENSION_IDS = ["mmlmfjhmonkocbjadbfplnigmagldckm"];
+  const EXTENSION_IDS = ["mmlmfjhmonkocbjadbfplnigmagldckm", "lamdjhdobhfnkjjnodkjlibipgeeafig"];
   const framer = location.ancestorOrigins?.[0];
   const ours = EXTENSION_IDS.map((id) => `chrome-extension://${id}`).includes(framer);
   if (invited && window.parent !== window && ours) {

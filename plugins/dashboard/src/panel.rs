@@ -30,7 +30,7 @@ use crate::web::{App, simple, viewer};
 
 /// Fleetlayer for Chrome's IDs: the build loaded unpacked (the ID its manifest's key gives it, apps/chrome/manifest.json)
 /// and the Chrome Web Store's (sc-12065). dashboard.js lists the same, to answer only them.
-pub const EXTENSION_IDS: &[&str] = &["mmlmfjhmonkocbjadbfplnigmagldckm"];
+pub const EXTENSION_IDS: &[&str] = &["mmlmfjhmonkocbjadbfplnigmagldckm", "lamdjhdobhfnkjjnodkjlibipgeeafig"];
 
 /// The pages that may frame the panel's pages: Fleetlayer for Chrome's own ([`EXTENSION_IDS`]), and no others.
 pub static FRAME_ANCESTORS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
@@ -415,7 +415,9 @@ mod tests {
 
     #[tokio::test]
     async fn only_the_extension_may_frame_only_the_panels_pages() {
-        let ext = "frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm".to_string();
+        let ext = "frame-ancestors chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm \
+                   chrome-extension://lamdjhdobhfnkjjnodkjlibipgeeafig"
+            .to_string();
         assert_eq!(*super::FRAME_ANCESTORS, ext, "every ID the extension has, and nothing else");
         // The page's script answers the same extensions, and no others.
         let js = include_str!("../web/dashboard.js");
