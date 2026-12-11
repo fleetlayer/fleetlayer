@@ -524,7 +524,8 @@ words were.
 
 The node builds the ID again from the answer the plane passes on and opens the envelope before the form's plugin sees
 it. It checks everything it checks for a message. It also checks that the options sealed inside are the ones the plane
-passed on, so the plane can't move the words to another question or flip a choice beside them. An answer isn't
+passed on, and that the person who signed it is the one the plane says answered (`by.id`). So the plane can't move
+the words to another question, flip a choice beside them, or pass one person's words on as another's. An answer isn't
 claimed once, as a message is: the plugin takes only the first answer to each version of a form, so a copy sent again
 after a lost reply is answered as already answered. Once a node takes sealed messages, the app and the dashboard seal
 every answer to it, with words or without, so its choice is the person's word.

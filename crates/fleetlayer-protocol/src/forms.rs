@@ -153,6 +153,11 @@ pub struct AnsweredBy {
     /// The device's name ("Nathan's iPhone"), or `dashboard`, `web chat` or `terminal`.
     pub from: String,
     pub at: Timestamp,
+    /// The person's ID (`p_…`), as the control plane knows them: a sealed answer is taken only when the person who
+    /// signed it is this one (sc-12477), so a plane can't pass one person's sealed words on as another's. None for an
+    /// answer typed in a terminal, which is never sealed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// A person's answer to a form, as the session's node passes it to the form's plugin

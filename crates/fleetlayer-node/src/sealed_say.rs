@@ -159,7 +159,8 @@ async fn opened_and_checked(
 /// sealed for this node and session as that question's answer
 /// ([`answer_id`](fleetlayer_protocol::sealed_say::answer_id), built here), fresh, signed by the
 /// person's device or vouched for, and with the same chosen options inside, so a plane can't move the words to another
-/// question or flip the choice beside them. Not claimed once as a say is: the form's plugin takes only the first answer
+/// question or flip the choice beside them, and signed by the person the plane says answered (`by_id`, their ID), so
+/// it can't pass one person's sealed words on as another's. Not claimed once as a say is: the form's plugin takes only the first answer
 /// to a version, so a copy sent again (a retry after a lost reply) is answered as answered already, not refused.
 /// `None` for no words.
 pub async fn open_answer(
@@ -169,6 +170,7 @@ pub async fn open_answer(
     version: u32,
     question: usize,
     chosen: &[u32],
+    by_id: Option<&str>,
     sealed: &str,
 ) -> Result<Option<String>, RpcError> {
     let refused = |why: String| RpcError::refused(format!("a sealed answer wasn't taken: {why}"));
@@ -177,6 +179,9 @@ pub async fn open_answer(
         opened_and_checked(node, sealed, SayPlain::ANSWER_KIND, session_id, Some(&id)).await.map_err(refused)?;
     if plain.id != id {
         return Err(refused("it was sealed for another question".into()));
+    }
+    if by_id != Some(plain.person.as_str()) {
+        return Err(refused("it was signed by another person than the one answering".into()));
     }
     if plain.chosen.as_deref().unwrap_or_default() != chosen {
         return Err(refused("the options chosen aren't the ones the person sealed".into()));

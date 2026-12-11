@@ -68,7 +68,12 @@ pub(crate) async fn answer_as(
     }
     // The form as the person saw it, for their history (sc-11953), read before the answer takes it away.
     let history = crate::todo_done::form_done(&app, &tenant, &a.to, &a.form_id, &a.answers, a.dismiss).await;
-    let by = AnsweredBy { person, from: answered_from(&app, &headers).await, at: jiff::Timestamp::now() };
+    let by = AnsweredBy {
+        person,
+        from: answered_from(&app, &headers).await,
+        at: jiff::Timestamp::now(),
+        id: Some(person_id.clone()),
+    };
     let action = l::SessionAction::FormAnswer {
         form_id: a.form_id,
         version: a.version,
@@ -133,6 +138,7 @@ pub async fn from_terminal(
         person: owner_handle(app, tenant, node).await,
         from: terminal_name(&caller, &a.to),
         at: jiff::Timestamp::now(),
+        id: None,
     };
     let action = l::SessionAction::FormAnswer {
         form_id: a.form_id,
