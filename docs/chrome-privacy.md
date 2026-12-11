@@ -1,8 +1,8 @@
 # Privacy: Fleetlayer for Chrome
 
-Fleetlayer for Chrome lets the AI agents you run work in your own Chrome, in tabs you can see. It talks only to
-programs on your own computer and to the Fleetlayer dashboard you point it at. It sends nothing to us: no analytics,
-no crash reports, no tracking, and no account with us.
+Fleetlayer for Chrome lets the AI agents you run use your own Chrome, and you can watch every tab they open. It
+only talks to programs on your own computer and to the Fleetlayer dashboard you point it at. It doesn't send us
+anything: there are no analytics, crash reports or tracking, and you don't need an account with us.
 
 ## What it reads
 

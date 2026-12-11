@@ -12,20 +12,21 @@ Lets your Fleetlayer agents work in your own Chrome, each in a tab group named a
 
 **Description:**
 
-Let the AI agents you run with Fleetlayer work in your own Chrome, signed in to your own sites, in tabs you can
-watch.
+Fleetlayer for Chrome lets the AI agents you run with Fleetlayer use your own Chrome. They're signed in to the
+same sites you are, and you can watch every tab they open.
 
-Each agent works in a tab group named after it, so you can see at a glance which agent opened which tab. The side
-panel shows that agent's chat beside its tabs: read what it's doing and answer it without leaving the page. Give an
-agent one of your own tabs when you want it to pick up where you are.
+Each agent gets a tab group with its name on it. The side panel shows the agent's chat next to its tabs, so you can
+see what it's doing and answer its questions without switching windows. You can also hand an agent one of your own
+tabs and let it carry on from there.
 
-Agents can't use tabs you haven't given them, Chrome's own pages or other extensions' pages.
+Agents only use the tabs they opened and the ones you gave them. Chrome's own pages and other extensions' pages are
+off limits.
 
-Fleetlayer for Chrome talks only to programs on your own computer and to your own Fleetlayer dashboard. It sends
-nothing to us: no analytics, no tracking, no account.
+The extension only talks to programs on your computer and to your own Fleetlayer dashboard. It doesn't send us
+anything, and you don't need an account with us.
 
-It's open source (Apache 2.0), a fork of Microsoft's Playwright Extension, and works with Playwright MCP through
-Fleetlayer's browser tool. Setup: https://fleetlayer.ai/docs/chrome/
+It's open source under the Apache 2.0 licence. It started as a fork of Microsoft's Playwright Extension and works
+with Playwright MCP through Fleetlayer's browser tool. Setup guide: https://fleetlayer.ai/docs/chrome/
 
 **Category:** Developer Tools
 

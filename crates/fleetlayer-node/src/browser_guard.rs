@@ -104,6 +104,9 @@ const REFUSED_OFF_WEB: &[&str] = &[
 /// Fleetlayer for Chrome's extension ID, fixed by the `key` in `apps/chrome/manifest.json`: the extension whose own
 /// pages hold the debugger (sc-12017).
 pub const EXTENSION_ID: &str = "mmlmfjhmonkocbjadbfplnigmagldckm";
+/// The Chrome Web Store's build of Fleetlayer for Chrome, which has an ID of its own (sc-12065): its pages hold the
+/// debugger too.
+pub const STORE_EXTENSION_ID: &str = "lamdjhdobhfnkjjnodkjlibipgeeafig";
 
 /// A URL as Chrome reads it: tabs and line breaks anywhere dropped, control characters and spaces at either end trimmed.
 fn as_chrome_reads(url: &str) -> String {
@@ -120,7 +123,9 @@ pub fn frame_off_web(url: &str) -> bool {
     }
     let url = as_chrome_reads(url).to_ascii_lowercase();
     match url.strip_prefix("chrome-extension://") {
-        Some(rest) => rest.split(['/', '?', '#']).next() == Some(EXTENSION_ID),
+        Some(rest) => {
+            rest.split(['/', '?', '#']).next().is_some_and(|id| [EXTENSION_ID, STORE_EXTENSION_ID].contains(&id))
+        }
         None => true,
     }
 }
@@ -1385,7 +1390,11 @@ mod tests {
     #[test]
     fn a_tab_off_the_web_takes_nothing_but_leaving() {
         for mut g in [guard(), Guard::default()] {
-            for url in ["chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/panel.html", "chrome://settings/"] {
+            for url in [
+                "chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/panel.html",
+                "chrome-extension://lamdjhdobhfnkjjnodkjlibipgeeafig/panel.html",
+                "chrome://settings/",
+            ] {
                 // However the tab got there: found there when attached, or its page moving there.
                 let info = json!({"id": 1, "result": {"targetInfo": {"url": url}}});
                 assert!(g.inspected(7, &info).unwrap().contains("isn't on the web"));
