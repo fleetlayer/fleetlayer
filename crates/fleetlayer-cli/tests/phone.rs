@@ -45,6 +45,6 @@ fn phone_through_the_relay_answers_without_panicking() {
         .unwrap();
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!stderr.contains("panicked"), "{stderr}");
-    assert!(stderr.contains("can't pair with this computer yet"), "{stderr}");
+    assert!(stderr.contains("Scan the code `fleetlayer phone` prints instead"), "{stderr}");
     assert_ne!(out.status.code(), Some(0), "{stderr}");
 }

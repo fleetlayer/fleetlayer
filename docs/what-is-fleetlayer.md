@@ -49,9 +49,7 @@ away, and nobody can sign in as you without your device.
 2. **Get the phone app.** Install Fleetlayer from the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922)
    or [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app). The page you land on after making your passkey shows your fleet's address, with a button
    that opens it in the app (or a QR code to scan with your phone's camera, if you're on a computer). Type the address
-   in if the app asks for it, and sign in with your passkey. If the page sends you to the dashboard instead, your
-   fleet is reached through Fleetlayer's relay, which today's app can't use safely yet: ask the person who invited you
-   to connect your phone with Tailscale.
+   in if the app asks for it, and sign in with your passkey.
 3. **Say hello to your first agent.** The person who invited you will usually have started one for you. Open it in
    the app and tell it what you'd like help with, in your own words. You don't need special commands.
 

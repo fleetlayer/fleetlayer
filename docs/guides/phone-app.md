@@ -422,9 +422,8 @@ without, the page leads to both stores and then "Open in Fleetlayer", which rebu
 fragment. The scheme form takes optional `pair=` and `pin=` too.
 
 Android doesn't open the link in the app yet: its manifest has no `https` intent filter for fleetlayer.ai/connect,
-though the site serves `assetlinks.json` when `ANDROID_CERT_SHA256` is set. So on Android the page always opens in the
-browser. "Open in Fleetlayer" stays hidden there too until `appPairs` in `site/src/pages/connect.astro` is turned on,
-which waits for the App Store's app to read pins.
+though the site serves `assetlinks.json` when `ANDROID_CERT_SHA256` is set. So on Android the page opens in the
+browser, and its "Open in Fleetlayer" button opens the app with the same link.
 
 The pin is the SHA-256 of the control plane's TLS key (its certificate's SubjectPublicKeyInfo), base64url without
 padding. The control plane keeps that key when its certificate is renewed, so a certificate someone else got for the

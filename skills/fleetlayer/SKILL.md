@@ -621,10 +621,9 @@ the phone app) and confirm with their passkey. You can't enrol one for them, by 
 
 To connect their phone to the fleet, they run `fleetlayer phone` on the computer that runs the control plane (where
 they ran `fleetlayer up`) and scan its QR code with the phone's camera. The code pairs one phone, once, within 10
-minutes: it's theirs to scan, so never copy it into a message or a page. Today's App Store app also needs
-`fleetlayer phone --token` (an address and a token to paste into the app, theirs alone too), on a tailnet address
-only: through the relay it refuses, since today's app can't check the relay's pin, and Tailscale is the way in until
-the app's next update.
+minutes: it's theirs to scan, so never copy it into a message or a page. `fleetlayer phone --token` prints an
+address and a token to paste into the app instead (theirs alone too), on a tailnet address only: through the relay it
+refuses, since a pasted address carries no pin for the app to check.
 
 ## A role that's off until a window is open (the admin window)
 

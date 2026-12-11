@@ -1,6 +1,6 @@
 //! The signed-in page's next step for someone who'll use the phone app: install it, open it on this fleet, sign in with
-//! the passkey just made (sc-10137), or, for a fleet reached through the relay, what to do until the app checks its pin
-//! (sc-12233).
+//! the passkey just made (sc-10137). Through the relay, the link carries the control plane's pin for the app to check
+//! (sc-11359), and without one the page points elsewhere (sc-12233).
 
 use crate::web::{Settings, esc};
 
@@ -8,15 +8,11 @@ use crate::web::{Settings, esc};
 const STORES: &str = "<a href=\"https://apps.apple.com/app/fleetlayer/id6841242922\">App Store</a> or \
     <a href=\"https://play.google.com/store/apps/details?id=ai.fleetlayer.app\">Google Play</a>";
 
-/// Whether the phone app checks the pin in a link (sc-11359). The App Store app does from the update that pairs by
-/// code; sc-11310's release sets this to true, and the relay's fleets get the link and the address again.
-const APP_PINS: bool = false;
-
 /// The signed-in page's next step when an app on a phone signs in here: install it, type the fleet's address, sign in
 /// with the passkey just made. Someone who has just accepted an invite lands on this page, and it's what they do next.
-/// `reach` is the control plane's word on how phones reach it: through the relay, today's app couldn't tell the control
-/// plane from anyone else with a certificate for the name, and the passkey would sign in through them, so the page
-/// points to Tailscale instead; when it can't tell, the page names no address (sc-12233).
+/// `reach` is the control plane's word on how phones reach it. Through the relay, only the pin lets the app tell the
+/// control plane from anyone else with a certificate for the name, so the link carries it, and without a pin the page
+/// points to Tailscale instead. When it can't tell, the page names no address (sc-12233).
 pub(crate) fn phone_app_next(s: &Settings, reach: Option<&crate::control::Reach>) -> String {
     if !s.clients.iter().any(|c| c.device) {
         return String::new();
@@ -33,7 +29,7 @@ pub(crate) fn phone_app_next(s: &Settings, reach: Option<&crate::control::Reach>
     let relayed = matches!(reach, crate::control::Reach::Relay { .. }) || on_hosted_relay(f);
     let pin = match reach {
         _ if !relayed => None,
-        crate::control::Reach::Relay { pin: Some(pin) } if APP_PINS && is_pin(pin) => Some(pin.as_str()),
+        crate::control::Reach::Relay { pin: Some(pin) } if is_pin(pin) => Some(pin.as_str()),
         _ => return relay_next(s.dashboard.as_deref()),
     };
     // The app (0.2.1 on) opens on this fleet from the link, filled in, and waits for Continue (sc-10137). Without the
@@ -71,20 +67,20 @@ fn is_pin(pin: &str) -> bool {
     pin.len() == 43 && pin.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-/// The next step for a fleet reached through the relay, until the app checks the pin: the browser now, and what the
-/// person who invited them can do (wording by the craftsman).
+/// The next step for a fleet reached through the relay whose pin the page doesn't have: the browser, and what the
+/// person who invited them can do.
 fn relay_next(dashboard: Option<&str>) -> String {
     let browser = dashboard.map_or(String::new(), |d| {
         format!(
-            " Until then, use it in your browser: <a href=\"{0}\">{1}</a>.",
+            " Use your browser for now: <a href=\"{0}\">{1}</a>.",
             esc(d),
             esc(d.trim_start_matches("https://"))
         )
     });
     format!(
         "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
-         ({STORES}); you'll sign in to this fleet from the app's next update.{browser} \
-         Whoever invited you can make the app work today by \
+         ({STORES}). The app can't sign in to this fleet from here yet.{browser} Whoever invited you can \
+         make the app work by \
          <a href=\"https://fleetlayer.ai/docs/guides/your-phone/\">connecting the fleet with Tailscale</a>.</p></div>"
     )
 }

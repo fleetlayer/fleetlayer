@@ -38,9 +38,8 @@ The question arrives in `api`, labelled with who sent it, and the answer comes b
 
 ## Where to go next
 
-- **[Answer your agents from your phone](guides/your-phone.md):** scan the QR code `fleetlayer up` prints, then
-  paste the token `fleetlayer phone --token` prints into the app. On a computer reached through the relay, today's
-  app needs Tailscale for now: the guide says why.
+- **[Answer your agents from your phone](guides/your-phone.md):** scan the QR code `fleetlayer up` prints with your
+  phone's camera.
 - **Add another computer:** a server, a second Mac or a VM ([the ten-minute walkthrough](walkthrough.md) links two).
 - **See everything else it does:** [Features](features.md).
 - **Have your agent set it up.** Point it at https://fleetlayer.ai/llms.txt, which has every page as Markdown.
