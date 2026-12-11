@@ -14,6 +14,10 @@ pub use commits::*;
 
 pub const DEFAULT_TENANT: &str = "default";
 
+/// The scope of a token that reads the key log's subjects (`GET /v1/key-log/subjects`) and nothing else: an unattended
+/// key log monitor's (sc-12369). It has no `api::Scope`, so every other route refuses it.
+pub const KEY_LOG_SCOPE: &str = "key-log";
+
 /// How long a statement waits for another connection's write lock before failing with "database is locked".
 pub const BUSY_TIMEOUT: Duration = Duration::from_secs(15);
 /// The pause between batches of a prune, for the writes waiting behind it.
@@ -529,8 +533,8 @@ pub async fn add_scoped_token(
 ) -> anyhow::Result<String> {
     anyhow::ensure!(valid_name(name), "a token name is letters, digits, - and _");
     anyhow::ensure!(
-        matches!(scope, "read" | "admin" | "send" | "approve" | "delegate" | "speak" | "view"),
-        "a scope is read, admin, send, approve, delegate, speak or view"
+        matches!(scope, "read" | "admin" | "send" | "approve" | "delegate" | "speak" | "view" | KEY_LOG_SCOPE),
+        "a scope is read, admin, send, approve, delegate, speak, view or key-log"
     );
     anyhow::ensure!(
         scope != "approve" || owner.is_some(),

@@ -81,6 +81,9 @@ fn walk(kit: bool) {
         let checked = text(&check);
         assert!(check.status.success(), "key-log check: {checked}");
         assert!(checked.contains("without witnesses"), "{checked}");
+        // An unattended monitor on a machine with no admin key reads with a key-log token, and nothing else.
+        let (clean, checked) = f.check_with_key_log_token(&plane_id);
+        assert!(clean, "key-log check with a key-log token: {checked}");
     }
     let (signed, shown) = f.sign(&[]);
     assert!(signed, "sign-policy after the monitor's check:\n{shown}");

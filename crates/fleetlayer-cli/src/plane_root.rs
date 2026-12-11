@@ -25,15 +25,16 @@ pub enum KeyLogCommand {
     /// Check the key transparency log as its owner's monitor (docs/access-control.md, "The key log's monitor"): its
     /// checkpoint vouched for, cosigned by the witnesses you pin and grown from the last one this device checked; every
     /// subject's newest record logged with nothing after it and no unexplained gap; every leaf the control plane says
-    /// it logged late or again; no leaf it can't explain. Run it on a fleet-key admin's device, on a schedule. Writes
-    /// nothing to the control plane. Exits 0 when clean, 1 on a finding, 2 when it couldn't check.
+    /// it logged late or again; no leaf it can't explain. Run it on a schedule: on a fleet-key admin's device, or on an
+    /// unattended machine that pinned the fleet key (`show --root`) with a key-log token. Writes nothing to the control
+    /// plane. Exits 0 when clean, 1 on a finding, 2 when it couldn't check.
     Check {
         #[arg(long)]
         url: String,
-        /// An admin token file, for unattended runs: the control plane's admin token, which lists every subject the
-        /// log holds. Without it, this device's admin key signs for each read, asking for its passphrase.
-        #[arg(long, value_name = "FILE")]
-        admin_token_file: Option<PathBuf>,
+        /// A key-log token's file, for unattended runs: any machine that pinned the fleet key may check with one.
+        /// Without it, this device's admin key signs for each read, asking for its passphrase.
+        #[arg(long, value_name = "FILE", alias = "admin-token-file")]
+        token_file: Option<PathBuf>,
         /// A witness that must cosign. `<name>+<id>+<key>`, repeatable, pinned on the first run.
         #[arg(long = "witness", value_name = "KEY")]
         witnesses: Vec<String>,
@@ -1137,7 +1138,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
             action:
                 Some(KeyLogCommand::Check {
                     url,
-                    admin_token_file,
+                    token_file,
                     witnesses,
                     quorum,
                     rewitness,
@@ -1150,7 +1151,7 @@ async fn run_in(dir: &Path, command: RootCommand, json_out: bool, inputs: Inputs
         } => {
             let ask = crate::key_log_check::Ask {
                 url,
-                admin_token_file,
+                token_file,
                 witnesses,
                 quorum,
                 rewitness,

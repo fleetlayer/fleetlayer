@@ -199,8 +199,14 @@ pub fn post(port: u16, path: &str, headers: &[(&str, &str)], body: &str) -> (u16
 
 /// GET `path` on the control plane at `port`: its status and body.
 pub fn get(port: u16, path: &str) -> (u16, String) {
+    get_as(port, path, None)
+}
+
+/// GET `path` on the control plane at `port`, with `token` as its bearer when given: its status and body.
+pub fn get_as(port: u16, path: &str, token: Option<&str>) -> (u16, String) {
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-    let req = format!("GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nconnection: close\r\n\r\n");
+    let auth = token.map(|t| format!("authorization: Bearer {t}\r\n")).unwrap_or_default();
+    let req = format!("GET {path} HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\n{auth}connection: close\r\n\r\n");
     s.write_all(req.as_bytes()).unwrap();
     let mut reply = String::new();
     s.read_to_string(&mut reply).unwrap();
@@ -435,6 +441,30 @@ impl Fleet {
         t.expect("This device's passphrase: ");
         t.send(passphrase);
         t.finish()
+    }
+
+    /// An unattended key log monitor on the signer's machine, which holds no admin key (sc-12369): it pins the fleet key
+    /// by its ID and checks the log with a key-log token, which reads the subjects and nothing else. Whether it was
+    /// clean, and what it said.
+    pub fn check_with_key_log_token(&self, plane_id: &str) -> (bool, String) {
+        let token = ok("token add", self.plane.control_cli(&["token", "add", "key-log-monitor", "--scope", "key-log"]));
+        let token = token.trim();
+        assert!(token.starts_with("flt_"), "{token}");
+        assert_eq!(get_as(self.port, "/v1/key-log/subjects", Some(token)).0, 200);
+        for path in ["/v1/fleet", "/v1/events", "/v1/approvals", "/v1/people", "/v1/policy/versions?tenant=default"] {
+            let (code, body) = get_as(self.port, path, Some(token));
+            assert!(matches!(code, 401 | 403), "a key-log token read {path}: {code} {body}");
+        }
+        let pins = std::fs::read_to_string(self.a.home.join(".config/fleetlayer/plane-roots.json")).unwrap();
+        let pins: serde_json::Value = serde_json::from_str(&pins).unwrap();
+        let fleet_key = pins[plane_id]["root"].as_str().expect("the fleet key's ID").to_string();
+        let m = &self.signer;
+        ok("root show", self.with(m, &["plane", "root", "show", "--url", &self.url, "--root", &fleet_key]));
+        let file = m.home.join("key-log-token");
+        std::fs::write(&file, token).unwrap();
+        let args = ["plane", "root", "key-log", "check", "--url", &self.url, "--no-witnesses", "--token-file"];
+        let out = self.with(m, &[&args[..], &[file.to_str().unwrap()]].concat());
+        (out.status.success(), text(&out))
     }
 
     /// `m`'s key log monitor checks the log, with no witnesses.
