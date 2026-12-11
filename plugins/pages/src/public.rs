@@ -281,9 +281,8 @@ fn public_type(path: &Path) -> Option<&'static str> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
     match ext.as_str() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "svg" | "ico" | "css" | "html" | "htm" | "txt" | "log"
-        | "csv" | "diff" | "patch" | "pdf" | "mp4" | "webm" | "woff2" | "woff" | "ttf" | "otf" => {
-            Some(web::content_type(path))
-        }
+        | "csv" | "diff" | "patch" | "pdf" | "mp4" | "m4v" | "webm" | "mov" | "mp3" | "m4a" | "aac" | "wav" | "ogg"
+        | "oga" | "opus" | "flac" | "woff2" | "woff" | "ttf" | "otf" => Some(web::content_type(path)),
         _ => None,
     }
 }

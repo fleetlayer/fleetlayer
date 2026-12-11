@@ -48,6 +48,9 @@ one link for everyone who may read the space, whichever agent or model wrote it.
    - An image is `![What it shows](img/shot.jpg)`; the text in the brackets is its caption. Images on consecutive lines
      (no blank line between them) make a gallery; phone screenshots get narrower columns. An image in a paragraph of
      its own is shown at its own size. Every image opens in a lightbox.
+   - The same line with an audio or video file (`![Calm voice](voices/calm.mp3)`, `![The demo](demo.mp4)`) plays it in
+     place, never by itself; audio lines together are a column of labelled players. Don't link to media you want heard:
+     a link downloads it.
    - `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]` and `> [!CAUTION]` on the first line of a block quote
      make a callout.
    - Tables, lists, task lists, code blocks, footnotes and links are ordinary Markdown. Link to the page's own files by
