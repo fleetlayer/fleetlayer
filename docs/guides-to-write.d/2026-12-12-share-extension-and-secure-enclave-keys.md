@@ -8,11 +8,13 @@ machine that takes only sealed messages were refused, while the same message sen
 
 **How it was solved:** the key is made in the App Group, which both the app and the extension have in their
 entitlements: `kSecAttrAccessGroup` set to the App Group's ID when making the key, and in every query that finds or
-deletes it. A query with no group searches every group the process can reach, so without the group in the query the
+deletes it. Every extension in the App Group can then sign with that key, so keep only a key of narrow use there
+(Fleetlayer's signs only messages), and keep keys that approve in the app's own group. A query with no group searches every group the process can reach, so without the group in the query the
 app could still find an old key that the extension can't. A Secure Enclave key can't be exported or moved, so an
 existing key can't be carried across. The app makes a new key in the shared group and vouches for it again (one Face
-ID), then deletes the old one. The extension never makes or vouches for a key: it can't show Face ID reliably. Until
-the app has set the key up, a message that must be sealed waits for the app.
+ID), then deletes the old one. The extension never makes or vouches for a key: it can't show Face ID reliably. A
+message the extension can't seal never goes in the clear to a machine that takes sealed messages: it waits for the
+app, which can ask the person.
 
 **Where it lives now:** `SecureEnclaveKeys(group)` in the mobile app's iOS code, `MessagesKey(previous = …)` for the
 move, and `SealingAs` without a vouch for the share sheet (sc-12541). It belongs in a guide to building an iPhone app

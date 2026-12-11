@@ -333,19 +333,26 @@ class ShareIn(
         val attempt = again ?: build(shown, to, text, items) ?: return false
         tried = attempt
         // Sealed where the machine and this phone can (sc-12541); the fleet's word on the machines comes first.
+        if (live.isEmpty()) refresh()
         val sealing = sealing(shown)
-        if (sealing != null && live.isEmpty()) refresh()
         val sealed = sealing?.seal(attempt.message, attempt.images, attempt.files) ?: Sealing.Clear
+        // A machine that takes sealed messages never gets one in the clear from here: the share sheet can't ask the
+        // person, as the app does. It waits for the app, which seals it (or says why it can't) and sends it.
+        if (sealed !is Sealing.Sealed && sealTarget(to)?.takesSealed == true) {
+            val why = (sealed as? Sealing.TryLater)?.why ?: SEALED_BY_APP
+            return queue(attempt, why) ?: failed(SaySealer.CANT_SEAL, text, keep = true)
+        }
         val outcome = when (sealed) {
             is Sealing.Sealed -> client.say(attempt.message, sealed = sealed.sealed)
             Sealing.Clear -> client.say(attempt.message, attempt.images, attempt.files)
-            // Not sealed here, and not to go in the clear: the app seals it.
-            is Sealing.Refused -> return queue(attempt, ONLY_SEALED) ?: failed(sealed.why, text, keep = true)
+            // Sealed to before, and the machine isn't listed as taking sealed messages now: never in the clear.
+            is Sealing.Refused -> return queue(attempt, SEALED_BY_APP) ?: failed(sealed.why, text, keep = true)
             is Sealing.TryLater -> return queue(attempt, sealed.why) ?: failed(sealed.why, text, keep = true)
         }
-        // A machine that takes only sealed messages refuses one in the clear: the app seals it and sends it.
-        if (outcome is SendOutcome.Refused && sealed == Sealing.Clear && sealTarget(to)?.takesSealed == true) {
-            return queue(attempt, ONLY_SEALED) ?: failed(outcome.why, text)
+        // The fleet didn't say where it was going (no answer before it went), and the machine turned it away in the
+        // clear: it may take only sealed messages, so the app tries, and says why if it can't.
+        if (outcome is SendOutcome.Refused && sealed == Sealing.Clear && sealing != null && sealTarget(to) == null) {
+            return queue(attempt, SEALED_BY_APP) ?: failed(outcome.why, text)
         }
         return when (outcome) {
             is SendOutcome.Sent -> sent(attempt)
@@ -520,8 +527,8 @@ class ShareIn(
     }
 
     companion object {
-        /** Why a message waits for the app: said after "Not delivered yet: ". */
-        const val ONLY_SEALED = "its machine takes only sealed messages"
+        /** Why a message waits for the app to seal it: said after "Not delivered yet: ". */
+        const val SEALED_BY_APP = "the app seals it first"
 
         fun order(sessions: List<HandoffSession>, last: String?): List<HandoffSession> {
             fun rank(s: HandoffSession): Int = when {

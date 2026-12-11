@@ -72,8 +72,10 @@ internal expect val simulatorBuild: Boolean
  * Unlike the iPhone app, a simulator never gets a stand-in key in the ordinary keychain: there's no Secure Enclave
  * there, so it can't approve, and says so.
  *
- * With [group] (the App Group), its keys are made and found in that group alone, which the share extension can reach
- * too: where the messages key is kept, so the share sheet seals what it sends (sc-12541).
+ * With [group] (the App Group), its keys are made and found in that group alone: where the messages key is kept, so the
+ * share sheet seals what it sends (sc-12541). Every program in the App Group can sign with a key there: the share
+ * extension and the notifications extension, both our own. The messages key signs only says, so that's all they could
+ * sign. Keys that approve are never made with a group.
  */
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
 class SecureEnclaveKeys(private val group: String? = null) : ApproverHardware {

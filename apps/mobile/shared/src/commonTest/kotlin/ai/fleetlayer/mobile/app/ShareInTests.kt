@@ -193,32 +193,59 @@ class ShareInTests {
         assertFalse("hello" in sent, sent)
     }
 
-    @Test
-    fun aMessageTheShareSheetCantSealWaitsForTheAppWhereTheMachineTakesOnlySealedOnes() = runTest {
-        // Turned away in the clear by a machine that takes only sealed messages: the app seals it and sends it.
+    /** A share sheet for `api@mac` on [sealedFleet]: counts what it says, and leaves what waits in its own folder. */
+    private class Counted(val share: ShareIn, val says: () -> Int, val left: MemoryFolder)
+
+    private fun counted(sealingFor: (HandoffFleet, (String) -> SealTarget?) -> SaySealing?, fleet: String = sealedFleet, answer: Pair<Int, String> = 200 to "{}"): Counted {
         var says = 0
-        val sent = MemoryFolder()
+        val left = MemoryFolder()
         val share = ShareIn(
-            handoff(), tokens(home),
-            { Scripted { r -> if (r.path == "v1/fleet") 200 to sealedFleet else { says++; 403 to """{"error":"this node takes people's messages only sealed to it"}""" } } },
-            tiny, sentFolder = sent, sealingFor = sealing(Sealer(Sealing.Clear)),
+            handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to fleet else { says++; answer } } }, tiny,
+            sentFolder = left, sealingFor = sealingFor,
         )
         share.chosen = "api@mac"
-        assertTrue(share.send("hello", emptyList()))
-        assertEquals(1, says)
-        assertEquals(ShareState.Queued(ShareIn.ONLY_SEALED), share.state)
-        assertTrue(sent.names().any { it.endsWith(".json") }, "left for the app")
+        return Counted(share, { says }, left)
+    }
 
-        // One it mustn't send in the clear isn't sent at all: it waits for the app.
-        says = 0
-        val refused = ShareIn(
-            handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to sealedFleet else { says++; 200 to "{}" } } }, tiny,
-            sentFolder = MemoryFolder(), sealingFor = sealing(Sealer(Sealing.Refused("Not sent."))),
-        )
-        refused.chosen = "api@mac"
-        assertTrue(refused.send("hello", emptyList()))
-        assertEquals(0, says)
-        assertEquals(ShareState.Queued(ShareIn.ONLY_SEALED), refused.state)
+    @Test
+    fun aMessageTheShareSheetCantSealNeverGoesInTheClearToAMachineThatTakesSealedOnes() = runTest {
+        // However it comes to be unsealed: no sealing for the fleet (the phone doesn't approve, or the app hasn't said
+        // who seals), or a sealer that answers Clear (the key isn't vouched yet, the approver can't be read), or one
+        // that refuses. Each waits for the app under its own ID, and nothing is said.
+        for (sealingFor in listOf<(HandoffFleet, (String) -> SealTarget?) -> SaySealing?>(
+            { _, _ -> null },
+            sealing(Sealer(Sealing.Clear)),
+            sealing(Sealer(Sealing.Refused("Not sent."))),
+        )) {
+            val c = counted(sealingFor)
+            assertTrue(c.share.send("hello", emptyList()))
+            assertEquals(0, c.says(), "never said in the clear")
+            assertEquals(ShareState.Queued(ShareIn.SEALED_BY_APP), c.share.state)
+            assertTrue(c.left.names().any { it.endsWith(".json") }, "left for the app")
+        }
+        // The sign-in service can't be reached: it waits for the app, saying so.
+        val later = counted(sealing(Sealer(Sealing.TryLater(SaySealer.UNREACHABLE))))
+        assertTrue(later.share.send("hello", emptyList()))
+        assertEquals(0, later.says())
+        assertEquals(ShareState.Queued(SaySealer.UNREACHABLE), later.share.state)
+    }
+
+    @Test
+    fun aMachineThatDoesntTakeSealedMessagesGetsItInTheClear() = runTest {
+        val plain = """{"nodes":[{"name":"mac"}],"sessions":[{"node":"mac","sessionId":"1","meta":{"tab":"api"},"status":"idle"}]}"""
+        val c = counted(sealing(Sealer(Sealing.Clear)), fleet = plain)
+        assertTrue(c.share.send("hello", emptyList()))
+        assertEquals(1, c.says())
+        assertIs<ShareState.Sent>(c.share.state)
+    }
+
+    @Test
+    fun turnedAwayInTheClearWhereTheFleetDidntSayWhereItGoesItWaitsForTheApp() = runTest {
+        // The fleet's answer doesn't list the session, and its machine refuses a message in the clear.
+        val c = counted(sealing(Sealer(Sealing.Clear)), fleet = """{"nodes":[],"sessions":[]}""", answer = 403 to """{"error":"this node takes people's messages only sealed to it"}""")
+        assertTrue(c.share.send("hello", emptyList()))
+        assertEquals(1, c.says())
+        assertEquals(ShareState.Queued(ShareIn.SEALED_BY_APP), c.share.state)
     }
 
     @Test
@@ -417,7 +444,7 @@ class SharedMessageTests {
         assertTrue(folder.files.isEmpty(), "nothing for the app: it's in the session's box, ${folder.files.keys}")
         assertTrue(share.sendAnyway())
         assertIs<ShareState.Sent>(share.state)
-        val id = Regex("\"messageId\":\"([^\"]+)\"").find(body(asked.first()))!!.groupValues[1]
+        val id = Regex("\"messageId\":\"([^\"]+)\"").find(body(asked.first { it.path == "v1/sessions/say" }))!!.groupValues[1]
         val anyway = asked.single { it.path == "v1/sessions/send-anyway" }
         assertTrue("\"messageId\":\"$id\"" in body(anyway), body(anyway))
         assertEquals("a long first paragraph", SharedMessage.take(folder, home).single().first.text)

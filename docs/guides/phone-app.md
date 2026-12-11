@@ -467,10 +467,12 @@ all through one App Group:
 - **The messages key**, so what's shared goes sealed as the app's messages do (sc-12541). The iPhone app makes it in
   the Secure Enclave with the App Group as its Keychain access group, and finds and deletes it there alone; one made
   before then, in the app's own group, is deleted when the new one is made, and the app vouches for the new one with
-  one Face ID the next time it seals. The handoff names each fleet's approver key ID and sign-in service. The extension
-  seals with that key, and never makes or vouches for one. A message it can't seal goes in the clear only to a machine
-  that takes that; to a machine that takes only sealed messages, it waits for the app, which seals it and sends it. The
-  extension keeps its own list of machines sealed to: one it has sealed to never gets a message in the clear from it.
+  one Face ID the next time it seals. The handoff names each fleet's approver key ID and sign-in service. The notifications
+  extension is in the App Group too, so it could sign with the key as well; the key signs only messages, and the
+  approver keys stay in the app's own group. The share extension seals with the key, and never makes or vouches for
+  one. A message it can't seal never goes in the clear to a machine that takes sealed messages: it waits for the app,
+  which seals it (or says why it can't) and sends it. The extension keeps its own list of machines sealed to: one it
+  has sealed to never gets a message in the clear from it.
 - **Suggestions.** Each session the person opens is donated as an `INSendMessageIntent` (its identifier the session's
   address), which puts it in the share sheet's top row; the extension lists `INSendMessageIntent` in `IntentsSupported`
   and reads `extensionContext.intent` to pick it. The app needs `NSUserActivityTypes` with `INSendMessageIntent` too.
