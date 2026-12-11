@@ -168,8 +168,8 @@ pub enum RootCommand {
         #[arg(long)]
         unlogged_root: bool,
     },
-    /// Every admin device lost, or one stolen: use the recovery kit to make this device the only admin. Writes a new
-    /// kit to `--kit-out`; the old one stops working.
+    /// `fleetlayer recover`, by the name kits saved before it print (hidden).
+    #[command(hide = true)]
     Recover {
         #[arg(long)]
         url: String,

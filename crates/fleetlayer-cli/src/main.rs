@@ -152,6 +152,21 @@ enum Command {
         #[command(subcommand)]
         command: PlaneCommand,
     },
+    /// Make this computer the fleet's only admin device, using your recovery kit.
+    ///
+    /// For when every admin device is lost, or one was stolen. It writes a new recovery kit to `--kit-out`, and the
+    /// old one stops working (docs/plane-root.md).
+    Recover {
+        /// The control plane's address, as your kit gives it.
+        #[arg(long)]
+        url: String,
+        /// The recovery kit file. Without it you're asked to type the recovery code.
+        #[arg(long)]
+        kit: Option<std::path::PathBuf>,
+        /// Where to write the new recovery kit. Must not exist yet.
+        #[arg(long)]
+        kit_out: std::path::PathBuf,
+    },
     /// This node's workload identity: the key it proves who it is with to the sign-in service, for short-lived tokens
     /// that OpenBao trusts (`bao://` references in `fleetlayer secrets run`).
     Identity {
@@ -2426,6 +2441,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 PlaneCommand::Chain { command } => plane_chain::run(command, cli.json).await,
             };
         }
+        Command::Recover { .. } => {
+            let Command::Recover { url, kit, kit_out } = cli.command else { unreachable!() };
+            return plane_root::run(plane_root::RootCommand::Recover { url, kit, kit_out }, cli.json).await;
+        }
         Command::Services { rest } => return up::services(rest),
         Command::MoveReceive { step, args } => return relocate::receive(step, args).await,
         Command::Move(_) => {
@@ -2543,6 +2562,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         | Command::Move(_)
         | Command::MoveReceive { .. }
         | Command::Plane { .. }
+        | Command::Recover { .. }
         | Command::Contracts
         | Command::Provider => {
             unreachable!("handled before connecting")
@@ -4150,6 +4170,21 @@ mod cli_definition_tests {
     #[test]
     fn the_command_line_definition_is_consistent() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn recover_is_a_command_of_its_own_and_saved_kits_old_name_still_works() {
+        let new = ["fleetlayer", "recover", "--url", "https://p", "--kit-out", "new.txt"];
+        assert!(matches!(Cli::try_parse_from(new).unwrap().command, Command::Recover { .. }));
+        let old = ["fleetlayer", "plane", "root", "recover", "--url", "https://p", "--kit-out", "new.txt"];
+        let Command::Plane { command: PlaneCommand::Root { command } } = Cli::try_parse_from(old).unwrap().command
+        else {
+            panic!("the old name doesn't parse")
+        };
+        assert!(matches!(command, plane_root::RootCommand::Recover { .. }));
+        let mut cmd = Cli::command();
+        let root = cmd.find_subcommand_mut("plane").unwrap().find_subcommand_mut("root").unwrap();
+        assert!(root.find_subcommand("recover").unwrap().is_hide_set(), "only `fleetlayer recover` is shown");
     }
 
     #[test]

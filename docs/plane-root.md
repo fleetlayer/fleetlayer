@@ -199,8 +199,10 @@ node (`fleetlayer plane root show --root fr_…`).
 Every admin device lost, or one of them stolen:
 
 ```sh
-fleetlayer plane root recover --url https://fleet.example.com --kit ~/recovery-kit.txt --kit-out ~/new-kit.txt
+fleetlayer recover --url https://fleet.example.com --kit ~/recovery-kit.txt --kit-out ~/new-kit.txt
 ```
+
+(An older kit may print it as `fleetlayer plane root recover`, which works too.)
 
 Without `--kit` it asks you to type the code. This device becomes the control plane's only admin, a new kit is written to
 `--kit-out`, and the old kit stops working. A key this device had for the control plane before is kept beside the new one,

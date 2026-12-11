@@ -670,7 +670,7 @@ do](https://fleetlayer.ai/docs/access-control/#what-an-untrusted-control-plane-c
 ## The fleet key and recovery kit: the person's, never yours
 
 A control plane's admins are device keys made and signed on the person's own device (`fleetlayer plane root`,
-[fleet key](https://fleetlayer.ai/docs/plane-root/)). Never run `fleetlayer plane root init` or `recover` for the
+[fleet key](https://fleetlayer.ai/docs/plane-root/)). Never run `fleetlayer plane root init` or `fleetlayer recover` for the
 person, never ask for or read their recovery kit or code, and never store one: they run those themselves, in a
 terminal, and keep the kit where no agent can read it. You may run `fleetlayer plane root show --url <plane>` to see the
 admins; if it says the fleet key changed, was rolled back, or that the address now shows another control plane, stop and tell the
