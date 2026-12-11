@@ -1,0 +1,1 @@
+- **Switches in the phone app give a light tap when you flip them** (sc-12499), as the system's own switches do.
