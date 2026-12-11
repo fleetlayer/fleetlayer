@@ -24,6 +24,8 @@ final class ShotsTests: XCTestCase {
         Screen(name: "first-sessions", arguments: ["-demoFleet", "one"], shows: "Your sessions show up here"),
         Screen(name: "first-machines", arguments: ["-demoFleet", "one", "-place.tab", "2"], shows: "laptop"),
         Screen(name: "sessions", arguments: [], shows: "Paused for usage until"),
+        // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
+        Screen(name: "sessions-icons", arguments: ["-demoIcons"], shows: "Writing the invoice export"),
         Screen(name: "conversation", arguments: ["-place.sessions", "planning-1@server"], shows: "Why do some rows show twice?"),
         // At work: the last run of tool steps opened into its panel, and the working line with its clock.
         Screen(

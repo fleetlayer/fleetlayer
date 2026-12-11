@@ -33,6 +33,8 @@ data class ViewSettings(
     val theme: Theme = Theme.SYSTEM,
     /** Icons are drawn. Off, every icon stays as it was set and none is shown. */
     val showIcons: Boolean = true,
+    /** Each row names its session's machine, where the list isn't grouped by machine already (sc-12468). */
+    val showMachine: Boolean = false,
     /** Icons given by a session's name, the first that matches. Kept on this phone. */
     val iconRules: List<IconRule> = emptyList(),
     /** Sessions (by address) whose icon is one of the saved pictures. Kept on this phone, as the pictures are. */
@@ -78,6 +80,7 @@ data class ViewSettings(
             "size" to JsonPrimitive(size.raw),
             "theme" to JsonPrimitive(theme.raw),
             "showIcons" to JsonPrimitive(showIcons),
+            "showMachine" to JsonPrimitive(showMachine),
             "iconRules" to JsonArray(iconRules.map { it.toJson() }),
             "imageIcons" to JsonObject(imageIcons.mapValues { JsonPrimitive(it.value) }),
             "pictures" to JsonArray(pictures.map(::JsonPrimitive)),
@@ -105,6 +108,7 @@ data class ViewSettings(
                 size = read("size", RowSize.REGULAR) { RowSize.fromJson(it) },
                 theme = read("theme", Theme.SYSTEM) { Theme.fromJson(it) },
                 showIcons = read("showIcons", true) { it.asBoolean() },
+                showMachine = read("showMachine", false) { it.asBoolean() },
                 iconRules = read("iconRules", emptyList()) { list -> list.asList { IconRule.fromJson(it) } },
                 imageIcons = read("imageIcons", emptyMap()) { map -> map.asMap { it.asString() } },
                 pictures = read("pictures", emptyList()) { list -> list.asList { it.asString() } },

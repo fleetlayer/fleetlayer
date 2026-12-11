@@ -3,6 +3,8 @@ package ai.fleetlayer.mobile.demo
 import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.DisplayClock
+import ai.fleetlayer.mobile.core.HexColour
+import ai.fleetlayer.mobile.core.SessionIcon
 import ai.fleetlayer.mobile.core.ShareLevel
 import ai.fleetlayer.mobile.core.Theme
 import ai.fleetlayer.mobile.core.Transport
@@ -80,6 +82,8 @@ data class DemoOptions(
      * phone, its question gone from the list. Opened as `-demoPage todo:<WITHDRAWN_ID>`.
      */
     val withdrawn: Boolean = false,
+    /** Server's sessions have icons (`-demoIcons`), for the picture of rows with icons (sc-12468). */
+    val icons: Boolean = false,
     /** As just installed, with no fleet (`-fresh`): the sign-in screen. */
     val fresh: Boolean = false,
     /** The phone's lock over the app (`-demoLocked`), its prompt cancelled: the lock screen's picture. */
@@ -189,6 +193,7 @@ data class DemoOptions(
                 session = after("-place.sessions"),
                 extras = "-demoExtras" in arguments,
                 withdrawn = "-demoWithdrawn" in arguments,
+                icons = "-demoIcons" in arguments,
                 fresh = "-fresh" in arguments,
                 locked = "-demoLocked" in arguments,
                 approver = "-demoApprover" in arguments,
@@ -252,7 +257,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     /** With `-demoExtras`: `docs` asked a question without stopping (sc-10287), until it's answered. */
     private var formOpen = options.extras || options.form == "yes-no"
-    private var view: JsonObject = obj("groups" to JsonArray(emptyList()), "icons" to JsonObject(emptyMap()))
+    private var view: JsonObject = obj("groups" to JsonArray(emptyList()), "icons" to if (options.icons) DEMO_ICONS else JsonObject(emptyMap()))
     private var viewRev = 0
     private var rev = 1
 
@@ -1461,6 +1466,12 @@ private val START_OPTIONS = obj(
             ),
         ),
     ),
+)
+
+/** Icons for server's sessions with `-demoIcons`: a letter on a colour each. */
+private val DEMO_ICONS = JsonObject(
+    listOf("planning" to "#3B82F6", "billing" to "#22A06B", "docs" to "#D9467E", "onboarding" to "#8B5CF6", "mobile" to "#E2832B")
+        .associate { (tab, colour) -> "$tab@server" to SessionIcon(text = tab.take(1).uppercase(), colour = HexColour.parse(colour)).toJson() },
 )
 
 /** What each made-up session is doing, as the fleet's summary line says it. */

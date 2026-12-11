@@ -62,6 +62,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "first-sessions" to Screen(listOf("-demoFleet", "one"), "Your sessions show up here"),
             "first-machines" to Screen(listOf("-demoFleet", "one", "-place.tab", "2"), "laptop"),
             "sessions" to Screen(listOf(), "Paused for usage until"),
+            // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
+            "sessions-icons" to Screen(listOf("-demoIcons"), "Writing the invoice export"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
             // At work: the last run of tool steps opened into its panel, and the working line with its clock.
             "conversation-working" to Screen(listOf("-demoWorking", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
