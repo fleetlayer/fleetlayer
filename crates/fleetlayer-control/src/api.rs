@@ -78,6 +78,9 @@ pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
             "delegate" => Some(Scope::Delegate),
             "speak" => Some(Scope::Speak),
             "view" => Some(Scope::View),
+            // A key-log token reads the key log's subjects and nothing else: no scope here, so every route but that
+            // one refuses it (`key_subjects::is_key_log_token`, sc-12369)
+            db::KEY_LOG_SCOPE => None,
             // A scope this release doesn't know (a newer one's, after a rollback) reads nothing
             _ => None,
         },

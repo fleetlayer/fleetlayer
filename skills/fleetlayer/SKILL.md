@@ -688,9 +688,10 @@ device. Give them the command it names; if
 them: tell them, since they check that version with the admin who signed it. If it warns that a version was signed by
 someone who isn't an admin any more, never add `--accept-removed-signers` for them: that's for their own scripts, once
 they've checked those versions with the other admins. If it asks for the key log monitor to run first, give them the
-`fleetlayer plane root key-log check` command it names. Without `--admin-token-file` it asks for the device's
+`fleetlayer plane root key-log check` command it names. Without `--token-file` it asks for the device's
 passphrase, so it's the person's to run; an agent may run it only where the person has set it up with
-`--admin-token-file`. Never add `--no-witnesses`, `--accept` or `--unlogged-root` yourself: each says the log can't
+`--token-file` (a key-log token, which reads the key log's subjects and nothing else). When asked to set up an
+unattended monitor, use a key-log token (`fleetlayer admin token add <name> --scope key-log`), never the admin token. Never add `--no-witnesses`, `--accept` or `--unlogged-root` yourself: each says the log can't
 be checked, which is the person's call. If it says the key log doesn't show the fleet key as the newest, or that the
 control plane stopped serving its log, tell the person: their control plane may be hiding a newer fleet key.
 

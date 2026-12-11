@@ -1,5 +1,6 @@
 //! `fleetlayer plane root key-log check`: the owner's key log monitor (sc-11086, docs/access-control.md, "The key
-//! log's monitor"). One run on a fleet-key admin's device reads the whole key transparency log and reports:
+//! log's monitor"). One run on a fleet-key admin's device, or on any machine that pinned the fleet key with a key-log
+//! token (sc-12369), reads the whole key transparency log and reports:
 //!
 //! 1. continuity: the checkpoint is signed by a key a current admin vouched for, its pinned witnesses cosigned it, and
 //!    its tree grows from the one this device kept last (never smaller, the same root at the old size);
@@ -567,8 +568,8 @@ pub fn pin_witnesses(st: &mut State, ask: &Ask, base: &str) -> Result<Vec<String
 /// What the person asked for.
 pub struct Ask {
     pub url: String,
-    /// The control plane's admin token; without it, the subjects are read with proofs from this device's key.
-    pub admin_token_file: Option<PathBuf>,
+    /// A key-log (or admin) token's file; without it, the subjects are read with proofs from this device's key.
+    pub token_file: Option<PathBuf>,
     pub witnesses: Vec<String>,
     pub quorum: Option<usize>,
     pub rewitness: bool,
@@ -578,8 +579,9 @@ pub struct Ask {
     pub every: i64,
 }
 
-/// How a run reads the subjects, which only the fleet key's admins may list: with the control plane's admin token, or
-/// with a proof signed by this device's admin key for each request (sc-12342).
+/// How a run reads the subjects, which only the fleet key's admins and key-log tokens may list: with a token (a key-log
+/// token, sc-12369, or the admin token), or with a proof signed by this device's admin key for each request
+/// (sc-12342).
 pub enum Reader {
     Token(zeroize::Zeroizing<String>),
     Device(Box<dyn FnMut() -> anyhow::Result<String> + Send>),
@@ -655,18 +657,23 @@ pub async fn check(config_dir: &Path, state_dir: &Path, ask: &Ask, now: i64) -> 
     let (id, versions, s, _) = crate::plane_root::fetch_for(&client, &base, &pins, None, false, None).await?;
     let pin = pins.get(&id);
     crate::plane_root::check_pin(pin, &versions, &s)?;
-    let me = pin.and_then(|p| p.device.as_deref());
-    if !s.admins.iter().any(|a| Some(a.kid.as_str()) == me) {
-        anyhow::bail!(
-            "this device isn't an admin of control plane {id}'s fleet key, and only a fleet-key admin can explain \
-             every leaf of its key log: run this on an admin's device"
-        );
-    }
-    let mut reader = match &ask.admin_token_file {
+    // With a token (a key-log token on an unattended machine, sc-12369), any machine that pinned the fleet key may
+    // check; without one, this device's admin key signs each read, so it must be one of the fleet key's admins.
+    let mut reader = match &ask.token_file {
         Some(f) => {
             Reader::Token(zeroize::Zeroizing::new(std::fs::read_to_string(f).with_context(|| f.display().to_string())?))
         }
-        None => Reader::Device(Box::new(crate::plane_root::key_log_reader(config_dir, &id, &s.root, &s.plane))),
+        None => {
+            let me = pin.and_then(|p| p.device.as_deref());
+            if !s.admins.iter().any(|a| Some(a.kid.as_str()) == me) {
+                anyhow::bail!(
+                    "this device isn't an admin of control plane {id}'s fleet key, so it can't sign the key log's \
+                     reads: run this on an admin's device, or give it a key-log token (--token-file; `fleetlayer \
+                     admin token add <name> --scope key-log` on the control plane)"
+                );
+            }
+            Reader::Device(Box::new(crate::plane_root::key_log_reader(config_dir, &id, &s.root, &s.plane)))
+        }
     };
     let path = fleetlayer_plane::key_log_monitor::path(state_dir, &id);
     let mut st = read_state(&path)?.unwrap_or_default();

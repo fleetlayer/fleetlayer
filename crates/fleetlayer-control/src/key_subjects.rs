@@ -1,4 +1,4 @@
-//! `GET /v1/key-log/subjects` (admin token, or a fleet key admin device's proof; read only): what the owner's key log monitor checks the log against
+//! `GET /v1/key-log/subjects` (admin token, a `key-log` token, or a fleet key admin device's proof; read only): what the owner's key log monitor checks the log against
 //! (sc-11086, `fleetlayer plane root key-log check`). The control plane's heads, the newest record it serves for each
 //! subject (the fleet key, each tenant's signed policy, each device chain), and the leaves its audit log says it
 //! logged late (`key_log.backfill`) or again (`key_log.rebuild`).
@@ -14,6 +14,10 @@
 //! with a [`ReadProof`] (sc-12342): one per request, bound to this route, this control plane and the root, signed in
 //! the last minute, by an admin of the root now. Each is taken once ([`Seen`]); nothing else reads that kind of proof,
 //! so it opens no other route and writes nothing.
+//!
+//! An unattended monitor reads it with a `key-log` token (sc-12369, `fleetlayer admin token add <name> --scope
+//! key-log`): the one token that reads this and nothing else. It has no [`Scope`] (`scope_of` gives it none, like a
+//! scope a release doesn't know), so every other route refuses it; only [`is_key_log_token`] here names it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -75,8 +79,16 @@ impl Seen {
     }
 }
 
-/// `GET /v1/key-log/subjects`: with the admin token, or a fleet key admin device's [`ReadProof`] in the
-/// `fleetlayer-admin-proof` header.
+/// Whether the request's bearer token is one of the default tenant's `key-log` tokens.
+pub(crate) async fn is_key_log_token(db: &Db, headers: &HeaderMap) -> anyhow::Result<bool> {
+    let Some(token) = crate::api::bearer(headers) else { return Ok(false) };
+    Ok(crate::db::token_info(db, token)
+        .await?
+        .is_some_and(|(tenant, scope, _)| tenant == crate::db::DEFAULT_TENANT && scope == crate::db::KEY_LOG_SCOPE))
+}
+
+/// `GET /v1/key-log/subjects`: with the admin token, a `key-log` token, or a fleet key admin device's [`ReadProof`]
+/// in the `fleetlayer-admin-proof` header.
 pub async fn get(
     State(app): State<Arc<App>>,
     method: Method,
@@ -84,14 +96,17 @@ pub async fn get(
     headers: HeaderMap,
 ) -> Result<Json<Value>, Refusal> {
     let proof = headers.get(fleetlayer_plane::policy_read::HTTP_HEADER);
-    match (crate::api::scope_of(&app, &headers).await, proof) {
+    let scope = crate::api::scope_of(&app, &headers).await;
+    let monitor = scope.is_none() && is_key_log_token(&app.db, &headers).await.map_err(internal)?;
+    match (scope, proof) {
         (Some(Scope::Admin), _) => {}
-        (Some(_), None) => return Err((StatusCode::FORBIDDEN, "an admin token is needed".into())),
+        (None, _) if monitor => {}
+        (Some(_), None) => return Err((StatusCode::FORBIDDEN, "an admin or key-log token is needed".into())),
         (None, None) => {
             return Err((
                 StatusCode::UNAUTHORIZED,
-                "an admin token or a fleet key admin device's proof is needed (`fleetlayer plane root key-log check` \
-                 sends one)"
+                "a key-log or admin token, or a fleet key admin device's proof, is needed (`fleetlayer plane root \
+                 key-log check` sends one)"
                     .into(),
             ));
         }

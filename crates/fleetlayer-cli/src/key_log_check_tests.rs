@@ -270,7 +270,7 @@ fn the_state_file_is_the_health_the_node_reads() {
 fn ask(witnesses: &[&str], no_witnesses: bool, rewitness: bool) -> Ask {
     Ask {
         url: "https://plane.test".into(),
-        admin_token_file: Some("t".into()),
+        token_file: Some("t".into()),
         witnesses: witnesses.iter().map(|w| w.to_string()).collect(),
         quorum: None,
         rewitness,

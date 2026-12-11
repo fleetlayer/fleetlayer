@@ -665,7 +665,8 @@ enum TokenCommand {
     /// and closes windows as the signed-in person a service names (the dashboard), who must be one of the tenant's
     /// admins, with the same step-up for windows; `speak`: only says something in a session and resumes one as the
     /// person a service names, and reads the fleet (a page's chat); `view`: only reads, as the person a service names
-    /// (a view-only dashboard), never with its own rights, and is refused every change. Recorded in the audit log.
+    /// (a view-only dashboard), never with its own rights, and is refused every change; `key-log`: reads the key log's
+    /// subjects for an unattended key log monitor, and nothing else. Recorded in the audit log.
     Add {
         name: String,
         #[arg(long, default_value = "read")]
@@ -2213,7 +2214,7 @@ async fn main() -> anyhow::Result<()> {
             TokenCommand::List => {
                 for (name, scope, created) in db::tokens(&db, t).await? {
                     let at = jiff::Timestamp::from_millisecond(created).map(|t| t.to_string()).unwrap_or_default();
-                    println!("{name:<24} {scope:<6} {at}");
+                    println!("{name:<24} {scope:<8} {at}");
                 }
                 Ok(())
             }

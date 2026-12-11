@@ -259,6 +259,24 @@ async fn heads_taken_before_the_log_are_backfilled_once_and_never_after_a_leaf()
     let mut h = axum::http::HeaderMap::new();
     h.insert("authorization", "Bearer admin-token".parse().unwrap());
     assert_eq!(get(h).await.unwrap().0, s);
+    // A key-log token reads them too, and no other scope does (sc-12369); `scope_of` gives it none, so every other
+    // route refuses it.
+    let bearer = |t: &str| {
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("authorization", format!("Bearer {t}").parse().unwrap());
+        h
+    };
+    let monitor = crate::db::add_token(&app.db, "default", "monitor", crate::db::KEY_LOG_SCOPE).await.unwrap();
+    assert_eq!(get(bearer(&monitor)).await.unwrap().0, s);
+    assert_eq!(crate::api::scope_of(&app, &bearer(&monitor)).await, None);
+    for scope in ["read", "send", "view"] {
+        let t = crate::db::add_token(&app.db, "default", scope, scope).await.unwrap();
+        let e = get(bearer(&t)).await.unwrap_err();
+        assert_eq!(e.0, axum::http::StatusCode::FORBIDDEN, "{scope}: {}", e.1);
+    }
+    // Another tenant's key-log token reads nothing here.
+    let other = crate::db::add_token(&app.db, "elsewhere", "monitor", crate::db::KEY_LOG_SCOPE).await.unwrap();
+    assert_eq!(get(bearer(&other)).await.unwrap_err().0, axum::http::StatusCode::UNAUTHORIZED);
 }
 
 /// Backfill open again, as on a plane that has heads from before the log (the migration closes it on a new one).
