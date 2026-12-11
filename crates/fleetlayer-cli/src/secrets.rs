@@ -720,50 +720,83 @@ async fn ask_values(ask: &Ask<'_>, refs: &[String], command: &[String]) -> anyho
 
     let mut out = BTreeMap::new();
     for (source, refs) in by_source {
-        let mut told = false;
-        loop {
-            let asked = reveal_once(&peer, ask.socket, &source, &refs, why, command, cwd.clone());
-            let answer = tokio::select! {
-                r = asked => r?,
-                _ = tokio::signal::ctrl_c() => {
-                    withdraw_wait(ask.socket, &source).await;
-                    anyhow::bail!("cancelled while it waited for approval: its request was withdrawn");
-                }
-            };
-            match answer {
-                Revealed::Values(v) => {
-                    out.extend(v);
-                    break;
-                }
-                Revealed::Waiting(id) => {
-                    if started.elapsed() >= ask.wait {
-                        withdraw_wait(ask.socket, &source).await;
-                        anyhow::bail!(
-                            "1password@{source}: your person didn't answer request {id} while this run waited, so it \
-                             was withdrawn: run it again when they're there to approve it"
-                        );
-                    }
-                    if !told {
-                        eprintln!(
-                            "fleetlayer: waiting for your person to approve request {id} ({} secret(s) for this run); \
-                             they can answer on their phone, on their Mac or in the dashboard",
-                            refs.len()
-                        );
-                        told = true;
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
-                        _ = tokio::signal::ctrl_c() => {
-                            withdraw_wait(ask.socket, &source).await;
-                            anyhow::bail!("cancelled while it waited for approval: request {id} was withdrawn");
-                        }
-                    }
-                }
-            }
-        }
+        let ask_once = || reveal_once(&peer, ask.socket, &source, &refs, why, command, cwd.clone());
+        let withdraw = || withdraw_wait(ask.socket, &source);
+        out.extend(wait_for_approval(&source, refs.len(), started, ask.wait, POLL, ask_once, withdraw).await?);
     }
     remember(&peer, &out).await;
     Ok(out)
+}
+
+/// How often a waiting run asks its source again.
+const POLL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Ask `source` (with `ask_once`) until the person answers or `wait`, counted from `started`, is over; then, or on
+/// Ctrl-C, `withdraw` the request. A stream lost before it answered (a control plane restart cuts every stream through
+/// it) leaves the request open, so the run keeps waiting and asks again (sc-12441).
+async fn wait_for_approval<A, AF, W, WF>(
+    source: &str,
+    count: usize,
+    started: std::time::Instant,
+    wait: std::time::Duration,
+    poll: std::time::Duration,
+    ask_once: A,
+    withdraw: W,
+) -> anyhow::Result<BTreeMap<String, String>>
+where
+    A: Fn() -> AF,
+    AF: std::future::Future<Output = anyhow::Result<Revealed>>,
+    W: Fn() -> WF,
+    WF: std::future::Future<Output = ()>,
+{
+    let (mut told, mut lost_told) = (false, false);
+    loop {
+        let answer = tokio::select! {
+            r = ask_once() => r,
+            _ = tokio::signal::ctrl_c() => {
+                withdraw().await;
+                anyhow::bail!("cancelled while it waited for approval: its request was withdrawn");
+            }
+        };
+        let over = started.elapsed() >= wait;
+        match answer {
+            Ok(Revealed::Values(v)) => return Ok(v),
+            Ok(Revealed::Waiting(id)) => {
+                if over {
+                    withdraw().await;
+                    anyhow::bail!(
+                        "1password@{source}: your person didn't answer request {id} while this run waited, so it was \
+                         withdrawn: run it again when they're there to approve it"
+                    );
+                }
+                if !told {
+                    eprintln!(
+                        "fleetlayer: waiting for your person to approve request {id} ({count} secret(s) for this run); \
+                         they can answer on their phone, on their Mac or in the dashboard"
+                    );
+                    told = true;
+                }
+            }
+            Err(e) if e.downcast_ref::<crate::StreamLost>().is_some() => {
+                if over {
+                    withdraw().await;
+                    anyhow::bail!("{e}, and this run's --wait is over: run it again");
+                }
+                if !lost_told {
+                    eprintln!("fleetlayer: {e}; still waiting, and asking again");
+                    lost_told = true;
+                }
+            }
+            Err(e) => return Err(e),
+        }
+        tokio::select! {
+            _ = tokio::time::sleep(poll) => {}
+            _ = tokio::signal::ctrl_c() => {
+                withdraw().await;
+                anyhow::bail!("cancelled while it waited for approval: its request was withdrawn");
+            }
+        }
+    }
 }
 
 async fn run_command(
@@ -1140,6 +1173,56 @@ fn reqwest_url(s: &str) -> anyhow::Result<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A run waiting longer than the stream through the control plane lasts (sc-12441: a deploy cut it at about ten
+    /// minutes): a lost stream keeps it waiting, and it gets the values once the person answers.
+    #[tokio::test]
+    async fn a_wait_rides_through_lost_streams_until_the_person_answers() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let calls = AtomicUsize::new(0);
+        let withdrawn = AtomicUsize::new(0);
+        let ask = || {
+            let n = calls.fetch_add(1, Ordering::SeqCst);
+            async move {
+                match n {
+                    0 => Ok(Revealed::Waiting("ap_1".into())),
+                    1 | 2 => Err(crate::StreamLost("1password@s closed the connection before answering".into()).into()),
+                    3 => Ok(Revealed::Waiting("ap_1".into())),
+                    _ => Ok(Revealed::Values(BTreeMap::from([("op://v/i/f".to_string(), "x".to_string())]))),
+                }
+            }
+        };
+        let withdraw = || async {
+            withdrawn.fetch_add(1, Ordering::SeqCst);
+        };
+        let started = std::time::Instant::now();
+        let poll = std::time::Duration::from_millis(5);
+        let got = wait_for_approval("s", 1, started, std::time::Duration::from_secs(60), poll, ask, withdraw).await;
+        assert_eq!(got.unwrap().get("op://v/i/f").map(String::as_str), Some("x"));
+        assert_eq!((calls.load(Ordering::SeqCst), withdrawn.load(Ordering::SeqCst)), (5, 0));
+    }
+
+    #[tokio::test]
+    async fn a_wait_that_runs_out_while_the_stream_is_lost_withdraws_and_says_so() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let withdrawn = AtomicUsize::new(0);
+        let ask =
+            || async { Err(crate::StreamLost("1password@s closed the connection before answering".into()).into()) };
+        let withdraw = || async {
+            withdrawn.fetch_add(1, Ordering::SeqCst);
+        };
+        let (wait, poll) = (std::time::Duration::from_millis(40), std::time::Duration::from_millis(5));
+        let e = wait_for_approval("s", 1, std::time::Instant::now(), wait, poll, ask, withdraw).await.unwrap_err();
+        assert!(e.to_string().contains("--wait is over"), "{e}");
+        assert_eq!(withdrawn.load(Ordering::SeqCst), 1);
+        // Anything else (a refusal) ends the run at once, without waiting.
+        let refused = || async { Err(anyhow::anyhow!("1password@s refused: not granted")) };
+        let started = std::time::Instant::now();
+        let e = wait_for_approval("s", 1, started, std::time::Duration::from_secs(60), poll, refused, || async {})
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("refused") && started.elapsed() < std::time::Duration::from_secs(5));
+    }
 
     /// sc-10854: on a node that doesn't trust its control plane, an answer read before the ask began (a replay) is
     /// refused.
