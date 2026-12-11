@@ -316,7 +316,7 @@ agrees the link capability `say-messages-key`, so the fleet's server carries it 
   isn't sent, with the reason under it; one the sign-in service can't be reached for waits and tries again.
 - The composer says, under what you're writing, when a message will go in the clear ("Not sealed: your fleet's server
   can read this message.", with the reason: the machine doesn't take sealed messages yet, or this phone can't seal right
-  now). For a machine it has sealed to before and can't seal to now, it says the message won't be sent.
+  now). For a machine it has sealed to before and can't seal to now, it says the message won't be sent, and Send stays off.
 
 ## Sending a secret to a machine
 

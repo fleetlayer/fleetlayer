@@ -183,7 +183,7 @@ class SaySealer(
         const val NOT_SET_UP = "Not sent. This phone's key for sealed messages isn't set up yet. Write it again to set it up."
 
         /** Said after "Not delivered yet: " on a message that waits (`onItsWay`). */
-        const val UNREACHABLE = "your fleet's sign-in service can't be reached. It goes once it can be."
+        const val UNREACHABLE = "your fleet's sign-in service can't be reached. It will go once the service is back."
 
         fun downgrade(node: String) = "Not sent. Your messages to $node are always sealed, and $node isn't offering its keys right now."
     }

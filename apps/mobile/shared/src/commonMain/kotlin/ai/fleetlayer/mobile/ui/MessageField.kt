@@ -228,9 +228,12 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
             }
         else -> null
     }
+    // Whether this message goes sealed, in the clear, or not at all (sc-10486): one that can't go can't be sent.
+    val sealMark = model.sealMark(session)
     val sendable = when {
         // An ended session: what's typed stays, and goes elsewhere from the bar above.
         closed -> false
+        sealMark is SealMark.Blocked -> false
         reading > 0 -> false
         tooMany != null -> false
         attached.isEmpty() && files.isEmpty() -> trouble == null && draft.isNotEmpty()
@@ -255,7 +258,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
         }
         // This phone seals what it sends where it can (sc-10486): one going in the clear is said while it's written.
         if (draft.isNotEmpty() && !closed) {
-            when (val mark = model.sealMark(session)) {
+            when (val mark = sealMark) {
                 is SealMark.Clear -> Txt(clearNote(mark.node), Type.caption, colours.secondary, Modifier.padding(horizontal = 20.dp))
                 is SealMark.Blocked -> Txt(blockedNote(mark.node), Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
                 SealMark.Sealed, null -> {}
@@ -490,4 +493,4 @@ internal fun clearNote(node: String?) = "Not sealed: your fleet's server can rea
     if (node != null) "$node doesn't take sealed messages yet." else "This phone can't seal messages right now."
 
 /** Said under a message being written to a machine sealed to before that can't be sealed to now: it won't be sent. */
-internal fun blockedNote(node: String) = "This won't be sent. Your messages to $node are always sealed, and they can't be sealed right now."
+internal fun blockedNote(node: String) = "This won't be sent. Messages to $node are always sealed, and sealing isn't working right now."
