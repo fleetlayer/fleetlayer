@@ -368,6 +368,18 @@ async function composerDraft(page, theme, width) {
     throw new Error(`composer, ${theme} ${width}px: Latest went away before the shot`);
   }
   await page.screenshot({ path: `${out}/session-composer-draft-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+  // The same in Fleetlayer for Chrome's side panel (body.framed), where Latest sat a fixed distance from the bottom and
+  // so over a draft of several lines (Nathan, 11 Dec 2026).
+  const framed = await page.evaluate(async () => {
+    document.body.classList.add("framed");
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const box = document.querySelector(".composer-box").getBoundingClientRect();
+    const jump = document.querySelector(".chat-jump").getBoundingClientRect();
+    document.body.classList.remove("framed");
+    return { boxTop: box.top, jumpBottom: jump.bottom, jumpWidth: jump.width };
+  });
+  if (!framed.jumpWidth) throw new Error(`composer, side panel, ${theme} ${width}px: Latest isn't showing`);
+  if (framed.jumpBottom > framed.boxTop) throw new Error(`composer, side panel, ${theme} ${width}px: Latest ends at ${Math.round(framed.jumpBottom)}px, over the message box at ${Math.round(framed.boxTop)}px`);
   await page.evaluate(() => { window.__holdJump.disconnect(); document.querySelector(".chat-jump").hidden = true; });
   await text.fill("");
 }
