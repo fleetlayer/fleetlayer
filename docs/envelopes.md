@@ -514,6 +514,25 @@ the item is the person's and passes the note on unread. A sealed follow-up to a 
 refused (409, `ended`): resuming takes the words as the session's first prompt, which the plane can read, so the
 client sends them only when the person chooses to resume.
 
+Answers to a session's questions are sealed the same way. Each answer's words go sealed together with the options
+the person chose, in an envelope of its own kind (`fleetlayer.answer/1`). The envelope is tied to one question: its ID
+is `answer:<form>:<version>:<question>`, or a SHA-256 of that under `fleetlayer-answer-id/1` when it's longer than 64
+characters or has a `/`. The app or the dashboard posts the answer with `sealed` in place of `text`, and the chosen
+options stay readable beside it, because the plane needs them to settle the item. Done with a note on a step posts
+`{sealed}` to `POST /v1/todo/<id>/done` the same way. The plane's history keeps the choice and "(sealed)" where the
+words were.
+
+The node builds the ID again from the answer the plane passes on and opens the envelope before the form's plugin sees
+it. It checks everything it checks for a message. It also checks that the options sealed inside are the ones the plane
+passed on, so the plane can't move the words to another question or flip a choice beside them. An answer isn't
+claimed once, as a message is: the plugin takes only the first answer to each version of a form, so a copy sent again
+after a lost reply is answered as already answered. Once a node takes sealed messages, the app and the dashboard seal
+every answer to it, with words or without, so its choice is the person's word.
+
+`says: sealed` refuses only messages, not answers. An answer typed in a session's terminal reaches the node through
+the plane unsealed, and the node can't tell it from one the plane made up. So on such a node an answer that comes
+unsealed, its choice and any words, is still the plane's word.
+
 ## The API
 
 - `GET /v1/seal-keys`: `{bindings: [...]}`, the current binding of each admin device still in the fleet key. Each is

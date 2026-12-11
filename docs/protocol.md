@@ -1163,7 +1163,9 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
 - **Answering.** A person answers with `POST /v1/sessions/form-answer` `{to, formId, version, answers}`, or dismisses
   the question with `{to, formId, version, dismiss: true}` (no answers), from their own
   device or an app's delegate token naming them (a page's chat can't). One answer per question,
-  `{chosen?: [option indexes], text?}`. It's checked as their `answer` on the session (shares included); the node
+  `{chosen?: [option indexes], text?}`, or `{chosen?, sealed}` with the words and the same choice sealed to the
+  session's node ([People's messages](envelopes.md#peoples-messages)), which the node opens before the plugin sees the
+  answer. It's checked as their `answer` on the session (shares included); the node
   refuses it when the form has a `to` naming someone else. An agent, a node or a service sending a form's answer by any
   other route than these two is refused, whatever it says about who answered. The control plane names the person
   (`by: {person, from, at}`, `from` their device's name or the app's token name) and sends it to the session's node

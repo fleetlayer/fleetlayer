@@ -138,8 +138,27 @@ pub fn form_answer_text(f: &Form, answers: &[QuestionAnswer]) -> String {
             out.extend(a.chosen.iter().filter_map(|i| q.options.get(*i as usize)).map(|o| o.label.clone()));
         }
         out.extend(a.text.iter().filter(|t| !t.trim().is_empty()).cloned());
+        // Sealed to the session's node: the plane never had the words (sc-12477).
+        if a.sealed.is_some() {
+            out.push(SEALED_WORDS.into());
+        }
     }
     out.join("\n")
+}
+
+/// What history shows where a sealed answer's words were.
+pub const SEALED_WORDS: &str = "(sealed)";
+
+/// `answers` as history keeps them: a sealed answer's envelope is no use to anyone after its node opened it, so it's
+/// kept only as `"sealed": true`.
+fn kept_answers(answers: &[QuestionAnswer]) -> Value {
+    let mut v = json!(answers);
+    for a in v.as_array_mut().into_iter().flatten() {
+        if a.get("sealed").is_some() {
+            a["sealed"] = json!(true);
+        }
+    }
+    v
 }
 
 /// The row for an answer to (or a dismissal of) form `form_id` on the session `to`, as it was asked: what
@@ -158,7 +177,7 @@ pub(crate) async fn form_done(
     let (answer, answer_text) = if dismiss {
         (json!({"dismissed": true}), "dismissed".to_string())
     } else {
-        (json!(answers), form_answer_text(&f, answers))
+        (kept_answers(answers), form_answer_text(&f, answers))
     };
     Some(Done {
         kind: form_kind(&f),

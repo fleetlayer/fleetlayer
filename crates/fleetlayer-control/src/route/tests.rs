@@ -1957,10 +1957,23 @@ pub(super) mod start {
         let owner =
             crate::people::Owner::Person(crate::people::invite_redeem(&app.db, &code, who).await.unwrap().person);
         crate::people::node_owner(&app.db, "default", "home", Some(&owner), "admin", "default").await.unwrap();
-        act_as_person(&app, "default", "person:nathan", "review@home", form(Some(by))).await.unwrap();
+        act_as_person(&app, "default", "person:nathan", "review@home", form(Some(by.clone()))).await.unwrap();
         let served = home.served.lock().await.clone();
         assert_eq!((served.len(), served[0]["action"].as_str()), (1, Some("form_answer")), "{served:?}");
         assert_eq!(served[0]["by"]["person"], "nathan");
+        // A sealed answer (sc-12477) goes on as it came: the envelope and the choice, no words.
+        let sealed =
+            fleetlayer_protocol::forms::QuestionAnswer { chosen: vec![1], text: None, sealed: Some("ENVELOPE".into()) };
+        let action = l::SessionAction::FormAnswer {
+            form_id: "q_1".into(),
+            version: 1,
+            answers: vec![sealed],
+            by: Some(by),
+            dismiss: false,
+        };
+        act_as_person(&app, "default", "person:nathan", "review@home", action).await.unwrap();
+        let served = home.served.lock().await.clone();
+        assert_eq!(served[1]["answers"], serde_json::json!([{"chosen": [1], "sealed": "ENVELOPE"}]), "{served:?}");
     }
 
     /// An answer typed in a session's terminal (sc-10596) is taken as that session's message to the asking one, and
@@ -1973,7 +1986,7 @@ pub(super) mod start {
             to: "review@home".into(),
             form_id: "q_1".into(),
             version: 1,
-            answers: vec![fleetlayer_protocol::forms::QuestionAnswer { chosen: vec![0], text: None }],
+            answers: vec![fleetlayer_protocol::forms::QuestionAnswer { chosen: vec![0], text: None, sealed: None }],
             dismiss: false,
         };
         let allow = "version: 2\ndefault: allow\nask: []\n";

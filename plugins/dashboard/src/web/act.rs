@@ -641,10 +641,13 @@ pub(super) async fn form_answer(
     let body = if dismiss {
         serde_json::json!({"to": format!("{id}@{node}"), "formId": f.id, "version": f.version, "dismiss": true})
     } else {
-        let answers = match crate::questions::answers(&f, &fields) {
+        let mut answers = match crate::questions::answers(&f, &fields) {
             Ok(a) => a,
             Err(why) => return done(false, why),
         };
+        if let Err(why) = seal_answers(&app, &v, &node, &id, (&f.id, f.version), &mut answers).await {
+            return done(false, format!("Not sent: {why}."));
+        }
         serde_json::json!({"to": format!("{id}@{node}"), "formId": f.id, "version": f.version, "answers": answers})
     };
     let sent = std::time::Instant::now();
@@ -803,6 +806,39 @@ pub(crate) async fn seal_for(app: &App, v: &Viewer, node: &str, id: &str, body: 
         fleetlayer_plugin::say_seal::Sealing::Clear => Ok(()),
         fleetlayer_plugin::say_seal::Sealing::Refused(why) => Err(why.trim_end_matches('.').to_string()),
     }
+}
+
+/// A form's answers sealed to session `id`'s node by the dashboard's own, each with its words and chosen options
+/// (sc-12477), so the control plane passes them on unread and can't flip a choice: every answer, words or none, once
+/// the node takes sealed messages. Left in the clear when the dashboard isn't set up to seal or nothing shows that node
+/// takes them ([`Sealing::Clear`](fleetlayer_plugin::say_seal::Sealing::Clear)); why not, when it takes them and these
+/// couldn't be sealed: then nothing is sent.
+pub(crate) async fn seal_answers(
+    app: &App,
+    v: &Viewer,
+    node: &str,
+    id: &str,
+    (form_id, version): (&str, u32),
+    answers: &mut [fleetlayer_protocol::forms::QuestionAnswer],
+) -> Result<(), String> {
+    use fleetlayer_plugin::say_seal::{Sealing, seal_answer};
+    let (Source::Control(_), Some(peer), Some(p)) = (&app.source, &app.node, &v.person) else {
+        return Ok(());
+    };
+    for (i, a) in answers.iter_mut().enumerate() {
+        let text = a.text.as_deref().unwrap_or_default();
+        match seal_answer(peer, node, id, &p.sub, "dashboard", form_id, version, i, text, &a.chosen).await {
+            Sealing::Sealed(sealed) => {
+                a.text = None;
+                a.sealed = Some(sealed);
+            }
+            // The same node for every answer: none of them is sealed, unless it changed its mind halfway.
+            Sealing::Clear if i == 0 => return Ok(()),
+            Sealing::Clear => return Err(format!("{node} sealed part of this answer and not the rest")),
+            Sealing::Refused(why) => return Err(why.trim_end_matches('.').to_string()),
+        }
+    }
+    Ok(())
 }
 
 /// A new message ID for a say the page gave none (8 to 64 letters, digits, `-` or `_`, as the control plane takes one).

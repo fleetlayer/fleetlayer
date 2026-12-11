@@ -13,6 +13,8 @@ serde.workspace = true
 schemars.workspace = true
 serde_json.workspace = true
 jiff.workspace = true
+# A sealed answer's ID, when its form's is too long to name it whole (sc-12477).
+sha2 = "0.11"
 
 [build-dependencies]
 toml = "1.2.2"

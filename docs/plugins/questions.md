@@ -156,7 +156,7 @@ The actions, each as the person, safe to repeat (Done on an item that's gone ans
 |---|---|
 | `POST /v1/todo/<id>/snooze` `{"until": <ms>}` or `{"desk": true}` | out of the way until then, or until they're at their desk (it moves to the desk row and still counts); the session is told nothing. `DELETE` the same path wakes it. |
 | `POST /v1/todo/<id>/note` `{"text", "key"}` | the person's words to the owning session, deciding nothing; a retry with the same `key` arrives once |
-| `POST /v1/todo/<id>/done` `{"text"?}` | a task's or a page's Done, with their words: the apps answer tasks here |
+| `POST /v1/todo/<id>/done` `{"text"?}` or `{"sealed"}` | a task's or a page's Done, with their words, or with them sealed to the session's node as the first step's answer ([sealed answers](../envelopes.md#peoples-messages)): the apps answer tasks here |
 
 Questions are answered through `POST /v1/sessions/form-answer`, approvals decided through `POST /v1/approvals/<id>`,
 prompts answered through the session's prompt route, as before. A snooze is the only state Needs you keeps (each person's,

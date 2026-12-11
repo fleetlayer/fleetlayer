@@ -20,7 +20,7 @@ async fn session(app: &App, forms: Vec<Value>, prompt: Value) {
 async fn an_answer_is_kept_with_the_form_as_it_was_asked() {
     let app = app().await;
     session(&app, vec![form("q_1", "one"), form("q_2", "done")], Value::Null).await;
-    let answers = [QuestionAnswer { chosen: vec![1], text: Some("it's small".into()) }];
+    let answers = [QuestionAnswer { chosen: vec![1], text: Some("it's small".into()), sealed: None }];
     let d = form_done(&app, DEFAULT_TENANT, "deploy@workers", "q_1", &answers, false).await.unwrap();
     assert_eq!((d.kind, d.item.as_str(), d.title.as_str()), ("question", "form:workers:9be4:q_1", "Which database?"));
     assert_eq!(
@@ -32,6 +32,19 @@ async fn an_answer_is_kept_with_the_form_as_it_was_asked() {
     let d = form_done(&app, DEFAULT_TENANT, "9be4@workers", "q_2", &[], true).await.unwrap();
     assert_eq!((d.kind, &d.answer), ("task", &json!({"dismissed": true})), "by its ID too");
     assert!(form_done(&app, DEFAULT_TENANT, "deploy@workers", "q_9", &[], false).await.is_none());
+}
+
+/// A sealed answer's words never reached the plane (sc-12477): history keeps the option chosen and "(sealed)" where the
+/// words were, and only that it was sealed, not the envelope.
+#[tokio::test]
+async fn a_sealed_answer_is_kept_without_its_envelope() {
+    let app = app().await;
+    session(&app, vec![form("q_1", "one")], Value::Null).await;
+    let answers = [QuestionAnswer { chosen: vec![1], text: None, sealed: Some("ENVELOPE".into()) }];
+    let d = form_done(&app, DEFAULT_TENANT, "deploy@workers", "q_1", &answers, false).await.unwrap();
+    assert_eq!(d.answer_text, "SQLite\n(sealed)");
+    assert_eq!(d.answer, json!([{"chosen": [1], "sealed": true}]));
+    assert!(!d.answer.to_string().contains("ENVELOPE"));
 }
 
 /// A prompt's answer names the options picked by their labels.
