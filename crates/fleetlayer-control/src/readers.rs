@@ -43,7 +43,8 @@ impl Reader {
 
     /// Whether this reader's sender signs its deliveries.
     pub fn signs(self) -> bool {
-        self == Reader::Postmark || SIGNATURE_HEADERS.iter().any(|(_, r)| *r == self)
+        // Generic senders sign with Standard Webhooks (`webhook-signature`), when they sign at all.
+        matches!(self, Reader::Postmark | Reader::Generic) || SIGNATURE_HEADERS.iter().any(|(_, r)| *r == self)
     }
 
     pub fn name(self) -> &'static str {
@@ -124,11 +125,14 @@ const SIGNATURE_HEADERS: &[(&str, Reader)] = &[
 
 /// Whether a delivery to an endpoint with a signing secret is signed with it. A pinned reader accepts only its own
 /// sender's header; otherwise any sender's header that verifies does (each proves the sender holds the secret). No
-/// signature at all, or a reader whose sender doesn't sign (generic, Alertmanager), is a refusal: an endpoint with a
+/// signature at all, or a reader whose sender doesn't sign (Alertmanager), is a refusal: an endpoint with a
 /// secret takes only signed deliveries.
 pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, body: &[u8]) -> bool {
     // Postmark signs nothing: its webhook URL carries HTTP basic auth, whose password is the endpoint's secret.
     if pinned.is_none_or(|p| p == Reader::Postmark) && basic_password_ok(secret, headers) {
+        return true;
+    }
+    if pinned.is_none_or(|p| p == Reader::Generic) && standard_webhook_ok(secret, headers, body, unix_now()) {
         return true;
     }
     SIGNATURE_HEADERS.iter().filter(|(_, r)| pinned.is_none_or(|p| p == *r)).any(|(name, r)| {
@@ -151,8 +155,49 @@ pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, b
 /// Which senders sign, for messages: `github, sentry, circleci, postmark (basic auth)`.
 pub fn signing_senders() -> String {
     let mut s = SIGNATURE_HEADERS.iter().map(|(_, r)| r.name()).collect::<Vec<_>>().join(", ");
-    s.push_str(", postmark (basic auth)");
+    s.push_str(", postmark (basic auth), generic (Standard Webhooks)");
     s
+}
+
+/// How far a Standard Webhooks delivery's timestamp may be from now, either way, before it's refused as a replay.
+const STANDARD_WEBHOOK_TOLERANCE_SECS: u64 = 300;
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Whether a delivery is signed by the Standard Webhooks spec (standardwebhooks.com) with `secret`: `webhook-id`,
+/// `webhook-timestamp` (Unix seconds, within five minutes of `now`) and `webhook-signature`, a space-separated list of
+/// `v1,<base64>`, each an HMAC-SHA256 of `<id>.<timestamp>.<body>`. Any `v1` that verifies does (a sender rotating its
+/// secret lists both). A `whsec_` secret is the spec's base64 key; any other is used as its bytes.
+fn standard_webhook_ok(secret: &str, headers: &HeaderMap, body: &[u8], now: i64) -> bool {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let (Some(id), Some(ts), Some(sigs)) =
+        (header(headers, "webhook-id"), header(headers, "webhook-timestamp"), header(headers, "webhook-signature"))
+    else {
+        return false;
+    };
+    let Ok(t) = ts.trim().parse::<i64>() else { return false };
+    // abs_diff: the sender chooses t, and i64::MIN's abs() overflows
+    if now.abs_diff(t) > STANDARD_WEBHOOK_TOLERANCE_SECS {
+        return false;
+    }
+    let key = match secret.strip_prefix("whsec_") {
+        Some(k) => match b64.decode(k.trim()) {
+            Ok(k) => k,
+            Err(_) => return false,
+        },
+        None => secret.as_bytes().to_vec(),
+    };
+    let mut signed = format!("{id}.{}.", ts.trim()).into_bytes();
+    signed.extend_from_slice(body);
+    sigs.split_whitespace().filter_map(|p| p.strip_prefix("v1,")).any(|sig| {
+        let Ok(sig) = b64.decode(sig) else { return false };
+        let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(&key).expect("HMAC takes any key length");
+        m.update(&signed);
+        m.verify_slice(&sig).is_ok()
+    })
 }
 
 /// Whether the delivery's HTTP basic auth password is `secret` (any user name), compared in constant time.
@@ -777,6 +822,53 @@ mod tests {
         assert!(!signature_ok("It's a Secret to Everybody", Some(Reader::Generic), &h, b"Hello, World!"));
         assert!(!signature_ok("x", None, &HeaderMap::new(), b"anything"), "unsigned is refused");
         assert!(!signature_ok("secret", None, &headers(&[("sentry-hook-signature", "zz")]), b"foo"));
+    }
+
+    /// Standard Webhooks (standardwebhooks.com), the spec's own example: a generic sender that signs.
+    #[test]
+    fn a_standard_webhooks_signature_verifies_within_five_minutes() {
+        // The spec's public example key, split so secret scanners don't take it for a real one
+        let secret = &format!("whsec{}", "_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw");
+        let body = br#"{"test": 2432232314}"#;
+        let with = |sig: &str| {
+            headers(&[
+                ("webhook-id", "msg_p5jXN8AQM9LWM0D4loKWxJek"),
+                ("webhook-timestamp", "1614265330"),
+                ("webhook-signature", sig),
+            ])
+        };
+        let good = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=";
+        let t = 1614265330;
+        assert!(standard_webhook_ok(secret, &with(good), body, t));
+        assert!(standard_webhook_ok(secret, &with(good), body, t + 300), "five minutes late");
+        assert!(!standard_webhook_ok(secret, &with(good), body, t + 301), "a replay past five minutes");
+        assert!(!standard_webhook_ok(secret, &with(good), body, t - 301), "from the future");
+        let mut far = with(good);
+        far.insert("webhook-timestamp", i64::MIN.to_string().parse().unwrap());
+        assert!(!standard_webhook_ok(secret, &far, body, t), "the earliest time there is");
+        assert!(standard_webhook_ok(secret, &with(&format!("v1,AAAA {good}")), body, t), "any v1 that verifies");
+        assert!(!standard_webhook_ok(secret, &with(&good.replace("v1,", "v2,")), body, t), "only v1");
+        assert!(!standard_webhook_ok(secret, &with(good), br#"{"test": 1}"#, t), "another body");
+        assert!(!standard_webhook_ok("whsec_AAAA", &with(good), body, t), "another secret");
+        let mut no_id = with(good);
+        no_id.remove("webhook-id");
+        assert!(!standard_webhook_ok(secret, &no_id, body, t));
+        // Through signature_ok, against the clock: a fresh one, pinned to generic or not, and never for another reader.
+        let now = unix_now();
+        let sig = {
+            use base64::Engine;
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let mut m = <Hmac<Sha256> as KeyInit>::new_from_slice(b"plain secret").unwrap();
+            m.update(format!("msg_1.{now}.").as_bytes());
+            m.update(body);
+            format!("v1,{}", b64.encode(m.finalize().into_bytes()))
+        };
+        let h =
+            headers(&[("webhook-id", "msg_1"), ("webhook-timestamp", &now.to_string()), ("webhook-signature", &sig)]);
+        assert!(signature_ok("plain secret", None, &h, body));
+        assert!(signature_ok("plain secret", Some(Reader::Generic), &h, body));
+        assert!(!signature_ok("plain secret", Some(Reader::Github), &h, body));
+        assert!(Reader::Generic.signs() && !Reader::Alertmanager.signs());
     }
 
     /// Postmark's bounces: read without the address (only its hash and domain), with the mail plugin's key; a hard
