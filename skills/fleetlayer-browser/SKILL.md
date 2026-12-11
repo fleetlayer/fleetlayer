@@ -124,6 +124,12 @@ or passkey)", and an earlier ordinary approval doesn't count.
   control pages…" or `ERR_BLOCKED_BY_CLIENT` with that note. A link or redirect that takes your tab there leaves it
   on a page telling the person why, and your next call in that tab is refused: go back or use another tab for
   anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
+- **Your own dev server on the same machine is refused too, under that machine's refused name.** The guard refuses a
+  name on every port, because cookies ignore ports: a page on another port would get the person's dashboard sign-in.
+  Open your server under a name the dashboard never uses, which has its own cookies: `http://10-0-0-5.nip.io:4330/`
+  for `10.0.0.5:4330`. A dev server that checks its Host (Vite and Astro do) needs that name in its allowed hosts
+  (`server.allowedHosts`). If the name doesn't resolve on the person's network, use a browser on a build server.
+  This is only for your own server: a name for the fleet's own pages is another route, and never yours to take.
 - **So are Fleetlayer for Chrome's own pages** (`chrome-extension://…`: its side panel, manage and connect pages):
   there a script would have the extension's rights over every tab. Opening one fails with "An agent can't use
   Fleetlayer for Chrome's own pages", and a tab that gets there another way stops being yours and leaves your group.
