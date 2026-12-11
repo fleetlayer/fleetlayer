@@ -42,6 +42,7 @@ fn answer(id: &str, version: u32, person: &str) -> FormAnswer {
         ],
         by: by(person),
         dismiss: false,
+        sealed: false,
     }
 }
 
@@ -256,12 +257,40 @@ fn an_answer_kept_when_its_session_cant_be_resumed_says_why() {
     assert!(s.unsent().is_empty() && s.waiting_for_session().is_empty());
 }
 
+/// An answer that came sealed to this node (sc-12477) never crosses the plane in the clear: an ended session's resume
+/// names the question and who answered, and the agent reads the words here, where they're kept.
+#[test]
+fn a_sealed_answer_resumes_an_ended_session_without_its_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Store::open(dir.path().into()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    s.ask("review@laptop", "s1", ship(), Timestamp::now()).unwrap();
+    let mut sealed = answer("q_1", 1, "nathan");
+    sealed.sealed = true;
+    assert!(s.answer(&sealed).taken);
+    assert!(s.answer(&answer("q_2", 1, "nathan")).taken);
+    drop(s);
+    let mut s = Store::open(dir.path().into()).unwrap();
+    let q1 = s.get("q_1").unwrap().clone();
+    let q1 = &q1;
+    let resume = store::sealed_resume_prompt(q1).unwrap();
+    assert!(!resume.contains("tell me first"), "{resume}");
+    assert!(resume.contains("answered by nathan") && resume.contains("fleetlayer ask status q_1"), "{resume}");
+    // On this node the words are all there: in a message to the running session, and in `status`.
+    assert!(store::answer_message(q1).contains("eu, but tell me first"));
+    assert!(s.status("s1", Timestamp::now())["questions"][0].to_string().contains("eu, but tell me first"));
+    // An answer that came in the clear resumes with itself, as before.
+    assert_eq!(store::sealed_resume_prompt(s.get("q_2").unwrap()), None);
+    let note = crate::Sent::Resumed { tab: "api review".into(), sealed: true }.note().unwrap();
+    assert!(note.contains("stayed sealed") && !note.contains("first message"), "{note}");
+}
+
 #[test]
 fn the_person_is_told_plainly_what_became_of_an_answer_to_an_ended_session() {
     use crate::Sent;
     assert_eq!(Sent::Delivered.note(), None);
     assert_eq!(
-        Sent::Resumed { tab: "api review".into() }.note().unwrap(),
+        Sent::Resumed { tab: "api review".into(), sealed: false }.note().unwrap(),
         "Its session had ended: answering resumed it (api review), with your answer as its first message."
     );
     let kept = Sent::Kept { why: "access control refused it".into() }.note().unwrap();
@@ -318,6 +347,7 @@ fn a_step_reads_as_done_their_words_or_both() {
             answers: vec![QuestionAnswer { chosen, text: text.map(str::to_owned), sealed: None }],
             by: by("nathan"),
             dismiss: false,
+            sealed: false,
         });
         assert!(taken.taken, "{taken:?}");
         assert_eq!(store::answer_lines(s.get(&q.form.id).unwrap()), [line]);

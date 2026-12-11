@@ -335,8 +335,8 @@ agrees the link capability `say-messages-key`, so the fleet's server carries it 
   sealed messages. Each is signed with its chosen options under an ID naming the form, its version and the question
   (`SealedSays.answerId`, the node's `answer_id` byte for byte), so the control plane can't move the words or change
   the choice. The phone seals an answer when it goes, not when you tap, so one kept while offline is fresh when it's
-  sent. Done with a note seals the note as the step's answer, and the machine opens it even when the session has ended,
-  so Done never asks before resuming. Under each answer box the phone shows the composer's line when your words will
+  sent. Done with a note seals the note as the step's answer. When the step's session has ended, the machine resumes
+  it without your words, and the agent reads them on the machine, so Done never asks before resuming. Under each answer box the phone shows the composer's line when your words will
   go unsealed, or won't be sent.
 
 ## Sending a secret to a machine

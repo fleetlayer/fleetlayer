@@ -474,7 +474,7 @@ class Todos(
         val words = done.text?.trim()?.ifEmpty { null } ?: return null
         if (!loaded) return Sealing.TryLater(TODO_UNREACHED)
         val item = list.items.firstOrNull { it.id == done.item } ?: return Sealing.TryLater(TODO_UNREACHED)
-        val form = item.form ?: return Sealing.Refused(SEALING_DOWN)
+        val form = item.form ?: return Sealing.Refused(STEP_UNSEALABLE)
         return sealer.sealAnswer(item.from.session, SealedSays.answerId(form.id, form.version, 0), words, listOf(0))
     }
 

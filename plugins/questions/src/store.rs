@@ -40,6 +40,10 @@ pub enum State {
         /// arrived, so a session that has ended since isn't resumed with it again.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         sending: bool,
+        /// Its words came sealed to this node (sc-12477): they reach the session only on this node, never in a
+        /// resume through the control plane ([`resume_prompt`]).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        sealed: bool,
     },
     /// The asker withdrew it (`fleetlayer ask cancel`). Nothing else withdraws a question.
     Withdrawn {
@@ -279,6 +283,7 @@ impl Store {
                 sent: false,
                 resume: None,
                 sending: false,
+                sealed: a.sealed,
             }
         };
         if let Err(e) = self.save() {
@@ -482,6 +487,20 @@ fn own_words(text: &str) -> String {
 }
 
 /// The message the asking session gets: its answer, or that a person dismissed it.
+/// The first prompt of an ended session resumed to hear the answer to `q`, when the answer came sealed to this node
+/// (sc-12477); None for one that didn't, which resumes with the answer itself ([`answer_message`]). A resume crosses
+/// the control plane, so it says only who answered which question, and the agent reads the words here with
+/// `fleetlayer ask status <id>`.
+pub fn sealed_resume_prompt(q: &Question) -> Option<String> {
+    let State::Answered { by, sealed: true, .. } = &q.state else { return None };
+    let what = q.form.title.as_deref().map(|t| format!(" (\"{t}\")")).unwrap_or_default();
+    Some(format!(
+        "Your question {}{what} was answered by {} from {} after this session ended. The answer was sealed to this \
+         machine, so it isn't in this message: read it with `fleetlayer ask status {}`.",
+        q.form.id, by.person, by.from, q.form.id
+    ))
+}
+
 pub fn answer_message(q: &Question) -> String {
     if let State::Dismissed { by, .. } = &q.state {
         let what = q.form.title.as_deref().map(|t| format!(" (\"{t}\")")).unwrap_or_default();

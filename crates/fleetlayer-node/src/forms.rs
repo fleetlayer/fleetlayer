@@ -112,10 +112,12 @@ pub async fn answer(node: &Node, session: &Session, a: Given, caller: &str) -> R
     if let Some(to) = form.to.as_deref().filter(|to| *to != by.person) {
         return Err(RpcError::refused(format!("this question is for {to}: only they can answer it")));
     }
-    // The person's sealed words opened here, before anything reads the answer (sc-12477): the plugin and its agent get
-    // them as if they'd come in the clear.
+    // The person's sealed words opened here, before anything reads the answer (sc-12477). The plugin is told they were
+    // sealed, so it never sends them back through the plane (an ended session's resume names the question instead).
+    let mut opened = false;
     for (i, a) in answers.iter_mut().enumerate() {
         if let Some(sealed) = a.sealed.take() {
+            opened = true;
             if a.text.is_some() {
                 return Err(RpcError::invalid_params("a sealed answer's words go only inside it"));
             }
@@ -135,7 +137,8 @@ pub async fn answer(node: &Node, session: &Session, a: Given, caller: &str) -> R
         .plugin(&form.plugin)
         .ok_or_else(|| RpcError::refused(format!("plugin {} isn't configured", form.plugin)))?;
     let peer = plugin.peer().await.ok_or_else(|| RpcError::refused(format!("plugin {} isn't running", form.plugin)))?;
-    let request = FormAnswer { session_id: session.session_id.clone(), form_id, version, answers, by, dismiss };
+    let session_id = session.session_id.clone();
+    let request = FormAnswer { session_id, form_id, version, answers, by, dismiss, sealed: opened };
     let asked = std::time::Instant::now();
     let answered: FormAnswered =
         peer.request_within(ext::method::FORM_ANSWER, &request, Duration::from_secs(20)).await?;

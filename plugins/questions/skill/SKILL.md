@@ -84,6 +84,8 @@ fleetlayer ask "Ship it tomorrow instead?" --replaces q_3         # change it: a
   words, deciding nothing yet. Reply or adjust; the question stays open.
 - `fleetlayer ask status` shows an answer that couldn't resume its session ("couldn't be resumed (…): the answer is
   kept") and when a resume carried one.
+- Resumed after you ended by a sealed answer, your first message says who answered and that the answer "isn't in this
+  message": read it with `fleetlayer ask status <id>` before going on.
 - Never ask for a password, a token or a key: answers are stored and shown on every device. For a secret the person must paste
   into 1Password, ask with `--done` and the link `fleetlayer secrets link "op://<vault>/<item>/<field>"` prints (it makes the
   item first), and name the vault, the item and the field (the `fleetlayer-1password` skill).

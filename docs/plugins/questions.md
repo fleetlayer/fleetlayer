@@ -100,7 +100,9 @@ the node's plugin named `questions`, about a session that node has, named as the
   agent exited) or its node restarts or deploys, the question stays open, on the session, marked "This session has
   ended: answering resumes it." The node keeps listing an ended session while it has a question, and lists one again,
   ended, after a restart. Answering it resumes the session by its ID on its node, as `fleetlayer session resume`
-  does, with the answer as its first message, framed as a delivered answer is. If it can't be resumed (its node
+  does, with the answer as its first message, framed as a delivered answer is. A resume goes through the control
+  plane, so an answer that came sealed (sc-12477) isn't in it: the first message says who answered which question,
+  and the agent reads the answer on its node with `fleetlayer ask status <id>`. If it can't be resumed (its node
   doesn't know where it worked, access control refuses the resume), the answer is kept, the person is told why in the
   answer's reply, and `fleetlayer ask status` shows it; it's sent as a message if the session comes back.
 - **In a Claude Code terminal.** The question shows above the prompt of this session's terminal, and every other

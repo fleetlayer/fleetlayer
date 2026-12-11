@@ -1171,7 +1171,8 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
   (`by: {person, from, at, id}`, `from` their device's name or the app's token name, `id` their person ID, which a
   sealed answer's signer must be) and sends it to the session's node
   (`SessionAction` `form_answer`), which asks the form's plugin with `_fleetlayer.dev/form/answer`
-  `{sessionId, formId, version, answers, by, dismiss?}` (20 seconds to answer). The plugin takes only the first answer
+  `{sessionId, formId, version, answers, by, dismiss?, sealed?}` (20 seconds to answer; `sealed` when the node
+  opened some answers from their envelopes, whose words the plugin then never sends through the control plane). The plugin takes only the first answer
   to each version of a form and answers any later one as answered: the node passes a sealed answer sent again on to
   it, so a plugin that owns forms must keep to this. The person's Needs you list
   over these and approvals is `GET /v1/todo` ([Needs you](plugins/questions.md#needs-you)).
