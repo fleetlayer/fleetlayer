@@ -1,5 +1,5 @@
 {
-  "from": "v0.4.31",
+  "from": "v0.4.32",
   "messages": {
     "NodeMeta": {
       "$defs": {
@@ -668,6 +668,10 @@
         },
         "SessionManagerRole": {
           "properties": {
+            "chat": {
+              "description": "It opens a session as a chat ([`OpenSession::surface`] `chat`) as well as in a terminal (Orca's chat panel).",
+              "type": "boolean"
+            },
             "close": {
               "default": false,
               "type": "boolean"
