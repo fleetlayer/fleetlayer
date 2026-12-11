@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.app.picturesOffered
 import ai.fleetlayer.mobile.core.AttachLimits
@@ -253,8 +254,12 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
             length != null -> Txt(length, Type.caption.copy(fontFeatureSettings = "tnum"), colours.secondary, Modifier.padding(horizontal = 20.dp))
         }
         // This phone seals what it sends where it can (sc-10486): one going in the clear is said while it's written.
-        if (draft.isNotEmpty() && !closed && model.sendsClear(session)) {
-            Txt(clearNote(session.node), Type.caption, colours.secondary, Modifier.padding(horizontal = 20.dp))
+        if (draft.isNotEmpty() && !closed) {
+            when (val mark = model.sealMark(session)) {
+                is SealMark.Clear -> Txt(clearNote(mark.node), Type.caption, colours.secondary, Modifier.padding(horizontal = 20.dp))
+                is SealMark.Blocked -> Txt(blockedNote(mark.node), Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
+                SealMark.Sealed, null -> {}
+            }
         }
         if (attached.isNotEmpty() || files.isNotEmpty() || reading > 0) {
             Row(
@@ -480,5 +485,9 @@ internal fun explain(problem: SayProblem): String = when (problem) {
     is SayProblem.CommandLine -> "Line ${problem.line} starts with / or !, which would run as a command."
 }
 
-/** Said under a message being written to a machine that doesn't take sealed messages, which goes in the clear. */
-internal fun clearNote(node: String) = "Not sealed: $node doesn't take sealed messages yet, so your fleet's server can read this one."
+/** Said under a message being written that will go in the clear: `node` doesn't take sealed messages, or null for this phone. */
+internal fun clearNote(node: String?) = "Not sealed: your fleet's server can read this message. " +
+    if (node != null) "$node doesn't take sealed messages yet." else "This phone can't seal messages right now."
+
+/** Said under a message being written to a machine sealed to before that can't be sealed to now: it won't be sent. */
+internal fun blockedNote(node: String) = "This won't be sent. Your messages to $node are always sealed, and they can't be sealed right now."

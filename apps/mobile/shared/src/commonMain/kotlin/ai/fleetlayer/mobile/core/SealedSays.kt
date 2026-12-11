@@ -25,8 +25,23 @@ sealed interface Sealing {
 }
 
 /** Seals an outbox message for its session's node, for each try (a sealed message is good for ten minutes). */
-fun interface SaySealing {
+interface SaySealing {
     suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing
+
+    /** What the composer says about a message to `to` (`<tab or ID>@<node>`) before it's sent; never prompts. */
+    fun mark(to: String): SealMark = SealMark.Sealed
+}
+
+/** What the composer shows about the message being written. */
+sealed interface SealMark {
+    /** It goes sealed (or the phone will ask once to set that up): nothing to say. */
+    data object Sealed : SealMark
+
+    /** It goes in the clear: `node` doesn't take sealed messages yet, or null when it's this phone that can't seal now. */
+    data class Clear(val node: String?) : SealMark
+
+    /** It won't be sent: this phone has sealed to `node` before and can't seal to it now. */
+    data class Blocked(val node: String) : SealMark
 }
 
 object SealedSays {

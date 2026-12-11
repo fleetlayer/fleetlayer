@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.core.BouncyCastlePlaneRootCrypto
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.MessagesKeyAdds
 import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.core.SealedSays
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.Transport
@@ -160,6 +161,44 @@ class SaySealerTests {
         assertIs<Sealing.TryLater>(sealer(signIn, signer, store).seal(message("m-6"), emptyList(), emptyList()))
         // Another fleet's store hasn't sealed there: out of reach before any, it goes in the clear.
         assertEquals(Sealing.Clear, sealer(signIn, signer).seal(message("m-7"), emptyList(), emptyList()))
+    }
+
+    @Test
+    fun theComposerSaysWhenAMessageGoesClearOrWontGo() = runTest {
+        val (signIn, signer) = SignIn() to Signer()
+        val store = MemoryStore()
+        val s = sealer(signIn, signer, store)
+        assertEquals(SealMark.Sealed, s.mark("ops@mac"))
+        takesSealed = false
+        assertEquals(SealMark.Clear("mac"), s.mark("ops@mac"))
+        assertEquals(SealMark.Clear("mac"), s.mark("gone@mac"))
+        takesSealed = true
+        assertIs<Sealing.Sealed>(s.seal(message("m-1"), emptyList(), emptyList()))
+        takesSealed = false
+        assertEquals(SealMark.Blocked("mac"), s.mark("ops@mac"), "sealed to before: it won't go")
+        assertEquals(SealMark.Blocked("mac"), s.mark("gone@mac"))
+        // No approver key that counts: before any seal, it goes clear, and says so.
+        val none = SaySealer(
+            signIn, signIn, { null }, MessagesKey(hardware, "tag"), platformNodeSealer(), BouncyCastlePlaneRootCrypto,
+            { to -> if (to == "ops@pi") SealTarget("pi", "sid-2", true) else null }, SealedNodes(store),
+        ) { 1 }
+        assertEquals(SealMark.Clear(null), none.mark("ops@pi"))
+        assertEquals(SealMark.Blocked("mac"), none.mark("ops@mac"))
+    }
+
+    @Test
+    fun aDeclinedPromptIsAskedAgainForAMachineSealedToBefore() = runTest {
+        val signIn = SignIn()
+        val store = MemoryStore()
+        assertIs<Sealing.Sealed>(sealer(signIn, Signer(), store).seal(message("m-1"), emptyList(), emptyList()))
+        // The phone reinstalled its key: a new vouch is needed, and she turns the prompt down.
+        hardware.delete("tag.messages")
+        val signer = Signer(cancel = true)
+        val s = sealer(signIn, signer, store)
+        assertEquals(SealMark.Sealed, s.mark("ops@mac"))
+        assertEquals(Sealing.Refused(SaySealer.NOT_SET_UP), s.seal(message("m-2"), emptyList(), emptyList()))
+        assertEquals(Sealing.Refused(SaySealer.NOT_SET_UP), s.seal(message("m-3"), emptyList(), emptyList()))
+        assertEquals(2, signer.prompts.size, "asked again: there's no other way to reach that machine")
     }
 
     @Test

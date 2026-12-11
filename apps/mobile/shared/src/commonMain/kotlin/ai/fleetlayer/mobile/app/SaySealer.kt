@@ -8,6 +8,7 @@ import ai.fleetlayer.mobile.core.PlaneRootCrypto
 import ai.fleetlayer.mobile.core.SayFile
 import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.core.SealedSays
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.SecretPutProblem
@@ -91,7 +92,7 @@ class SaySealer(
             val pin = SecretPuts.approverPin(read(issuer, "workload/approver_keys/${approver.keyID}") ?: return notSealed(NO_APPROVER), approver.keyID)
             val keys = read(issuer, "workload/node_keys/${pin.tenant}/$node")?.let { SecretPuts.nodeKeys(it, pin.tenant, node, crypto) }
                 ?: return notSealed(downgrade(node))
-            if (!vouched(issuer, pin.tenant, pin.person, approver)) return notSealed(NOT_SET_UP)
+            if (!vouched(issuer, pin.tenant, pin.person, approver, askAgain = sealedBefore)) return notSealed(NOT_SET_UP)
             val body = SealedSays.body(node, t.session, message.id, pin.person, now(), message.text, images, files)
             val sig = key.signSay(body)
             val sealed = sealer.nested(keys.x25519, keys.pq, SealedSays.signed(body, sig, pin.person, approver.keyID))
@@ -111,14 +112,16 @@ class SaySealer(
 
     /**
      * Whether the sign-in service keeps this phone's messages key, vouched for by its approver key; if not, it's made
-     * (when there's none) and vouched for now, behind the one prompt. False when the person turns that down.
+     * (when there's none) and vouched for now, behind the one prompt. False when the person turns that down. Once she
+     * has, she isn't asked again this run, except for a machine sealed to before (`askAgain`), whose messages go nowhere
+     * else.
      */
-    private suspend fun vouched(issuer: String, tenant: String, person: String, approver: Approver): Boolean {
+    private suspend fun vouched(issuer: String, tenant: String, person: String, approver: Approver, askAgain: Boolean): Boolean {
         val have = key.publicKey()
         if (vouched && have != null) return true
         val kept = read(issuer, "workload/messages_keys/${approver.keyID}")?.let { MessagesKeyAdds.kept(it, approver.keyID) }
         if (have != null && kept == Base64.Default.encode(have)) return true.also { vouched = true }
-        if (declined) return false
+        if (declined && !askAgain) return false
         val public = have ?: key.make()
         val body = MessagesKeyAdds.body(issuer, tenant, person, approver.keyID, public, now())
         val sig = try {
@@ -137,9 +140,22 @@ class SaySealer(
         // A retry after a lost answer finds its own vouch kept already (409): kept is kept.
         val ok = status in 200..299 ||
             (status == 409 && read(issuer, "workload/messages_keys/${approver.keyID}")?.let { MessagesKeyAdds.kept(it, approver.keyID) } == Base64.Default.encode(public))
-        if (!ok) throw SecretPutProblem("The fleet's sign-in service didn't keep this phone's messages key ($status).")
+        if (!ok) throw SecretPutProblem("Not sent. Your fleet's sign-in service didn't save this phone's messages key ($status).")
         vouched = true
         return true
+    }
+
+    override fun mark(to: String): SealMark {
+        val t = target(to)
+        val node = t?.node ?: to.substringAfterLast('@')
+        val phoneCan = approver()?.fleet?.issuer?.startsWith("https://") == true && sealer != null
+        val takes = t?.takesSealed == true
+        return when {
+            sealedTo.has(node) -> if (phoneCan && takes) SealMark.Sealed else SealMark.Blocked(node)
+            !phoneCan || declined -> SealMark.Clear(null)
+            !takes -> SealMark.Clear(node)
+            else -> SealMark.Sealed
+        }
     }
 
     /** A sign-in service read: the body, null for 404. Throws [Unreachable] when it can't be asked. */
@@ -159,14 +175,16 @@ class SaySealer(
     private class Unreachable : Exception()
 
     companion object {
-        const val PROMPT = "Let this phone sign your messages without asking each time"
-        const val NO_APPROVER = "Your messages to this machine are sealed, and this phone can't sign them now. Set approvals up again in Settings."
-        const val NO_SIGN_IN = "Your messages to this machine are sealed, and this fleet has no sign-in service to check them with."
-        const val CANT_SEAL = "Your messages to this machine are sealed, and this phone can't seal them now."
-        const val NO_SESSION = "Your messages to this machine are sealed, and the session isn't in the fleet's list now."
-        const val NOT_SET_UP = "Your messages to this machine are sealed, and this phone's key for them isn't set up. Send it again to set it up."
-        const val UNREACHABLE = "Couldn't reach the fleet's sign-in service to seal it."
+        const val PROMPT = "Let this phone send sealed messages without asking each time"
+        const val NO_APPROVER = "Not sent. This phone can't sign sealed messages any more. Set up approvals again in Settings."
+        const val NO_SIGN_IN = "Not sent. Sealed messages need a sign-in service, and this fleet doesn't have one."
+        const val CANT_SEAL = "Not sent. This phone couldn't seal the message."
+        const val NO_SESSION = "Not sent. This session isn't in your fleet any more."
+        const val NOT_SET_UP = "Not sent. This phone's key for sealed messages isn't set up yet. Write it again to set it up."
 
-        fun downgrade(node: String) = "Your messages to $node are sealed, and it isn't offering its keys now, so this one wasn't sent."
+        /** Said after "Not delivered yet: " on a message that waits (`onItsWay`). */
+        const val UNREACHABLE = "your fleet's sign-in service can't be reached. It goes once it can be."
+
+        fun downgrade(node: String) = "Not sent. Your messages to $node are always sealed, and $node isn't offering its keys right now."
     }
 }

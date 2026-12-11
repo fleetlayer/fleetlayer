@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.SealedSays
 import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.core.JoinHost
 import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.SealedDirectory
@@ -551,14 +552,8 @@ class AppModel(
         return SealTarget(session.node, session.sessionId, node?.linkCapabilities?.contains(SealedSays.CAPABILITY) == true)
     }
 
-    /**
-     * Whether a message to `session` goes in the clear though this phone could seal it: its node doesn't take sealed
-     * messages (yet), as the fleet says. False where the phone can't seal at all, or the node takes them.
-     */
-    fun sendsClear(session: Session): Boolean {
-        if (chats?.sealing == null || approvals?.enrolment?.active != true) return false
-        return sealTarget(session.address)?.takesSealed != true
-    }
+    /** What the composer says about sealing a message to `session`; null where this phone doesn't seal at all. */
+    fun sealMark(session: Session): SealMark? = chats?.sealing?.mark(session.address)
 
     /** Making this phone a reader of the shown fleet's sealed summaries; null where it has no sealing key or root. */
     fun sealingKeyBinding(): SealingKeyBinding? {

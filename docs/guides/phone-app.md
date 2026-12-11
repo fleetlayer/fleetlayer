@@ -307,14 +307,16 @@ agrees the link capability `say-messages-key`, so the fleet's server carries it 
 - The first time, the approver key that approves vouches for it under its own domain
   (`fleetlayer-messages-key/device/1`), behind one Face ID or fingerprint, and the phone posts the vouch to the sign-in
   service (`POST /workload/messages_keys`). It asks the service first, so a phone whose key is kept already never
-  prompts. Turning the prompt down sends in the clear until the app starts again.
+  prompts. Turning the prompt down sends in the clear until the app starts again, except to a machine it has sealed to before:
+  there it asks again at the next message.
 - The machine's keys come from the sign-in service, as for a secret, and a message is sealed again at each try, since
   a machine takes one only for ten minutes.
 - **No falling back.** The phone remembers, with the fleet, each machine it has sealed a message to. From then on a
   message there that it can't seal (the machine stops offering the capability or its keys, the session leaves the list)
   isn't sent, with the reason under it; one the sign-in service can't be reached for waits and tries again.
-- Until a machine takes sealed messages, the composer says so under what you're writing: "Not sealed: … so your
-  fleet's server can read this one."
+- The composer says, under what you're writing, when a message will go in the clear ("Not sealed: your fleet's server
+  can read this message.", with the reason: the machine doesn't take sealed messages yet, or this phone can't seal right
+  now). For a machine it has sealed to before and can't seal to now, it says the message won't be sent.
 
 ## Sending a secret to a machine
 
