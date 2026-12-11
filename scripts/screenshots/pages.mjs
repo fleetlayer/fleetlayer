@@ -124,8 +124,11 @@ try {
       // video line showing its first frame.
       await p.goto(base + "/demo/2026-11-26-narration-voices/", { waitUntil: "load" });
       await p.waitForSelector('#live[data-state="on"]');
+      // A video with only its metadata read still draws the browser's loading spinner over its first frame: the shot
+      // loads the whole (tiny) clip and waits until nothing is loading.
+      await p.evaluate(() => document.querySelectorAll("video").forEach((v) => { v.preload = "auto"; v.load(); }));
       await p.waitForFunction(() => [...document.querySelectorAll("audio")].every((a) => a.readyState >= 1) &&
-        [...document.querySelectorAll("video")].every((v) => v.readyState >= 2));
+        [...document.querySelectorAll("video")].every((v) => v.readyState === 4 && v.networkState !== 2));
       await shot(p, "media", theme, width);
       // Not "networkidle": a page keeps its live-update stream open. Its badge says when that's connected.
       await p.goto(base + page, { waitUntil: "load" });

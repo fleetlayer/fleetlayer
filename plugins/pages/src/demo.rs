@@ -90,7 +90,7 @@ Two voices for the explainer's narration: play each and pick one.
 ![Calm, a little slower](voices/calm.wav)
 ![Bright, a little faster](voices/bright.wav)
 
-The opening shot, first cut, without sound yet:
+The opening has no sound yet: pick a voice and it goes on next.
 
 ![Opening shot, first cut](voices/opening.webm)
 ";
