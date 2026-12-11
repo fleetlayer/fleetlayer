@@ -563,7 +563,8 @@ Commands, with `--tenant <slug>` (default: the deployment's first tenant):
   admitted to the tenant unless `--no-admit`). Without `--owner`: the tenant's one person's when it has exactly one
   (who signs in); with several, it asks; with nobody yet (`fleetlayer up`), no owner, and the first admin to sign up (the
   setup invite's, or an admin invite's; never a member arriving by a domain join) gets every node that has none, as the
-  sign-in page says. `node owner <name> <person>|team:<name>|tenant|none`;
+  sign-in page says. So does the owner a phone pairing code makes (`fleetlayer up`'s QR code, `fleetlayer phone`), on a
+  fleet nobody has joined yet. `node owner <name> <person>|team:<name>|tenant|none`;
   `node list` shows owners, and names the nodes with none once something reads as a person (a delegate token, a read
   token with `--owner`, a device), since nobody signed in reads those; `token add` says so too, and the dashboard's
   Machines tab shows it to its admins (`GET /v1/nodes/ownerless`)
