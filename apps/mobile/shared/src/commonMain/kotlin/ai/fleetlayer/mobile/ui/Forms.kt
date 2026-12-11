@@ -1,6 +1,8 @@
 package ai.fleetlayer.mobile.ui
 
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -219,7 +221,8 @@ val TILED_LINE: Dp = Measure.rowSide + 42.dp
 /** A row with a switch, maybe a tile before its title. */
 @Composable
 fun ToggleRow(place: Place, title: String, on: Boolean, tile: ImageVector? = null, change: (Boolean) -> Unit) {
-    FormRow(place, onClick = { change(!on) }, lineStart = tileLine(tile)) {
+    val flip = hapticFlip(on, change)
+    FormRow(place, onClick = flip, lineStart = tileLine(tile)) {
         Tiled(tile)
         Txt(title, Type.body, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(12.dp))
@@ -227,10 +230,21 @@ fun ToggleRow(place: Place, title: String, on: Boolean, tile: ImageVector? = nul
     }
 }
 
+/** Flips a switch with the tap a system switch gives. */
+@Composable
+private fun hapticFlip(on: Boolean, change: (Boolean) -> Unit): () -> Unit {
+    val haptics = LocalHapticFeedback.current
+    return {
+        haptics.performHapticFeedback(if (on) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+        change(!on)
+    }
+}
+
 /** The iPhone's switch: a capsule with a wide knob that slides across it. */
 @Composable
 fun Toggle(on: Boolean, change: (Boolean) -> Unit, enabled: Boolean = true) {
     val model = LocalModel.current
+    val flip = hapticFlip(on, change)
     val slide by animateDpAsState(if (on) 22.dp else 0.dp, if (model.settings.still) tween(0) else tween(220))
     val off = if (colours.dark) Color(0xFF5A5A5E) else Color(0xFFC5C5C7)
     Box(
@@ -238,7 +252,7 @@ fun Toggle(on: Boolean, change: (Boolean) -> Unit, enabled: Boolean = true) {
             .size(63.dp, 28.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .background(if (on) colours.accentFill else off, CircleShape)
-            .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled) { change(!on) },
+            .clickable(remember { MutableInteractionSource() }, indication = null, enabled = enabled, onClick = flip),
     ) {
         Box(
             Modifier
