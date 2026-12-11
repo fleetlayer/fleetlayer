@@ -695,6 +695,16 @@ trusts a JWT issuer) without a stored token ([OpenBao with Fleetlayer](../guides
   `{key, tenant, person, signKey}`, or 404. A node checks an approved change to its person's own instruction file
   against this, never against the control plane's copy ([Your own file](../guides/agent-instructions.md#your-own-file)).
 
+- `POST /workload/messages_keys` (JSON `{body, sig}`, base64url): a phone's messages key (sc-10486), which signs what its
+  person says without a prompt. `body` is `{v: 1, issuer, tenant, person, approverKey, messagesKey, at}`, signed by the
+  phone's approver key under `fleetlayer-messages-key/device/1\0`. Kept when that approver key counts here for the same
+  tenant and person, the vouch was signed in the last ten minutes, and the messages key is a P-256 key of its own;
+  a newer vouch from the same approver key replaces the last (a reinstall). Each one is told on the person's security
+  channel (`messages_key_set`). Ten a minute per address.
+- `GET /workload/messages_keys/<approver key ID>`: that phone's messages key while its approver key counts,
+  `{key, tenant, person, messagesKey, body, sig}`, with the vouch exactly as the phone sent it, so a node checks the
+  signature itself; 404 otherwise. It goes for good with its approver key. `/workload/approver_keys` never returns
+  it, so nothing that takes an approver key can take a messages key.
 - `POST /workload/whoami`: a form signed by a confirmed key (purpose `whoami`), fresh and never reused: `{tenant,
   node}` the key is pinned for. A node signs its bindings for that tenant and looks other nodes up in it, never taking
   the control plane's word for its tenant.

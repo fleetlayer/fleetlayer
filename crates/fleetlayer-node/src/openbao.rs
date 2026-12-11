@@ -687,6 +687,35 @@ pub(crate) async fn pinned_key(issuer: &str, key: &str) -> Result<Pin, String> {
     Ok(Pin { tenant: s("tenant"), person: s("person"), sign_key: s("signKey") })
 }
 
+/// A phone's messages key as the sign-in service at `issuer` serves it (sc-10486 stage 3): only the vouch its approver
+/// key signed, which the caller checks itself against that approver key ([`crate::sealed_say`]); the sign-in service's
+/// own fields are never taken. Err (naming why) when there's none or the service can't be asked.
+pub(crate) async fn messages_vouch(
+    issuer: &str,
+    approver_key: &str,
+) -> Result<fleetlayer_protocol::messages_key::Vouch, String> {
+    if !approver_key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || approver_key.len() > 128 {
+        return Err("the approver key's ID isn't one".into());
+    }
+    let r = client()?
+        .get(format!("{issuer}/workload/messages_keys/{approver_key}"))
+        .send()
+        .await
+        .map_err(|e| format!("the sign-in service ({issuer}) can't be reached: {e}"))?;
+    if r.status() == reqwest::StatusCode::NOT_FOUND {
+        return Err(format!("the phone's messages key isn't set at {issuer}, or its approver key no longer counts"));
+    }
+    if !r.status().is_success() {
+        return Err(format!("the sign-in service answered {}", r.status()));
+    }
+    let v = json_of(r).await;
+    let s = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    if s("key") != approver_key || s("body").is_empty() || s("sig").is_empty() {
+        return Err("the sign-in service's answer isn't a messages key's vouch".into());
+    }
+    Ok(fleetlayer_protocol::messages_key::Vouch { body: s("body"), sig: s("sig") })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

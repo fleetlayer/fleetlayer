@@ -52,6 +52,10 @@ capabilities = [
   # The node answers `link/session_tab`: the tab one of its sessions last had, by ID, so the plane decides a resume of
   # a session it has no tab for under the session's own name (sc-12076). Asked only of a node that agreed it.
   { name = "session-tab", since = 1 },
+  # The node takes a person's sealed say signed with their phone's messages key (`signedWith: messages`), checking the
+  # vouch of the phone's approver key for it itself (sc-10486 stage 3): a phone seals with that key only for a node that
+  # agreed it, since an older one would refuse the say.
+  { name = "say-messages-key", since = 1 },
 ]
 
 [contract.plugin]

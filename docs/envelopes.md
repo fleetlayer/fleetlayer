@@ -466,8 +466,14 @@ message's ID, never the words, and it writes no line of its own in front of them
 - **What's sealed.** The words, the pictures and the files, with the node and session they're for (the session by
   its ID, since a tab can be renamed), the message's ID, the person, where they wrote it and when. It's sealed to
   both of the node's keys, as a secret put is.
-- **Who signs it.** The person's phone, with its approver key. The node checks the signature against that key as the
-  sign-in service pins it at the moment of delivery, so a device removed since it sent the message fails. A message
+- **Who signs it.** The person's phone, with its approver key or its messages key. The node checks the signature
+  against the approver key as the sign-in service pins it at the moment of delivery, so a device removed since it sent
+  the message fails. The approver key asks for Face ID or a fingerprint at every signature, so the phone also keeps a
+  messages key: a hardware key of its own that signs messages without asking, and signs nothing else. The approver key
+  vouches for it once (one prompt), and the phone posts that vouch to the sign-in service. A message signed with it says
+  so (`signedWith: messages`), and the node fetches the vouch and checks its signature itself, with the pinned approver
+  key: the sign-in service can withhold a messages key, never make one up. A node takes such a message only once it
+  agrees the link capability `say-messages-key`, so the phone seals with that key only for nodes that check it. A message
   signed by the person's own device isn't marked as the plane's word on a node that doesn't trust its plane. The
   dashboard and a page's chat have no key of the person's: their node seals and signs the message for them (`say.seal`
   in the plugin's grants, and the policy naming it in `act_for_people`). The session's node takes such a message only

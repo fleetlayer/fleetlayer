@@ -528,6 +528,8 @@ pub fn router(app: Arc<App>) -> axum::Router {
         .route("/workload/confirm_many", post(crate::workload::waiting::post))
         .route("/workload/token", post(crate::workload::token))
         .route("/workload/devices", post(crate::workload::devices::query))
+        .route("/workload/messages_keys", post(crate::workload::messages_keys::post))
+        .route("/workload/messages_keys/{key}", get(crate::workload::messages_keys::get))
         .route("/account/devices", get(crate::workload::devices::page_get))
         .route("/account/devices/add", get(crate::workload::devices::add_page).post(crate::workload::devices::add))
         .route("/account/devices/remove", post(crate::workload::devices::remove))

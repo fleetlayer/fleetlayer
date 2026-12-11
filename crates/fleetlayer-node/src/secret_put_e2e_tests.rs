@@ -44,14 +44,19 @@ async fn sign_in(
     owners: HashMap<&'static str, Option<&'static str>>,
     keys: Vec<(&'static str, &'static str, &'static str, String)>,
 ) -> String {
-    sign_in_with(owners, keys, Arc::new(std::sync::Mutex::new(vec![]))).await
+    sign_in_with(owners, keys, Arc::new(std::sync::Mutex::new(vec![])), Vouches::default()).await
 }
 
-/// [`sign_in`], also serving the passkeys in `passkeys` (which a test can change while it runs).
+/// Phones' messages keys' vouches the stand-in serves, by approver key: `(body, sig)`, base64url.
+type Vouches = Arc<std::sync::Mutex<HashMap<String, (String, String)>>>;
+
+/// [`sign_in`], also serving the passkeys in `passkeys` and the messages keys in `vouches` (which a test can change
+/// while it runs).
 async fn sign_in_with(
     owners: HashMap<&'static str, Option<&'static str>>,
     keys: Vec<(&'static str, &'static str, &'static str, String)>,
     passkeys: Arc<std::sync::Mutex<Vec<l::PasskeyKey>>>,
+    vouches: Vouches,
 ) -> String {
     use axum::extract::{Form, Path};
     use axum::http::StatusCode;
@@ -96,6 +101,20 @@ async fn sign_in_with(
                             StatusCode::OK,
                             axum::Json(json!({"key": id, "tenant": tenant, "person": person, "signKey": sign_key})),
                         ),
+                        None => (StatusCode::NOT_FOUND, axum::Json(json!({}))),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/workload/messages_keys/{key}",
+            get(move |Path(key): Path<String>| {
+                let found = vouches.lock().unwrap().get(&key).cloned();
+                async move {
+                    match found {
+                        Some((body, sig)) => {
+                            (StatusCode::OK, axum::Json(json!({"key": key, "body": body, "sig": sig})))
+                        }
                         None => (StatusCode::NOT_FOUND, axum::Json(json!({}))),
                     }
                 }
@@ -264,7 +283,7 @@ async fn a_put_signed_with_a_passkey_is_checked_against_the_sign_in_services_key
     let a = Authenticator::p256();
     let passkeys = Arc::new(std::sync::Mutex::new(vec![]));
     let owners = HashMap::from([("e2e-pk-hers", Some("p_a")), ("e2e-pk-his", Some("p_b"))]);
-    let issuer = sign_in_with(owners, vec![], passkeys.clone()).await;
+    let issuer = sign_in_with(owners, vec![], passkeys.clone(), Vouches::default()).await;
     let mut key = a.key(TENANT, "p_a", PK);
     key.rp_id = rp_of(&issuer);
     passkeys.lock().unwrap().push(key);
@@ -353,9 +372,121 @@ mod sealed_say {
     fn sealed_to(to: &Node, p: &SayPlain, phone: &Phone, device: DeviceSigner) -> String {
         let body = serde_json::to_string(p).unwrap();
         let sig = phone.sign(&l::device_say_message(body.as_bytes()));
-        let signed = SignedSay { body, sig, device: Some(device), node: None };
+        let signed = SignedSay { body, sig, device: Some(device), node: None, signed_with: None };
         let bytes = serde_json::to_vec(&signed).unwrap();
         crate::pq::seal_nested(&to.identity.to_public().to_string(), &to.pq_public_key, &bytes).unwrap()
+    }
+
+    /// [`sealed_to`], marked as signed with `signed_with`.
+    fn sealed_marked(
+        to: &Node,
+        p: &SayPlain,
+        phone: &Phone,
+        device: DeviceSigner,
+        signed_with: Option<&str>,
+    ) -> String {
+        let body = serde_json::to_string(p).unwrap();
+        let sig = phone.sign(&l::device_say_message(body.as_bytes()));
+        let signed =
+            SignedSay { body, sig, device: Some(device), node: None, signed_with: signed_with.map(Into::into) };
+        let bytes = serde_json::to_vec(&signed).unwrap();
+        crate::pq::seal_nested(&to.identity.to_public().to_string(), &to.pq_public_key, &bytes).unwrap()
+    }
+
+    /// The vouch `approver` signs for `messages` as approver key `kid` of `person`, at the sign-in service `issuer`.
+    fn vouch(issuer: &str, kid: &str, person: &str, approver: &Phone, messages: &Phone) -> (String, String) {
+        use fleetlayer_protocol::messages_key::{self as mk, MessagesKeyAdd};
+        let add = MessagesKeyAdd {
+            v: 1,
+            issuer: issuer.into(),
+            tenant: TENANT.into(),
+            person: person.into(),
+            approver_key: kid.into(),
+            messages_key: messages.public(),
+            at: now_ms(),
+        };
+        let body = serde_json::to_vec(&add).unwrap();
+        let sig = approver.sign(&mk::message(&body));
+        (base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&body), sig)
+    }
+
+    /// A say signed with the phone's messages key (sc-10486 stage 3): taken only through the vouch its approver key
+    /// signed, which the node checks itself against the pinned approver key; with the same checks of what's inside
+    /// (taken once, for this session); and never when the say is marked with the other key, or the vouch is someone
+    /// else's, signed by another key, or missing.
+    #[tokio::test]
+    async fn a_say_signed_with_the_phones_messages_key_counts_only_through_its_vouch() {
+        crate::test_watchdog::watch();
+        let (approver, messages, stranger) = (Phone::new(), Phone::new(), Phone::new());
+        let owners = HashMap::from([("e2e-mk-hers", Some("p_a"))]);
+        let keys = vec![("apk_a", TENANT, "p_a", approver.public()), ("apk_b", TENANT, "p_b", stranger.public())];
+        let vouches = Vouches::default();
+        let issuer = sign_in_with(owners, keys, Arc::new(std::sync::Mutex::new(vec![])), vouches.clone()).await;
+        let home = tempfile::tempdir().unwrap();
+        let hers = node_at(home.path(), "e2e-mk-hers", &issuer, &[]);
+        let mut n = 0;
+        let mut next = |p_signed: &Phone, marked: Option<&str>| {
+            n += 1;
+            let id = format!("m-{n}");
+            let p = say("e2e-mk-hers", "sid-1", &id, "p_a", "hello");
+            (sealed_marked(&hers, &p, p_signed, device("p_a", "apk_a"), marked), format!("person:ann/{id}"))
+        };
+        let open = |sealed: String, id: String| {
+            let node = hers.clone();
+            async move { crate::sealed_say::open(&node, "sid-1", Some(&id), &sealed, None).await }
+        };
+        let m = Some(SignedSay::MESSAGES);
+
+        // No vouch at the sign-in service yet: refused.
+        let (s, id) = next(&messages, m);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("messages key isn't set"), "{}", e.message);
+
+        // Vouched for by her approver key: taken, once.
+        vouches.lock().unwrap().insert("apk_a".into(), vouch(&issuer, "apk_a", "p_a", &approver, &messages));
+        let (s, id) = next(&messages, m);
+        let o = open(s.clone(), id.clone()).await.unwrap();
+        assert_eq!((o.text.as_str(), o.signed), ("hello", true));
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("taken already"), "{}", e.message);
+
+        // The mark isn't signed, so flipping it only fails: the approver key's say marked messages, and the messages
+        // key's say unmarked.
+        let (s, id) = next(&approver, m);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("doesn't match its messages key"), "{}", e.message);
+        let (s, id) = next(&messages, None);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("doesn't match"), "{}", e.message);
+        let (s, id) = next(&messages, Some("read"));
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("doesn't know"), "{}", e.message);
+
+        // A vouch the sign-in service made up (signed by another key), another person's, or for another approver key.
+        vouches.lock().unwrap().insert("apk_a".into(), vouch(&issuer, "apk_a", "p_a", &stranger, &messages));
+        let (s, id) = next(&messages, m);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("wasn't vouched for by the phone's approver key"), "{}", e.message);
+        vouches.lock().unwrap().insert("apk_a".into(), vouch(&issuer, "apk_a", "p_b", &approver, &messages));
+        let (s, id) = next(&messages, m);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("someone else's"), "{}", e.message);
+        vouches.lock().unwrap().insert("apk_a".into(), vouch(&issuer, "apk_b", "p_a", &approver, &messages));
+        let (s, id) = next(&messages, m);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("another phone"), "{}", e.message);
+        vouches
+            .lock()
+            .unwrap()
+            .insert("apk_a".into(), vouch("https://elsewhere", "apk_a", "p_a", &approver, &messages));
+        let (s, id) = next(&messages, m);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("another sign-in service"), "{}", e.message);
+        // Its own approver key as its messages key.
+        vouches.lock().unwrap().insert("apk_a".into(), vouch(&issuer, "apk_a", "p_a", &approver, &approver));
+        let (s, id) = next(&approver, m);
+        let e = open(s, id).await.unwrap_err();
+        assert!(e.message.contains("is its approver key"), "{}", e.message);
     }
 
     #[tokio::test]
@@ -407,7 +538,13 @@ mod sealed_say {
     /// Sealed to `to`'s two keys, signed by `key` under the node say domain, as vouched for by `signer`.
     fn vouched(to: &Node, p: &SayPlain, key: &fleetlayer_secrets::workload::NodeKey, signer: &str) -> String {
         let body = serde_json::to_string(p).unwrap();
-        let signed = SignedSay { sig: key.sign_say(body.as_bytes()), body, device: None, node: Some(signer.into()) };
+        let signed = SignedSay {
+            sig: key.sign_say(body.as_bytes()),
+            body,
+            device: None,
+            node: Some(signer.into()),
+            signed_with: None,
+        };
         let bytes = serde_json::to_vec(&signed).unwrap();
         crate::pq::seal_nested(&to.identity.to_public().to_string(), &to.pq_public_key, &bytes).unwrap()
     }

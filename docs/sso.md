@@ -368,7 +368,7 @@ tenant per request. No dynamic registration.
     The sign-in service keeps it in its outbox and retries until this answers. Audited (`device.remove_all`).
   - `/v1/signin/event {tenant, person, kind, client?, detail?, ip?, device?}`: `kind` is `signed_in`, `signed_out`,
     `refused`, `passkey_added`, `passkey_removed`, `passkey_renamed`, `upstream_linked`, `upstream_unlinked`, `stepup`,
-    `approver_enrolled`, `seal_key_added`, `seal_key_removed`, `workload_key_confirmed`, `workload_key_revoked`,
+    `approver_enrolled`, `seal_key_added`, `seal_key_removed`, `messages_key_set`, `workload_key_confirmed`, `workload_key_revoked`,
     `workload_owner_recorded`, `workload_admin_added` or `workload_admin_removed`, `detail` one
     line (how, or why refused, never a credential), `ip` the browser's address and `device` a short label ("Safari on
     macOS"). Recorded in the tenant's audit log as `signin.<kind>`, with the token's name, and for a member also put on
