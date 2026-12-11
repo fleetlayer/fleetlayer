@@ -239,10 +239,10 @@ async fn an_admin_records_the_owners_of_older_keys_in_one_go() {
         page.text
     );
     assert!(page.text.contains("enrolled again since"), "{}", page.text);
-    // "Recorded 6." is good news, so it shows as a success (green), never in the red the slot used to default to
-    // (Nathan, 7 Dec). A batch with machines left out is a warning, a failure an error; the slot has no look of its own.
+    // All recorded ends on the done pane (asserted above); a batch with machines left out is a warning, a failure an
+    // error, never the red the slot used to default to (Nathan, 7 Dec); the slot has no look of its own.
     assert!(page.text.contains(fleetlayer_web::MESSAGE_SLOT), "{}", page.text);
-    assert!(page.text.contains("showMessage(j.skipped.length ? 'warning' : 'success', 'Recorded '"), "{}", page.text);
+    assert!(page.text.contains("showMessage('warning', (j.recorded.length ? 'Recorded '"), "{}", page.text);
     assert!(page.text.contains("showMessage('error', j.error"), "{}", page.text);
     fleetlayer_web::check_page(&page.text, None).unwrap();
     assert!(!crate::web::CSS.contains("#msg"), "sign-in's stylesheet gives the message slot no colour of its own");
