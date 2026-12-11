@@ -433,10 +433,11 @@ fn diff(before: &HashMap<String, Agent>, now: &[Agent], terminals: &[String]) ->
 }
 
 /// Look at Orca every couple of seconds for as long as the plugin runs, telling the node what changed, and report
-/// how the plugin is doing.
+/// how the plugin is doing. The first look tells the node too: its own first read of the list may have come before
+/// Orca answered, and with the plugin sending events the node reads it again only when told (sc-12206: an Orca chat
+/// was missing from the fleet for hours after a plugin restart, until another session started).
 async fn watch(plugin: Arc<Plugin>, peer: Peer) {
     let mut last_report: Option<(PluginStatusReport, tokio::time::Instant)> = None;
-    let mut first = true;
     let mut last_change = tokio::time::Instant::now();
     // What this loop last saw, its own: a look a request makes in between doesn't hide a change from it.
     let mut before: HashMap<String, Agent> = HashMap::new();
@@ -448,9 +449,7 @@ async fn watch(plugin: Arc<Plugin>, peer: Peer) {
         {
             // Orca closed or came back: the node lists again (nothing ended: its terminals may outlive a restart).
             was_running = snap.running;
-            if !first {
-                peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
-            }
+            peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
             last_change = tokio::time::Instant::now();
         }
         if let Some(snap) = looked.as_ref().ok().filter(|s| s.running) {
@@ -466,15 +465,12 @@ async fn watch(plugin: Arc<Plugin>, peer: Peer) {
                 let ended = SessionEnded { session_id: sid.clone(), at: Timestamp::now(), how: how.clone() };
                 peer.notify(ext::method::SESSION_ENDED, &ended);
             }
-            if c.relist && !first {
+            if c.relist {
                 peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
             }
             if c != Changes::default() {
                 last_change = tokio::time::Instant::now();
             }
-        }
-        if looked.is_ok() {
-            first = false;
         }
         let report = health(&plugin, &looked).await;
         let due = match &last_report {
