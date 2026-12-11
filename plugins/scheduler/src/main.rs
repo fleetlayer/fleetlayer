@@ -92,6 +92,10 @@ enum Command {
         /// Send nothing for fires missed while the machine was off.
         #[arg(long)]
         no_catch_up: bool,
+        /// Write the entry even when no scheduler plugin is running for this user on this node (it fires once one
+        /// starts).
+        #[arg(long)]
+        force: bool,
     },
     /// Remove an entry added with `add` (its drop-in file). Entries in scheduler.yaml are changed there.
     Remove { name: String },
@@ -223,10 +227,10 @@ async fn main() -> anyhow::Result<()> {
             fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(Plugin::default())))).await;
             Ok(())
         }
-        Some(Command::List { json }) => list(&state_dir, json),
+        Some(Command::List { json }) => list(&state_dir, &home, json),
         Some(Command::Fire { name }) => fire(&state_dir, &name).await,
         Some(Command::Check { file }) => check(&file.unwrap_or_else(|| settings_file(&state_dir, &home))),
-        Some(Command::Add { name, to, text, every, cron, at, tz, skip_if_busy, no_catch_up }) => {
+        Some(Command::Add { name, to, text, every, cron, at, tz, skip_if_busy, no_catch_up, force }) => {
             let text = if text == "-" { std::io::read_to_string(std::io::stdin())? } else { text };
             let mut entry = serde_json::Map::new();
             entry.insert("name".into(), json!(name));
@@ -246,7 +250,8 @@ async fn main() -> anyhow::Result<()> {
                 entry.insert("added_by".into(), json!(who));
             }
             entry.insert("text".into(), json!(text));
-            add(&settings_file(&state_dir, &home), &Value::Object(entry))
+            let not_running = if force { None } else { not_running(&state_dir, Timestamp::now()) };
+            add(&settings_file(&state_dir, &home), &Value::Object(entry), not_running)
         }
         Some(Command::Remove { name }) => remove(&settings_file(&state_dir, &home), &name),
     }
@@ -314,7 +319,32 @@ fn slug(name: &str) -> String {
     if out.is_empty() { "entry".into() } else { out }
 }
 
-fn add(file: &Path, entry: &Value) -> anyhow::Result<()> {
+/// How to turn the plugin on, for a refusal or a list with nothing reading its entries.
+const ENABLE: &str = "enable it in node.yaml's plugins (`name: scheduler`, `command: fleetlayer-scheduler`, `grants: \
+                      [message.send]`; see the fleetlayer-scheduler skill)";
+
+/// A scheduler plugin saves its state every few seconds: this long without a save, it isn't running.
+const STALE_SECS: i64 = 120;
+
+/// Why no scheduler plugin will read new entries for this user here (none ever ran, or it stopped saving its state),
+/// or None when one is running.
+fn not_running(state_dir: &Path, now: Timestamp) -> Option<String> {
+    match read_state(state_dir) {
+        Err(_) => Some(format!(
+            "no scheduler plugin has run on this node as this user yet (no {})",
+            state_dir.join("state.json").display()
+        )),
+        Ok(s) => match s.updated_at {
+            Some(at) if now.duration_since(at).as_secs() <= STALE_SECS => None,
+            Some(at) => Some(format!("the scheduler plugin last saved its state at {}: it isn't running", round(at))),
+            None => Some("the scheduler plugin hasn't saved its state yet".into()),
+        },
+    }
+}
+
+/// Write `entry` in a drop-in of its own. Refused when `not_running` says why nothing would read it (None after
+/// `--force`, or with the plugin running).
+fn add(file: &Path, entry: &Value, not_running: Option<String>) -> anyhow::Result<()> {
     let tz = TimeZone::system();
     let yaml = yaml_serde::to_string(entry)?;
     let dir = settings::dropin_dir(file);
@@ -334,6 +364,11 @@ fn add(file: &Path, entry: &Value) -> anyhow::Result<()> {
     let now = Timestamp::now();
     if parsed.iter().any(|e| e.schedule.next_after(now, now).is_none()) {
         anyhow::bail!("--at is already past: it would never fire");
+    }
+    if let Some(why) = not_running {
+        anyhow::bail!(
+            "{why}, so nothing would send '{name}'. To run it, {ENABLE}; or add --force to write the entry anyway"
+        );
     }
     std::fs::create_dir_all(&dir)?;
     runner::write_atomic(&path, yaml.as_bytes())?;
@@ -371,23 +406,42 @@ fn remove(file: &Path, name: &str) -> anyhow::Result<()> {
 
 fn read_state(state_dir: &Path) -> anyhow::Result<State> {
     let path = state_dir.join("state.json");
-    let bytes = std::fs::read(&path).map_err(|e| {
-        anyhow::anyhow!("{}: {e}. Is the scheduler plugin running on this node, as this user?", path.display())
+    let bytes = std::fs::read(&path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => anyhow::anyhow!(
+            "no scheduler plugin has run on this node as this user yet (no {}): {ENABLE}",
+            path.display()
+        ),
+        _ => anyhow::anyhow!("{}: {e}", path.display()),
     })?;
     Ok(serde_json::from_slice(&bytes)?)
 }
 
-fn list(state_dir: &Path, as_json: bool) -> anyhow::Result<()> {
-    let state = read_state(state_dir)?;
+fn list(state_dir: &Path, home: &Path, as_json: bool) -> anyhow::Result<()> {
+    let now = Timestamp::now();
+    let Ok(state) = read_state(state_dir) else {
+        if as_json {
+            read_state(state_dir)?;
+        }
+        // Nothing has run: say so, and what's waiting in the settings file and drop-ins.
+        let file = settings_file(state_dir, home);
+        let (all, _) = read_all(&file, &TimeZone::system());
+        println!("{}.", not_running(state_dir, now).unwrap_or_default());
+        print_unread(&all, &|_| true);
+        if !all.entries.is_empty() {
+            println!("\nTo run them, {ENABLE}.");
+        }
+        return Ok(());
+    };
     if as_json {
         println!("{}", serde_json::to_string_pretty(&state)?);
         return Ok(());
     }
-    let now = Timestamp::now();
-    if let Some(at) = state.updated_at
-        && now.duration_since(at).as_secs() > 120
-    {
-        println!("The scheduler last saved its state at {}: it may not be running.\n", round(at));
+    if let Some(why) = not_running(state_dir, now) {
+        println!("{why}.");
+        let file = state.settings_file.as_deref().map_or_else(|| default_settings(home), PathBuf::from);
+        let (all, _) = read_all(&file, &TimeZone::system());
+        print_unread(&all, &|name| !state.entries.contains_key(name));
+        println!();
     }
     if let Some(f) = &state.settings_file {
         println!("Settings: {f}");
@@ -420,6 +474,19 @@ fn list(state_dir: &Path, as_json: bool) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The entries in the settings file and its drop-ins that `unread` picks: what no running scheduler has read.
+fn print_unread(all: &settings::Settings, unread: &dyn Fn(&str) -> bool) {
+    let waiting: Vec<_> = all.entries.iter().filter(|e| unread(&e.name)).collect();
+    if waiting.is_empty() {
+        return;
+    }
+    println!("Entries nothing has picked up (they don't fire):");
+    for e in waiting {
+        let file = e.file.as_deref().map(|f| format!(" ({})", f.display())).unwrap_or_default();
+        println!("  {}: to {}, {}{file}", e.name, e.to, e.schedule.describe());
+    }
 }
 
 async fn fire(state_dir: &Path, name: &str) -> anyhow::Result<()> {

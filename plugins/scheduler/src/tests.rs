@@ -584,7 +584,7 @@ fn add_and_remove_write_only_drop_ins() {
     let file = dir.path().join("scheduler.yaml");
     std::fs::write(&file, EVERY_3H).unwrap();
     let entry = json!({"name": "nudge", "to": "reviewer@server", "every": "1h", "text": "Any reviews?\nSay: \"none\""});
-    crate::add(&file, &entry).unwrap();
+    crate::add(&file, &entry, None).unwrap();
     let written = std::fs::read_to_string(dir.path().join("scheduler.d/nudge.yaml")).unwrap();
     let parsed = settings::parse_dropin(&written, &file, &TimeZone::UTC).unwrap();
     assert_eq!(parsed[0].text, "Any reviews?\nSay: \"none\"", "the text survives quoting");
@@ -593,13 +593,43 @@ fn add_and_remove_write_only_drop_ins() {
     e.added_by = Some("planner@server".into());
     let text = crate::engine::render(&e, Timestamp::now(), &Why::Scheduled { late: false, missed: 0 });
     assert!(text.starts_with("From the scheduler entry \"nudge\" (every 1h), added by planner@server:\n\n"), "{text}");
-    assert!(crate::add(&file, &entry).unwrap_err().to_string().contains("already in"));
+    assert!(crate::add(&file, &entry, None).unwrap_err().to_string().contains("already in"));
     let taken = json!({"name": "worker check", "to": "w@s", "every": "1h", "text": "x"});
-    assert!(crate::add(&file, &taken).is_err(), "a name scheduler.yaml has");
+    assert!(crate::add(&file, &taken, None).is_err(), "a name scheduler.yaml has");
     let past = json!({"name": "late", "to": "w@s", "at": "2020-01-01T00:00:00Z", "text": "x"});
-    assert!(crate::add(&file, &past).unwrap_err().to_string().contains("already past"));
+    assert!(crate::add(&file, &past, None).unwrap_err().to_string().contains("already past"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), EVERY_3H, "scheduler.yaml is never written");
     assert!(crate::remove(&file, "worker check").unwrap_err().to_string().contains("not a drop-in"));
     crate::remove(&file, "nudge").unwrap();
     assert!(!dir.path().join("scheduler.d/nudge.yaml").exists());
+}
+
+/// `add` refuses when no scheduler plugin is running for this user (none ever ran, or it stopped saving its state),
+/// naming how to turn it on, and writes nothing (sc-12333); `--force` (no reason passed) writes it anyway.
+#[test]
+fn add_refuses_when_no_scheduler_will_read_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("scheduler.yaml");
+    let state_dir = dir.path().join("state");
+    let now = Timestamp::now();
+    let why = crate::not_running(&state_dir, now).unwrap();
+    assert!(why.contains("no scheduler plugin has run"), "{why}");
+    let entry = json!({"name": "remind", "to": "w@s", "every": "1h", "text": "x"});
+    let e = crate::add(&file, &entry, Some(why)).unwrap_err().to_string();
+    assert!(e.contains("nothing would send 'remind'") && e.contains("node.yaml") && e.contains("--force"), "{e}");
+    assert!(!dir.path().join("scheduler.d").exists(), "nothing written");
+    // A plugin that saved its state just now is running; one that stopped saving two minutes ago isn't.
+    std::fs::create_dir_all(&state_dir).unwrap();
+    let mut state = crate::engine::State { updated_at: Some(now), ..Default::default() };
+    std::fs::write(state_dir.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(crate::not_running(&state_dir, now), None);
+    state.updated_at = Some(now - jiff::SignedDuration::from_secs(crate::STALE_SECS + 1));
+    std::fs::write(state_dir.join("state.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+    assert!(crate::not_running(&state_dir, now).unwrap().contains("isn't running"));
+    // Forced: written, to fire once a scheduler starts.
+    crate::add(&file, &entry, None).unwrap();
+    assert!(dir.path().join("scheduler.d/remind.yaml").exists());
+    // The raw "No such file" is gone from what list and fire say.
+    let e = crate::read_state(&dir.path().join("none")).unwrap_err().to_string();
+    assert!(e.contains("no scheduler plugin has run") && !e.contains("os error"), "{e}");
 }

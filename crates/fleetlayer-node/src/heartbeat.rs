@@ -78,6 +78,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(crate::hosted::problems());
     // The pull request check off (gh not signed in) or failing (rate limit, sign-in) (`pr_check.rs`).
     problems.extend(crate::pr_check::problems());
+    // Scheduler entries on this machine that no scheduler plugin reads, so they never fire (sc-12333).
+    problems.extend(scheduler_unread(node));
     if has_control && node.link.peer().await.is_none() {
         problems.push("not linked to the control plane".into());
     }
@@ -262,8 +264,56 @@ pub async fn run(node: Arc<Node>, cfg: HeartbeatConfig, has_control: bool) {
     }
 }
 
+/// Scheduler entries no plugin reads: a settings file or drop-ins in the default place
+/// (`~/.config/fleetlayer/scheduler.yaml`, `scheduler.d/`), with no enabled plugin running `fleetlayer-scheduler`. A
+/// scheduler that's enabled but not running is reported as any plugin is, above.
+fn scheduler_unread(node: &Node) -> Option<String> {
+    let runs = node.plugins.iter().any(|p| {
+        p.config.enabled
+            && std::path::Path::new(&p.config.command).file_name().is_some_and(|n| n == "fleetlayer-scheduler")
+    });
+    if runs {
+        return None;
+    }
+    unread_entries(&node.home.join(".config/fleetlayer"))
+}
+
+/// The problem line for scheduler files in `dir` that nothing reads, if there are any.
+fn unread_entries(dir: &std::path::Path) -> Option<String> {
+    let dropins = std::fs::read_dir(dir.join("scheduler.d"))
+        .map_or(0, |d| d.flatten().filter(|f| f.path().extension().is_some_and(|e| e == "yaml")).count());
+    let settings = dir.join("scheduler.yaml").is_file();
+    if dropins == 0 && !settings {
+        return None;
+    }
+    let files = if dropins == 1 { "file" } else { "files" };
+    let what = match (settings, dropins) {
+        (true, 0) => "~/.config/fleetlayer/scheduler.yaml has entries".to_string(),
+        (false, n) => format!("{n} scheduler entry {files} in ~/.config/fleetlayer/scheduler.d"),
+        (true, n) => format!("~/.config/fleetlayer/scheduler.yaml and {n} entry {files} in scheduler.d"),
+    };
+    Some(format!(
+        "{what}, but no scheduler plugin runs on this node, so they never fire: add fleetlayer-scheduler to node.yaml's \
+         plugins"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Entries left where no scheduler reads them are a problem line; none, nothing (sc-12333).
+    #[test]
+    fn scheduler_entries_nothing_reads_are_a_problem() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(super::unread_entries(dir.path()), None);
+        std::fs::create_dir_all(dir.path().join("scheduler.d")).unwrap();
+        std::fs::write(dir.path().join("scheduler.d/remind.yaml"), "name: x").unwrap();
+        std::fs::write(dir.path().join("scheduler.d/notes.txt"), "").unwrap();
+        let p = super::unread_entries(dir.path()).unwrap();
+        assert!(p.starts_with("1 scheduler entry file in") && p.contains("never fire"), "{p}");
+        std::fs::write(dir.path().join("scheduler.yaml"), "entries: []").unwrap();
+        assert!(super::unread_entries(dir.path()).unwrap().contains("scheduler.yaml and 1 entry file in"));
+    }
+
     #[test]
     fn the_gateway_reading_names_each_route_its_link_and_health_but_never_a_backend() {
         let status = serde_json::json!({
