@@ -528,7 +528,8 @@ passed on, and that the person who signed it is the one the plane says answered 
 the words to another question, flip a choice beside them, or pass one person's words on as another's. An answer isn't
 claimed once, as a message is: the plugin takes only the first answer to each version of a form, so a copy sent again
 after a lost reply is answered as already answered. Once a node takes sealed messages, the app and the dashboard seal
-every answer to it, with words or without, so its choice is the person's word.
+every answer to it, with words or without, so its choice is the person's word. The node checks the signer's person
+ID. The handle beside it (`by.person`, which a form's `to` names) is the plane's word, as a message's name is.
 
 `says: sealed` refuses only messages, not answers. An answer typed in a session's terminal reaches the node through
 the plane unsealed, and the node can't tell it from one the plane made up. So on such a node an answer that comes
