@@ -184,6 +184,17 @@ impl Drop for Sandbox {
     }
 }
 
+/// The node's `initialize`, with the sandbox's Orca and Claude Code folders.
+fn initialize(d: &mut Driver, sb: &Sandbox) -> Value {
+    d.call(
+        "initialize",
+        json!({"protocolVersion": 1, "clientCapabilities": {"_meta": {"fleetlayer.dev/node": {
+        "protocol": 1, "node": "test", "machine": "test", "user": "test", "home": sb.home,
+        "config": {"user_data": sb.user_data(), "claude_dir": sb.home.join(".claude")}}}}}),
+    )
+    .unwrap()
+}
+
 /// The listed session at `address`, waiting up to 30 seconds for Orca to see its agent.
 fn at(d: &mut Driver, address: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -201,14 +212,7 @@ fn at(d: &mut Driver, address: &str) -> Value {
 fn the_plugin_lists_reaches_opens_and_closes_agents_in_a_real_orca() {
     let sb = Sandbox::new();
     let mut d = sb.plugin();
-    let init = d
-        .call(
-            "initialize",
-            json!({"protocolVersion": 1, "clientCapabilities": {"_meta": {"fleetlayer.dev/node": {
-            "protocol": 1, "node": "test", "machine": "test", "user": "test", "home": sb.home,
-            "config": {"user_data": sb.user_data(), "claude_dir": sb.home.join(".claude")}}}}}),
-        )
-        .unwrap();
+    let init = initialize(&mut d, &sb);
     let role = &init["agentCapabilities"]["_meta"]["fleetlayer.dev/plugin"]["roles"]["session_manager"];
     assert_eq!((role["open"].as_bool(), role["deliver"].as_bool()), (Some(true), Some(true)));
     assert!(d.list().is_empty(), "no agents yet");
@@ -257,4 +261,11 @@ fn the_plugin_lists_reaches_opens_and_closes_agents_in_a_real_orca() {
     }
     // The person's agent is still there.
     at(&mut d, &handle);
+
+    // A plugin that starts while Orca already runs an agent tells the node to read its list once it has looked: the
+    // node's own first read may have come before Orca answered, and nothing else would make it read again
+    // (sc-12206: a chat was missing from the fleet for hours after a plugin restart).
+    let mut again = sb.plugin();
+    initialize(&mut again, &sb);
+    again.wait_note("sessions/changed after the first look", |v| v["method"] == "_fleetlayer.dev/sessions/changed");
 }
