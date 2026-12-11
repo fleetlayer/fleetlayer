@@ -330,7 +330,8 @@ agrees the link capability `say-messages-key`, so the fleet's server carries it 
   answers `ended` and sends nothing, because resuming a session needs its first prompt in words it can read. The phone
   then says so, and only a second Send resumes the session with your words unsealed. A follow-up whose row names no
   session to seal to asks the same way. Under both boxes, the phone shows the composer's line when your words will go
-  unsealed, or won't be sent.
+  unsealed, or won't be sent. Done with a note sends the note sealed first, then marks the item done. Typed answers to
+  a question's form still go unsealed (sc-12477).
 
 ## Sending a secret to a machine
 

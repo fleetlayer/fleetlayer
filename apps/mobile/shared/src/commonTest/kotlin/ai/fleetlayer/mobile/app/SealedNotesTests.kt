@@ -56,6 +56,10 @@ private class Notes(private val inner: Transport) : Transport {
             }
             return TransportResponse(200, """{"ok":true}""".encodeToByteArray())
         }
+        if (request.method == "POST" && path.endsWith("/done")) {
+            posted += path to Json.parseToJsonElement(request.body!!.decodeToString()).jsonObject
+            return TransportResponse(200, """{"ok":true}""".encodeToByteArray())
+        }
         return inner.send(request)
     }
 }
@@ -157,5 +161,34 @@ class SealedNotesTests {
         // No sealing on this phone: nothing to say.
         val plain = Todos(backgroundScope, Client(DemoTransport(server, DemoOptions.ADDRESS)), MemoryStore(), approver = { null }) { 1_796_100_000_000 }
         assertNull(plain.followUpMark(live))
+    }
+
+    @Test
+    fun doneWithANoteToASealedMachineSendsTheWordsSealed() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false), backgroundScope)
+        val step = "form:server:billing-1:t-1"
+        // A fresh phone each time: a done item leaves the list.
+        suspend fun phone(seals: Seals): Pair<Todos, Notes> {
+            val notes = Notes(DemoTransport(server, DemoOptions.ADDRESS))
+            val todos = Todos(backgroundScope, Client(notes), MemoryStore(), approver = { null }, sealing = { seals }) { 1_796_100_000_000 }
+            todos.refresh()
+            return todos to notes
+        }
+        val (todos, notes) = phone(Seals())
+        assertNull(todos.done(step, "  Paid with the new card.  ", "k1"))
+        assertEquals(listOf("/v1/todo/$step/note", "/v1/todo/$step/done"), notes.posted.map { it.first })
+        assertEquals(setOf("sealed", "messageId", "key"), notes.posted[0].second.keys)
+        assertTrue(notes.posted.none { (_, body) -> body.toString().contains("new card") }, "no words in the clear")
+
+        // Sealing says no: nothing goes, Done included, and why shows.
+        val blocked = Seals { Sealing.Refused("Not sent. This phone couldn't seal the message.") }.apply { marks = { SealMark.Blocked("server") } }
+        val (refusing, quiet) = phone(blocked)
+        assertEquals("Not sent. This phone couldn't seal the message.", refusing.done(step, "Again", "k2"))
+        assertTrue(quiet.posted.isEmpty())
+
+        // The line said unsealed: Done carries the words, as before.
+        val (clear, plain) = phone(Seals().apply { marks = { SealMark.Clear("server") } })
+        assertNull(clear.done(step, "Plain", "k3"))
+        assertEquals("Plain", plain.posted.single().second["text"]!!.jsonPrimitive.content)
     }
 }

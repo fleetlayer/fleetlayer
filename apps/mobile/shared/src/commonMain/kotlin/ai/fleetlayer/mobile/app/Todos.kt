@@ -359,6 +359,18 @@ class Todos(
         }.await()
     }
 
+    /**
+     * Done, with the person's note if they wrote one. Done takes its words in the clear, so unless the box's line said
+     * they go unsealed (or the phone doesn't seal at all), the words go first as a sealed note and Done goes without
+     * them, only once the note was taken (sc-12455, hosted audit on #466).
+     */
+    suspend fun done(id: String, note: String?, noteKey: String): String? {
+        val words = note?.trim()?.ifEmpty { null } ?: return act(TodoAction.Done(id))
+        if (sealing() == null || noteMark(id) is SealMark.Clear) return act(TodoAction.Done(id, words))
+        act(TodoAction.Note(id, words, noteKey))?.let { return it }
+        return act(TodoAction.Done(id))
+    }
+
     /** Stops trying to send what's kept for an item: it stays in the list as it was. */
     fun cancel(id: String) {
         keep(queued.filter { it.item != id })

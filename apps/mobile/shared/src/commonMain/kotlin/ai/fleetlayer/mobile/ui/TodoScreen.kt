@@ -271,8 +271,13 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     fun act(action: TodoAction, leaves: Boolean) {
         problem = null
         scope.launch {
-            // Done carries the note itself; anything else that ends or hides the item sends it first.
-            if (note.isNotBlank() && action !is TodoAction.Done && !item.ended) {
+            // Done takes the note itself (sealed first where the box's line said nothing); anything else that ends or
+            // hides the item sends it first.
+            if (action is TodoAction.Done) {
+                if (todos.done(id, action.text, noteKey) == null && leaves) leave()
+                return@launch
+            }
+            if (note.isNotBlank() && !item.ended) {
                 if (todos.act(TodoAction.Note(id, note.trim(), noteKey)) != null) return@launch
                 note = ""
             }
