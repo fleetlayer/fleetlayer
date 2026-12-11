@@ -120,10 +120,20 @@ try {
       await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
       const p = await context.newPage();
       p.setDefaultTimeout(20000);
-      // A page of audio lines: a column of labelled players (sc-12387), each showing its length once it's read it.
+      // A page of audio lines, a column of labelled players (sc-12387), each showing its length once it's read it, and a
+      // video line showing its first frame.
       await p.goto(base + "/demo/2026-11-26-narration-voices/", { waitUntil: "load" });
       await p.waitForSelector('#live[data-state="on"]');
+      // Chrome draws a loading spinner on a video until it has data, and hides it only at the end of a spin, which
+      // never comes once the shot freezes animations. So the shot loads the whole (tiny) clip, seeks to a frame
+      // with the square in it, and lets a spin finish before it's taken.
+      await p.evaluate(() => Promise.all([...document.querySelectorAll("video")].map((v) => new Promise((ok) => {
+        v.preload = "auto";
+        v.addEventListener("canplaythrough", () => { v.addEventListener("seeked", ok, { once: true }); v.currentTime = 1.5; }, { once: true });
+        v.load();
+      }))));
       await p.waitForFunction(() => [...document.querySelectorAll("audio")].every((a) => a.readyState >= 1));
+      await p.waitForTimeout(1500);
       await shot(p, "media", theme, width);
       // Not "networkidle": a page keeps its live-update stream open. Its badge says when that's connected.
       await p.goto(base + page, { waitUntil: "load" });

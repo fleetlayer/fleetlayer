@@ -411,9 +411,10 @@ a.crumb:hover { color: var(--color-ink); }
    column of labelled players, each caption above its player. */
 .prose .players { display: grid; gap: var(--space-sm); margin-top: var(--space-md); margin-bottom: var(--space-md); }
 .prose .player { margin: 0; }
+.prose .players .player { max-width: 36rem; }
 .prose .players .player + .player { padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); }
 .prose > .player { margin-top: var(--space-md); margin-bottom: var(--space-md); }
-.prose .player figcaption { margin: 0 0 var(--space-2xs); color: var(--color-ink); font-weight: 500; }
+.prose .player figcaption { margin: 0 0 var(--space-2xs); font-size: var(--text-body); line-height: 1.45; color: var(--color-ink); font-weight: 500; }
 .prose .player audio { display: block; width: 100%; max-width: 36rem; height: 2.5rem; border-radius: var(--radius-md); color-scheme: light dark; }
 .prose .video video {
   display: block; max-width: 100%; max-height: 80vh; width: auto; height: auto; background: var(--color-surface-2);
