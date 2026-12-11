@@ -76,8 +76,9 @@ plugin sends with its own rights, which may be wider than those of the agent tha
 whose reminder it is. `add` takes `--every`, `--cron` (with `--tz`) or `--at`, `--skip-if-busy` and `--no-catch-up`, and `--text -` reads
 the text from stdin. It writes `scheduler.d/<name>.yaml`, refusing a name already in use and an `at` already past.
 It also refuses when no scheduler plugin is running for this user on this node (none has ever run, or it hasn't saved
-its state for two minutes), since nothing would send the entry, and says how to turn the plugin on; `--force` writes
-it anyway, to fire once a scheduler starts.
+its state for two minutes), since nothing would send the entry. It says how to turn the plugin on, and names the nodes
+whose scheduler plugin is running (from their status readings): an entry added on one of those still messages sessions
+on any node. `--force` writes it anyway, to fire once a scheduler starts.
 `remove` deletes an entry's drop-in file, and refuses entries in the settings file. A one-off (`at`) in a drop-in
 removes its own file once it has fired (or tried, and has nothing left to retry), so finished reminders don't pile
 up; `list` keeps showing its result until then.

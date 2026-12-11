@@ -633,3 +633,23 @@ fn add_refuses_when_no_scheduler_will_read_it() {
     let e = crate::read_state(&dir.path().join("none")).unwrap_err().to_string();
     assert!(e.contains("no scheduler plugin has run") && !e.contains("os error"), "{e}");
 }
+
+#[test]
+fn a_refusal_names_the_nodes_whose_scheduler_runs() {
+    let plugin = |state: &str, enabled: bool| json!({"name": "scheduler", "state": state, "enabled": enabled});
+    let readings = json!([
+        {"key": "laptop", "data": {"plugins": [{"name": "herdr", "state": "running"}]}},
+        {"key": "server", "data": {"plugins": [plugin("running", true)]}},
+        {"key": "stopped", "data": {"plugins": [plugin("failed", true)]}},
+        {"key": "off", "data": {"plugins": [plugin("running", false)]}},
+    ]);
+    let one = crate::elsewhere(&readings);
+    assert!(one.contains("runs on node server: add the entry there") && one.contains("any node"), "{one}");
+    assert!(!one.contains("laptop") && !one.contains("stopped") && !one.contains("off,"), "{one}");
+    let mut two = readings.clone();
+    two.as_array_mut().unwrap().push(json!({"key": "box", "data": {"plugins": [plugin("running", true)]}}));
+    assert!(crate::elsewhere(&two).contains("run on nodes server, box"));
+    // Unknown (no readings, or the CLI failed): the refusal says nothing about other nodes.
+    assert_eq!(crate::elsewhere(&serde_json::Value::Null), "");
+    assert_eq!(crate::elsewhere(&json!([readings[0].clone()])), "");
+}

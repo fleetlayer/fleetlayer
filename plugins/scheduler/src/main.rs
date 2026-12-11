@@ -250,7 +250,11 @@ async fn main() -> anyhow::Result<()> {
                 entry.insert("added_by".into(), json!(who));
             }
             entry.insert("text".into(), json!(text));
-            let not_running = if force { None } else { not_running(&state_dir, Timestamp::now()) };
+            let not_running = if force {
+                None
+            } else {
+                not_running(&state_dir, Timestamp::now()).map(|why| format!("{why}{}", elsewhere(&fleet_readings())))
+            };
             add(&settings_file(&state_dir, &home), &Value::Object(entry), not_running)
         }
         Some(Command::Remove { name }) => remove(&settings_file(&state_dir, &home), &name),
@@ -340,6 +344,47 @@ fn not_running(state_dir: &Path, now: Timestamp) -> Option<String> {
             None => Some("the scheduler plugin hasn't saved its state yet".into()),
         },
     }
+}
+
+/// Every node's `node.status` reading this node may read, from `fleetlayer readings`: Null when that fails.
+fn fleet_readings() -> Value {
+    let beside = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join("fleetlayer")));
+    let bin = beside.filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from("fleetlayer"));
+    std::process::Command::new(bin)
+        .args(["readings", "node.status", "--json"])
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| serde_json::from_slice(&o.stdout).ok())
+        .unwrap_or(Value::Null)
+}
+
+/// For a refusal: the nodes whose scheduler plugin is running, from their `node.status` readings, and that an entry
+/// there reaches sessions anywhere. Empty when none is known.
+fn elsewhere(readings: &Value) -> String {
+    let nodes: Vec<&str> =
+        readings
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| {
+                r["data"]["plugins"].as_array().into_iter().flatten().any(|p| {
+                    p["name"] == "scheduler" && p["enabled"].as_bool() != Some(false) && p["state"] == "running"
+                })
+            })
+            .filter_map(|r| r["key"].as_str())
+            .collect();
+    if nodes.is_empty() {
+        return String::new();
+    }
+    let (s, verb) = if nodes.len() == 1 { ("", "runs") } else { ("s", "run") };
+    format!(
+        ". A scheduler plugin {verb} on node{s} {}: add the entry there (from a session on {}), and it still messages \
+         sessions on any node",
+        nodes.join(", "),
+        if nodes.len() == 1 { "it" } else { "one of them" }
+    )
 }
 
 /// Write `entry` in a drop-in of its own. Refused when `not_running` says why nothing would read it (None after
