@@ -38,7 +38,7 @@ fn each_tier_pauses_below_its_threshold_and_carries_on_past_the_margin() {
 #[test]
 fn a_pool_is_read_from_the_trend() {
     let t = json!({"fleets": {"claude": {"accounts": 5, "capacity": 500.0, "left": 60.0, "nextResetAt": "2026-12-05T09:00:00Z",
-        "atAvg": {"gapHours": 19.0}}, "pi": {"capacity": 0.0}}});
+        "outlook": {"gapHours": 19.0}}, "pi": {"capacity": 0.0}}});
     let p = pools(&t);
     assert_eq!(p.len(), 1, "a pool with no limits (an API key) never pauses anything");
     let c = &p["claude"];

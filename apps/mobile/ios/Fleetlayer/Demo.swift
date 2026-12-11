@@ -323,7 +323,7 @@ nonisolated final class DemoServer: URLProtocol, @unchecked Sendable {
                     "fleets": [
                         "claude": [
                             "accounts": 2, "capacity": 200, "left": 61.6, "ratePerHour": 3.1, "avgPerHour": 2.2,
-                            "atRate": ["dryAt": Self.time(DisplayClock.now.addingTimeInterval(20 * 3600)), "backAt": week, "gapHours": 76, "apiCost": 2371],
+                            "outlook": ["dryAt": Self.time(DisplayClock.now.addingTimeInterval(20 * 3600)), "backAt": week, "gapHours": 76, "apiCost": 2371],
                             "costPerHour": 31.2, "avgCostPerHour": 26.0, "series": series,
                         ] as [String: Any]
                     ],

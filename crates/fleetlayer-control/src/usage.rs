@@ -29,6 +29,12 @@ const NOW_SPAN: i64 = 30 * MIN;
 /// The running average is the slope over this long, and needs at least `AVG_SPAN` of it.
 const AVG_WINDOW: i64 = DAY;
 const AVG_SPAN: i64 = HOUR;
+/// The pool's outlook goes by its pace over this long. Replaying the home fleet's history (sc-12498, 55 moments
+/// before a real run-out, December 2026), three days' pace named the run-out with a median error of 9 hours; the
+/// last day's, 18, and the last two hours', 19.
+const PACE_WINDOW: i64 = 3 * DAY;
+/// What the outlook calls that pace.
+const PACE_BASIS: &str = "the last 3 days' pace";
 /// A figure this much lower than the one before starts a new stretch (a reset, a bigger plan): whole percentages from
 /// different sources differ by one now and then.
 const DROP: f64 = 1.5;
@@ -136,6 +142,10 @@ fn slope(stretch: &[(i64, f64)], t: i64, window: i64, span: i64) -> Option<f64> 
 struct Track {
     /// Each point: when, the figure, its reset, and which stretch it's in.
     points: Vec<(i64, f64, Option<i64>, usize)>,
+    /// The stretches that start at a plan change, whose figures are of a different allowance.
+    rescaled: Vec<usize>,
+    /// The stretches that start at a reset (the reset moved on), whose first figure is what was used since it.
+    fresh: Vec<usize>,
     /// How long the window is: the next reset comes this long after the last.
     period: i64,
 }
@@ -144,15 +154,24 @@ impl Track {
     fn new(series: &[Point], name: &str, plans: &[i64]) -> Track {
         let period = if name == "fiveHour" { 5 * HOUR } else { WEEK };
         let mut points: Vec<(i64, f64, Option<i64>, usize)> = vec![];
+        let (mut rescaled, mut fresh) = (vec![], vec![]);
         for p in series {
             let Some((pct, resets)) = p.windows.get(name) else { continue };
             let stretch = match points.last() {
-                Some(&(at, lp, lr, s)) => s + usize::from(breaks((at, lp, lr), (p.at, *pct, *resets), plans)),
+                Some(&(at, lp, lr, s)) => {
+                    let new = breaks((at, lp, lr), (p.at, *pct, *resets), plans);
+                    if new && plans.iter().any(|x| *x > at && *x <= p.at) {
+                        rescaled.push(s + 1);
+                    } else if new && lr.zip(*resets).is_some_and(|(a, b)| b - a > 30 * MIN) {
+                        fresh.push(s + 1);
+                    }
+                    s + usize::from(new)
+                }
                 None => 0,
             };
             points.push((p.at, *pct, *resets, stretch));
         }
-        Track { points, period }
+        Track { points, rescaled, fresh, period }
     }
 
     /// The point in effect at `t`: the last one at or before it.
@@ -165,6 +184,31 @@ impl Track {
         let (_, _, _, s) = self.at(t)?;
         let stretch: Vec<(i64, f64)> = self.points.iter().filter(|p| p.3 == s).map(|p| (p.0, p.1)).collect();
         slope(&stretch, t, window, span)
+    }
+
+    /// The points used an hour from `t - window` to `t`, counting every stretch in it: a reset in the window doesn't
+    /// throw away what was used before it, and a stretch that starts at a reset adds its first figure (used since the
+    /// reset). Figures from before a plan change are of another allowance, so the pace starts at the newest one. None
+    /// without `span` of figures to tell.
+    fn pace(&self, t: i64, window: i64, span: i64) -> Option<f64> {
+        let mut pts: Vec<_> = self.points.iter().filter(|p| p.0 <= t && p.0 >= t - window).collect();
+        if let Some(i) = pts.iter().rposition(|p| self.rescaled.contains(&p.3)) {
+            let s = pts[i].3;
+            pts.retain(|p| p.3 >= s);
+        }
+        let (first, last) = (pts.first()?, pts.last()?);
+        if last.0 - first.0 < span {
+            return None;
+        }
+        let mut used = 0.0;
+        for (i, run) in pts.chunk_by(|a, b| a.3 == b.3).enumerate() {
+            let (a, b) = (run[0], run[run.len() - 1]);
+            used += (b.1 - a.1).max(0.0);
+            if i > 0 && self.fresh.contains(&a.3) {
+                used += a.1;
+            }
+        }
+        Some(used / (t - first.0) as f64 * HOUR as f64)
     }
 
     /// The figure at `t`, and its next reset: 0 once the reset in the last reading has passed, with the one after.
@@ -633,17 +677,20 @@ fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
     let nows: Vec<(f64, Option<i64>)> = weeks.iter().filter_map(|t| t.now(now)).collect();
     let capacity = 100.0 * nows.len() as f64;
     let left: f64 = nows.iter().map(|(p, _)| (100.0 - p).max(0.0)).sum();
+    // The pool's paces count each account's use across its resets (`Track::pace`).
     let sum = |t: i64, window: i64, span: i64| -> Option<f64> {
-        let rates: Vec<f64> = weeks.iter().filter_map(|w| w.rate(t, window, span)).collect();
+        let rates: Vec<f64> = weeks.iter().filter_map(|w| w.pace(t, window, span)).collect();
         (!rates.is_empty()).then(|| rates.iter().sum())
     };
     let rate = sum(now, NOW_WINDOW, NOW_SPAN);
     let avg = sum(now, AVG_WINDOW, AVG_SPAN);
+    let pace = sum(now, PACE_WINDOW, AVG_SPAN);
     let spending = |t: i64, window: i64| -> Option<(f64, f64)> {
         let rates: Vec<(f64, f64)> = accounts.iter().filter_map(|a| a.spend.as_ref()?.rate(t, window)).collect();
         (!rates.is_empty()).then(|| rates.iter().fold((0.0, 0.0), |acc, r| (acc.0 + r.0, acc.1 + r.1)))
     };
     let (cost_now, cost_avg) = (spending(now, NOW_WINDOW), spending(now, AVG_WINDOW));
+    let cost_pace = spending(now, PACE_WINDOW);
     // With the gap, what the same work would cost on the API while every account is empty.
     let forecast = |r: Option<f64>, cost: Option<(f64, f64)>| {
         dry(&nows, r.unwrap_or(0.0), now).map(|(d, b)| {
@@ -684,8 +731,9 @@ fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
         "ratePerHour": rate.map(round2),
         "avgPerHour": avg.map(round2),
         "nextResetAt": next_reset.map(iso),
-        "atRate": forecast(rate, cost_now),
-        "atAvg": forecast(avg, cost_avg),
+        "pacePerHour": pace.map(round2),
+        "basis": PACE_BASIS,
+        "outlook": forecast(pace, cost_pace),
         "tokensPerHour": cost_now.map(|c| c.0.round()),
         "avgTokensPerHour": cost_avg.map(|c| c.0.round()),
         "costPerHour": cost_now.map(|c| round2(c.1)),
@@ -736,8 +784,8 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
     let t = current(app, tenant, now).await?;
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
         overflow_events(app, tenant, harness, pool, now).await?;
-        let gap = pool["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
-        let dry = !pool["atAvg"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
+        let gap = pool["outlook"]["gapHours"].as_f64().unwrap_or(0.0);
+        let dry = !pool["outlook"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
         let key = format!("{tenant}/{harness}");
         let since: Option<i64> = sqlx::query_scalar("SELECT since FROM usage_alerts WHERE tenant = ?")
             .bind(&key)
@@ -750,10 +798,10 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
                     .bind(now)
                     .execute(&app.db)
                     .await?;
-                let f = &pool["atAvg"];
+                let f = &pool["outlook"];
                 let summary = format!(
-                    "At the last day's rate, every {harness} account runs out {} ({}); the first one is back {}, {} \
-                     hours later.",
+                    "At {PACE_BASIS}, every {harness} account runs out {} ({}); the first one is back {}, {} hours \
+                     later.",
                     when(f["dryAt"].as_str(), now),
                     f["dryAt"].as_str().unwrap_or_default(),
                     f["backAt"].as_str().unwrap_or_default(),
@@ -763,7 +811,7 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
             }
             (false, Some(started)) => {
                 sqlx::query("DELETE FROM usage_alerts WHERE tenant = ?").bind(&key).execute(&app.db).await?;
-                let summary = format!("{harness} usage now lasts until its accounts reset, at the last day's rate.");
+                let summary = format!("{harness} usage now lasts until its accounts reset, at {PACE_BASIS}.");
                 publish(app, tenant, "usage.ok", harness, started, summary, pool).await;
             }
             _ => {}

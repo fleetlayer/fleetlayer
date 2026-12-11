@@ -831,7 +831,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             "fleets" to obj(
                 "claude" to obj(
                     "accounts" to 2, "capacity" to 200, "left" to 61.6, "ratePerHour" to 3.1, "avgPerHour" to 2.2,
-                    "atRate" to obj("dryAt" to time(now + 20.hours), "backAt" to week, "gapHours" to 76, "apiCost" to 2371),
+                    "outlook" to obj("dryAt" to time(now + 20.hours), "backAt" to week, "gapHours" to 76, "apiCost" to 2371),
                     "costPerHour" to 31.2, "avgCostPerHour" to 26.0, "series" to JsonArray(series),
                 ),
             ),

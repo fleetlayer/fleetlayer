@@ -156,8 +156,8 @@ fn the_pool_forecast_and_series_add_up_the_accounts() {
     assert_eq!(f["left"], 35.0);
     let avg = f["avgPerHour"].as_f64().unwrap();
     assert!((avg - 2.5).abs() < 0.2, "{avg}");
-    assert!(!f["atAvg"].is_null(), "35 points at 2.5 an hour run out long before the first reset in 2 days");
-    let gap = f["atAvg"]["gapHours"].as_f64().unwrap();
+    assert!(!f["outlook"].is_null(), "35 points at 2.5 an hour run out long before the first reset in 2 days");
+    let gap = f["outlook"]["gapHours"].as_f64().unwrap();
     assert!(gap > 30.0 && gap < 36.0, "{gap}");
     let last = f["series"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["left"], 35.0);
@@ -176,6 +176,14 @@ async fn the_warning_goes_out_once_and_the_all_clear_after() {
         audit: crate::audit::Audit::new(None),
     };
     let now = crate::db::now_ms();
+    crate::readings::publish(
+        &app,
+        "default",
+        "hub",
+        vec![json!({"kind": "claude.signin_age", "key": "a", "at": iso(now - 30 * HOUR), "data": {"tier": "max_5x"}})],
+    )
+    .await
+    .unwrap();
     for r in steady("a", now - 30 * HOUR, now, 20.0, 2.5, now + 3 * DAY) {
         crate::readings::publish(
             &app,
@@ -198,13 +206,17 @@ async fn the_warning_goes_out_once_and_the_all_clear_after() {
     check_now(&app, "default", now).await.unwrap();
     check_now(&app, "default", now + MIN).await.unwrap();
     assert_eq!(kinds(&app).await, vec!["usage.forecast"]);
-    // The account resets early (a bigger plan, say): plenty left again.
+    // A bigger plan: plenty left again, and the old plan's pace says nothing about the new allowance. (A plain reset
+    // keeps the pace, which at 2.5 an hour still runs one account dry in a week.)
     crate::readings::publish(
         &app,
         "default",
         "hub",
-        vec![json!({"kind": "claude.usage", "key": "a", "at": iso(now + 2 * MIN),
-            "data": {"sevenDay": {"pct": 1.0, "resetsAt": iso(now + 7 * DAY)}, "source": "poll"}})],
+        vec![
+            json!({"kind": "claude.signin_age", "key": "a", "at": iso(now + MIN + 30_000), "data": {"tier": "max_20x"}}),
+            json!({"kind": "claude.usage", "key": "a", "at": iso(now + 2 * MIN),
+                "data": {"sevenDay": {"pct": 1.0, "resetsAt": iso(now + 7 * DAY)}, "source": "poll"}}),
+        ],
     )
     .await
     .unwrap();
@@ -306,8 +318,8 @@ fn token_totals_from_several_nodes_give_tokens_and_dollars_an_hour() {
     let f = &t["fleets"]["claude"];
     assert!((f["costPerHour"].as_f64().unwrap() - 12.0).abs() < 0.5);
     // 90 used at 3 an hour: dry in about 3 hours 20, back at the reset in 2 days: about 44.7 hours at $12.
-    let gap = f["atAvg"]["gapHours"].as_f64().unwrap();
-    let api = f["atAvg"]["apiCost"].as_f64().unwrap();
+    let gap = f["outlook"]["gapHours"].as_f64().unwrap();
+    let api = f["outlook"]["apiCost"].as_f64().unwrap();
     assert!((api - gap * 12.0).abs() < gap * 0.3, "{api} for {gap} hours");
     assert!((f["apiCostToNextReset"].as_f64().unwrap() - 48.0 * 12.0).abs() < 15.0);
     let last = t["accounts"][0]["series"].as_array().unwrap().last().unwrap().clone();
@@ -354,7 +366,7 @@ fn an_account_with_only_token_totals_shows_its_spend() {
     assert!((a["tokens"]["avgCostPerHour"].as_f64().unwrap() - 0.5).abs() < 0.02);
     let f = &t["fleets"]["pi"];
     assert_eq!(f["capacity"], 0.0);
-    assert!(f["atAvg"].is_null());
+    assert!(f["outlook"].is_null());
     assert!((f["avgCostPerHour"].as_f64().unwrap() - 0.5).abs() < 0.02);
 }
 
@@ -407,4 +419,42 @@ fn the_overflow_accounts_spend_is_read_from_its_extra_usage() {
     let t = trend(&off, &[], &[], &names, now, now - DAY);
     let o = &t["fleets"]["claude"]["overflow"];
     assert_eq!((o["ready"].clone(), o["disabledReason"].clone()), (json!(false), json!("out_of_credits")));
+}
+
+#[test]
+fn the_pools_pace_counts_use_from_before_a_reset() {
+    // Two accounts, 2 points an hour each for two days. Account a resets 4 hours ago and goes on at the same pace.
+    let now = T0 + 48 * HOUR;
+    let reset = now - 4 * HOUR;
+    let mut rows = steady("a", T0, reset - 5 * MIN, 0.0, 2.0, reset);
+    rows.extend(steady("a", reset, now, 0.0, 2.0, reset + WEEK));
+    rows.extend(steady("b", T0, now, 0.0, 2.0, now + 3 * DAY));
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
+    let f = &t["fleets"]["claude"];
+    let pace = f["pacePerHour"].as_f64().unwrap();
+    assert!((pace - 4.0).abs() < 0.3, "both accounts' use counts, the reset's too: {pace}");
+    let avg = f["avgPerHour"].as_f64().unwrap();
+    assert!((avg - 4.0).abs() < 0.3, "{avg}");
+    assert_eq!(f["basis"], "the last 3 days' pace");
+}
+
+#[test]
+fn the_outlook_holds_steady_across_a_reset() {
+    // Three accounts, 1.5 points an hour each. Account a resets at `reset`; the outlook just before and an hour after
+    // name nearly the same run-out (it used to jump a day or more later, with a's spend before its reset forgotten).
+    let reset = T0 + 60 * HOUR;
+    let outlook = |now: i64| {
+        let mut rows = steady("a", T0, (reset - 5 * MIN).min(now), 0.0, 1.5, reset);
+        if now >= reset {
+            rows.extend(steady("a", reset, now, 0.0, 1.5, reset + WEEK));
+        }
+        rows.extend(steady("b", T0, now, 0.0, 1.5, T0 + 6 * DAY));
+        rows.extend(steady("c", T0, now, 0.0, 1.5, T0 + 6 * DAY + 12 * HOUR));
+        let t = trend(&rows, &[], &[], &[], now, now - DAY);
+        let f = &t["fleets"]["claude"]["outlook"];
+        assert!(f.is_object(), "it runs dry: {}", t["fleets"]["claude"]);
+        ms(f["dryAt"].as_str().unwrap()).unwrap()
+    };
+    let (before, after) = (outlook(reset - 10 * MIN), outlook(reset + HOUR));
+    assert!((after - before).abs() <= 2 * HOUR, "before {}, after {}", iso(before), iso(after));
 }

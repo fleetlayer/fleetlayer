@@ -619,12 +619,13 @@ class ConversationsTest {
           {"kind": "pi", "key": "openai", "windows": {}, "series": [], "tokens": {"perHour": 10, "costPerHour": 0.2}}],
          "fleets": {"claude": {"accounts": 5, "capacity": 500, "left": 61, "ratePerHour": 3.1, "avgPerHour": 2.2,
            "nextResetAt": "2026-12-03T12:00:00Z",
-           "atRate": {"dryAt": "2026-12-02T01:40:00Z", "backAt": "2026-12-02T20:40:00Z", "gapHours": 19, "apiCost": 216.6},
-           "atAvg": null, "tokensPerHour": 6300000, "costPerHour": 31.2, "avgCostPerHour": 26.0, "apiCostToNextReset": 1092.0,
+           "pacePerHour": 2.6, "basis": "the last 3 days' pace",
+           "outlook": {"dryAt": "2026-12-02T01:40:00Z", "backAt": "2026-12-02T20:40:00Z", "gapHours": 19, "apiCost": 216.6},
+           "tokensPerHour": 6300000, "costPerHour": 31.2, "avgCostPerHour": 26.0, "apiCostToNextReset": 1092.0,
            "series": [{"at": "2026-11-30T06:00:00Z", "left": 70, "accounts": 5, "rate": 3.0}, {"at": "2026-12-01T06:00:00Z", "left": 61}, {"at": "bad", "left": 1}]},
-          "pi": {"accounts": 1, "capacity": 0, "left": 0, "atRate": null, "atAvg": null, "series": []},
-          "codex": {"accounts": 1, "capacity": 100, "left": 80, "atRate": null,
-            "atAvg": {"dryAt": "2026-12-04T00:00:00Z", "backAt": null, "gapHours": null}, "series": []}}}
+          "pi": {"accounts": 1, "capacity": 0, "left": 0, "outlook": null, "series": []},
+          "codex": {"accounts": 1, "capacity": 100, "left": 80,
+            "outlook": {"dryAt": "2026-12-04T00:00:00Z", "backAt": null, "gapHours": null}, "series": []}}}
         """
         val trend = readJson(json) { UsageTrend.fromJson(it) }
         // Claude's pool first; a pool with no limits (pi's API keys) isn't one.
@@ -633,13 +634,13 @@ class ConversationsTest {
         assertEquals(12.2, claude.percentLeft)
         assertEquals(2, claude.history.size)
         assertEquals(61.0, claude.history.last().left)
-        val outlook = assertNotNull(claude.outlook)
+        val outlook = assertNotNull(claude.runsDry)
         assertEquals(parseTime("2026-12-02T01:40:00Z"), outlook.dry)
         assertEquals(19.0, outlook.gapHours)
-        assertFalse(outlook.atAverage)
-        // Nothing at the rate now: the day's average is what's told, and said to be.
-        assertEquals(true, trend.fleets["codex"]?.outlook?.atAverage)
-        assertNull(trend.fleets["pi"]?.outlook)
+        assertEquals("the last 3 days' pace", claude.basis)
+        // The control plane's outlook as it comes, with no time to come back; none when it lasts.
+        assertNull(assertNotNull(trend.fleets["codex"]?.runsDry).back)
+        assertNull(trend.fleets["pi"]?.runsDry)
         // An account's window runs out only when that's before it starts again.
         assertEquals(parseTime("2026-12-01T14:00:00Z"), trend.window(of = "a", "7d")?.runsOut)
         assertNull(trend.window(of = "a", "5h")?.runsOut)
