@@ -554,7 +554,7 @@ class PlaneRoots(
         internal fun prefKey(plane: String) = "planeRoot.$plane"
 
         /** Where the key log keys vouched for under a fleet key are kept ([keptLogKeys]). */
-        internal fun logKeysPref(root: String) = "planeRoot.keyLog.$root"
+        internal fun logKeysPref(root: String) = "planeKeyLog.$root"
 
         /** How many key log keys are kept per fleet key: a key changes only when its operator replaces it. */
         internal const val MAX_LOG_KEYS = 16

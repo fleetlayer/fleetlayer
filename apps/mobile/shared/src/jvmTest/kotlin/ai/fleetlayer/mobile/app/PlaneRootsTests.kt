@@ -430,6 +430,11 @@ class PlaneRootsTests {
         }
         assertEquals(prompts, hardware.prompts.size)
         assertTrue(server.bindings.isEmpty())
+        // Nor a made-up binding naming the new key: what the phone kept comes first
+        server.bindings += """{"root":"${state.root}","key":"$changed","at":${now + 60}}"""
+        assertEquals(KeyLogStanding.NotVouched(changed, previous = LOG_KEY), roots.keyLog().standing(state))
+        assertFalse(roots.keyLog().vouchFirstTime(state))
+        server.bindings.clear()
 
         // The person vouches for the new key: it's the one kept now, and the plane serving the old one back is a change
         roots.keyLog().vouch(changed)

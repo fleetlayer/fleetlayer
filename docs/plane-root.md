@@ -255,7 +255,8 @@ kit**, for the fleet that's shown:
   vouches by itself, but only when nothing was ever vouched for on this fleet key. After Recover it waits for your tap.
   The phone remembers each key log key it vouched for or saw vouched for, so a control plane that stops serving its
   old bindings can't make a changed key look like the first one. A phone that recovers on a new device has nothing
-  remembered yet, and checks only what the control plane serves.
+  remembered yet, and checks only what the control plane serves. What the phone remembers comes before what the
+  control plane serves.
   When the key changed since an earlier binding, the screen shows the old ID and the new one and waits for you: a key log key only
   changes when whoever runs your control plane changes it, so if they didn't, don't vouch, and ask them. Once vouched
   for, the screen shows the key's ID.

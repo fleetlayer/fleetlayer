@@ -23,9 +23,9 @@ sealed class KeyLogStanding {
     data class Vouched(val key: String) : KeyLogStanding()
 
     /**
-     * No admin vouches for the key served now. `previous`: the key the newest binding for this fleet key named, or else
-     * the last one this phone vouched for or saw vouched for (sc-12423), when it differs: the control plane's key log
-     * key has changed since, which only its operator should ever do.
+     * No admin vouches for the key served now. `previous`: the last key this phone vouched for or saw vouched for
+     * (sc-12423), or else the key the newest binding for another key named, when it differs: the control plane's key
+     * log key has changed since, which only its operator should ever do.
      */
     data class NotVouched(val key: String, val previous: String?) : KeyLogStanding()
 
@@ -61,11 +61,12 @@ class KeyLogBinding(
                 if (o.getValue("root").asString() != s.root) return@runCatching null
                 (o.getValue("at") as JsonPrimitive).content.toLong() to o.getValue("key").asString()
             }.getOrNull()
-        }.maxByOrNull { it.first }?.second
-        // What this phone kept counts even when the plane serves no binding: dropping them mustn't make a changed key
-        // look like the first one, which vouchFirstTime would sign by itself.
+            // A binding naming the served key is never the key before it: an unsigned one would read "changed from K to K".
+        }.filter { it.second != key }.maxByOrNull { it.first }?.second
+        // What this phone kept comes first: the plane's bindings aren't checked here, and dropping or making them up
+        // mustn't make a changed key look like the first one, which vouchFirstTime would sign by itself.
         val kept = roots.keptLogKeys(s.root).lastOrNull()?.takeIf { it != key }
-        return KeyLogStanding.NotVouched(key, served ?: kept)
+        return KeyLogStanding.NotVouched(key, kept ?: served)
     }
 
     /**
