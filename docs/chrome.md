@@ -29,7 +29,9 @@ on **Set up Fleetlayer for Chrome**, which has two steps:
    (step 1 of [Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)). With the token, agents connect
    without asking you each time. A new install has a new token, so save it again if you switched from Microsoft's
    extension.
-2. **Connect your dashboard.** Paste the address you open your Fleetlayer dashboard at.
+2. **Connect your dashboard.** Paste the address you open your Fleetlayer dashboard at and click **Connect**. Chrome
+   asks you to let the extension reach that site. That's the only site it asks for, so the side panel can show your
+   chats signed in as you.
 
 Once an agent has connected with the token, the panel stops showing the token first. You can still find it under
 **Browser tool token** at the bottom of the panel, next to **Rotate token**. **Agents using this browser** lists the
@@ -68,7 +70,7 @@ tab leaves the agent's group and stays open. You can't give an agent Chrome's ow
 another extension's pages.
 
 **The first time,** the panel asks for your Fleetlayer dashboard's address. Copy it from your dashboard's tab
-(`https://fleetlayer.example.com`, for example) and click **Connect**. If you aren't signed in to the dashboard, the
+(`https://fleetlayer.example.com`, for example), click **Connect** and allow Chrome's prompt. If you aren't signed in to the dashboard, the
 panel shows **Sign in** and opens the dashboard's sign-in page in a new tab. Once you've signed in there, the panel
 notices by itself. To go back to this step later, click **Change dashboard** at the bottom of the panel on any tab
 that doesn't belong to an agent.
@@ -110,6 +112,10 @@ would do on the dashboard, signed in as you.
   dashboard's page. It checks that the tab is still on the same page, then puts the tab in that session's group. If
   the session is connected, that happens straight away. If not, the tab waits in a grey group with the session's name
   until the session's next connection.
+- **The extension can reach one site: your dashboard's.** It asks for no site at install. Clicking **Connect** asks
+  Chrome for the dashboard's site only, and changing the dashboard gives the old site's access back. Chrome sends the
+  dashboard's sign-in cookie to the panel's frame only with that access. Agents reach their tabs through the debugger,
+  which needs no site access.
 - **Agents only get web pages.** An agent can open web pages (http and https), data pages and about:blank. It can
   never open the extension's own pages, Chrome's pages or another extension's pages. A script on any of those would
   have the extension's rights over every tab. If a tab reaches one of those pages some other way, it stops being the

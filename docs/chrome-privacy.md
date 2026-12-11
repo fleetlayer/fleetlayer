@@ -41,7 +41,8 @@ Removing the extension deletes all of it.
 
 - **Debugger:** lets an agent read and control the tabs it works in.
 - **Tabs and tab groups:** let the extension open an agent's tabs and put them in the agent's group.
-- **All sites:** you might send an agent to any site.
+- **Your dashboard's site:** Chrome asks you for this when you click **Connect**. It lets the side panel show your
+  chat, signed in as you. The extension asks for no other site, because agents reach their tabs through the debugger.
 - **Side panel:** shows the agent's chat next to the agent's tabs.
 - **Storage:** keeps the token and your dashboard's address.
 

@@ -1,11 +1,11 @@
 // End-to-end check of the Fleetlayer extension with the real Playwright MCP server, as Fleetlayer's browser tool runs
 // it: Chromium with the built extension (under Xvfb), `@playwright/mcp --extension --session-name …` on stdio with the
-// extension's token, a page opened and read through it, and the session's tab group named after it. Then screenshots
+// extension's token, a page opened and read through it, and the session's tab group with the session's name. Then screenshots
 // of the extension's pages, light and dark. With a dashboard (DASHBOARD_URL, `fleetlayer-dashboard demo`), the side
 // panel too: the agent's tab opens its session's page there, framed, with the step it asked the person to do. Run by
 // tests/run.sh inside Playwright's Docker image; never on a laptop or a small VM.
 import { spawn } from 'node:child_process';
-import { mkdirSync, writeFileSync, chmodSync } from 'node:fs';
+import { mkdirSync, writeFileSync, chmodSync, cpSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -13,13 +13,25 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const require = createRequire(process.env.TEST_DEPS + '/');
 const { chromium } = require('playwright');
 
-const EXT = process.env.EXT_DIR;
+// The extension asks for no site at install, only for the dashboard's when the person clicks Connect (sc-12415). A
+// test can't click Chrome's prompt, so this copy has the access Connect asks for already granted: localhost's, where
+// the dashboard and the signed-in site are reached. The agents' pages stay on 127.0.0.1, a site the extension can't
+// reach, so the agent checks show the debugger needs no site access.
+const EXT = '/tmp/ext-under-test';
+cpSync(process.env.EXT_DIR, EXT, { recursive: true });
+{
+  const manifest = JSON.parse(readFileSync(`${EXT}/manifest.json`, 'utf8'));
+  if (manifest.host_permissions)
+    throw new Error('the extension asks for sites at install; it should ask only for the dashboard, on Connect');
+  manifest.host_permissions = ['http://localhost/*'];
+  writeFileSync(`${EXT}/manifest.json`, JSON.stringify(manifest));
+}
 const SHOTS = process.env.SHOTS_DIR;
 const ID = 'mmlmfjhmonkocbjadbfplnigmagldckm';
 // The demo dashboard's session with a step waiting for the person (deploy@edge, a "Deploy key" Done question).
 const SESSION = 'deploy';
 const ADDRESS = 'deploy@edge';
-const DASHBOARD = process.env.DASHBOARD_URL;
+const DASHBOARD = process.env.DASHBOARD_URL?.replace('//127.0.0.1:', '//localhost:');
 const PROFILE = '/tmp/chrome-profile';
 mkdirSync(SHOTS, { recursive: true });
 
@@ -198,7 +210,7 @@ check(!navigated.error && !navigated.result?.isError, `the agent opens a page th
 const snapshot = await rpc('tools/call', { name: 'browser_snapshot', arguments: {} });
 check(JSON.stringify(snapshot.result).includes('Card ending 4242'), 'the agent reads the page');
 
-// The agent's tab is in a tab group named after its session.
+// The agent's tab is in a tab group with its session's name.
 const groups = await manage.evaluate(() => chrome.tabGroups.query({}));
 check(groups.some(g => g.title === SESSION), `its tab group is named "${SESSION}" (${groups.map(g => g.title).join(', ')})`);
 // The agent's first page opens in the tab it was given: its group holds that one tab, and no blank tab is left over.
@@ -221,12 +233,12 @@ check(!(await ask(manageTab.id)).session, "a tab of the person's own is no agent
 
 // A cookie the person's sign-in set in a tab reaches a page framed in the extension, SameSite=Strict and all.
 const signIn = await context.newPage();
-await signIn.goto('http://127.0.0.1:8123/sign-in');
+await signIn.goto('http://localhost:8123/sign-in');
 await signIn.close();
 const own = await extensionPage(`panel.html?tab=${manageTab.id}`, PANEL);
 await own.evaluate(() => {
   const frame = document.createElement('iframe');
-  frame.src = 'http://127.0.0.1:8123/framed';
+  frame.src = 'http://localhost:8123/framed';
   document.body.append(frame);
 });
 const cookieFrame = await (async () => {
@@ -253,9 +265,17 @@ if (DASHBOARD) {
   await first.getByRole('button', { name: 'Connect' }).click();
   await first.getByRole('alert').waitFor();
   await shoot(first, 'panel-first-run-error', false);
+  // A dashboard kept from before the extension asked for its site: the panel asks for one more Connect.
+  await first.evaluate(() => chrome.storage.local.set({ dashboardUrl: 'http://127.0.0.1:9' }));
+  await first.reload();
+  await first.getByText('This update needs your permission to reach your dashboard. Click Connect to allow it.').waitFor();
+  check(await first.getByLabel("Your Fleetlayer dashboard's address").inputValue() === 'http://127.0.0.1:9', 'a dashboard without access asks for Connect again, with its address filled in');
+  await shoot(first, 'panel-needs-access', false);
   await first.getByLabel("Your Fleetlayer dashboard's address").fill(DASHBOARD + '/sessions');
   await first.getByRole('button', { name: 'Connect' }).click();
-  const stored = await first.evaluate(() => chrome.storage.local.get('dashboardUrl'));
+  let stored;
+  for (let i = 0; i < 50 && (stored = await first.evaluate(() => chrome.storage.local.get('dashboardUrl'))).dashboardUrl !== new URL(DASHBOARD).origin; i++)
+    await sleep(100);
   check(stored.dashboardUrl === new URL(DASHBOARD).origin, `the panel keeps the dashboard's address, its origin only (${stored.dashboardUrl})`);
 
   // The agent's tab: its chat, with the step it's waiting on the person for.

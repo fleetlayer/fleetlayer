@@ -13,8 +13,9 @@
   "side_panel": {
     "default_path": "panel.html"
   },
-  "host_permissions": [
-    "<all_urls>"
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://*/*"
   ],
   "background": {
     "service_worker": "lib/background.mjs",
