@@ -21,6 +21,11 @@ Gotchas:
 - Never use `--depth`, which breaks `rev-list --count`.
 - A bare clone has no fetch refspec, so fetch `+refs/heads/main:refs/heads/main`.
 - `merge-base --is-ancestor` exits 128, not 1, for a commit the clone doesn't have.
+- Fetch through the clone's remote with the same filter (`git fetch --filter=tree:0 origin +refs/heads/main:refs/heads/main`),
+  never its URL. Fetched by URL, git doesn't treat the fetch as partial: it expects every tree the new commits reach
+  and fails with "did not send all necessary objects" once the new objects come as a pack (over about 100). A small
+  test passes, because a few objects are kept loose and git doesn't check them: test with dozens of commits. A fleet's
+  nodes stopped updating this way on 11 Dec 2026, a day after the change.
 
 Then:
 - jitter each machine's check within the interval;
