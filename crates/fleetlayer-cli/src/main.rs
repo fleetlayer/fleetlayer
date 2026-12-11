@@ -1396,8 +1396,22 @@ async fn open_tool(
     Ok((Box::new(r), Box::new(w)))
 }
 
+/// A shared tool's stream that went before it answered: it didn't open in time, or it closed with no answer (a control
+/// plane restart cuts every stream through it). Not the tool's answer, so a caller that waits may ask again.
+#[derive(Debug)]
+pub struct StreamLost(pub String);
+
+impl std::fmt::Display for StreamLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for StreamLost {}
+
 /// One MCP request to a shared tool, through the node's tools socket: open the stream as `fleetlayer mcp` does,
-/// initialize, send `method`, and answer its result (or the error, as an error).
+/// initialize, send `method`, and answer its result (or the error, as an error). A stream lost before it answered is a
+/// [`StreamLost`].
 async fn tool_once(
     socket: &std::path::Path,
     target: &str,
@@ -1419,12 +1433,12 @@ async fn tool_once(
     let first = tokio::time::timeout(OPEN_WAIT, lines.next_line())
         .await
         .map_err(|_| {
-            anyhow::anyhow!(
+            StreamLost(format!(
                 "{target} didn't answer within {}s (the node or the control plane may be restarting, or {node} asleep)",
                 OPEN_WAIT.as_secs()
-            )
+            ))
         })??
-        .ok_or_else(|| anyhow::anyhow!("{target} closed the connection"))?;
+        .ok_or_else(|| StreamLost(format!("{target} closed the connection")))?;
     let answer: Value = serde_json::from_str(&first).unwrap_or_default();
     if let Some(e) = answer["error"].as_str() {
         anyhow::bail!("{e}");
@@ -1455,7 +1469,7 @@ async fn tool_once(
                 return Ok(msg["result"].clone());
             }
         }
-        anyhow::bail!("{target} closed the connection before answering")
+        Err(StreamLost(format!("{target} closed the connection before answering")).into())
     };
     let out = tokio::time::timeout(limit, work)
         .await
