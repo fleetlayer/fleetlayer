@@ -787,6 +787,8 @@ main.wrap:has(> .session-top) {
 .new-session-form { display: grid; gap: var(--space-sm); }
 .new-session .notice, .new-session > .hint { margin: 0; }
 .new-session .field-wide { max-width: none; }
+/* Paths and the "New folder: ~/fleetlayer/<name>" placeholder are long, in a monospace face. */
+.new-session .field-folder { flex: 2 1 16rem; max-width: 34rem; }
 .new-session .label .sub { display: inline; font-weight: 400; color: var(--color-ink-3); }
 .new-session .input.mono { font-family: var(--font-mono); font-size: var(--text-sm); }
 .new-session textarea.input { font: inherit; height: auto; min-height: 7rem; padding: var(--space-2xs) var(--space-xs); line-height: 1.5; resize: vertical; }

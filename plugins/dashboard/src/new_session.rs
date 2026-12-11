@@ -286,7 +286,7 @@ pub fn page(
         o,
         r#"<form class="new-session-form" method="post" action="/_/sessions/start" data-default-tabs="{tabs}" data-first-harness="{first}"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="node" value="{node}">
 <div class="form-fields"><label class="field"><span class="label">Name</span><input class="input" name="tab" maxlength="60" value="{tab}" placeholder="{default_tab}" autocomplete="off" spellcheck="false"></label>
-<label class="field"><span class="label">Folder</span><input class="input mono" name="cwd" value="{cwd}" list="new-session-folders" placeholder="New folder: {folder}" autocomplete="off" spellcheck="false"></label></div>
+<label class="field field-folder"><span class="label">Folder</span><input class="input mono" name="cwd" value="{cwd}" list="new-session-folders" placeholder="New folder: {folder}" autocomplete="off" spellcheck="false"></label></div>
 <datalist id="new-session-folders">"#,
         tabs = esc(&node["defaultTabs"].to_string()),
         first = esc(first_harness),
