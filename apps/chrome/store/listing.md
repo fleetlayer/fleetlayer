@@ -69,8 +69,9 @@ shows each agent's chat in the side panel.
 - **storage:** The extension stores two things. One is the browser tool token, which lets the person's agents connect
   without asking each time. The other is the address of the person's Fleetlayer dashboard.
 - **sidePanel:** The side panel shows the agent's chat next to the page the agent is using.
-- **Host permission, all URLs:** Agents work on whatever sites the person asks them to use. The extension can't know
-  those sites in advance.
+- **Optional host permission:** The extension asks for no site at install. When the person clicks Connect, it asks for
+  the site of their own Fleetlayer dashboard only. Chrome then sends the person's dashboard sign-in to the side panel,
+  which shows the dashboard's chat. Agents' tabs need no site access, because the debugger reaches them.
 
 **Remote code:** No. Everything the extension runs is in its package. The side panel shows the person's own Fleetlayer
 dashboard in a frame.

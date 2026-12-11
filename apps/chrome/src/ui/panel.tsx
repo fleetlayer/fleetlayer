@@ -32,6 +32,11 @@ import type { PageMessage } from '../types';
 const DASHBOARD_KEY = 'dashboardUrl';
 
 // The dashboard's origin from what the person typed: a web address, with or without https://.
+// The sites Fleetlayer for Chrome may reach: the dashboard's only, asked for when the person connects it (sc-12415).
+// Chrome sends the dashboard's SameSite=Strict sign-in cookie to the panel's frame only with that access. Agents' tabs
+// need none: the debugger reaches them.
+export const dashboardHosts = (origin: string) => [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`];
+
 export function dashboardOrigin(typed: string): string | undefined {
   const text = typed.trim();
   if (!text)
@@ -195,7 +200,7 @@ const TokenView: React.FC<{ onBack: () => void }> = ({ onBack }) => {
 };
 
 // The first run, and changing the dashboard later. Until an agent has connected with the token, the token leads.
-const SetDashboard: React.FC<{ current?: string, withToken: boolean, onSet: (origin: string) => void, onToken?: () => void }> = ({ current, withToken, onSet, onToken }) => {
+const SetDashboard: React.FC<{ current?: string, withToken: boolean, needsAccess?: boolean, onSet: (origin: string) => void, onToken?: () => void }> = ({ current, withToken, needsAccess, onSet, onToken }) => {
   const [typed, setTyped] = useState(current ?? '');
   const [error, setError] = useState<string>();
   const submit = (e: React.FormEvent) => {
@@ -205,7 +210,13 @@ const SetDashboard: React.FC<{ current?: string, withToken: boolean, onSet: (ori
       setError("That isn't a web address. Copy it from your dashboard's tab.");
       return;
     }
-    onSet(origin);
+    // Asked straight away, inside the click: Chrome only shows its prompt for a person's gesture.
+    chrome.permissions.request({ origins: dashboardHosts(origin) }).then(granted => {
+      if (granted)
+        onSet(origin);
+      else
+        setError('Fleetlayer for Chrome needs to reach your dashboard to show your chats. Click Connect and allow it.');
+    }, () => setError('Fleetlayer for Chrome needs to reach your dashboard to show your chats. Click Connect and allow it.'));
   };
   const [token] = useAuthToken();
   const form = (
@@ -216,6 +227,7 @@ const SetDashboard: React.FC<{ current?: string, withToken: boolean, onSet: (ori
           aria-invalid={error ? 'true' : undefined} aria-describedby={error ? 'dashboard-error' : undefined}
           onChange={e => { setTyped(e.target.value); setError(undefined); }} />
         {error && <p className='field-error' id='dashboard-error' role='alert'>{error}</p>}
+        {needsAccess && !error && <p className='notice is-info'>Click Connect to let Fleetlayer for Chrome reach your dashboard.</p>}
         <button className={`btn btn-block${withToken ? '' : ' btn-primary'}`} type='submit'>Connect</button>
       </form>
   );
@@ -252,11 +264,17 @@ const PanelApp: React.FC = () => {
   const [context, setContext] = useState<ActiveTab>();
   const [showToken, setShowToken] = useState(false);
   const [used, setUsed] = useState(tokenUsed);
+  const [access, setAccess] = useState<boolean>();
 
   const refresh = useCallback(() => void activeTabContext().then(setContext, () => setContext({ connected: false })), []);
 
   useEffect(() => {
-    void chrome.storage.local.get(DASHBOARD_KEY).then(stored => setDashboard((stored[DASHBOARD_KEY] as string) ?? null));
+    void chrome.storage.local.get(DASHBOARD_KEY).then(async stored => {
+      const origin = (stored[DASHBOARD_KEY] as string) ?? null;
+      // A dashboard connected before the extension asked for its site (before sc-12415) needs one more Connect.
+      setAccess(origin ? await chrome.permissions.contains({ origins: dashboardHosts(origin) }) : true);
+      setDashboard(origin);
+    });
     refresh();
     // An agent connecting with the token (on the connect page) moves the panel past the setup step.
     const onStorage = (e: StorageEvent) => {
@@ -281,19 +299,23 @@ const PanelApp: React.FC = () => {
   }, [refresh]);
 
   const save = (origin: string) => {
+    // The old dashboard's site goes with it, unless it's the same site.
+    if (dashboard && dashboardHosts(dashboard)[0] !== dashboardHosts(origin)[0])
+      void chrome.permissions.remove({ origins: dashboardHosts(dashboard) });
     void chrome.storage.local.set({ [DASHBOARD_KEY]: origin });
     setDashboard(origin);
+    setAccess(true);
     setChanging(false);
   };
 
   // Nothing drawn until the address is read: the panel opens straight onto the chat.
-  if (dashboard === undefined || context === undefined)
+  if (dashboard === undefined || context === undefined || access === undefined)
     return null;
   const onToken = () => setShowToken(true);
   if (showToken)
     return <TokenView onBack={() => setShowToken(false)} />;
-  if (!dashboard || changing)
-    return <SetDashboard current={dashboard ?? undefined} withToken={!used && !changing} onSet={save} onToken={onToken} />;
+  if (!dashboard || changing || !access)
+    return <SetDashboard current={dashboard ?? undefined} withToken={!used && !changing && !dashboard} needsAccess={!!dashboard && !access && !changing} onSet={save} onToken={onToken} />;
   if (context.session) {
     const src = `${dashboard}/_/panel/session?to=${encodeURIComponent(context.session)}`;
     return <ChatFrame key={src} src={src} dashboard={dashboard} session={context.session} onChangeDashboard={() => setChanging(true)} />;
