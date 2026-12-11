@@ -674,8 +674,8 @@ pub fn chat_options(args: &[String]) -> Result<std::collections::BTreeMap<String
             }
             _ => {
                 return Err(format!(
-                    "a chat in Orca takes a model and an effort, not {flag}: its permission mode and the rest are Orca's \
-                     chat settings. Start it in a terminal, or leave {flag} out of the arguments"
+                    "a chat in Orca takes a model and an effort, not {flag} (from node.yaml's arguments for Claude Code \
+                     or the preset's): a chat runs with Orca's own chat settings. Start it in a terminal"
                 ));
             }
         }
@@ -962,6 +962,7 @@ mod tests {
             assert!(e.contains("Start it in a terminal"), "{e}");
         }
         assert!(chat_options(&strs(&["--permission-mode", "auto"])).unwrap_err().contains("not --permission-mode"));
+        assert!(chat_options(&strs(&["--disallowedTools", "Bash"])).unwrap_err().contains("node.yaml"));
         assert!(chat_options(&strs(&["--effort", "high"])).unwrap_err().contains("only with a model"));
         for args in
             [&["--name", "--dangerously-skip-permissions"][..], &["-n", "--permission-mode", "auto"], &["--model"]]

@@ -235,8 +235,8 @@ sessions. A name that isn't one is refused with the ones that can. To move a ses
 close its old tab first (`fleetlayer session close`), then `fleetlayer session resume <session-id> --manager rex`:
 two copies of one session must never run at once. A `session switch` stays in the manager the session ran in.
 `--chat` (start only; `chat: true` on the MCP tool) opens Claude Code as a chat in a manager that has one (Orca's
-chat panel), in the permission mode Orca's chat settings pick: the node's arguments for the harness apply only to
-terminals.
+chat panel), in the permission mode Orca's chat settings pick (the node's permission mode is for terminals); any
+other argument the node gives the harness refuses it.
 
 **When the person asks you to reopen or resume a session, open it idle: no `--prompt`.** They type its first message
 themselves. Add `--prompt` only when they say what it should do. A prompt starts work they didn't ask for, and it can

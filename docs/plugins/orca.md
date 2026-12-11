@@ -52,8 +52,10 @@ have no channel of their own.
 - **Starting as a chat.** Add `--chat` to open Claude Code in Orca's chat panel instead of a terminal, with the first
   prompt sent once the chat is ready. Orca runs a chat its own way: it takes its permission mode and its account from
   Orca's chat settings (Agent permissions), like a chat you open in Orca yourself, and only a model and an effort from
-  Fleetlayer. The arguments `node.yaml` gives Claude Code (`harnesses:` and a preset's `args:`, such as
-  `--dangerously-skip-permissions`) are for terminals and don't apply to a chat. An approval to start a session
+  Fleetlayer. A permission mode in `node.yaml`'s arguments for Claude Code (`--dangerously-skip-permissions`,
+  `--permission-mode`) is for terminals and goes unused. Any other argument there or in a preset's `args:` (a
+  `--disallowedTools` list, a system prompt) refuses the chat, naming the argument, because a chat can't take it: start
+  that session in a terminal. An approval to start a session
   names a chat, and approving one in a terminal doesn't approve it as a chat. Fleetlayer's own tools reach a chat only if Claude Code's settings name
   the `fleetlayer` MCP server. Other session managers refuse `--chat`, and so does Orca when chats are off on that host.
 - **Closing and interrupting.** Closing a session closes its Orca terminal. Interrupting presses Esc.
