@@ -268,6 +268,19 @@ async function stepNote(page, theme, width) {
   if (!(await card.locator("[data-step-done]").evaluate((b) => b.classList.contains("btn-primary")))) throw new Error(`step note, ${theme} ${width}px: Done should stay the primary button`);
   await page.evaluate(() => document.activeElement?.blur());
   await card.screenshot({ path: `${out}/questions-step-note-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+  // Done while it sends (disabled, is-busy): only the spinner, never "Done" showing through it, and not faded
+  // (Nathan, 11 Dec 2026).
+  const busy = await card.locator("[data-step-done]").evaluate((b) => {
+    b.disabled = true;
+    b.classList.add("is-busy");
+    const s = getComputedStyle(b);
+    const got = { color: s.color, opacity: s.opacity };
+    b.classList.remove("is-busy");
+    b.disabled = false;
+    return got;
+  });
+  if (!/rgba\(0, 0, 0, 0\)|transparent/.test(busy.color)) throw new Error(`step note, ${theme} ${width}px: a busy Done still shows its label (${busy.color})`);
+  if (busy.opacity !== "1") throw new Error(`step note, ${theme} ${width}px: a busy Done is faded (opacity ${busy.opacity})`);
 }
 
 // The tab's icon with what waits on the person (crates/fleetlayer-tab-badge): the demo's page must draw it, and

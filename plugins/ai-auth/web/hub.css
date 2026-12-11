@@ -144,9 +144,10 @@ svg.i { width: 1rem; height: 1rem; flex: none; stroke: currentColor; fill: none;
 .btn-danger { background: var(--color-bad); border-color: var(--color-bad); color: var(--color-accent-ink); }
 .btn-ghost { background: transparent; border-color: transparent; color: var(--color-ink-2); }
 /* A primary or danger button that can't be pressed yet reads as off, not as a faded version of on: a neutral fill and
-   muted ink, as the designed select's disabled options. A busy one (is-loading) keeps its colour and spinner. */
-.btn-primary:disabled:not(.is-loading), .btn-primary[aria-disabled="true"]:not(.is-loading),
-.btn-danger:disabled:not(.is-loading), .btn-danger[aria-disabled="true"]:not(.is-loading) {
+   muted ink, as the designed select's disabled options. A busy one (is-loading, or the dashboard's is-busy) keeps its
+   colour and shows only its spinner: this rule's ink would otherwise show the label through it (Nathan, 11 Dec 2026). */
+.btn-primary:disabled:not(.is-loading):not(.is-busy), .btn-primary[aria-disabled="true"]:not(.is-loading):not(.is-busy),
+.btn-danger:disabled:not(.is-loading):not(.is-busy), .btn-danger[aria-disabled="true"]:not(.is-loading):not(.is-busy) {
   opacity: 1; background: var(--color-surface-2); border-color: var(--color-rule); color: var(--color-ink-3);
 }
 .btn.is-loading { color: transparent; position: relative; pointer-events: none; }
