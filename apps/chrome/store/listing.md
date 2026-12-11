@@ -1,32 +1,40 @@
 # Chrome Web Store listing
 
-What the developer dashboard asks for, field by field. Keep it in step with the extension: a new permission needs its
-justification here, and a change to what the extension stores or sends changes `docs/chrome-privacy.md` too.
+What the developer dashboard asks for, field by field. Keep this file in step with the extension. A new permission
+needs its justification here. A change to what the extension stores or sends changes `docs/chrome-privacy.md` too.
+
+Before changing any of this copy, load the `humanizer` and `copy-editing` skills. Write one idea per sentence. Never
+tack phrases onto a sentence with commas, and never end a phrase on an "it" that points back at the sentence's subject.
 
 ## Store listing
 
 **Name** (from the manifest): Fleetlayer for Chrome
 
 **Short description** (from the manifest, at most 132 characters):
-Lets your Fleetlayer agents work in your own Chrome, each in a tab group named after it.
+Share your browser with your AI agents. Each agent gets its own tab group and a chat in the side panel.
 
 **Description:**
 
-Fleetlayer for Chrome lets the AI agents you run with Fleetlayer use your own Chrome. They're signed in to the
-same sites you are, and you can watch every tab they open.
+Share your browser with your AI agents.
 
-Each agent gets a tab group with its name on it. The side panel shows the agent's chat next to its tabs, so you can
-see what it's doing and answer its questions without switching windows. You can also hand an agent one of your own
-tabs and let it carry on from there.
+Fleetlayer for Chrome lets the agents you run with Fleetlayer use your own Chrome. They're signed in to the same sites
+you are, so they can do work that needs your accounts. You can watch every tab they open.
 
-Agents only use the tabs they opened and the ones you gave them. Chrome's own pages and other extensions' pages are
-off limits.
+Each agent's tabs go in a tab group with the agent's name. Click the Fleetlayer button and the side panel shows that
+agent's chat. You can see what the agent is doing and answer its questions without leaving the page.
+
+You can also give an agent one of your own tabs. Open the side panel on any page and pick the agent.
+
+Agents can only use the tabs they opened and the tabs you gave them. They can't open Chrome's own pages or other
+extensions' pages.
 
 The extension only talks to programs on your computer and to your own Fleetlayer dashboard. It doesn't send us
 anything, and you don't need an account with us.
 
-It's open source under the Apache 2.0 licence. It started as a fork of Microsoft's Playwright Extension and works
-with Playwright MCP through Fleetlayer's browser tool. Setup guide: https://fleetlayer.ai/docs/chrome/
+Fleetlayer for Chrome is open source under the Apache 2.0 licence. It's based on Microsoft's Playwright Extension and
+works with Playwright MCP.
+
+Setup guide: https://fleetlayer.ai/docs/chrome/
 
 **Category:** Developer Tools
 
@@ -34,38 +42,47 @@ with Playwright MCP through Fleetlayer's browser tool. Setup guide: https://flee
 
 **Icon:** `icons/icon-128.png`
 
-**Screenshots** (1280x800, from the dashboard's demo data, never real names): the side panel with an agent's chat
-beside its tab group; the setup view; giving a tab to an agent.
+**Screenshots** (1280x800, light mode only, from the dashboard's demo data, never real names): an agent's chat in the
+side panel next to the agent's tab group, and the setup screen. Render them at 2x and scale them down, with the
+product's own fonts.
+
+**Small promo tile** (440x280): the Fleetlayer logo, "Fleetlayer for Chrome" and "Share your browser with your AI
+agents." **Marquee promo tile** (1400x560): the same, with "Chat with your agents right in the browser." and the real
+side panel.
 
 **Official URL:** https://fleetlayer.ai · **Support URL:** https://fleetlayer.ai/docs/chrome/
 
 ## Privacy practices
 
-**Single purpose:** Lets AI agents the person runs on their own computer, through Fleetlayer, work in tabs of the
-person's Chrome that they can see, and shows each agent's chat beside its tabs.
+**Single purpose:** Lets AI agents that the person runs on their own computer use tabs in the person's Chrome, and
+shows each agent's chat in the side panel.
 
 **Permission justifications:**
 
-- **debugger:** The extension's purpose is to let the person's own agents operate browser tabs. It attaches Chrome's
-  debugger only to tabs the agent opened or the person gave it (each in the agent's named tab group), so the agent can
-  read the page and click, type and navigate there. It refuses Chrome's pages, other extensions' pages and its own.
-- **tabs:** To open the agent's tabs, follow where they navigate, and let the person pick a tab to give an agent.
-- **tabGroups:** To put each agent's tabs in a group named after it, so the person sees which agent has which tab.
-- **storage:** To keep the browser tool token (so the person's agents connect without asking each time) and the
-  address of the person's dashboard.
-- **sidePanel:** To show the agent's chat beside its tabs.
-- **Host permission, all URLs:** The person's agents work on whichever sites the person asks them to; the extension
-  can't know those in advance.
+- **debugger:** Agents read and control web pages through Chrome's debugger. The extension only attaches it to tabs
+  the agent opened or the person gave the agent. Every one of those tabs is in the agent's tab group. The extension
+  never attaches to Chrome's own pages, other extensions' pages or its own pages.
+- **tabs:** The extension opens tabs for agents and follows where those tabs navigate. The person also uses it to pick
+  a tab to give an agent.
+- **tabGroups:** Each agent's tabs go in a tab group with the agent's name. The person can then see which agent has
+  which tab.
+- **storage:** The extension stores two things. One is the browser tool token, which lets the person's agents connect
+  without asking each time. The other is the address of the person's Fleetlayer dashboard.
+- **sidePanel:** The side panel shows the agent's chat next to the page the agent is using.
+- **Host permission, all URLs:** Agents work on whatever sites the person asks them to use. The extension can't know
+  those sites in advance.
 
-**Remote code:** No. Everything the extension runs is in its package. The side panel shows the person's own
-Fleetlayer dashboard in a frame.
+**Remote code:** No. Everything the extension runs is in its package. The side panel shows the person's own Fleetlayer
+dashboard in a frame.
 
-**Data usage:** Website content, in the tabs an agent works in, goes to that agent on the person's own computer, which
-is the extension's purpose. Declare "Website content". Nothing goes to the publisher (DocSpring, Inc.: the store account is DocSpring's trader account, so the EU listing shows DocSpring's address, email and phone). Certify: not sold, not used or
-transferred for purposes unrelated to the single purpose, not used for creditworthiness or lending.
+**Data usage:** Declare "Website content". The extension reads website content in the tabs an agent works in and sends
+it to that agent on the person's own computer. That's the extension's purpose. Nothing goes to the publisher. The
+publisher is DocSpring, Inc., and the store account is DocSpring's trader account, so the EU listing shows DocSpring's
+address, email and phone. Certify that the data isn't sold, isn't used or transferred for purposes unrelated to the
+single purpose, and isn't used for creditworthiness or lending.
 
 **Privacy policy URL:** https://fleetlayer.ai/docs/chrome-privacy/
 
 ## Distribution
 
-Unlisted first (anyone with the link can install it; it isn't in search). Public once Nathan says so.
+Public, in every region, free.
