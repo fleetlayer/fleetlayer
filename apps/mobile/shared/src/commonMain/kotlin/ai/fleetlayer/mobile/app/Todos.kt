@@ -7,8 +7,10 @@ import ai.fleetlayer.mobile.core.followUp
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.SaySealing
 import ai.fleetlayer.mobile.core.SealMark
+import ai.fleetlayer.mobile.core.SealedSays
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.todoFollowUpSealed
+import ai.fleetlayer.mobile.core.todoDoneSealed
 import ai.fleetlayer.mobile.core.todoNoteSealed
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.TodoActed
@@ -115,8 +117,6 @@ const val TODO_UNREACHED = "Not sent: your fleet couldn't be reached. Trying aga
  */
 const val TODO_RESUME_ASK = "This session has ended. Resuming it sends your note to your fleet's server unsealed, so the server can read it. Tap Send again to resume."
 
-/** The same, for Done with a note on an item whose session has ended ([Todos.done] with `resume`). */
-const val TODO_DONE_RESUME_ASK = "This session has ended. Resuming it sends your note to your fleet's server unsealed, so the server can read it. Tap Done again to resume."
 
 /**
  * The person's Needs you list, read from `GET /v1/todo` and kept current by waiting on it. What the person does is written
@@ -362,20 +362,6 @@ class Todos(
         }.await()
     }
 
-    /**
-     * Done, with the person's note if they wrote one. Done takes its words in the clear, so unless the box's line said
-     * they go unsealed (or the phone doesn't seal at all), the words go first as a sealed note and Done goes without
-     * them, only once the note was taken (sc-12455, hosted audit on #466). An ended session takes no note: Done carries
-     * the words to resume it, so that asks first ([TODO_DONE_RESUME_ASK]) and goes only with `resume`.
-     */
-    suspend fun done(id: String, note: String?, noteKey: String, resume: Boolean = false): String? {
-        val words = note?.trim()?.ifEmpty { null } ?: return act(TodoAction.Done(id))
-        if (sealing() == null || noteMark(id) is SealMark.Clear) return act(TodoAction.Done(id, words))
-        if (item(id)?.ended == true) return if (resume) act(TodoAction.Done(id, words)) else TODO_DONE_RESUME_ASK
-        act(TodoAction.Note(id, words, noteKey))?.let { return it }
-        return act(TodoAction.Done(id))
-    }
-
     /** Stops trying to send what's kept for an item: it stays in the list as it was. */
     fun cancel(id: String) {
         keep(queued.filter { it.item != id })
@@ -444,11 +430,16 @@ class Todos(
     private suspend fun send(action: TodoAction): Sent = try {
         // A note on an item gone from the list: as good as done, as the plane's 404 says, without its words going.
         if (action is TodoAction.Note && sealing() != null && loaded && list.items.none { it.id == action.item }) return Sent.Taken
-        val acted = when (val sealed = if (action is TodoAction.Note) sealNote(action) else null) {
+        val sealed = when (action) {
+            is TodoAction.Note -> sealNote(action)
+            is TodoAction.Done -> sealDone(action)
+            else -> null
+        }
+        val acted = when (sealed) {
             null, Sealing.Clear -> client.act(action)
-            is Sealing.Sealed -> {
-                val n = action as TodoAction.Note
-                TodoActed.from(client.raw(APIRequest.todoNoteSealed(n.item, sealed.sealed, sealedID(n.key), n.key)))
+            is Sealing.Sealed -> when (action) {
+                is TodoAction.Note -> TodoActed.from(client.raw(APIRequest.todoNoteSealed(action.item, sealed.sealed, sealedID(action.key), action.key)))
+                else -> TodoActed.from(client.raw(APIRequest.todoDoneSealed(action.item, sealed.sealed)))
             }
             is Sealing.Refused -> return Sent.Refused(sealed.why)
             is Sealing.TryLater -> return Sent.NoConnection
@@ -471,6 +462,20 @@ class Todos(
             e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> Sent.Refused(e.reason)
             else -> Sent.Refused("That didn't go through.")
         }
+    }
+
+    /**
+     * Done's words sealed to the step's machine as its first question's answer (sc-12477), when it carries words and
+     * the phone seals: null otherwise. Sealed now, each try, so one kept while offline is still fresh when it goes. Its
+     * session may have ended: the machine opens the words and resumes it with them, so they never go in the clear.
+     */
+    private suspend fun sealDone(done: TodoAction.Done): Sealing? {
+        val sealer = sealing() ?: return null
+        val words = done.text?.trim()?.ifEmpty { null } ?: return null
+        if (!loaded) return Sealing.TryLater(TODO_UNREACHED)
+        val item = list.items.firstOrNull { it.id == done.item } ?: return Sealing.TryLater(TODO_UNREACHED)
+        val form = item.form ?: return Sealing.Refused(STEP_UNSEALABLE)
+        return sealer.sealAnswer(item.from.session, SealedSays.answerId(form.id, form.version, 0), words, listOf(0))
     }
 
     /**

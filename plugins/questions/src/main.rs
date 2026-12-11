@@ -104,7 +104,8 @@ pub enum Sent {
     /// Handed to the session (or held for it, or it may have arrived).
     Delivered,
     /// Its session had ended and was resumed with it, in tab `tab`.
-    Resumed { tab: String },
+    /// `sealed`: the answer came sealed, so the resume named the question and the agent reads the words here.
+    Resumed { tab: String, sealed: bool },
     /// Its session had ended and couldn't be resumed: kept.
     Kept { why: String },
     /// Not sent: tried again in a minute, or already being sent.
@@ -115,8 +116,12 @@ impl Sent {
     /// What the person who answered is told, beside "taken".
     pub fn note(&self) -> Option<String> {
         match self {
-            Sent::Resumed { tab } => Some(format!(
+            Sent::Resumed { tab, sealed: false } => Some(format!(
                 "Its session had ended: answering resumed it ({tab}), with your answer as its first message."
+            )),
+            Sent::Resumed { tab, sealed: true } => Some(format!(
+                "Answering resumed {tab}, whose session had ended. Your answer stays sealed until it reaches the \
+                 agent's machine."
             )),
             Sent::Kept { why } => Some(format!(
                 "Its session has ended and couldn't be resumed ({why}). Your answer is kept: the agent gets it if its \
@@ -234,7 +239,9 @@ impl Plugin {
                 store::State::Dismissed { sent: false, .. } => (true, false, false),
                 _ => return Sent::Later,
             };
-            let picked = (q.session_id.clone(), store::answer_message(q), s.delivery_id(id));
+            // The answer itself goes to a running session on this node; a resume crosses the plane (sc-12477).
+            let picked =
+                (q.session_id.clone(), (store::answer_message(q), store::sealed_resume_prompt(q)), s.delivery_id(id));
             if !s.sending(id, true) {
                 return Sent::Later;
             }
@@ -251,7 +258,7 @@ impl Plugin {
         &self,
         id: &str,
         to: &str,
-        text: String,
+        (text, sealed_resume): (String, Option<String>),
         delivery_id: String,
         dismissed: bool,
         resume_tried: bool,
@@ -259,8 +266,11 @@ impl Plugin {
     ) -> Sent {
         let to = to.to_string();
         let Ok(peer) = self.peer() else { return Sent::Later };
+        // Its own session, on this node: never looked for elsewhere, where a bare ID the node no longer lists would
+        // carry the answer through the plane (sc-12477, hosted audit on #470). Not knowing the node yet, it waits.
+        let Some(node) = self.node.get().filter(|n| !n.is_empty()) else { return Sent::Later };
         let m = MessageSend {
-            to: to.clone(),
+            to: own_session(&to, node),
             text: text.clone(),
             untrusted: false,
             subkind: Some("answer".into()),
@@ -291,7 +301,8 @@ impl Plugin {
             }
             Err(e) if gone(&e) => {
                 tracing::info!("{to} has ended: resuming it with the answer to {id} ({})", e.message);
-                return self.resume_with(id, &to, text).await;
+                let sealed = sealed_resume.is_some();
+                return self.resume_with(id, &to, sealed_resume.unwrap_or(text), sealed).await;
             }
             Err(e) => tracing::info!(ms, "handed the answer to {id} to the node for {to}: {}", e.message),
             Ok(_) => tracing::info!(ms, "sent the answer to {id} to {to}"),
@@ -307,7 +318,7 @@ impl Plugin {
     /// session, and its first prompt as a message into it: no `close` or `read` of it), framed as the plugin's message,
     /// as a delivered answer is. A resume that may have started counts as sent (at most once); one refused is kept,
     /// with why. Not linked to the control plane now: tried again later.
-    async fn resume_with(&self, id: &str, session_id: &str, text: String) -> Sent {
+    async fn resume_with(&self, id: &str, session_id: &str, text: String, sealed: bool) -> Sent {
         let Ok(peer) = self.peer() else { return Sent::Later };
         let tab = self.store.lock().await.as_ref().and_then(|s| s.tab_of(session_id));
         let mut p = json!({"resume": session_id, "prompt": text, "notify": "off",
@@ -325,7 +336,7 @@ impl Plugin {
             Ok(v) => {
                 let tab = v["tab"].as_str().map(str::to_string).or(tab).unwrap_or_else(|| session_id.to_string());
                 tracing::info!(%tab, "resumed {session_id} with the answer to {id}");
-                Sent::Resumed { tab }
+                Sent::Resumed { tab, sealed }
             }
             Err(e) if e.code == code::NOT_HERE => {
                 tracing::warn!("couldn't resume {session_id} for {id} yet: {}", e.message);
@@ -342,7 +353,7 @@ impl Plugin {
             // Timed out, or failed after it may have started: never asked twice.
             Err(e) => {
                 tracing::warn!("{session_id}'s resume for {id} may have started: {}", e.message);
-                Sent::Resumed { tab: tab.unwrap_or_else(|| session_id.to_string()) }
+                Sent::Resumed { tab: tab.unwrap_or_else(|| session_id.to_string()), sealed }
             }
         };
         if let Some(s) = self.store.lock().await.as_mut() {
@@ -537,6 +548,12 @@ impl Handler for Shared {
             _ => Err(RpcError::method_not_found(method)),
         }
     }
+}
+
+/// A question's session as a message's address: `<session ID>@<this node>`, so the node delivers it here or not at
+/// all, never asking the control plane to look on other nodes.
+pub fn own_session(session_id: &str, node: &str) -> String {
+    format!("{session_id}@{node}")
 }
 
 /// The socket the tool's server uses: only this Unix user may connect.

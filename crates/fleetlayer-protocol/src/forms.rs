@@ -177,6 +177,10 @@ pub struct FormAnswer {
     /// told who dismissed it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dismiss: bool,
+    /// The node opened some of these answers from their sealed envelopes (sc-12477): the plugin keeps their words on
+    /// this node and never puts them in anything that crosses the control plane, such as an ended session's resume.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sealed: bool,
 }
 
 /// What became of an answer.

@@ -1053,6 +1053,56 @@ async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) ->
 mod tests {
     use super::*;
 
+    /// A control plane that records what it's asked, and answers that it knows of no such session.
+    struct Recording(std::sync::Mutex<Vec<String>>);
+
+    #[async_trait::async_trait]
+    impl fleetlayer_plugin::Handler for Recording {
+        async fn request(
+            &self,
+            _peer: &fleetlayer_plugin::Peer,
+            method: &str,
+            p: serde_json::Value,
+        ) -> Result<serde_json::Value, RpcError> {
+            self.0.lock().unwrap().push(format!("{method} {p}"));
+            Err(RpcError::new(code::NO_SUCH, "no such session"))
+        }
+    }
+
+    /// A send to `<id>@<this node>` that the node doesn't list is refused here: never looked for on other nodes, so its
+    /// words never reach the plane (sc-12477: a sealed answer's words, opened here, go to their own session this way).
+    /// A bare name is looked for there, as before.
+    #[tokio::test]
+    async fn a_send_naming_this_node_never_asks_the_plane_to_look_elsewhere() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let plane = Arc::new(Recording(std::sync::Mutex::new(vec![])));
+        let (a_tx, a_rx) = tokio::sync::mpsc::channel(16);
+        let (b_tx, b_rx) = tokio::sync::mpsc::channel(16);
+        let (to_plane, _) = fleetlayer_plugin::connect_frames(a_rx, b_tx, plane.clone());
+        let (_plane_side, _) = fleetlayer_plugin::connect_frames(b_rx, a_tx, plane.clone());
+        node.link.set_peer_for_test(Some(to_plane)).await;
+        let from = || From {
+            label: "plugin questions".into(),
+            name: Some("plugin:questions".into()),
+            node: None,
+            session_id: None,
+        };
+        let to = format!("s-gone@{}", node.name);
+        let e =
+            send_within(&node, &to, "eu, but tell me first", from(), None, Marks::default(), Duration::from_secs(5))
+                .await
+                .unwrap_err();
+        assert_eq!(e.code, code::NO_SUCH, "{}", e.message);
+        assert!(plane.0.lock().unwrap().is_empty(), "the plane was asked: {:?}", plane.0.lock().unwrap());
+
+        // A bare name is looked for on the other nodes, through the plane, as before.
+        let _ =
+            send_within(&node, "s-gone", "the bare one", from(), None, Marks::default(), Duration::from_secs(5)).await;
+        assert!(!plane.0.lock().unwrap().is_empty(), "a bare name is looked for elsewhere");
+    }
+
     /// A send by tab name to a session that ended moments ago waits for one running in that tab again (a close and a
     /// resume, sc-8584), and one that ended a while ago is refused at once, saying how and when (sc-8584).
     #[tokio::test]

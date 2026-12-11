@@ -8,6 +8,7 @@ import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.SaySealing
 import ai.fleetlayer.mobile.core.DoneItem
 import ai.fleetlayer.mobile.core.SealMark
+import ai.fleetlayer.mobile.core.SealedSays
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.TodoAction
 import ai.fleetlayer.mobile.core.Transport
@@ -36,6 +37,16 @@ private class Seals(var answer: (OutboxMessage) -> Sealing = { Sealing.Sealed("E
     override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing {
         asked += message
         return answer(message)
+    }
+
+    /** Answers asked to be sealed: to, ID, words, chosen. */
+    val answers = mutableListOf<Answer>()
+
+    data class Answer(val to: String, val id: String, val text: String, val chosen: List<Int>)
+
+    override suspend fun sealAnswer(to: String, id: String, text: String, chosen: List<Int>): Sealing {
+        answers += Answer(to, id, text, chosen)
+        return answer(OutboxMessage(id = id, to = to, text = text, createdAt = kotlin.time.Instant.fromEpochMilliseconds(0), ifStatusChangedAt = null))
     }
 }
 
@@ -90,8 +101,8 @@ class SealedNotesTests {
         assertEquals("todo-k1", body["messageId"]!!.jsonPrimitive.content)
 
         // Sealing says no (the machine takes sealed messages, and this one couldn't be): nothing goes, and why shows.
-        seals.answer = { Sealing.Refused("Not sent. This phone couldn't seal the message.") }
-        assertEquals("Not sent. This phone couldn't seal the message.", todos.act(TodoAction.Note(step, "Again", "k2")))
+        seals.answer = { Sealing.Refused("Not sent: this phone couldn't seal it.") }
+        assertEquals("Not sent: this phone couldn't seal it.", todos.act(TodoAction.Note(step, "Again", "k2")))
         assertEquals(1, notes.posted.size)
         // Where the phone can't seal and never sealed there, the plane frames it, as before.
         seals.answer = { Sealing.Clear }
@@ -174,31 +185,44 @@ class SealedNotesTests {
             todos.refresh()
             return todos to notes
         }
-        val (todos, notes) = phone(Seals())
-        assertNull(todos.done(step, "  Paid with the new card.  ", "k1"))
-        assertEquals(listOf("/v1/todo/$step/note", "/v1/todo/$step/done"), notes.posted.map { it.first })
-        assertEquals(setOf("sealed", "messageId", "key"), notes.posted[0].second.keys)
-        assertTrue(notes.posted.none { (_, body) -> body.toString().contains("new card") }, "no words in the clear")
+        // Sealed when it's sent, as the step's answer: its form, version and first question, chosen Done.
+        val seals = Seals()
+        val (todos, notes) = phone(seals)
+        val item = assertNotNull(todos.item(step))
+        val form = assertNotNull(item.form)
+        assertNull(todos.act(TodoAction.Done(step, "  Paid with the new card.  ")))
+        assertEquals(listOf(Seals.Answer(item.from.session, SealedSays.answerId(form.id, form.version, 0), "Paid with the new card.", listOf(0))), seals.answers)
+        val (path, body) = notes.posted.single()
+        assertEquals("/v1/todo/$step/done", path)
+        assertEquals(setOf("sealed"), body.keys, "no words in the clear")
 
-        // Sealing says no: nothing goes, Done included, and why shows.
-        val blocked = Seals { Sealing.Refused("Not sent. This phone couldn't seal the message.") }.apply { marks = { SealMark.Blocked("server") } }
-        val (refusing, quiet) = phone(blocked)
-        assertEquals("Not sent. This phone couldn't seal the message.", refusing.done(step, "Again", "k2"))
+        // Sealing says no: nothing goes, and why shows.
+        val (refusing, quiet) = phone(Seals { Sealing.Refused("Not sent: this phone couldn't seal it.") })
+        assertEquals("Not sent: this phone couldn't seal it.", refusing.act(TodoAction.Done(step, "Again")))
         assertTrue(quiet.posted.isEmpty())
 
-        // The line said unsealed: Done carries the words, as before.
-        val (clear, plain) = phone(Seals().apply { marks = { SealMark.Clear("server") } })
-        assertNull(clear.done(step, "Plain", "k3"))
+        // The machine has never taken sealed messages: the words go as before. Without words, nothing to seal.
+        val clearSeals = Seals { Sealing.Clear }
+        val (clear, plain) = phone(clearSeals)
+        assertNull(clear.act(TodoAction.Done(step, "Plain")))
         assertEquals("Plain", plain.posted.single().second["text"]!!.jsonPrimitive.content)
+        val (wordless, none) = phone(Seals())
+        assertNull(wordless.act(TodoAction.Done(step)))
+        assertTrue("sealed" !in none.posted.single().second)
 
-        // Its session has ended: it takes no note, and Done resumes it with the words in the clear, so it asks first.
+        // Its session has ended: the machine opens the words and resumes it, so they go sealed, with nothing to ask.
         val ended = "form:server:support-1:t-4"
         val (resuming, asked) = phone(Seals())
         assertTrue(assertNotNull(resuming.item(ended)).ended)
-        assertEquals(TODO_DONE_RESUME_ASK, resuming.done(ended, "Renewed it.", "k4"))
-        assertTrue(asked.posted.isEmpty())
-        assertNull(resuming.done(ended, "Renewed it.", "k4", resume = true))
-        assertEquals("/v1/todo/$ended/done", asked.posted.single().first)
-        assertEquals("Renewed it.", asked.posted.single().second["text"]!!.jsonPrimitive.content)
+        assertNull(resuming.act(TodoAction.Done(ended, "Renewed it.")))
+        assertEquals(setOf("sealed"), asked.posted.single().second.keys)
+    }
+
+    /** The answer ID is the control plane's to the byte: `sealed_say::answer_id`'s pinned values. */
+    @Test
+    fun anAnswerIdIsBuiltAsTheNodeBuildsIt() {
+        assertEquals("answer:f-deploy:2:0", SealedSays.answerId("f-deploy", 2, 0))
+        assertEquals("dfe357c495a6ceba78695e981cb412d5ebc7ac7abfb9fe95a9fe314cb4917650", SealedSays.answerId("a/b", 1, 0))
+        assertEquals(64, SealedSays.answerId("q".repeat(60), 1, 0).length)
     }
 }

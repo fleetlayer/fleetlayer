@@ -9,6 +9,8 @@ import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.Fleet
 import ai.fleetlayer.mobile.core.FormAnswer
 import ai.fleetlayer.mobile.core.QueuedFormAnswer
+import ai.fleetlayer.mobile.core.SealedSays
+import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.formKey
 import ai.fleetlayer.mobile.core.Interrupted
 import ai.fleetlayer.mobile.core.ItemID
@@ -126,6 +128,15 @@ data class ChatEntry(val id: String, val kind: Kind) {
 internal const val ANSWER_DRAFTS_FILE = "answer-drafts"
 
 const val ANSWER_UNREACHED = "Not sent: your fleet couldn't be reached. Trying again."
+
+/**
+ * An answer to a machine that takes sealed messages that couldn't be sealed whole (sc-12477): part of it sealed and not
+ * the rest. Nothing of it goes.
+ */
+const val SEALING_DOWN = "Not sent: sealing isn't working right now."
+
+/** Done with words on a step that has no question to seal them to, on a machine that takes sealed messages (sc-12477). */
+const val STEP_UNSEALABLE = "Not sent: this step has no question to answer. Send your words to the agent as a message."
 
 /**
  * One fleet's conversations and what the person says in them: following a session's timeline, the outbox and its
@@ -655,7 +666,11 @@ class Chats(
     }
 
     private suspend fun sendForm(answer: QueuedFormAnswer): FormSent = try {
-        val acted = client.answerForm(answer.to, answer.formId, answer.version, answer.answers, answer.dismiss)
+        val answers = when (val s = sealedAnswers(answer)) {
+            is SealedAnswers.Ready -> s.answers
+            is SealedAnswers.Stopped -> return s.sent
+        }
+        val acted = client.answerForm(answer.to, answer.formId, answer.version, answers, answer.dismiss)
         val from = acted.answeredFrom?.let { " from $it" } ?: ""
         when {
             acted.taken -> {
@@ -679,6 +694,33 @@ class Chats(
             e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> FormSent.Refused(e.reason)
             else -> FormSent.Refused("That answer wasn't taken.")
         }
+    }
+
+    private sealed interface SealedAnswers {
+        data class Ready(val answers: List<FormAnswer>) : SealedAnswers
+        data class Stopped(val sent: FormSent) : SealedAnswers
+    }
+
+    /**
+     * The answers as they go, sealed now, each try (sc-12477): every answer, with words or without, to a machine that
+     * takes sealed messages, so the control plane can neither read the words nor change the choice; as they are where
+     * the phone doesn't seal, or the machine has never taken sealed messages. Nothing goes when sealing says no, and it
+     * waits when it says later.
+     */
+    private suspend fun sealedAnswers(answer: QueuedFormAnswer): SealedAnswers {
+        val sealer = sealing
+        if (answer.dismiss || sealer == null) return SealedAnswers.Ready(answer.answers)
+        val out = answer.answers.mapIndexed { i, a ->
+            val id = SealedSays.answerId(answer.formId, answer.version, i)
+            when (val s = sealer.sealAnswer(answer.to, id, a.text?.trim().orEmpty(), a.chosen.orEmpty())) {
+                is Sealing.Sealed -> a.copy(text = null, sealed = s.sealed)
+                // The same machine for every answer: none is sealed, unless it changed halfway.
+                Sealing.Clear -> if (i == 0) return SealedAnswers.Ready(answer.answers) else return SealedAnswers.Stopped(FormSent.Refused(SEALING_DOWN))
+                is Sealing.Refused -> return SealedAnswers.Stopped(FormSent.Refused(s.why))
+                is Sealing.TryLater -> return SealedAnswers.Stopped(FormSent.NoConnection)
+            }
+        }
+        return SealedAnswers.Ready(out)
     }
 
     private fun keepQueuedForms(answers: List<QueuedFormAnswer>) {

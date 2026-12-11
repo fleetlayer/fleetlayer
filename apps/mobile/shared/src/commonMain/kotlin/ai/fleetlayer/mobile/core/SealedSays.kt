@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.core
 
 import kotlin.io.encoding.Base64
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
 
 // What a person says, sealed to the session's node (sc-10486 stage 3, docs/envelopes.md "People's messages"): signed
 // with this phone's messages key, which signs without a prompt and only says, and which the approver key vouched for
@@ -27,6 +28,13 @@ sealed interface Sealing {
 /** Seals an outbox message for its session's node, for each try (a sealed message is good for ten minutes). */
 interface SaySealing {
     suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing
+
+    /**
+     * An answer to one question of a form on session `to` (`<tab or ID>@<node>`), sealed under `id`
+     * ([SealedSays.answerId]) with its words (empty for none) and its chosen options (sc-12477), as [seal] seals a
+     * message: the same rules for when it goes clear, is refused or waits.
+     */
+    suspend fun sealAnswer(to: String, id: String, text: String, chosen: List<Int>): Sealing
 
     /** What the composer says about a message to `to` (`<tab or ID>@<node>`) before it's sent; never prompts. */
     fun mark(to: String): SealMark = SealMark.Sealed
@@ -77,6 +85,31 @@ object SealedSays {
         "images" to images.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { it.toJson() }) },
         "files" to files.takeIf { it.isNotEmpty() }?.let { list -> JsonArray(list.map { it.toJson() }) },
     ).toString()
+
+    /** `SayPlain::ANSWER_KIND`: a person's answer to one question of a form (sc-12477). */
+    const val ANSWER_KIND = "fleetlayer.answer/1"
+    private const val ANSWER_ID_DOMAIN = "fleetlayer-answer-id/1\u0000"
+
+    /**
+     * The ID an answer to question `question` (from 0) of version `version` of form `formId` is sealed with
+     * (`sealed_say::answer_id`): `answer:<form>:<version>:<question>` when that's at most 64 characters with no `/`,
+     * otherwise its SHA-256 under the answer ID's domain, in lowercase hex. The node builds it again from the answer.
+     */
+    fun answerId(formId: String, version: Int, question: Int): String {
+        val whole = "answer:$formId:$version:$question"
+        if (whole.encodeToByteArray().size <= 64 && '/' !in whole) return whole
+        return PlaneRoot.hex(sha256(ANSWER_ID_DOMAIN.encodeToByteArray() + whole.encodeToByteArray()))
+    }
+
+    /**
+     * An answer as the node reads it (`SayPlain` of [ANSWER_KIND], JSON): its words (maybe none) and its chosen options,
+     * which the node holds the plane's copy to, under [answerId].
+     */
+    fun answerBody(node: String, session: String, id: String, person: String, at: Long, text: String, chosen: List<Int>): String =
+        jsonObjectOf(
+            "kind" to ANSWER_KIND.json, "node" to node.json, "session" to session.json, "id" to id.json, "person" to person.json,
+            "via" to VIA.json, "at" to at.json, "text" to text.json, "chosen" to JsonArray(chosen.map { JsonPrimitive(it) }),
+        ).toString()
 
     /** What the messages key signs for `body`: the say's domain, so it stands for nothing else. */
     fun deviceMessage(body: String): ByteArray = DEVICE_DOMAIN.encodeToByteArray() + body.encodeToByteArray()
