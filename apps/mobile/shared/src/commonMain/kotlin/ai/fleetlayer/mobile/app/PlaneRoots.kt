@@ -529,6 +529,22 @@ class PlaneRoots(
             }
         }
 
+    /**
+     * The key log keys this phone vouched for, or saw one of the fleet key `root`'s admins vouch for, oldest first
+     * (sc-12423). Kept in the app's preferences, as [KeptRoot] is, so a control plane that stops serving its old bindings
+     * can't make a changed key look like the first one.
+     */
+    internal fun keptLogKeys(root: String): List<String> =
+        preferences.string(logKeysPref(root))?.let { text -> lenient { readJson(text) { j -> j.asArray().map { it.asString() } } } }.orEmpty()
+
+    /** Remembers `key` as the newest key log key vouched for under `root`: the last [MAX_LOG_KEYS] are kept. */
+    internal fun keepLogKey(root: String, key: String) {
+        val keys = keptLogKeys(root)
+        if (keys.lastOrNull() == key) return
+        val kept = (keys.filter { it != key } + key).takeLast(MAX_LOG_KEYS)
+        preferences.set(logKeysPref(root), kotlinx.serialization.json.JsonArray(kept.map { JsonPrimitive(it) }).toString())
+    }
+
     private fun kept(plane: String): KeptRoot? =
         preferences.string(prefKey(plane))?.let { text -> lenient { readJson(text) { KeptRoot.fromJson(it) } } }
 
@@ -536,6 +552,12 @@ class PlaneRoots(
 
     companion object {
         internal fun prefKey(plane: String) = "planeRoot.$plane"
+
+        /** Where the key log keys vouched for under a fleet key are kept ([keptLogKeys]). */
+        internal fun logKeysPref(root: String) = "planeRoot.keyLog.$root"
+
+        /** How many key log keys are kept per fleet key: a key changes only when its operator replaces it. */
+        internal const val MAX_LOG_KEYS = 16
 
         /** This phone's admin key for a plane, made for `version` (each recovery makes a new one). */
         fun keyName(plane: String, version: Long) = "ai.fleetlayer.planeadmin.$plane.v$version"

@@ -23,8 +23,9 @@ sealed class KeyLogStanding {
     data class Vouched(val key: String) : KeyLogStanding()
 
     /**
-     * No admin vouches for the key served now. `previous`: the key the newest binding for this fleet key named, when
-     * there is one: the control plane's key log key has changed since, which only its operator should ever do.
+     * No admin vouches for the key served now. `previous`: the key the newest binding for this fleet key named, or else
+     * the last one this phone vouched for or saw vouched for (sc-12423), when it differs: the control plane's key log
+     * key has changed since, which only its operator should ever do.
      */
     data class NotVouched(val key: String, val previous: String?) : KeyLogStanding()
 
@@ -50,20 +51,27 @@ class KeyLogBinding(
     suspend fun standing(s: PlaneRootState): KeyLogStanding {
         val (key, bindings) = served() ?: return KeyLogStanding.NoKey(NO_LOG)
         KeyLog.refusal(key)?.let { return KeyLogStanding.NoKey(it) }
-        if (KeyLog.vouched(key, bindings, s, crypto)) return KeyLogStanding.Vouched(key)
-        val previous = bindings.mapNotNull { b ->
+        if (KeyLog.vouched(key, bindings, s, crypto)) {
+            roots.keepLogKey(s.root, key)
+            return KeyLogStanding.Vouched(key)
+        }
+        val served = bindings.mapNotNull { b ->
             runCatching {
                 val o = b.asObject()
                 if (o.getValue("root").asString() != s.root) return@runCatching null
                 (o.getValue("at") as JsonPrimitive).content.toLong() to o.getValue("key").asString()
             }.getOrNull()
         }.maxByOrNull { it.first }?.second
-        return KeyLogStanding.NotVouched(key, previous)
+        // What this phone kept counts even when the plane serves no binding: dropping them mustn't make a changed key
+        // look like the first one, which vouchFirstTime would sign by itself.
+        val kept = roots.keptLogKeys(s.root).lastOrNull()?.takeIf { it != key }
+        return KeyLogStanding.NotVouched(key, served ?: kept)
     }
 
     /**
      * Vouches by itself, as just after making the kit or recovering, only the first time: when nothing was ever bound
-     * for this fleet key, so there's no earlier key to compare with (trust on first use, as the command line's `init`).
+     * for this fleet key, as far as the plane serves and this phone remembers, so there's no earlier key to compare with
+     * (trust on first use, as the command line's `init`). A phone that recovers on a new device remembers nothing yet.
      * A key that changed since another binding is never vouched for without the person seeing both and asking for it:
      * catching a key nobody chose is what the binding is for. Whether it vouched.
      */
@@ -102,6 +110,7 @@ class KeyLogBinding(
             }
         }
         if (answer.status !in 200..299) throw PlaneRootProblem(BrowserPairing.refusal(answer))
+        roots.keepLogKey(root, key)
     }
 
     /** The key log's key and its bindings, as `GET /.well-known/fleetlayer-key-log` serves them; null when it serves none. */

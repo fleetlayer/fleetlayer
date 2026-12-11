@@ -406,6 +406,41 @@ class PlaneRootsTests {
         assertEquals(KeyLogStanding.NotVouched(server.key, previous = LOG_KEY), roots.keyLog().standing(state))
     }
 
+    /**
+     * The phone remembers the key log key it vouched for (sc-12423): a plane that changes its key and stops serving the
+     * old bindings still shows the change, and nothing is signed by itself, after the app starts again too. A key it saw
+     * an admin vouch for counts the same.
+     */
+    @Test
+    fun aPlaneThatDropsItsBindingsCantHideAChangedKeyLogKey() = runTest {
+        val server = KeyLogPlane(FakePlane())
+        val hardware = SoftHardware()
+        val preferences = MemoryPreferences()
+        val roots = roots(server, hardware, preferences)
+        roots.make(plane, "frs_good")
+        val state = (roots.standing() as RootStanding.Made).state
+        assertTrue(roots.keyLog().vouchFirstTime(state))
+        val changed = LOG_KEY.replace("1a2b3c4d", "4d3c2b1a")
+        server.key = changed
+        server.bindings.clear()
+        val prompts = hardware.prompts.size
+        for (phone in listOf(roots, roots(server, hardware, preferences))) {
+            assertEquals(KeyLogStanding.NotVouched(changed, previous = LOG_KEY), phone.keyLog().standing(state))
+            assertFalse(phone.keyLog().vouchFirstTime(state))
+        }
+        assertEquals(prompts, hardware.prompts.size)
+        assertTrue(server.bindings.isEmpty())
+
+        // The person vouches for the new key: it's the one kept now, and the plane serving the old one back is a change
+        roots.keyLog().vouch(changed)
+        server.bindings.clear()
+        server.key = LOG_KEY
+        assertEquals(KeyLogStanding.NotVouched(LOG_KEY, previous = changed), roots.keyLog().standing(state))
+        // Its own key again with the binding gone: nothing changed, so it vouches for it again by itself
+        server.key = changed
+        assertEquals(KeyLogStanding.NotVouched(changed, previous = null), roots.keyLog().standing(state))
+    }
+
     @Test
     fun aCodeForAnotherPlaneOrAnotherAddressIsRefusedBeforeAnythingIsSigned() = runTest {
         val server = BrowserPlane(FakePlane())
