@@ -1020,6 +1020,7 @@ async fn someone_who_has_just_joined_is_told_to_get_the_phone_app() {
     assert!(r.text.contains("Next: the Fleetlayer app."), "{}", r.text);
     assert!(r.text.contains("<b class=\"address\">control.example.com</b>"), "the address to type: {}", r.text);
     assert!(r.text.contains("https://apps.apple.com/app/fleetlayer/"), "{}", r.text);
+    assert!(r.text.contains("https://play.google.com/store/apps/details?id=ai.fleetlayer.app"), "{}", r.text);
     let link = "ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Fcontrol.example.com";
     assert!(r.text.contains(&format!("href=\"{link}\"")), "opens the app on this fleet: {}", r.text);
     assert!(r.text.contains("<svg class=\"qr\""), "and a QR code of it: {}", r.text);
