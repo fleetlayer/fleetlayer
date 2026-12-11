@@ -269,36 +269,99 @@ jobs:
           NODE: ghcr.io/fleetlayer/fleetlayer-node@${{ needs.images.outputs.node }}
         run: |
           set -euo pipefail
+          # Sigstore's log fails some uploads while it's degraded (11 Dec 2026: hours of 500s from Rekor, and every main
+          # build failed at this step): each cosign call gets five tries, 30 s apart and growing.
+          retry() { for n in 1 2 3 4 5; do "$@" && return 0; [ "$n" = 5 ] && return 1; echo "::warning::$1 $2 failed (try $n of 5): trying again in $((n * 30)) s" >&2; sleep $((n * 30)); done; }
           # The annotation binds each signature to this release, so an earlier release's images can't pass for it.
-          cosign sign --yes --recursive -a "release=$TAG" "$CONTROL"
-          cosign sign --yes --recursive -a "release=$TAG" "$NODEBIN"
-          cosign sign --yes --recursive -a "release=$TAG" "$CELLS"
-          cosign sign --yes --recursive -a "release=$TAG" "$SYNC"
-          cosign sign --yes --recursive -a "release=$TAG" "$NODE"
+          retry cosign sign --yes --recursive -a "release=$TAG" "$CONTROL"
+          retry cosign sign --yes --recursive -a "release=$TAG" "$NODEBIN"
+          retry cosign sign --yes --recursive -a "release=$TAG" "$CELLS"
+          retry cosign sign --yes --recursive -a "release=$TAG" "$SYNC"
+          retry cosign sign --yes --recursive -a "release=$TAG" "$NODE"
           # <image>:<tag>@<digest>: the tag inside the signed file, the digest what a deployer pins.
           for i in "$CONTROL" "$NODEBIN" "$CELLS" "$SYNC" "$NODE"; do printf '%s\n' "${i%@*}:$TAG@${i#*@}"; done > IMAGES
-          cosign sign-blob --yes --bundle IMAGES.sigstore.json IMAGES
+          retry cosign sign-blob --yes --bundle IMAGES.sigstore.json IMAGES
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_1
+        # Sigstore may fail an upload while degraded: one more try a minute later (11 Dec 2026).
+        continue-on-error: true
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-control
+          subject-digest: ${{ needs.images.outputs.control }}
+          push-to-registry: true
+      - name: Wait a minute before attesting again
+        if: steps.attest_1.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_1.outcome == 'failure'
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-control
           subject-digest: ${{ needs.images.outputs.control }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_2
+        # Sigstore may fail an upload while degraded: one more try a minute later (11 Dec 2026).
+        continue-on-error: true
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-node-bin
+          subject-digest: ${{ needs.images.outputs.nodebin }}
+          push-to-registry: true
+      - name: Wait a minute before attesting again
+        if: steps.attest_2.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_2.outcome == 'failure'
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-node-bin
           subject-digest: ${{ needs.images.outputs.nodebin }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_3
+        # Sigstore may fail an upload while degraded: one more try a minute later (11 Dec 2026).
+        continue-on-error: true
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-cells
+          subject-digest: ${{ needs.images.outputs.cells }}
+          push-to-registry: true
+      - name: Wait a minute before attesting again
+        if: steps.attest_3.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_3.outcome == 'failure'
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-cells
           subject-digest: ${{ needs.images.outputs.cells }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_4
+        # Sigstore may fail an upload while degraded: one more try a minute later (11 Dec 2026).
+        continue-on-error: true
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-sync-server
+          subject-digest: ${{ needs.images.outputs.syncserver }}
+          push-to-registry: true
+      - name: Wait a minute before attesting again
+        if: steps.attest_4.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_4.outcome == 'failure'
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-sync-server
           subject-digest: ${{ needs.images.outputs.syncserver }}
           push-to-registry: true
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: attest_5
+        # Sigstore may fail an upload while degraded: one more try a minute later (11 Dec 2026).
+        continue-on-error: true
+        with:
+          subject-name: ghcr.io/fleetlayer/fleetlayer-node
+          subject-digest: ${{ needs.images.outputs.node }}
+          push-to-registry: true
+      - name: Wait a minute before attesting again
+        if: steps.attest_5.outcome == 'failure'
+        run: sleep 60
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: steps.attest_5.outcome == 'failure'
         with:
           subject-name: ghcr.io/fleetlayer/fleetlayer-node
           subject-digest: ${{ needs.images.outputs.node }}
