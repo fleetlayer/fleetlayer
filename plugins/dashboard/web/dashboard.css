@@ -584,9 +584,10 @@ main.wrap:has(> .session-top) {
   min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   margin: 0 calc(-1 * var(--space-xs)); padding: 0 var(--space-xs) var(--space-sm);
 }
-.framed .chat-foot { position: static; flex: none; padding-bottom: var(--space-xs); background: var(--color-paper); }
+/* Relative, not sticky: Latest is placed against it, so it stays just above the message box however tall the draft
+   grows (a fixed offset from the panel's bottom sat over a multi-line draft, Nathan 11 Dec 2026). */
+.framed .chat-foot { position: relative; flex: none; padding-bottom: var(--space-xs); background: var(--color-paper); }
 .framed .composer-note:empty { display: none; }
-.framed .chat-jump { position: absolute; bottom: 5.5rem; left: 0; right: 0; width: fit-content; margin: 0 auto; }
 .framed .signed-out-wrap { top: var(--space-sm); }
 .session-details-body .facts { margin-bottom: 0; }
 .session-details-body section { margin-top: var(--space-md); }
