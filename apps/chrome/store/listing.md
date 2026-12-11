@@ -60,7 +60,7 @@ person's Chrome that they can see, and shows each agent's chat beside its tabs.
 Fleetlayer dashboard in a frame.
 
 **Data usage:** Website content, in the tabs an agent works in, goes to that agent on the person's own computer, which
-is the extension's purpose. Declare "Website content". Nothing goes to the publisher. Certify: not sold, not used or
+is the extension's purpose. Declare "Website content". Nothing goes to the publisher (DocSpring, Inc.: the store account is DocSpring's trader account, so the EU listing shows DocSpring's address, email and phone). Certify: not sold, not used or
 transferred for purposes unrelated to the single purpose, not used for creditworthiness or lending.
 
 **Privacy policy URL:** https://fleetlayer.ai/docs/chrome-privacy/
