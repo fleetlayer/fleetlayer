@@ -10,17 +10,14 @@ waiting on you, and their conversations, where you can type a reply. It's free o
 On your computer:
 
 1. Run `fleetlayer phone` (or `fleetlayer up` the first time). It ends with a QR code.
-2. Scan it with your phone's camera. Without the app, the page that opens links to both stores.
-3. In the app, enter the address the page shows.
-4. On the same screen, turn on Device token and paste what `fleetlayer phone --token` prints on your computer.
+2. Scan it with your phone's camera. Without the app, the page that opens links to both stores, then to the app.
 
-Steps 3 and 4 work only for a computer on your tailnet. Through the relay (below), today's apps can't yet check that it's
-really talking to your computer, so `fleetlayer phone --token` refuses there: connect that computer with Tailscale
-until they can.
+The code pairs one phone, once, within 10 minutes. Run `fleetlayer phone` again for another.
 
-The token from `fleetlayer phone --token` signs in as the person it names (you, the fleet's first admin) and is shown
-only once. Keep it to yourself and paste it only
-into the app.
+Without a camera, `fleetlayer phone --token` prints an address and a token: enter the address on the app's first
+screen, turn on Device token and paste the token. It works only for a computer on your tailnet, since a typed address
+carries no pin for the app to check through the relay (below). The token signs in as the person it names (you, the
+fleet's first admin) and is shown only once. Keep it to yourself and paste it only into the app.
 
 ## How your phone reaches your computer
 
@@ -32,8 +29,8 @@ Your phone needs an `https` address for your computer that works from anywhere. 
 - **Where Tailscale isn't installed**, it gets your computer an address from Fleetlayer's relay, such as
   `https://k7m2qx4fpa.fleetlayer.link`. The relay passes each connection on without opening it: your computer holds
   the certificate, and the relay only sees which address a connection is for. The QR code also tells your phone
-  which key is your computer's, so the relay can't pretend to be it ([how the relay works](../relay.md)), once the
-  apps read it. With Tailscale you depend on nobody else.
+  which key is your computer's, so the relay can't pretend to be it ([how the relay works](../relay.md)). With
+  Tailscale you depend on nobody else.
   `fleetlayer up --no-relay` leaves it out, and removing the relay's block from `control.yaml` later stops it for
   good: `up` remembers either choice.
 

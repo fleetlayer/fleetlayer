@@ -1027,7 +1027,7 @@ async fn someone_who_has_just_joined_is_told_to_get_the_phone_app() {
 }
 
 #[tokio::test]
-async fn through_the_relay_the_page_offers_no_link_todays_app_cant_check() {
+async fn through_the_relay_the_link_carries_the_pin_and_without_one_the_page_offers_no_link() {
     let seen = Arc::new(Mutex::new(Seen { relay: Some(Some("p".repeat(43))), ..Seen::default() }));
     let control = control_plane(seen.clone()).await;
     let dir = tempfile::tempdir().unwrap();
@@ -1036,8 +1036,16 @@ async fn through_the_relay_the_page_offers_no_link_todays_app_cant_check() {
     let cookie = register(&a, &mut key).await;
     let r = call(&a, "GET", "/", Some(&cookie), None, "").await;
     assert!(r.text.contains("Next: the Fleetlayer app."), "{}", r.text);
+    let link =
+        format!("ai.fleetlayer.mobile:/connect?fleet=https%3A%2F%2Fcontrol.example.com&amp;pin={}", "p".repeat(43));
+    assert!(r.text.contains(&format!("href=\"{link}\"")), "the link carries the pin: {}", r.text);
+    assert!(r.text.contains("<svg class=\"qr\""), "and a QR code of it: {}", r.text);
+    assert!(!r.text.contains("connecting the fleet with Tailscale"), "{}", r.text);
+    // A relay that reports no pin: no link the app couldn't check.
+    seen.lock().unwrap().relay = Some(None);
+    let r = call(&a, "GET", "/", Some(&cookie), None, "").await;
     assert!(r.text.contains("connecting the fleet with Tailscale"), "{}", r.text);
-    assert!(r.text.contains("use it in your browser: <a href=\"https://dashboard.example.com\">"), "{}", r.text);
+    assert!(r.text.contains("in your browser for now: <a href=\"https://dashboard.example.com\">"), "{}", r.text);
     for gone in ["mobile:/connect", "<svg class=\"qr\"", "class=\"address\"", "control.example.com"] {
         assert!(!r.text.contains(gone), "{gone}: {}", r.text);
     }
