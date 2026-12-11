@@ -29,6 +29,16 @@ export function isDebuggableUrl(url: string | undefined): boolean {
   return !NON_DEBUGGABLE_SCHEMES.some(scheme => url?.startsWith(scheme)) && !isOwnPage(url);
 }
 
+// How long a command waits for the page's frame tree before it goes on without it.
+const FRAME_TREE_WAIT_MS = 1000;
+
+// The promise's answer, or undefined once `ms` have passed without one.
+function withinTime<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), ms); });
+  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+}
+
 export class OwnedTab {
   readonly tabId: number;
   readonly session: ClientSession;
@@ -62,7 +72,9 @@ export class OwnedTab {
     // Its frames too, at any depth: a frame on one of the pages taints the whole tab, whichever session the command is for.
     // It fails open (no answer, no check), and the top-level tree may not list an out-of-process frame's address: for
     // those, the events hold (Page.frameNavigated, Target.attachedToTarget and targetInfoChanged taint the tab first).
-    const frames = await chrome.debugger.sendCommand({ tabId: this.tabId }, 'Page.getFrameTree').catch(() => undefined) as { frameTree?: Parameters<typeof frameTreeHasOwnPage>[0] } | undefined;
+    // The page's own renderer answers it, so a page whose script keeps its main thread busy never does: waited on for
+    // FRAME_TREE_WAIT_MS at most, or the agent could never leave such a page (sc-12551). Chrome navigates a busy page.
+    const frames = await withinTime(chrome.debugger.sendCommand({ tabId: this.tabId }, 'Page.getFrameTree'), FRAME_TREE_WAIT_MS).catch(() => undefined) as { frameTree?: Parameters<typeof frameTreeHasOwnPage>[0] } | undefined;
     if (frameTreeHasOwnPage(frames?.frameTree)) {
       this.onOwnPage?.();
       throw new Error(OWN_PAGE_ERROR);
