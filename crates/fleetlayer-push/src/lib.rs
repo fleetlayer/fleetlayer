@@ -42,7 +42,12 @@ pub struct Push {
     pub sealed: Option<String>,
     pub collapse: Option<String>,
     pub urgent: bool,
+    /// Shows nothing: the app opens it in the background (`POST /v1/badge`, the icon's badge).
+    pub silent: bool,
 }
+
+/// The collapse ID of every badge update: a phone keeps only the newest.
+pub const BADGE_COLLAPSE: &str = "badge";
 
 #[derive(Debug)]
 pub enum Outcome {
@@ -193,6 +198,7 @@ pub fn router(relay: Arc<Relay>) -> Router {
         .route("/v1/devices", post(register))
         .route("/v1/devices/{handle}", put(update).delete(unregister))
         .route("/v1/push", post(push))
+        .route("/v1/badge", post(badge))
         .route("/v1/check", post(check))
         .layer(axum::extract::DefaultBodyLimit::max(16 * 1024))
         .with_state(relay)
@@ -431,12 +437,59 @@ async fn send(relay: &Relay, h: &str, d: &Device, push: &Push) -> Outcome {
     out
 }
 
-async fn push(State(relay): State<Arc<Relay>>, Json(p): Json<PushBody>) -> Response {
-    if p.sealed.is_empty() || p.sealed.len() > MAX_SEALED {
-        return err(StatusCode::PAYLOAD_TOO_LARGE, "too_large", format!("sealed is at most {MAX_SEALED} characters"));
+#[derive(Deserialize)]
+// As strict as a push's body, for the same reason.
+#[serde(deny_unknown_fields)]
+struct BadgeBody {
+    handle: String,
+    sealed: String,
+}
+
+/// A badge update (the app icon's number, sealed): delivered silently, for the app to open in the background.
+async fn badge(State(relay): State<Arc<Relay>>, Json(b): Json<BadgeBody>) -> Response {
+    if let Some(r) = bad_sealed(&b.sealed) {
+        return r;
     }
-    if base64::engine::general_purpose::STANDARD.decode(&p.sealed).is_err() {
-        return err(StatusCode::BAD_REQUEST, "bad_sealed", "sealed is base64 (standard alphabet, padded)");
+    let push = Push { sealed: Some(b.sealed), collapse: Some(BADGE_COLLAPSE.into()), urgent: false, silent: true };
+    deliver_to(&relay, &b.handle, push).await
+}
+
+/// Why `sealed` isn't one the relay passes on, or none when it is.
+fn bad_sealed(sealed: &str) -> Option<Response> {
+    if sealed.is_empty() || sealed.len() > MAX_SEALED {
+        return Some(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
+            format!("sealed is at most {MAX_SEALED} characters"),
+        ));
+    }
+    if base64::engine::general_purpose::STANDARD.decode(sealed).is_err() {
+        return Some(err(StatusCode::BAD_REQUEST, "bad_sealed", "sealed is base64 (standard alphabet, padded)"));
+    }
+    None
+}
+
+/// Sends `push` to `handle`'s phone, within the handle's rate limit.
+async fn deliver_to(relay: &Relay, handle: &str, push: Push) -> Response {
+    let h = hash(handle);
+    if let Err(wait) = relay.pushes.take(&h) {
+        return too_many(wait);
+    }
+    let d = match device(relay, &h).await {
+        Ok(Some(d)) => d,
+        Ok(None) => return err(StatusCode::GONE, "gone", "no such handle: forget it"),
+        Err(r) => return *r,
+    };
+    match send(relay, &h, &d, &push).await {
+        Outcome::Sent => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
+        Outcome::Gone => err(StatusCode::GONE, "gone", "the phone is no longer registered: forget the handle"),
+        Outcome::Failed(_, m) => err(StatusCode::BAD_GATEWAY, "not_delivered", m),
+    }
+}
+
+async fn push(State(relay): State<Arc<Relay>>, Json(p): Json<PushBody>) -> Response {
+    if let Some(r) = bad_sealed(&p.sealed) {
+        return r;
     }
     if let Some(c) = &p.collapse
         && (c.is_empty() || c.len() > MAX_COLLAPSE || !c.bytes().all(|b| b.is_ascii_graphic()))
@@ -447,21 +500,8 @@ async fn push(State(relay): State<Arc<Relay>>, Json(p): Json<PushBody>) -> Respo
             format!("collapse is 1 to {MAX_COLLAPSE} printable characters"),
         );
     }
-    let h = hash(&p.handle);
-    if let Err(wait) = relay.pushes.take(&h) {
-        return too_many(wait);
-    }
-    let d = match device(&relay, &h).await {
-        Ok(Some(d)) => d,
-        Ok(None) => return err(StatusCode::GONE, "gone", "no such handle: forget it"),
-        Err(r) => return *r,
-    };
-    let push = Push { sealed: Some(p.sealed), collapse: p.collapse, urgent: p.urgent };
-    match send(&relay, &h, &d, &push).await {
-        Outcome::Sent => (StatusCode::ACCEPTED, Json(json!({}))).into_response(),
-        Outcome::Gone => err(StatusCode::GONE, "gone", "the phone is no longer registered: forget the handle"),
-        Outcome::Failed(_, m) => err(StatusCode::BAD_GATEWAY, "not_delivered", m),
-    }
+    let push = Push { sealed: Some(p.sealed), collapse: p.collapse, urgent: p.urgent, silent: false };
+    deliver_to(&relay, &p.handle, push).await
 }
 
 /// The uptime check: a silent push to each test phone, through Apple or Google for real.
@@ -479,7 +519,7 @@ async fn check(State(relay): State<Arc<Relay>>, headers: HeaderMap) -> Response 
         let (app, out) = match device(&relay, &h).await {
             Ok(Some(d)) => (
                 Value::from(d.app.clone()),
-                send(&relay, &h, &d, &Push { sealed: None, collapse: None, urgent: false }).await,
+                send(&relay, &h, &d, &Push { sealed: None, collapse: None, urgent: false, silent: false }).await,
             ),
             Ok(None) => (Value::Null, Outcome::Gone),
             Err(r) => return *r,

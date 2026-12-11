@@ -133,6 +133,10 @@ class Todos(
     var list: TodoList by mutableStateOf(TodoList())
         private set
 
+    /** How many times the list was read back: the app icon's badge is set again at each, whatever the count did. */
+    var reads: Int by mutableStateOf(0)
+        private set
+
     /** Whether the list has been read once: before that, an empty list says nothing. */
     var loaded: Boolean by mutableStateOf(false)
         private set
@@ -263,6 +267,7 @@ class Todos(
         val changed = got.rev != list.rev || !doneRead
         list = got
         loaded = true
+        reads++
         if (changed) readDone()
     }
 

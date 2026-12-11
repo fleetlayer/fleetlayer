@@ -640,6 +640,8 @@ pub async fn session_node(db: &Db, tenant: &str, session_id: &str) -> anyhow::Re
 
 /// Replace a node's sessions with the list it pushed.
 pub async fn replace_sessions(db: &Db, tenant: &str, node: &str, sessions: &[serde_json::Value]) -> anyhow::Result<()> {
+    // A prompt or a question may have come or gone: the phones' badges are looked at again (sc-12464).
+    crate::push::nudge_badges();
     let mut tx = db.begin().await?;
     sqlx::query("DELETE FROM sessions WHERE tenant = ? AND node = ?").bind(tenant).bind(node).execute(&mut *tx).await?;
     for s in sessions {
@@ -801,6 +803,7 @@ pub async fn sessions_named(db: &Db, tenant: &str, node: &str, tab: &str) -> any
 }
 
 pub async fn upsert_session(db: &Db, tenant: &str, node: &str, s: &serde_json::Value) -> anyhow::Result<()> {
+    crate::push::nudge_badges();
     let Some(id) = s.get("sessionId").and_then(|v| v.as_str()) else { return Ok(()) };
     remember_name(db, tenant, node, id, s).await?;
     sqlx::query("INSERT OR REPLACE INTO sessions (tenant, node, session_id, data, updated_at) VALUES (?, ?, ?, ?, ?)")

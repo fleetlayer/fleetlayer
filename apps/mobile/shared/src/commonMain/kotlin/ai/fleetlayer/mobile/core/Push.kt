@@ -43,6 +43,8 @@ data class PushRegistration(
     val seed: String,
     /** Whether the control plane has been given this registration. */
     val given: Boolean = false,
+    /** Whether the control plane was told this phone opens badge updates ([PushPlatform.badges]). */
+    val badges: Boolean = false,
 ) {
     fun toJson(): JsonElement = jsonObjectOf(
         "relay" to relay.json,
@@ -52,6 +54,7 @@ data class PushRegistration(
         "platform" to platform.json,
         "seed" to seed.json,
         "given" to given.json,
+        "badges" to badges.json,
     )
 
     val seedBytes: ByteArray get() = Base64.Default.decode(seed)
@@ -67,6 +70,7 @@ data class PushRegistration(
                 platform = o.required("platform") { it.asString() },
                 seed = o.required("seed") { it.asString() },
                 given = o.optional("given") { it.asBoolean() } ?: false,
+                badges = o.optional("badges") { it.asBoolean() } ?: false,
             )
         }
 
@@ -116,6 +120,12 @@ interface PushPlatform {
 
     /** Shows how many things wait under Needs you on the app's icon, where the system has a number badge (iOS). */
     fun badge(count: Int) {}
+
+    /**
+     * Whether this phone opens badge updates (the relay's silent pushes that set the icon's number while the app isn't
+     * open, sc-12464): the control plane sends them only to a phone that says so.
+     */
+    val badges: Boolean get() = false
 }
 
 /** What a tapped notification opens: a session's conversation (by its ID in the fleet), an approval, or a Needs you item. */
@@ -156,11 +166,16 @@ object PushRequests {
 
     fun remove(handle: String): APIRequest = APIRequest(method = "DELETE", path = "v1/devices/$handle")
 
-    /** `PUT /v1/me/push` at the control plane. */
-    fun give(relay: String, handle: String, recipient: String): APIRequest = APIRequest(
+    /** `PUT /v1/me/push` at the control plane; `badges`, it sends this phone badge updates too. */
+    fun give(relay: String, handle: String, recipient: String, badges: Boolean = false): APIRequest = APIRequest(
         method = "PUT",
         path = "v1/me/push",
-        body = requestBody(jsonObjectOf("relay" to relay.json, "handle" to handle.json, "recipient" to recipient.json)),
+        body = requestBody(
+            jsonObjectOf(
+                "relay" to relay.json, "handle" to handle.json, "recipient" to recipient.json,
+                "badge" to (if (badges) true.json else null),
+            ),
+        ),
     )
 
     val takeBack: APIRequest = APIRequest(method = "DELETE", path = "v1/me/push")
@@ -207,10 +222,11 @@ suspend fun <T : Transport> refreshPush(
         registration = PushRegistration(address, answer.first, answer.second, token, kind, Base64.Default.encode(seed))
         platform.save(fleet, registration)
     }
-    if (registration.given && offer.on) return
+    // Given again when this phone has started opening badge updates since (an app upgrade).
+    if (registration.given && offer.on && registration.badges == platform.badges) return
     val recipient = platform.recipient(registration.seedBytes) ?: return
-    plane.raw(PushRequests.give(registration.relay, registration.handle, recipient))
-    platform.save(fleet, registration.copy(given = true))
+    plane.raw(PushRequests.give(registration.relay, registration.handle, recipient, platform.badges))
+    platform.save(fleet, registration.copy(given = true, badges = platform.badges))
 }
 
 /** Takes a fleet's push registration away: from the relay, then from the phone. Best effort: the relay may be gone. */

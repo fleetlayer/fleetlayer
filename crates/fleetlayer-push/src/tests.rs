@@ -275,3 +275,29 @@ async fn behind_a_proxy_the_rate_limits_count_by_the_header_it_names() {
     assert_eq!(client(&behind, &headers, peer), "203.0.113.5");
     assert_eq!(client(&behind, &HeaderMap::new(), peer), "10.0.0.7", "the header missing: the connection's");
 }
+
+#[tokio::test]
+async fn a_badge_update_goes_silently_and_collapses() {
+    let (app, fake, _) = relay(Default::default()).await;
+    let (handle, _) = registered(&app).await;
+    let (s, v) = call(&app, "POST", "/v1/badge", None, json!({"handle": handle, "sealed": sealed()})).await;
+    assert_eq!(s, StatusCode::ACCEPTED, "{v}");
+    let sent = fake.sent.lock().unwrap();
+    let (_, p) = &sent[0];
+    assert!(p.silent && !p.urgent);
+    assert_eq!((p.sealed.as_deref(), p.collapse.as_deref()), (Some(sealed().as_str()), Some(BADGE_COLLAPSE)));
+}
+
+#[tokio::test]
+async fn badge_updates_are_checked_like_pushes() {
+    let (app, fake, _) = relay(Default::default()).await;
+    let (handle, _) = registered(&app).await;
+    let (s, _) = call(&app, "POST", "/v1/badge", None, json!({"handle": "ph_nobody", "sealed": sealed()})).await;
+    assert_eq!(s, StatusCode::GONE);
+    let (s, _) = call(&app, "POST", "/v1/badge", None, json!({"handle": handle, "sealed": "not base64!"})).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    // Nothing readable rides beside the sealed note.
+    let (s, _) = call(&app, "POST", "/v1/badge", None, json!({"handle": handle, "sealed": sealed(), "count": 3})).await;
+    assert_eq!(s, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(fake.sent.lock().unwrap().is_empty());
+}

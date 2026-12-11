@@ -50,6 +50,19 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         IosPushBridge.shared.tokenFailed()
     }
 
+    /// A badge update (sc-12464): the relay's silent push, sealed like a notification, with the person's Needs you count
+    /// now, sent when it changed elsewhere (an answer on the dashboard, a question withdrawn).
+    func application(
+        _ application: UIApplication, didReceiveRemoteNotification info: [AnyHashable: Any],
+        fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        guard #available(iOS 26.0, *), let note = PushNote.open(info), note.kind == "badge", let count = note.count else {
+            done(.noData)
+            return
+        }
+        UNUserNotificationCenter.current().setBadgeCount(count) { _ in done(.newData) }
+    }
+
     /// Shown while the app is open too: the session asking may not be the one on screen.
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter, willPresent notification: UNNotification,

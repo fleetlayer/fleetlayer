@@ -7,7 +7,7 @@ import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 
 /** A platform with a push token, whose recipient is the seed's first byte (the real one is X-Wing's). */
-private class FakePlatform(var token: String? = "aa".repeat(32)) : PushPlatform {
+private class FakePlatform(var token: String? = "aa".repeat(32), override val badges: Boolean = false) : PushPlatform {
     val kept = mutableMapOf<String, PushRegistration>()
     override val app = "ai.example.app"
     override val platform = "apns"
@@ -57,6 +57,30 @@ class PushTests {
         w.asked.clear()
         refreshPush("fleet", offer.copy(on = true), p, w.plane, w::relay)
         assertEquals(emptyList(), w.asked)
+    }
+
+    @Test
+    fun aPhoneThatOpensBadgeUpdatesSaysSoAndAnUpgradedOneSaysItOnce() = runTest {
+        val w = World()
+        val p = FakePlatform(badges = true)
+        refreshPush("fleet", offer, p, w.plane, w::relay)
+        assertEquals(
+            """PUT plane/v1/me/push {"badge":true,"handle":"ph_one","recipient":"age1pq1seed7","relay":"https://push.example.com"}""",
+            w.asked.last(),
+        )
+        assertTrue(p.kept.getValue("fleet").badges)
+
+        // Given before this app opened badge updates: given again, once.
+        p.kept["fleet"] = p.kept.getValue("fleet").copy(badges = false)
+        w.asked.clear()
+        refreshPush("fleet", offer.copy(on = true), p, w.plane, w::relay)
+        assertTrue(w.asked.single().startsWith("""PUT plane/v1/me/push {"badge":true"""), "${w.asked}")
+        w.asked.clear()
+        refreshPush("fleet", offer.copy(on = true), p, w.plane, w::relay)
+        assertEquals(emptyList(), w.asked)
+
+        // Kept across a restart.
+        assertTrue(PushRegistration.read(p.kept.getValue("fleet").toJson().toString())!!.badges)
     }
 
     @Test

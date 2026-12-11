@@ -271,6 +271,11 @@ is the number waiting.
 - **Done keeps what you answered.** Waiting | Done at the top switches to everything you answered, did, decided or dismissed, from the phone, the dashboard or a terminal, newest first. Each opens to what was asked, your answer and when, with a box to follow it up with the session in your own words; a session that has ended picks up where it left off. A control plane from before the history shows no Done.
 - **Nothing waiting says "All caught up",** with how many of your sessions are working and the way to them, then the last three you answered, each a tap from its follow-up, and All answered for the rest.
 - **Pushes:** a tapped notification opens its item (`open.todo`), and the sealed note's `count` sets the icon's badge.
+- **The icon's badge follows Needs you everywhere.** Answer, snooze or dismiss something on the dashboard or in a
+  terminal and the badge on the phone changes within seconds. It clears when nothing waits. The control plane
+  sends the phone a silent badge update ([the push relay](../push-relay.md#keeping-the-badge-right)), which the app
+  opens in the background. With the app open, the badge is set again each time Needs you is read and whenever the app
+  comes back.
 
 `shared/.../core/Todo.kt`, `app/Todos.kt`, `ui/TodoScreen.kt`. Run it with `-demo -demoApprover -demoPresence away`.
 

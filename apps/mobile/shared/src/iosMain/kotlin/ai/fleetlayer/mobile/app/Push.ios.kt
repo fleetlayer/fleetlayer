@@ -157,6 +157,9 @@ class IosPush(private val group: String?) : PushPlatform {
         IosPushBridge.takeTapped()?.let { (fleet, open) -> tapped(fleet, open) }
     }
 
+    /** The app opens badge updates in the background (the app delegate's remote notification handler, sc-12464). */
+    override val badges: Boolean = true
+
     override fun badge(count: Int) {
         UNUserNotificationCenter.currentNotificationCenter().setBadgeCount(count.coerceAtLeast(0).toLong(), withCompletionHandler = null)
     }

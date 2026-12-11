@@ -121,6 +121,11 @@ stability = "alpha"
 version = 1
 oldest = 1
 released = { 1 = "0.4.29" }
+capabilities = [
+  # POST /v1/badge {handle, sealed}, delivered silently, and the sealed note's `kind: "badge"` (sc-12464). A control
+  # plane finds out by trying: a relay without it answers 404.
+  { name = "badge", since = 1 },
+]
 
 [contract.sync]
 summary = "The sync server and its clients"

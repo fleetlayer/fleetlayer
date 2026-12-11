@@ -49,6 +49,13 @@ private class AskingPush(var permission: PushPermission, private val answer: Pus
         openedSettings++
     }
 
+    /** Every number the app put on its icon. */
+    val badged = mutableListOf<Int>()
+
+    override fun badge(count: Int) {
+        badged += count
+    }
+
     override fun newSeed() = ByteArray(32) { 7 }
     override fun recipient(seed: ByteArray) = "age1pq1seed${seed[0]}"
     override fun load(fleet: String) = kept[fleet]
@@ -118,6 +125,19 @@ class PushAskTests {
         assertEquals(PushPermission.ALLOWED, model.pushPermission)
         assertEquals(relay, push.kept.values.single().relay)
         assertEquals(listOf(false), keptLater)
+    }
+
+    @Test
+    fun theIconsBadgeIsSetAgainOnComingBackEvenWhenTheCountDidntChange() = runTest {
+        val push = AskingPush(PushPermission.ALLOWED)
+        val model = model(push)
+        assertNull(model.connect(fleet, "fld_one"))
+        runCurrent()
+        push.badged.clear()
+        // A notification may have changed it while the app was away (sc-12464): coming back sets it again, at once.
+        model.resumed()
+        runCurrent()
+        assertEquals(model.todos!!.count, push.badged.firstOrNull(), "${push.badged}")
     }
 
     @Test

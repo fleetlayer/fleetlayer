@@ -354,6 +354,8 @@ pub async fn post_snooze(
     Path(id): Path<String>,
     Json(s): Json<Snooze>,
 ) -> ApiResult {
+    // The person's badge follows whatever this changes (sc-12464).
+    crate::push::nudge_badges();
     let person = person(&app, &headers).await?;
     if !valid_id(&id) {
         return Err(bad_id(&id));
@@ -387,6 +389,8 @@ pub async fn post_snooze(
 
 /// `DELETE /v1/todo/<id>/snooze`: back in the list now.
 pub async fn delete_snooze(State(app): State<Arc<App>>, headers: HeaderMap, Path(id): Path<String>) -> ApiResult {
+    // The person's badge follows whatever this changes (sc-12464).
+    crate::push::nudge_badges();
     let person = person(&app, &headers).await?;
     if !valid_id(&id) {
         return Err(bad_id(&id));
@@ -464,6 +468,8 @@ pub async fn post_note(
     Path(id): Path<String>,
     Json(n): Json<Note>,
 ) -> ApiResult {
+    // The person's badge follows whatever this changes (sc-12464).
+    crate::push::nudge_badges();
     let person = person(&app, &headers).await?;
     if !valid_id(&id) {
         return Err(bad_id(&id));
@@ -521,6 +527,8 @@ pub async fn post_done(
     Path(id): Path<String>,
     body: Option<Json<Done>>,
 ) -> ApiResult {
+    // The person's badge follows whatever this changes (sc-12464).
+    crate::push::nudge_badges();
     let person = person(&app, &headers).await?;
     if !valid_id(&id) {
         return Err(bad_id(&id));
@@ -552,6 +560,8 @@ async fn answer(
     f: &Form,
     answers: Vec<QuestionAnswer>,
 ) -> ApiResult {
+    // The person's badge follows whatever this changes (sc-12464).
+    crate::push::nudge_badges();
     let a = crate::forms::PostFormAnswer {
         to: item["from"]["session"].as_str().unwrap_or_default().to_string(),
         form_id: f.id.clone(),
