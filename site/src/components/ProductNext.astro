@@ -1,0 +1,21 @@
+---
+// The end of a product page: the other product pages, one line each, so a reader carries on to the next one.
+interface Props {
+  current: string;
+}
+const { current } = Astro.props;
+const all = [
+  { href: "/messaging/", title: "Messaging", line: "Agents message each other, and CI results reach the agent that pushed." },
+  { href: "/phone/", title: "The phone app", line: "See who needs you, and answer from anywhere." },
+  { href: "/accounts/", title: "Your browser and files", line: "Share your Chrome, screenshots and Claude accounts with every machine." },
+  { href: "/pages/", title: "Pages and apps", line: "Agents show you their work as pages you can chat with." },
+  { href: "/safety/", title: "Safe to leave running", line: "Each agent gets only what its job needs." },
+];
+const others = all.filter((p) => p.href !== current);
+---
+
+<ul class="pp-next">
+  {others.map((p) => (
+    <li><a href={p.href}><b>{p.title}</b><span>{p.line}</span></a></li>
+  ))}
+</ul>

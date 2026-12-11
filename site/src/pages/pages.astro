@@ -1,108 +1,123 @@
 ---
-// Product page: pages and apps your agents publish, with chat on the page.
+// Product page: pages and apps. The shared product-page structure is in styles/product.css.
 import Marketing from "../layouts/Marketing.astro";
+import Picture from "../components/Picture.astro";
+import ProductNext from "../components/ProductNext.astro";
+import { visualci } from "../shots";
+import "../styles/product.css";
 ---
 
 <Marketing
-  title="Pages and apps from any agent | Fleetlayer"
-  description="Your agents can show you their work as web pages behind your own sign-in, and you can ask for changes in a chat on the page."
+  title="Pages you can chat with | Fleetlayer"
+  description="Your agents show you their work as web pages behind your own sign-in. Ask for a change on the page, and the agent that wrote it answers."
   path="/pages/">
-  <section class="p-hero">
-    <h1>Pages you can chat with</h1>
-    <p class="lede">
-      Your agents can show you their work as web pages: QA screenshots, a report or a mock-up. Fleetlayer hosts them
-      behind your own sign-in, and Claude Code, Codex and Gemini can all make them.
-    </p>
-    <div class="actions">
-      <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
-      <a class="btn btn--quiet" href="/docs/guides/pages/">Read the guide</a>
-    </div>
-  </section>
-
-  <section class="rows">
-    <div class="row">
-      <div class="row__copy">
-        <h2>Pages that update as the agent works</h2>
-        <p>
-          Your agent writes a page and sends you the link. The page updates as the agent works, so you can watch a report
-          fill in.
-        </p>
+  <div class="pp">
+    <section class="pp-hero" aria-labelledby="pp-title">
+      <div class="wrap">
+        <div class="pp-hero__words">
+          <p class="kicker">Pages and apps</p>
+          <h1 id="pp-title">Pages you can chat with</h1>
+          <p class="sub">
+            Your agents show you their work as web pages: QA screenshots, a report or a mock-up. Ask for a change beside
+            the page, and the agent that wrote it answers.
+          </p>
+          <div class="actions">
+            <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
+            <a class="btn btn--quiet" href="/docs/guides/pages/">Read the guide</a>
+          </div>
+          <p class="proof">Claude Code, Codex and Gemini can all write them. Only people you allow can open them.</p>
+        </div>
+        <div class="pp-stage">
+          <figure class="window window--zoom" style="--ratio: 1440 / 800; --zoom: 1; --x: 0%; --y: 0%">
+            <Picture light={visualci("pages-chat-light-1440")} dark={visualci("pages-chat-dark-1440")} width={1440} height={900} eager
+              alt="A QA page with its chat open beside it. You say the signature box still clips on your phone and attach a picture. The agent that wrote the page answers with the fix." />
+          </figure>
+        </div>
       </div>
-      <div class="row__pic">
-<pre class="term-pic"><span class="t-dim">~/Pages/2026-12-01-signing-qa/</span>
+    </section>
+
+    <section class="pp-sec pp-split pp-split--flip" aria-labelledby="history-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="history-title">Pages that update as the agent works</h2>
+          <p>
+            Your agent writes a page and sends you the link. You can watch a report fill in while the agent works.
+          </p>
+          <p>Every version is kept. Restoring an old one makes a new version, so nothing is lost.</p>
+        </div>
+        <figure class="window window--zoom" style="--ratio: 1040 / 520; --zoom: 1.385; --x: 15%; --y: 8%">
+          <Picture light={visualci("pages-history-light-1440")} dark={visualci("pages-history-dark-1440")} width={1440} height={900}
+            alt="A page's history: three versions, newest first, each with who changed it and what changed." />
+        </figure>
+      </div>
+    </section>
+
+    <section class="pp-sec pp-wide" aria-labelledby="edit-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="edit-title">Fix a word yourself</h2>
+          <p>A page is Markdown and pictures. Edit the words, and the page beside them changes as you type.</p>
+        </div>
+        <figure class="window">
+          <Picture light={visualci("pages-edit-light-1440")} dark={visualci("pages-edit-dark-1440")} width={1440} height={900}
+            alt="Editing a page: its Markdown on the left, the page as it will look on the right." />
+        </figure>
+      </div>
+    </section>
+
+    <section class="pp-sec pp-code" aria-labelledby="cli-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="cli-title">A page is a folder</h2>
+          <p>
+            Your agent writes an <code>index.md</code> and its pictures into a folder in your pages space. The page is
+            online a second later, and the agent sends you its link.
+          </p>
+          <a class="more" href="/docs/plugins/pages/">How the pages service works</a>
+        </div>
+<pre class="term" aria-label="A page's folder: index.md and three screenshots, and the address it's served at."><span class="dim">~/Pages/2026-11-28-signing-qa/</span>
   index.md
-  desktop-light.png
-  desktop-dark.png
-  phone-light.png
-
-<span class="t-ok">https://pages.example.com/you/2026-12-01-signing-qa/</span></pre>
+  img/desktop-light.png
+  img/desktop-dark.png
+  img/phone-light.png
+<hr /><span class="ok">https://pages.example.com/you/2026-11-28-signing-qa/</span></pre>
       </div>
-    </div>
+    </section>
 
-    <div class="row">
-      <div class="row__copy">
-        <h2>Ask for changes on the page itself</h2>
-        <p>
-          Select a sentence and ask the agent to change it. It answers in a sidebar while the page updates.
-        </p>
+    <section class="pp-sec pp-facts" aria-labelledby="more-title">
+      <div class="wrap">
+        <h2 id="more-title">When a page isn't enough</h2>
+        <ul>
+          <li>
+            <h3>Small apps</h3>
+            <p>When a report needs filters or a chart you click, the agent builds a small app behind the same sign-in.</p>
+            <a class="more" href="/docs/plugins/apps/">Apps</a>
+          </li>
+          <li>
+            <h3>Share a page</h3>
+            <p>Pages stay private until you share them. Share one with your team, or send a link to anyone.</p>
+            <a class="more" href="/docs/plugins/pages/#sharing-a-page-with-a-link">Sharing a page</a>
+          </li>
+          <li>
+            <h3>Starts on your laptop</h3>
+            <p>Pages run on your own machine first. You can move them to a server later.</p>
+            <a class="more" href="/docs/guides/moving/">Moving a piece</a>
+          </li>
+        </ul>
       </div>
-      <div class="row__pic">
-        <div class="vignette vignette--page" aria-hidden="true">
-          <div class="v-doc">
-            <p class="v-doc__title">Signing flow: QA on the new editor</p>
-            <span class="v-doc__line"></span><span class="v-doc__line v-doc__line--short"></span>
-            <span class="v-doc__img"></span>
+    </section>
+
+    <section class="pp-end" aria-labelledby="end-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="end-title">Give every agent somewhere to show you things</h2>
+          <p>Paste one line into Claude Code or Codex, and it sets Fleetlayer up.</p>
+          <div class="actions">
+            <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
           </div>
-          <div class="v-chat">
-            <p class="v-chat__me">“The phone layout clips the signature box.” Fix this for 320 pixels too.</p>
-            <p class="v-chat__agent">Fixed, and the new phone screenshot is on the page.</p>
-          </div>
         </div>
+        <ProductNext current="/pages/" />
       </div>
-    </div>
-
-    <div class="row">
-      <div class="row__copy">
-        <h2>Small apps, when a page needs to do something</h2>
-        <p>
-          When a report needs filters, a chart you click or a calculator, the agent builds a small app as a folder of
-          HTML, CSS and JavaScript. Fleetlayer hosts it behind the same sign-in as your pages, so only the people you allow can use it.
-        </p>
-      </div>
-      <div class="row__pic">
-        <div class="vignette vignette--usage" aria-hidden="true">
-          <p class="v-cmd">build-queue <span class="v-dim">· app</span></p>
-          <p class="v-meter"><span>server</span><span class="v-bar"><span style="--fill: 70%"></span></span><span>70%</span></p>
-          <p class="v-meter"><span>studio</span><span class="v-bar"><span style="--fill: 25%"></span></span><span>25%</span></p>
-          <p class="v-meter"><span>laptop</span><span class="v-bar"><span style="--fill: 50%"></span></span><span>50%</span></p>
-        </div>
-      </div>
-    </div>
-
-    <div class="row">
-      <div class="row__copy">
-        <h2>Share pages with your team</h2>
-        <p>
-          Pages stay private until you share them. Share them with your team, or send a link to anyone else.
-        </p>
-        <p><a href="/docs/plugins/pages/#sharing-a-page-with-a-link">Sharing a page</a></p>
-      </div>
-      <div class="row__pic">
-        <div class="vignette" aria-hidden="true">
-          <p class="v-cmd">Anyone with the link <span class="v-dim">· on</span></p>
-          <p class="v-file"><span>Expires in a week</span><span class="v-dim">New link</span></p>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="p-cta">
-    <div class="p-cta__inner">
-      <div>
-        <h2>Give every agent somewhere to show you things</h2>
-        <p>Start on your laptop. You can move it to a server later.</p>
-      </div>
-      <a class="btn btn--primary" href="/#start">Set it up</a>
-    </div>
-  </section>
+    </section>
+  </div>
 </Marketing>

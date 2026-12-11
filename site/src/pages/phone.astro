@@ -1,108 +1,115 @@
 ---
 // Product page: the phone app. Claims only what's in the App Store and Google Play builds (from the fleetlayer mobile
-// session).
+// session). The shared product-page structure is in styles/product.css; here the screens are phones, not windows, and
+// there's no terminal section: nothing on the phone is typed as a command.
 import Marketing from "../layouts/Marketing.astro";
-import Shot from "../components/Shot.astro";
+import Picture from "../components/Picture.astro";
+import ProductNext from "../components/ProductNext.astro";
 import StoreBadges from "../components/StoreBadges.astro";
+import { visualci } from "../shots";
+import "../styles/product.css";
 ---
 
 <Marketing
   title="The Fleetlayer phone app"
   description="Check in on your agents from your iPhone or Android phone: see which ones need you, read what they did, answer them, and approve their requests with Face ID or your fingerprint."
   path="/phone/">
-  <section class="p-hero">
-    <h1>Check in on your agents from your phone</h1>
-    <p class="lede">
-      Leave your desk and your agents keep working. The app shows which ones need you and what they did while you were
-      away, and you can answer them from anywhere.
-    </p>
-    <StoreBadges class="actions" id="get" />
-    <p class="works">Free. It connects to your own Fleetlayer, so <a href="/#start">set that up first</a>.</p>
-  </section>
-
-  <section class="rows">
-    <div class="row row--phone">
-      <div class="row__copy">
-        <h2>Who needs you, at a glance</h2>
-        <p>
-          Every session on every machine, grouped by machine, with what's waiting on you first. Search and filter when
-          you run dozens.
-        </p>
-      </div>
-      <div class="row__pic row__pic--phone">
-        <Shot device name="app-sessions" width={720} height={1564} alt="The session list: one needs you, four working, two finished, grouped by machine." />
-      </div>
-    </div>
-
-    <div class="row row--phone">
-      <div class="row__copy">
-        <h2>Read what happened, without the noise</h2>
-        <p>
-          A session's conversation reads like a chat, with the tool calls folded into one line each. Open one when you
-          want the detail.
-        </p>
-        <p>
-          From the app you can answer a question or a permission prompt, send a message or a photo, or stop an agent
-          that's gone the wrong way.
-        </p>
-      </div>
-      <div class="row__pic row__pic--phone">
-        <Shot device name="app-conversation" width={720} height={1564} alt="A session's conversation with its tool calls folded." />
-      </div>
-    </div>
-
-    <div class="row row--phone">
-      <div class="row__copy">
-        <h2>Approve requests with Face ID or a fingerprint</h2>
-        <p>
-          When an agent needs your yes, for a deploy, a production password or the admin window, the request appears in
-          the app with who's asking and why. Your face or fingerprint approves exactly the request you see.
-        </p>
-      </div>
-      <div class="row__pic row__pic--phone row__pic--whole">
-        <Shot device name="app-approval" width={720} height={1564} alt="An approval request in the app, to approve with Face ID or a fingerprint." />
-      </div>
-    </div>
-
-    <div class="row row--phone">
-      <div class="row__copy">
-        <h2>Built for a patchy connection</h2>
-        <p>
-          A message you send while an agent is busy waits its turn, and you can still change your mind. The app opens
-          where you left it, in the session you were reading.
-        </p>
-      </div>
-      <div class="row__pic">
-        <div class="vignette vignette--queue" aria-hidden="true">
-          <p class="v-chip"><span class="v-dot v-dot--busy"></span>billing <span class="v-state">working</span></p>
-          <p class="v-bubble">Once the tests pass, open the pull request.</p>
-          <p class="v-queue"><span>Waiting for its turn</span><span class="v-dim">Send now · Edit · Withdraw</span></p>
+  <div class="pp">
+    <section class="pp-hero" aria-labelledby="pp-title">
+      <div class="wrap">
+        <div class="pp-hero__words">
+          <p class="kicker">The phone app</p>
+          <h1 id="pp-title">Check in on your agents from your phone</h1>
+          <p class="sub">
+            Leave your desk and your agents keep working. The app shows which ones need you and what they did while you
+            were away.
+          </p>
+          <StoreBadges class="actions" id="get" />
+          <p class="proof">Free for iPhone and Android. It connects to your own Fleetlayer, so <a href="/#start">set that up first</a>.</p>
+        </div>
+        <div class="pp-stage pp-phones pp-phones--hero">
+          <figure class="handset"><div class="handset__screen">
+            <Picture light={visualci("ios/sessions-light")} dark={visualci("ios/sessions-dark")} fallback="app-sessions" width={1206} height={2622} eager
+              alt="The iPhone app's session list: who needs you, who's working and who's finished, grouped by machine." />
+          </div></figure>
+          <figure class="handset"><div class="handset__screen">
+            <Picture light={visualci("android/needs-you-light")} dark={visualci("android/needs-you-dark")} width={1078} height={2399} eager
+              alt="The Android app's Needs you list: the questions and approvals waiting on you, from every agent." />
+          </div></figure>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div class="row row--phone">
-      <div class="row__copy">
-        <h2>Your machines and your usage</h2>
-        <p>
-          See which machines are online, and how much of each Claude account you've used. You sign in with a passkey, and Face
-          ID, a fingerprint or your passcode keeps the app locked.
-        </p>
+    <section class="pp-sec pp-split pp-split--flip" aria-labelledby="chat-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="chat-title">Read what happened, without the noise</h2>
+          <p>
+            A session's conversation reads like a chat. Each tool call is folded into one line, and you open it when you
+            want the detail.
+          </p>
+          <p>Answer a question, send a message or a photo, or stop an agent that's gone the wrong way.</p>
+        </div>
+        <div class="pp-phones">
+          <figure class="handset"><div class="handset__screen">
+            <Picture light={visualci("ios/conversation-light")} dark={visualci("ios/conversation-dark")} fallback="app-conversation" width={1206} height={2622}
+              alt="A session's conversation on the iPhone, with its tool calls folded." />
+          </div></figure>
+        </div>
       </div>
-      <div class="row__pic row__pic--phone">
-        <Shot device name="app-machines" width={720} height={1564} alt="The Machines tab: each machine, online or offline, with its version and how many sessions it runs." />
-        <Shot device name="app-usage" width={720} height={1564} alt="The Usage tab: how much of each Claude account is used." />
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="p-cta">
-    <div class="p-cta__inner">
-      <div>
-        <h2>Try the app</h2>
-        <p>Free for iPhone and Android. Notifications are coming next.</p>
+    <section class="pp-sec pp-wide" aria-labelledby="approve-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="approve-title">Approve requests with Face ID or a fingerprint</h2>
+          <p>
+            When an agent needs your yes for a deploy or a production password, the app shows who's asking and why. Your
+            face or fingerprint approves exactly the request you see.
+          </p>
+        </div>
+        <div class="pp-phones pp-phones--pair">
+          <figure class="handset"><div class="handset__screen">
+            <Picture light={visualci("ios/approval-light")} dark={visualci("ios/approval-dark")} fallback="app-approval" width={1206} height={2622}
+              alt="An approval request on the iPhone: the release agent wants a secret from 1Password, with Deny and Approve with Face ID." />
+          </div></figure>
+          <figure class="handset"><div class="handset__screen">
+            <Picture light={visualci("android/approval-light")} dark={visualci("android/approval-dark")} width={1078} height={2399}
+              alt="The same kind of request on Android, to approve with a fingerprint." />
+          </div></figure>
+        </div>
       </div>
-      <StoreBadges />
-    </div>
-  </section>
+    </section>
+
+    <section class="pp-sec pp-facts" aria-labelledby="more-title">
+      <div class="wrap">
+        <h2 id="more-title">Made for a phone</h2>
+        <ul>
+          <li>
+            <h3>A patchy connection is fine</h3>
+            <p>A message you send while an agent is busy waits its turn, and you can still edit or withdraw it.</p>
+          </li>
+          <li>
+            <h3>Your machines and your usage</h3>
+            <p>See which machines are online, and how much of each Claude account you've used.</p>
+          </li>
+          <li>
+            <h3>Locked to you</h3>
+            <p>You sign in with a passkey. Face ID, a fingerprint or your passcode keeps the app locked.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="pp-end" aria-labelledby="end-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="end-title">Try the app</h2>
+          <p>Free for iPhone and Android. Notifications are coming next.</p>
+          <StoreBadges class="actions" />
+        </div>
+        <ProductNext current="/phone/" />
+      </div>
+    </section>
+  </div>
 </Marketing>

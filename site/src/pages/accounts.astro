@@ -1,104 +1,125 @@
 ---
-// Product page: every machine and account (Claude accounts, the shared browser, shared folders, cookies, commands).
+// Product page: your browser, files and accounts, shared with agents on every machine. The shared product-page
+// structure is in styles/product.css. The hero's picture is Fleetlayer for Chrome's store screenshot (light only: the
+// extension's listing has one theme), checked in as public/img/chrome-chat-light.webp.
 import Marketing from "../layouts/Marketing.astro";
+import Picture from "../components/Picture.astro";
+import ProductNext from "../components/ProductNext.astro";
+import { visualci } from "../shots";
+import "../styles/product.css";
 ---
 
 <Marketing
-  title="Every machine and every account | Fleetlayer"
-  description="Share your laptop's browser, screenshots, Claude accounts and approved commands with the agents on your other machines."
+  title="Your browser and files, for every agent | Fleetlayer"
+  description="Agents on any machine can use the Chrome on your laptop, your screenshots and downloads, and all your Claude accounts, without copying your sign-ins around."
   path="/accounts/">
-  <section class="p-hero">
-    <h1>Your browser and files, for every agent</h1>
-    <p class="lede">
-      The agent on your server can't see your browser, your screenshots or your other Claude account. With Fleetlayer you
-      can share each of them with the agents you choose, without copying your sign-ins around.
-    </p>
-    <div class="actions">
-      <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
-      <a class="btn btn--quiet" href="/docs/credentials/">How it keeps secrets</a>
-    </div>
-  </section>
-
-  <section class="rows">
-    <div class="row" id="claude-accounts">
-      <div class="row__copy">
-        <h2>All your Claude accounts, on every machine</h2>
-        <p>
-          Sign into an account once, and agents on every machine can use it for a year. Every session can see how much each
-          account has left. Your sign-ins stay on machines you control.
-        </p>
-        <p><a href="/docs/guides/ai-accounts/">Many Claude accounts on many machines</a></p>
-      </div>
-      <div class="row__pic">
-        <div class="vignette vignette--usage" aria-hidden="true">
-          <p class="v-meter"><span>work</span><span class="v-bar"><span style="--fill: 82%"></span></span><span>82%</span></p>
-          <p class="v-meter"><span>personal</span><span class="v-bar"><span style="--fill: 35%"></span></span><span>35%</span></p>
-          <p class="v-meter"><span>spare</span><span class="v-bar"><span style="--fill: 6%"></span></span><span>6%</span></p>
-          <p class="v-dim">Five-hour and seven-day use, per account, seen from every session.</p>
+  <div class="pp">
+    <section class="pp-hero" id="browser" aria-labelledby="pp-title">
+      <div class="wrap">
+        <div class="pp-hero__words">
+          <p class="kicker">Your browser and files</p>
+          <h1 id="pp-title">Share your browser with your agents</h1>
+          <p class="sub">
+            An agent on your server can use the Chrome on your laptop, signed in as you. When it needs you, it asks in
+            the side panel.
+          </p>
+          <div class="actions">
+            <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
+            <a class="btn btn--quiet" href="/docs/chrome/">Fleetlayer for Chrome</a>
+          </div>
+          <p class="proof">Your sign-ins stay on machines you control.</p>
+        </div>
+        <div class="pp-stage">
+          <figure class="window">
+            <Picture light="/img/chrome-chat-light.webp" dark="/img/chrome-chat-light.webp" width={1280} height={800} eager
+              alt="Chrome with the agents' tab groups along the top. The deploy agent has a hosting console open, and in the side panel it asks you to add a deploy key." />
+          </figure>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div class="row" id="browser">
-      <div class="row__copy">
-        <h2>Your signed-in browser, for agents on any machine</h2>
-        <p>
-          An agent on your server can open an admin panel, fill in a form or check a dashboard in the Chrome on your Mac,
-          signed in as you, without getting in your way.
-        </p>
-        <p><a href="/docs/guides/browser/">Share your browser</a></p>
-      </div>
-      <div class="row__pic">
-<pre class="term-pic"><span class="t-dim">infra@server $</span> claude mcp add browser -- fleetlayer mcp browser@laptop
-<span class="t-dim"># the agent now has Playwright's browser tools,</span>
-<span class="t-dim"># driving Chrome on the laptop, signed in as you</span></pre>
-      </div>
-    </div>
-
-    <div class="row" id="folders">
-      <div class="row__copy">
-        <h2>Your Mac's screenshots and downloads</h2>
-        <p>
-          "Look at my latest screenshot" works from an agent on any machine, for the folders you choose to share. It can
-          also put files in your Downloads folder if you allow it.
-        </p>
-        <p><a href="/docs/guides/shared-folders/">Share folders</a></p>
-      </div>
-      <div class="row__pic">
-        <div class="vignette vignette--files" aria-hidden="true">
-          <p class="v-cmd">laptop <span class="v-dim">· ~/Screenshots</span></p>
-          <p class="v-file"><span>Screenshot 14.02.11.png</span><span class="v-dim">just now</span></p>
-          <p class="v-file"><span>Screenshot 13.47.50.png</span><span class="v-dim">14 min</span></p>
-          <p class="v-file"><span>invoice-november.pdf</span><span class="v-dim">1 h</span></p>
+    <section class="pp-sec pp-split" id="claude-accounts" aria-labelledby="accounts-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="accounts-title">All your Claude accounts on every machine</h2>
+          <p>
+            Sign in to each account once, and agents on every machine can use it for a year. Codex API keys and access
+            tokens are shared the same way.
+          </p>
+          <a class="more" href="/docs/guides/ai-accounts/">Many Claude accounts on many machines</a>
         </div>
+        <figure class="window window--zoom" style="--ratio: 1008 / 440; --zoom: 1.4286; --x: 15%; --y: 8%">
+          <Picture light={visualci("hub-accounts-light-1440")} dark={visualci("hub-accounts-dark-1440")} width={1440} height={1003}
+            alt="The accounts page: four Claude accounts, each with its sign-in, its setup token and how much of its 5-hour and weekly limits is used. One needs signing in again." />
+        </figure>
       </div>
-    </div>
+    </section>
 
-    <div class="row">
-      <div class="row__copy">
-        <h2>Commands that only work on your laptop</h2>
-        <p>
-          Some commands need the security key plugged into your laptop, like a production deploy. An agent on your server
-          can ask your laptop to run one of the commands you've approved, and see its output.
-        </p>
-        <p><a href="/docs/guides/shared-commands/">Run approved commands on another machine</a></p>
+    <section class="pp-sec pp-wide" aria-labelledby="usage-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="usage-title">Know when an account will run out</h2>
+          <p>See how fast your agents use each account, and when each one hits its limit.</p>
+        </div>
+        <figure class="window window--crop" style="--ratio: 1440 / 860">
+          <Picture light={visualci("usage-light-1440")} dark={visualci("usage-dark-1440")} width={1440} height={1762}
+            alt="The Usage page: each account's use over the last hours and when it runs out at the current pace." />
+        </figure>
       </div>
-      <div class="row__pic">
-<pre class="term-pic"><span class="t-dim">infra@server $</span> fleetlayer run deploy@laptop --app web
-<span class="t-dim"># checked against its declared parameters and your rules,</span>
-<span class="t-dim"># then run as you on the laptop, which has the security key;</span>
-<span class="t-dim"># the output streams back to the agent</span></pre>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="p-cta">
-    <div class="p-cta__inner">
-      <div>
-        <h2>Start with your laptop, add machines later</h2>
-        <p>Start with everything on your laptop, and add a server when you're ready.</p>
+    <section class="pp-sec pp-code" id="commands" aria-labelledby="cli-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="cli-title">Commands that only work on your laptop</h2>
+          <p>
+            A production deploy may need the security key plugged into your laptop. An agent on your server can run a
+            command you've approved there and read its output.
+          </p>
+          <a class="more" href="/docs/guides/shared-commands/">Run approved commands on another machine</a>
+        </div>
+<pre class="term" aria-label="An agent on the server adds your laptop's browser as a tool, then runs the deploy command your laptop shares."><span class="dim">infra@server $</span> claude mcp add browser -- fleetlayer mcp browser@laptop
+<span class="dim"># the agent can now drive the Chrome on your laptop</span>
+<hr /><span class="dim">infra@server $</span> fleetlayer run deploy@laptop --app web
+<span class="dim"># runs on the laptop, which has the security key;
+# the output streams back to the agent</span></pre>
       </div>
-      <a class="btn btn--primary" href="/#start">Set it up</a>
-    </div>
-  </section>
+    </section>
+
+    <section class="pp-sec pp-facts" id="folders" aria-labelledby="more-title">
+      <div class="wrap">
+        <h2 id="more-title">More of your laptop, shared</h2>
+        <ul>
+          <li>
+            <h3>Screenshots and downloads</h3>
+            <p>"Look at my latest screenshot" works from an agent on any machine, for the folders you choose.</p>
+            <a class="more" href="/docs/guides/shared-folders/">Share folders</a>
+          </li>
+          <li>
+            <h3>Cookies for command-line tools</h3>
+            <p>A tool that needs your sign-in to a site can use your browser's cookies on another machine.</p>
+            <a class="more" href="/docs/plugins/cookies/">Cookies</a>
+          </li>
+          <li>
+            <h3>Starts on your laptop</h3>
+            <p>Everything can run on your laptop first. Add a server when you're ready.</p>
+            <a class="more" href="/docs/guides/laptop/">Fleetlayer on a laptop</a>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="pp-end" aria-labelledby="end-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="end-title">Give every agent what your laptop has</h2>
+          <p>Paste one line into Claude Code or Codex, and it sets Fleetlayer up.</p>
+          <div class="actions">
+            <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
+          </div>
+        </div>
+        <ProductNext current="/accounts/" />
+      </div>
+    </section>
+  </div>
 </Marketing>
