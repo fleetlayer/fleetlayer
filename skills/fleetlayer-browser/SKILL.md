@@ -170,6 +170,13 @@ or passkey)", and an earlier ordinary approval doesn't count.
   is restarting. The tool stays loaded in your session: try again later and the next call reconnects by
   itself. Don't restart your session for it. A session started while the machine slept still has the tools, as long as
   this machine reached it once before.
+- **A navigation times out ("Timeout 60000ms exceeded", "navigating to …") and the tab stays on the old page:** a tab
+  on that site keeps its page's main thread busy, and Chrome holds up every page of the same site in that process. A
+  new tab for the site can land in the same process and hang too. Close the stuck tab (`browser_tabs` with
+  `action: close`), then open the page again. If that hangs too, ask your person (`fleetlayer ask`) to hand you a tab
+  on that site, or to end the busy tab in Chrome's Task Manager. Don't retry in a loop: the answer says this too.
+- **A "beforeunload" dialog shows as a modal state, then `browser_handle_dialog` says "No dialog is showing":**
+  Chrome cancelled the dialog in your background tab by itself, and kept the page. Navigate again; that one goes.
 - **No browser tools at all:** your session started before the browser was added to this machine's MCP settings
   (`claude mcp list` shows it now). MCP servers load only when a session starts: ask your person to restart it.
 - **Every connection asks the person to approve it, or "The browser tool's token isn't this browser's":** the token

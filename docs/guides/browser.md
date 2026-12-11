@@ -509,6 +509,13 @@ If you only ever run one Claude account on one machine, Claude in Chrome is the 
   gets such a tab back once the frame goes, and the agent carries on; only one whose frame
   stays (an extension that keeps a panel in the page) is lost. For such an extension, turn it off on that site, or
   set its site access to "On click".
+- **An agent's navigations all time out ("Timeout 60000ms exceeded … navigating to"), and its tab stays on the old
+  page:** a page on that site keeps its main thread busy (a heavy web app, a script that never stops), and Chrome
+  holds up every page of the same site in the same process. When Chrome is short of memory, a new tab for that site
+  joins the same process, so a new tab hangs too. The agent is told to close the stuck tab and try again, and to ask
+  you if that fails. You can end the busy tab in Chrome's Task Manager (**Window**, **Task Manager**). Three such
+  timeouts in a row with none finishing between them turn the node's health red, so a browser stuck this way
+  doesn't go unnoticed.
 - **Your password manager offers nothing in an agent's tab:** that's the default. Click in the page once (or have
   the agent call `browser_focus` with `password_manager: true`), then fill.
 - **Refused, with a reason:** the laptop is asleep, off the networks you listed, or the session isn't allowed. The

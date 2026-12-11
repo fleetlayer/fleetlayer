@@ -215,6 +215,7 @@ reasons when something is wrong:
 - a delivered secret was redacted from data leaving the node in the last day (rotate it);
 - a role window didn't close cleanly;
 - a remote MCP server this node shares fails its check;
+- a shared browser's agents had three navigations in a row time out before their page started to load;
 - a shared command's program is missing;
 - the gateway's `/healthz` isn't answering, when node.yaml names the gateway;
 - it refused something a control plane marked `untrusted` asked of it, in the past day

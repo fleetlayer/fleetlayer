@@ -82,6 +82,11 @@ const site = createServer((req, res) => {
     res.end(`<p id="cookie">${req.headers.cookie ?? 'none'}</p>`);
     return;
   }
+  // A page that keeps its main thread busy a moment after it loads, as a heavy app (YouTube Studio) can.
+  if (req.url === '/busy') {
+    res.end('<!doctype html><title>Busy</title><h1>Busy</h1><script>setTimeout(() => { const t = Date.now(); while (Date.now() - t < 90000); }, 1500)</script>');
+    return;
+  }
   if (req.url.startsWith('/shop')) {
     res.end('<!doctype html><title>Checkout</title><h1>Checkout</h1><p>Order 1001</p>');
     return;
@@ -612,6 +617,22 @@ opener_.proc.kill();
   const left = await ask(mine.id);
   check(!left.session && !left.connected, `and the extension let go of it (${JSON.stringify(left)})`);
   intruder.proc.kill();
+}
+
+// An agent leaves a page whose script keeps its main thread busy (sc-12551). Chrome answers nothing that page itself
+// must answer, but it navigates the tab to another site all the same: the extension mustn't wait on the page before
+// passing the navigation on. (To a page on the same site, Chrome can't: the new page shares the busy page's process.)
+{
+  const busy = startMcp('busy', 'busy@edge');
+  await busy.ready;
+  await busy.rpc('tools/call', { name: 'browser_navigate', arguments: { url: 'http://127.0.0.1:8123/busy' } });
+  await sleep(3000);
+  const started = Date.now();
+  const away = await busy.rpc('tools/call', { name: 'browser_navigate', arguments: { url: 'http://localhost:8123/shop/after-busy' } });
+  const took = Date.now() - started;
+  check(!away.error && !away.result?.isError && took < 20_000,
+      `an agent leaves a page that keeps its main thread busy (${took} ms: ${JSON.stringify(away.result ?? away.error).slice(0, 160)})`);
+  busy.proc.kill();
 }
 
 await browser.close().catch(() => {});

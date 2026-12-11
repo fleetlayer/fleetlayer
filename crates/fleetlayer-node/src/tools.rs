@@ -524,6 +524,16 @@ const LOST_HINT: &str = "Fleetlayer: this tab was taken away from you, not close
     done. Then open the page again with browser_navigate (their \
     sign-in carries over) and go on. If it happens again at the same step, tell the person which page and field \
     instead of retrying. Don't close the person's other tabs to find yours.";
+/// What the node adds to a navigation that timed out before the page even started to change (sc-12551).
+const STALLED_HINT: &str = "Fleetlayer: the page never started to load. A tab whose page keeps its main thread busy \
+    (a heavy web app, a page stuck in a script) holds up every page of the same site in its process, and Chrome puts a \
+    new tab for that site in the same process when it's short of memory, so a new tab may hang too. Close the stuck \
+    tab with browser_tabs close (it frees the process when no other tab uses it), then open the page again. If that \
+    hangs too, ask the person to hand you a tab on that site (or to close the busy one in Chrome's Task Manager) \
+    instead of retrying.";
+/// How many navigations that timed out within the health check's window, with none finishing between them, make a
+/// problem.
+const STALLED_PROBLEM: usize = 3;
 /// And when the person cancelled the tab's debugging (the bar Chrome shows on a debugged tab).
 const CANCELLED_HINT: &str = "Fleetlayer: the person stopped you here: they cancelled Chrome's debugging of this tab. \
     Don't open the page again or go on in the browser until you've asked them whether to.";
@@ -783,6 +793,35 @@ impl Focus {
                         })
                     })
             })
+    }
+
+    /// Whether a tool's answer says a navigation timed out (`Some(true)`), or shows a page it reached (`Some(false)`).
+    fn navigation(line: &str) -> Option<bool> {
+        if !line.contains("Page URL:") && !line.contains("Timeout") {
+            return None;
+        }
+        let v = serde_json::from_str::<Value>(line).ok()?;
+        let texts: Vec<&str> = v["result"]["content"].as_array()?.iter().filter_map(|c| c["text"].as_str()).collect();
+        if v["result"]["isError"] == true {
+            let stalled = texts.iter().any(|t| {
+                t.starts_with("### Error")
+                    && t.contains("TimeoutError")
+                    && t.contains("exceeded")
+                    && t.contains("navigating to")
+            });
+            return stalled.then_some(true);
+        }
+        texts.iter().any(|t| t.contains("- Page URL:")).then_some(false)
+    }
+
+    /// A navigation's timeout, with [`STALLED_HINT`] added to its text.
+    fn explain_stalled(line: &str) -> Option<String> {
+        let mut v = serde_json::from_str::<Value>(line).ok()?;
+        let content = v.pointer_mut("/result/content").and_then(Value::as_array_mut)?;
+        let text = content.iter_mut().find(|c| c["type"] == "text")?;
+        let said = text["text"].as_str()?;
+        text["text"] = Value::String(format!("{said}\n\n{STALLED_HINT}"));
+        Some(v.to_string())
     }
 
     /// A tool's answer, with a line saying the bridge closed `count` tabs the agent hadn't used for `minutes`.
@@ -1258,6 +1297,8 @@ struct ConnState {
     /// Per tool: when an agent's tab was taken away from it while still open, as far as the node can tell (Playwright
     /// answered that the page was closed). Kept for an hour.
     lost: std::collections::BTreeMap<String, Vec<std::time::Instant>>,
+    /// Per tool: when an agent's navigation timed out, since the last one that finished (sc-12551). Kept for an hour.
+    stalled: std::collections::BTreeMap<String, Vec<std::time::Instant>>,
 }
 
 struct Live {
@@ -1387,6 +1428,22 @@ impl Connections {
         self.changed.notify_one();
     }
 
+    /// An agent's navigation timed out (`true`), or one finished (`false`), which clears the timeouts before it.
+    fn navigated(&self, tool: &str, timed_out: bool) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if !timed_out {
+            if s.stalled.remove(tool).is_none() {
+                return;
+            }
+        } else {
+            let at = s.stalled.entry(tool.to_string()).or_default();
+            at.retain(|t| t.elapsed() <= LOST_KEPT);
+            at.push(std::time::Instant::now());
+        }
+        drop(s);
+        self.changed.notify_one();
+    }
+
     /// An agent's tab was lost while it was using it.
     fn lost(&self, tool: &str) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -1420,7 +1477,17 @@ impl Connections {
                 )
             })
         });
-        unbridged.chain(lost).collect()
+        let stalled = s.stalled.iter().filter_map(|(tool, at)| {
+            let n = at.iter().filter(|t| t.elapsed() <= within).count();
+            (n >= STALLED_PROBLEM).then(|| {
+                format!(
+                    "shared tool {tool}: {n} navigations in a row timed out before their page started to load, which \
+                     happens when a page of the same site keeps its main thread busy in the person's Chrome; a tab \
+                     that's stuck loading in an agent's group is the likely cause (closing it frees the process)"
+                )
+            })
+        });
+        unbridged.chain(lost).chain(stalled).collect()
     }
 
     /// The `tool.connections` reading of each tool that has had a connection.
@@ -2062,6 +2129,20 @@ async fn mcp_pipe<R, W, S>(
                     None => line,
                 },
                 _ => line,
+            };
+            // A navigation that never started (a busy page of the same site, sc-12551): counted for the health
+            // check, and said in the agent's result with what to do.
+            let line = match notes.as_ref().and(Focus::navigation(&line)) {
+                Some(true) => {
+                    tracing::info!(tool = %down_tool, caller = %down_caller, "an agent's navigation timed out before its page started to load");
+                    down_node.tool_connections.navigated(&down_tool, true);
+                    Focus::explain_stalled(&line).unwrap_or(line)
+                }
+                Some(false) => {
+                    down_node.tool_connections.navigated(&down_tool, false);
+                    line
+                }
+                None => line,
             };
             let line = match &masks {
                 Some(f) => f.mask(&line).into_owned(),
@@ -4263,6 +4344,43 @@ mod liveness_tests {
             }))
             .is_err()
         );
+    }
+
+    #[test]
+    fn navigations_that_never_start_are_told_and_three_in_a_row_are_a_health_problem() {
+        let hour = Duration::from_secs(3600);
+        let timed_out = serde_json::json!({"jsonrpc": "2.0", "id": 4, "result": {"isError": true, "content": [{"type": "text",
+            "text": "### Error\nTimeoutError: browserBackend.callTool: Timeout 60000ms exceeded.\nCall log:\n  - navigating to \"https://www.example.com/account\", waiting until \"domcontentloaded\"\n"}]}})
+        .to_string();
+        let reached = serde_json::json!({"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text",
+            "text": "### Ran Playwright code\n### Page\n- Page URL: https://www.example.com/account\n- Page Title: Account"}]}})
+        .to_string();
+        let other_timeout =
+            serde_json::json!({"jsonrpc": "2.0", "id": 6, "result": {"isError": true, "content": [{"type": "text",
+            "text": "### Error\nTimeoutError: browserBackend.callTool: Timeout 30000ms exceeded."}]}})
+            .to_string();
+        assert_eq!(Focus::navigation(&timed_out), Some(true));
+        assert_eq!(Focus::navigation(&reached), Some(false));
+        assert_eq!(Focus::navigation(&other_timeout), None, "a snapshot's timeout isn't a navigation's");
+        assert_eq!(Focus::navigation(r#"{"jsonrpc":"2.0","id":7,"result":{"content":[]}}"#), None);
+        let told: Value = serde_json::from_str(&Focus::explain_stalled(&timed_out).unwrap()).unwrap();
+        let text = told["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("### Error\nTimeoutError") && text.contains("browser_tabs close"), "{text}");
+
+        let conns = Connections::default();
+        conns.navigated("browser", true);
+        conns.navigated("browser", true);
+        assert!(conns.problems(hour).is_empty(), "two aren't a problem yet");
+        conns.navigated("browser", false);
+        conns.navigated("browser", true);
+        conns.navigated("browser", true);
+        assert!(conns.problems(hour).is_empty(), "a navigation that finished starts the count again");
+        conns.navigated("browser", true);
+        let problems = conns.problems(hour);
+        assert!(problems.len() == 1 && problems[0].contains("3 navigations in a row timed out"), "{problems:?}");
+        assert!(conns.problems(Duration::ZERO).is_empty(), "old ones stop counting");
+        conns.navigated("browser", false);
+        assert!(conns.problems(hour).is_empty(), "one that finishes clears it");
     }
 
     #[tokio::test]
