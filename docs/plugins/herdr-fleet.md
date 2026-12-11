@@ -128,6 +128,6 @@ control plane for the fleet listing and transcripts. herdr 0.9 or later on each 
 
 ## Fleetlayer's own phone app
 
-Fleetlayer's iPhone app ([on the App Store](https://apps.apple.com/app/fleetlayer/id6841242922), free) reaches every
+Fleetlayer's phone app (free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app)) reaches every
 session on every machine through the control plane, with no herdr client in between. This plugin is for people who
 use herdr's own phone app, or another herdr client, and want it to reach every machine too.

@@ -312,8 +312,10 @@ plugins:
 **Encrypting what people say end to end.** With `say.seal` in its grants and the policy naming it in `act_for_people`
 (`plugin:pages@<node>`), the service's node encrypts each message, its pictures and its files to the session's node
 and signs it before it goes to the control plane, which passes it on unread ([People's messages](../envelopes.md#peoples-messages)). The
-session's node takes it only from a node anchored at the sign-in service that may speak for that person. Without the
-grant, or when the session's ID isn't known yet, messages go in the clear as before.
+session's node takes it only from a node anchored at the sign-in service that may speak for that person. Chat waits for
+the session's ID before sending. A message goes in the clear only when nothing shows the session's node takes encrypted
+messages (without the grant, say). Once this service's node has encrypted a message to a machine, it never sends that
+machine one in the clear: when encrypting fails, nothing is sent, and the chat says why.
 
 ## Sharing a page with people
 

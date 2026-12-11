@@ -11,7 +11,8 @@ window resized to fit Fleetlayer, nothing in your status line, no layout or name
 ## Setup
 
 Install tmux (`apt install tmux`, `brew install tmux`), then add the plugin to `node.yaml`. `fleetlayer up` adds it for
-you on a fresh setup when it finds tmux.
+you on a fresh setup when it finds tmux, and `fleetlayer up --add tmux` adds it to a `node.yaml` written before tmux was
+installed.
 
 ```yaml
 plugins:

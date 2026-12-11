@@ -79,6 +79,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 - [CI results, reviews, comments and merges to the agent that pushed, through webhooks](guides/ci-results.md): a failure the moment it happens, then one summary when every workflow for the commit has finished; a bot rewriting its status comment wakes nobody
 - [VisualCI's builds as events, with their signatures checked](events.md)
+- [Webhooks from your own services, signed by the Standard Webhooks spec and checked before any agent hears them](events.md#webhooks-a-senders-deliveries-as-events)
 - [When GitHub says 5000/5000: agents that stop polling](guides/github-rate-limit.md)
 - [Matrix rooms as channels agents hear and answer](plugins/matrix.md)
 - [Slack: alert channels your agents hear, and a bot that answers when mentioned and follows the thread after](plugins/slack.md)
@@ -178,7 +179,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Running it
 
 - [herdr, Rex and tmux as session managers](requirements.md)
-- [Orca's agents in the fleet, in its terminals and its chat panel: their status, messages by name, sessions started and resumed in Orca's worktrees, and close and interrupt from anywhere, while you keep working in Orca](plugins/orca.md)
+- [Orca's agents in the fleet, in its terminals and its chat panel: their status, messages by name, sessions started and resumed in Orca's worktrees, close and interrupt from anywhere, and `fleetlayer attach` on its terminals, while you keep working in Orca](plugins/orca.md)
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
@@ -198,7 +199,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Coming soon
 
 - Notifications from the phone apps
-- Pairing the iPhone app from a QR code that `fleetlayer up` prints (`up` prints it now; the app that reads it comes in its next App Store build)
+- Pairing the phone apps from the QR code that `fleetlayer up` prints (`up` prints it now; the scan doesn't open the apps yet)
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers

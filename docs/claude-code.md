@@ -41,7 +41,8 @@ tokens aren't supported.
 
 **Fleetlayer adds:** every session on every machine in one list, with what each is doing and whether it's waiting on
 you; `fleetlayer attach` to watch or drive any session's terminal; blocked prompts answered from anywhere; and
-Fleetlayer's own iPhone app, [free on the App Store](https://apps.apple.com/app/fleetlayer/id6841242922), for every
+Fleetlayer's own phone app, free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and
+[Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app), for every
 session on every machine (or one herdr phone relay for them all: [Every machine on your phone](guides/phone.md)). It
 works with setup tokens, and with Codex and pi sessions too, their approvals and questions included
 ([Harnesses](harnesses.md)).

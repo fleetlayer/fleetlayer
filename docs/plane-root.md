@@ -120,7 +120,7 @@ give it a key file first. Run `fleetlayer plane root key-log check` on a schedul
 whole log and reports anything the control plane logged late, left out or changed ([the key log's
 monitor](access-control.md#the-key-logs-monitor)).
 
-An admin phone vouches the same way, with its admin key: by itself after it makes the recovery kit, when nothing was
+From the phone app's next release, an admin phone vouches the same way, with its admin key: by itself after it makes the recovery kit, when nothing was
 vouched for before, and from **Vouch for the key log** on its Recovery kit screen ([below](#in-the-fleetlayer-app)),
 which is how it vouches after Recover.
 
@@ -215,7 +215,7 @@ renamed. Store the new kit as you did the first.
 
 ## In the Fleetlayer app
 
-On the phone app (the iPhone app, and the Android app, which is built but not released yet), **Settings, then Recovery
+On the phone app (on iPhone and Android), **Settings, then Recovery
 kit**, for the fleet that's shown:
 
 - **A control plane waiting for its owner** (a [hosted cell](cells.md), whose card answers `{"state": "waiting"}`): it takes
@@ -247,7 +247,7 @@ kit**, for the fleet that's shown:
 - **Read sealed summaries here** (on an admin phone): the phone makes its own sealing key, binds it with its admin key
   and your face or fingerprint, and sends the binding to the control plane, so your machines seal each new summary
   ([envelopes](envelopes.md)) to this phone too. On the iPhone it needs iOS 26.
-- **The key log** (on an admin phone): whether one of the fleet key's admins vouches for the control plane's [key
+- **The key log** (on an admin phone, from the app's next release): whether one of the fleet key's admins vouches for the control plane's [key
   log](access-control.md#the-key-transparency-log) key, checked from the bindings' signatures. When none does (a fleet
   whose only admin is a phone, before this version, or after the key log key changed), **Vouch for the key log** asks
   you to confirm the key's ID, then signs a binding with this phone's admin key and your face or fingerprint, and

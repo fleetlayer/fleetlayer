@@ -29,7 +29,7 @@ separate **sealing key**:
 
 - **A node** has one already (`node-pq.key`, beside its other keys), the one secrets are [sealed to](credentials.md).
 - **The command line**, as one of a control plane's admin devices, makes one beside its admin key when you run
-  `fleetlayer plane root init` or `recover`, sealed in the same file with the same passphrase.
+  `fleetlayer plane root init` or `fleetlayer recover`, sealed in the same file with the same passphrase.
 - **The phone app** makes one on first use and keeps it on that device only (the Keychain on the iPhone, a file
   sealed by the Keystore on Android), and binds it when you ask it to read sealed summaries
   ([summaries](plugins/summaries.md#sealed-summaries)). The Mac app doesn't have one yet. It's a software key: whatever
@@ -44,7 +44,7 @@ devices she recorded at the sign-in service herself ([summaries](plugins/summari
 
 A sealing key belongs to one device: the control plane refuses a binding for a key another device has bound already.
 
-`init` and `recover` publish the command line's binding. If that fails (the control plane was unreachable), publish it again:
+`init` and `fleetlayer recover` publish the command line's binding. If that fails (the control plane was unreachable), publish it again:
 
 ```sh
 fleetlayer plane root seal-key --url https://fleet.example.com

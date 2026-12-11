@@ -178,7 +178,7 @@ own address as before:
   security review). It shows each machine with its nodes (one per Unix user) and their plugins, the services that send
   the fleet webhooks with the endpoint each posts to, and the outside services the nodes' plugins call (Claude,
   1Password, Matrix, Slack). Each webhook's line says how it's protected: green with a lock when the control plane
-  checks the sender's signature (GitHub, Sentry, CircleCI), amber when only the secret in the endpoint's address
+  checks the sender's signature (GitHub's, Sentry's, or any sender's that signs), amber when only the secret in the endpoint's address
   protects it. Seven layouts: **Cloud** (nested boxes by where things run, each machine saying what it is, a VM or a
   container right under the machine it runs on), **Columns** (in the order a delivery
   travels), **Zones** (trust zones with numbered flows and a table of them), **Radial** (the least detail),
@@ -575,7 +575,9 @@ With `say.seal` added to its grants (`grants: [access.check, transcript.read, sa
 `act_for_people`, the dashboard's node encrypts each message a signed-in person sends, with its pictures and files,
 end to end to the session's node and signs it, and the control plane passes it on unread ([People's messages](envelopes.md#peoples-messages)). The
 node encrypts only for a person the control plane says the dashboard may act for, at most 30 messages a minute each, and
-audits each one. Without the grant, messages go in the clear as before.
+audits each one. Without the grant, messages go in the clear as before. Once the dashboard's node has encrypted a
+message to a machine, it never sends that machine one in the clear again: when a message can't be encrypted, nothing
+is sent and the page says why. Needs you's follow-ups and "what to do instead" are encrypted the same way.
 
 ## What it reads
 
