@@ -58,9 +58,14 @@ have no channel of their own.
   names a chat, and approving one in a terminal doesn't approve it as a chat. Fleetlayer's own tools reach a chat only if Claude Code's settings name
   the `fleetlayer` MCP server. Other session managers refuse `--chat`, and so does Orca when chats are off on that host.
 - **Closing and interrupting.** Closing a session closes its Orca terminal. Interrupting presses Esc.
+- **Watching and typing.** `fleetlayer attach <name>@<node>` shows an agent's Orca terminal, as do the apps wherever they
+  show a session's terminal. Orca's local connection sends no output as it happens, so the plugin reads the screen
+  as Orca draws it a few times a second. The screen comes as plain text: no colours and no cursor. Keys and pastes go in
+  as you type them, and the terminal keeps its size in Orca whatever size your window is. A chat has no terminal to
+  attach to: `fleetlayer transcript` reads it.
 
-Not yet: `fleetlayer attach` on Orca's terminals. Agents on paired Orca servers aren't listed: the plugin reads the Orca
-on its own machine (which includes the agents it runs on SSH hosts). Put a node beside each Orca server instead.
+Agents on paired Orca servers aren't listed: the plugin reads the Orca on its own machine (which includes the agents it
+runs on SSH hosts). Put a node beside each Orca server instead.
 
 ## Approvals and Orca's permission settings
 
@@ -98,7 +103,9 @@ running, `orca` says so and the plugin stays healthy: there's nothing to list.
 
 It sees every agent terminal and chat in its user's Orca (the worktree, the folder, the agent and its status). It opens a
 terminal only to start or resume a session, and types into one, or sends to a chat, only to deliver a message or a first
-prompt, or to stop a turn when someone interrupts the session, under the access policy. It
+prompt, or to stop a turn when someone interrupts the session, under the access policy. It reads a terminal's screen
+only while someone attaches to it, and types there only what a person attached with `attach` access types (`read`
+access only watches). A paste can't end itself early and type keys of its own. It
 reads Orca's token from the runtime file each time it calls, and never writes Orca's files or Claude Code's settings.
 
 ## Adding it by hand

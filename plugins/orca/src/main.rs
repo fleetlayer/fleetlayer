@@ -13,6 +13,7 @@
 //!   `~/.claude`).
 
 mod orca;
+mod terminal;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -275,7 +276,7 @@ impl Handler for Shared {
                     interrupt: true,
                     deliver: true,
                     events: true,
-                    terminal: false,
+                    terminal: true,
                     chat: true,
                     keys: false,
                     own_messages: vec![],
@@ -299,6 +300,17 @@ impl Handler for Shared {
                 })
             }
             ext::method::PING => Ok(json!({})),
+            ext::method::TERMINAL_COMMAND => {
+                let r: ext::TerminalCommandRequest = params(p)?;
+                let s = plugin.settings().await?;
+                let a = plugin.locate(&r.session_id).await?;
+                if a.chat.is_some() {
+                    return Err(RpcError::refused(
+                        "a chat in Orca's chat panel has no terminal to attach to: read it with `fleetlayer transcript`, or open it in Orca",
+                    ));
+                }
+                answer(&terminal::command(&s.orca, &a.handle, r.mode))
+            }
             acp::method::SESSION_LIST => {
                 let snap = plugin.look().await.map_err(failure)?;
                 answer(&ListSessionsResponse {
@@ -538,6 +550,18 @@ async fn main() {
         .with_ansi(false)
         .with_env_filter(tracing_subscriber::EnvFilter::from_env("FLEETLAYER_LOG"))
         .init();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("terminal") {
+        let Some(a) = terminal::parse_args(&args[1..]) else {
+            eprintln!("usage: fleetlayer-orca terminal <observe|input|control> <term_handle> <orca user data folder>");
+            std::process::exit(2);
+        };
+        if let Err(e) = terminal::run(a).await {
+            eprintln!("fleetlayer-orca terminal: {e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(Plugin::default())))).await;
 }
 

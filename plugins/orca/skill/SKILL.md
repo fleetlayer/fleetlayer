@@ -7,8 +7,8 @@ description: Work as an agent in an Orca terminal or chat on a Fleetlayer machin
 
 Orca, the agent IDE, runs agents in its own terminals and its chat panel, one worktree per task. Fleetlayer's Orca
 plugin (`fleetlayer-orca`) puts each of those agents in the fleet. Orca stays in charge of its terminals: the plugin
-lists them, starts and resumes sessions in them, delivers messages, interrupts and closes, and the person keeps working
-in Orca.
+lists them, starts and resumes sessions in them, delivers messages, interrupts and closes, and shows their terminals to
+`fleetlayer attach`, and the person keeps working in Orca.
 
 ## When you run inside Orca
 
@@ -27,6 +27,8 @@ Orca runs you. On a machine whose node has the Orca plugin:
   (`fleetlayer session resume <id> --manager orca`). `--chat` opens it in Orca's chat panel instead, with Orca's own
   chat permission mode and account: it's refused, naming the argument, when the node's settings for Claude Code set a
   permission mode, and the chat has Fleetlayer's tools only if Claude Code's settings name its MCP server.
+- **Watching another agent's Orca terminal:** `fleetlayer attach <name>@<node>` (`--observe` to only watch). The
+  screen is plain text, read a few times a second; a chat has no terminal, so read it with `fleetlayer transcript`.
 
 ## Setting it up for the person
 

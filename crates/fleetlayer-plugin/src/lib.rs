@@ -19,9 +19,11 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub use fleetlayer_protocol as protocol;
 
 pub mod claude;
+pub mod keys;
 pub mod outage;
 pub mod relay;
 pub mod say_seal;
+pub mod terminal_stream;
 #[cfg(feature = "testing")]
 pub mod testing;
 
