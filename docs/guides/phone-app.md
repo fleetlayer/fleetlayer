@@ -193,6 +193,10 @@ one it uses when none is named, so the app doesn't name it), the folders its ses
 machine with the most room is chosen first, as the control plane orders them when it refuses a start onto a full one;
 a full machine is marked and greyed out in the list, since a start there is refused until it has room. The start
 goes through the same checks as `fleetlayer session start`, as the person.
+Name and folder are optional, so someone who has just installed Fleetlayer needn't know a path on their computer:
+with no name the session is the harness and the machine's next number (`claude-1`, each machine's `defaultTabs`),
+and with no folder it works in a new one named after it, `~/fleetlayer/claude-1` (`defaultFolder`, and `folderRoot`
+for a typed name), which the computer makes. The app shows both as placeholders.
 Each machine's `owner` says who else reads what's started there: a team's machine (`team:<name>`) is marked shared,
 and the form names the team ("everyone" for `tenant`). The person's own machines and ones nobody owns say nothing:
 on a fleet of one there's nobody else, and with several people only admins read an unowned machine.

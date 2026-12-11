@@ -1347,7 +1347,7 @@ pub(super) mod start {
         .unwrap_err();
         assert!(e.message.contains("You can't start"), "{}", e.message);
         for (tab, cwd) in
-            [("", "/srv/app"), ("a@b", "/srv/app"), ("-x", "/srv/app"), ("review", "srv/app"), ("review", "~/app")]
+            [("", "/srv/app"), ("a@b", "/srv/app"), ("-x", "/srv/app"), ("review", "srv/app"), ("review", "~app")]
         {
             let e =
                 start_as_person(&app, "default", "person:nathan", "home", spec(tab, cwd), "the Fleetlayer app", None)

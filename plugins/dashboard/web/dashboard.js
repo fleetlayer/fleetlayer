@@ -1789,3 +1789,27 @@ document.addEventListener("keydown", (e) => {
   document.addEventListener("click", (e) => { if (d.open && !d.contains(e.target)) { d.open = false; e.preventDefault(); } }, true);
   document.addEventListener("keydown", (e) => { if (d.open && e.key === "Escape") { d.open = false; d.querySelector("summary").focus(); } });
 })();
+
+// New session: a blank name is the machine's next one (claude-3), and a blank folder a new one named after the session,
+// ~/fleetlayer/<name>, the same rule as fleetlayer_protocol::scratch::folder (sc-12518). The placeholders follow what's
+// typed and the harness chosen.
+(() => {
+  const folder = (tab) => {
+    const name = tab.trim().toLowerCase().replace(/[^\p{L}\p{N}._-]+/gu, "-").replace(/^[.-]+/, "").replace(/-+$/, "").slice(0, 64);
+    return `~/fleetlayer/${name || "session"}`;
+  };
+  const follow = (form) => {
+    let tabs = {};
+    try { tabs = JSON.parse(form.dataset.defaultTabs || "{}") || {}; } catch { tabs = {}; }
+    const harness = form.elements.harness?.value || form.dataset.firstHarness || "claude";
+    const next = tabs[harness] || `${harness}-1`;
+    form.elements.tab.placeholder = next;
+    form.elements.cwd.placeholder = `New folder: ${folder(form.elements.tab.value || next)}`;
+  };
+  const on = (e) => {
+    const form = e.target instanceof Element && e.target.closest(".new-session-form[data-default-tabs]");
+    if (form && (e.target.name === "tab" || e.target.name === "harness")) follow(form);
+  };
+  document.addEventListener("input", on);
+  document.addEventListener("change", on);
+})();

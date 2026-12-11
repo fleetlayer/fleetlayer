@@ -417,8 +417,8 @@ pub async fn start_as_person(
             ));
         }
     }
-    if spec.cwd.as_deref().is_none_or(|c| !c.starts_with('/')) {
-        return Err(RpcError::invalid_params("say which folder it works in, as a full path"));
+    if spec.cwd.as_deref().is_none_or(|c| !c.starts_with('/') && !c.starts_with("~/")) {
+        return Err(RpcError::invalid_params("say which folder it works in, as a full path or under ~/"));
     }
     if spec.resume.is_some() || spec.profile.is_some() {
         return Err(RpcError::invalid_params("a new session doesn't resume one or take a profile"));

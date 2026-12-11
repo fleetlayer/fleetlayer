@@ -795,6 +795,9 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     if running.iter().any(|s| s.tab() == Some(&tab)) {
         return Err(RpcError::refused(format!("a session is already running in a tab named {tab} on {}", node.name)));
     }
+    if spec.resume.is_none() && !interview {
+        make_scratch(&cwd, &node.home)?;
+    }
     let cwd = check_dir(&cwd, &node.home)?;
     if interview {
         empty_folder(&cwd)?;
@@ -1081,6 +1084,30 @@ fn check_tab(tab: &str) -> Result<(), RpcError> {
         )));
     }
     Ok(())
+}
+
+/// A new session's folder inside `~/fleetlayer` (where one started without a folder works, sc-12518) is made when
+/// missing, private to the node's user; any other folder must already exist.
+fn make_scratch(cwd: &str, home: &std::path::Path) -> Result<(), RpcError> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let root = fleetlayer_protocol::scratch::ROOT.trim_start_matches("~/");
+    let Some(rest) = cwd.strip_prefix("~/").and_then(|r| r.strip_prefix(root)).and_then(|r| r.strip_prefix('/')) else {
+        return Ok(());
+    };
+    let inside = std::path::Path::new(rest);
+    let plain = inside.components().all(|c| matches!(c, std::path::Component::Normal(_)));
+    if rest.is_empty() || !plain {
+        return Ok(());
+    }
+    let dir = home.join(root).join(inside);
+    if dir.exists() {
+        return Ok(());
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|e| RpcError::refused(format!("making {cwd}: {e}")))
 }
 
 /// The folder, absolute and existing, and never the home folder (Claude Code asks about trusting it every time). A
@@ -1919,6 +1946,28 @@ mod tests {
         assert!(check_dir("~", home.path()).unwrap_err().message.contains("home folder"));
         assert!(check_dir("~/", home.path()).unwrap_err().message.contains("home folder"));
         assert!(check_dir("~other/work", home.path()).unwrap_err().message.contains("absolute"));
+    }
+
+    /// A folder inside ~/fleetlayer is made for a new session; one elsewhere, or climbing out, is not (sc-12518).
+    #[test]
+    fn a_new_sessions_folder_inside_fleetlayer_is_made_and_no_other() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        make_scratch("~/fleetlayer/claude-1", home.path()).unwrap();
+        let made = home.path().join("fleetlayer/claude-1");
+        assert!(made.is_dir());
+        assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(check_dir("~/fleetlayer/claude-1", home.path()).is_ok());
+        // Again: it's there, and used as it is.
+        std::fs::write(made.join("notes"), "kept").unwrap();
+        make_scratch("~/fleetlayer/claude-1", home.path()).unwrap();
+        assert!(made.join("notes").exists());
+        for other in ["~/elsewhere", "~/fleetlayer/../escape", "~/fleetlayer", "~/fleetlayerx/a", "/tmp/fleetlayer/a"] {
+            make_scratch(other, home.path()).unwrap();
+        }
+        assert!(!home.path().join("elsewhere").exists());
+        assert!(!home.path().join("escape").exists());
+        assert!(!home.path().join("fleetlayerx").exists());
     }
 
     #[test]

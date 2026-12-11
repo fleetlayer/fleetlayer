@@ -27,6 +27,7 @@ pub mod people_accounts;
 pub mod plain;
 pub mod room;
 pub mod rpc;
+pub mod scratch;
 pub mod seal_key;
 pub mod sealed_say;
 pub mod secret_put;

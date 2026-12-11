@@ -143,17 +143,21 @@ impl Demo {
             Fleet::One => {
                 return json!({"suggested": "laptop", "nodes": [
                     {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
+                     "defaultTabs": {"claude": "claude-1", "codex": "codex-1"},
                      "folders": ["/Users/alex/code/site"], "full": null, "room": null, "sessions": 0, "ask": false}]});
             }
             Fleet::None => return json!({"suggested": null, "nodes": []}),
         }
         json!({"suggested": "workers", "nodes": [
             {"node": "workers", "harnesses": ["claude", "codex"], "managers": ["herdr", "tmux"],
+             "defaultTabs": {"claude": "claude-6", "codex": "codex-2"},
              "folders": ["/home/agent/code/api-refactor", "/home/agent/code/docs-site", "/home/agent/code/billing"],
              "full": null, "room": "5 of 12 sessions", "sessions": 5, "maxSessions": 12, "ask": false},
-            {"node": "build", "harnesses": ["claude"], "managers": ["tmux"], "folders": ["/home/agent/code/ci"],
+            {"node": "build", "harnesses": ["claude"], "managers": ["tmux"], "defaultTabs": {"claude": "claude-4"},
+             "folders": ["/home/agent/code/ci"],
              "full": null, "room": "3 of 8 sessions", "sessions": 3, "maxSessions": 8, "ask": true},
             {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
+             "defaultTabs": {"claude": "claude-5", "codex": "codex-1"},
              "folders": ["/Users/alex/code/site"], "full": "4 of its 4 sessions are open (capacity.max_sessions)",
              "room": "4 of 4 sessions", "sessions": 4, "maxSessions": 4, "ask": false},
         ]})

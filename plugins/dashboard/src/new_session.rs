@@ -70,10 +70,11 @@ pub fn with_fleet_folders(options: &mut Value, sessions: &[crate::model::Session
 /// `POST /v1/sessions/start`'s body, or what to fix first.
 pub fn body(f: &StartForm) -> Result<Value, String> {
     let blank = |s: &str| Some(s.trim()).filter(|s| !s.is_empty()).map(str::to_string);
-    let tab = blank(&f.tab).ok_or_else(|| "Give it a name.".to_string())?;
-    let cwd = blank(&f.cwd).ok_or_else(|| "Give it a folder to work in.".to_string())?;
-    if !cwd.starts_with('/') {
-        return Err("The folder is a full path, from /.".into());
+    // Left blank, the control plane names it and the machine makes its folder, ~/fleetlayer/<name> (sc-12518).
+    let tab = blank(&f.tab);
+    let cwd = blank(&f.cwd);
+    if cwd.as_deref().is_some_and(|c| !c.starts_with('/') && !c.starts_with("~/")) {
+        return Err("The folder is a full path, from / or ~/.".into());
     }
     let tier = match f.tier.trim() {
         "" => None,
@@ -274,15 +275,26 @@ pub fn page(
     let k = kept.filter(|k| k.node == name);
     let val = |f: fn(&StartForm) -> &str| k.map(f).unwrap_or_default();
     let folders = strings(&node["folders"]);
+    // Blank name and folder are the machine's next name and a new folder named after it: shown as placeholders, the
+    // folder's following what's typed (dashboard.js).
+    let harnesses = strings(&node["harnesses"]);
+    let first_harness = harnesses.first().copied().unwrap_or("claude");
+    let default_tab =
+        node["defaultTabs"][first_harness].as_str().map_or_else(|| format!("{first_harness}-1"), str::to_string);
+    let shown_tab = Some(val(|k| &k.tab).trim()).filter(|t| !t.is_empty()).unwrap_or(&default_tab);
     let _ = write!(
         o,
-        r#"<form class="new-session-form" method="post" action="/_/sessions/start"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="node" value="{node}">
-<div class="form-fields"><label class="field"><span class="label">Name</span><input class="input" name="tab" required maxlength="60" value="{tab}" placeholder="docs-review" autocomplete="off" spellcheck="false"></label>
-<label class="field"><span class="label">Folder</span><input class="input mono" name="cwd" required value="{cwd}" list="new-session-folders" placeholder="/home/you/code/project" autocomplete="off" spellcheck="false"></label></div>
+        r#"<form class="new-session-form" method="post" action="/_/sessions/start" data-default-tabs="{tabs}" data-first-harness="{first}"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="node" value="{node}">
+<div class="form-fields"><label class="field"><span class="label">Name</span><input class="input" name="tab" maxlength="60" value="{tab}" placeholder="{default_tab}" autocomplete="off" spellcheck="false"></label>
+<label class="field"><span class="label">Folder</span><input class="input mono" name="cwd" value="{cwd}" list="new-session-folders" placeholder="New folder: {folder}" autocomplete="off" spellcheck="false"></label></div>
 <datalist id="new-session-folders">"#,
+        tabs = esc(&node["defaultTabs"].to_string()),
+        first = esc(first_harness),
         csrf = esc(csrf),
         node = esc(name),
         tab = esc(val(|k| &k.tab)),
+        default_tab = esc(&default_tab),
+        folder = esc(&fleetlayer_protocol::scratch::folder(shown_tab)),
         cwd = esc(val(|k| &k.cwd)),
     );
     for f in &folders {
@@ -309,7 +321,6 @@ pub fn page(
     };
     o.push_str(r#"<div class="form-fields">"#);
     // The first harness and manager are the machine's defaults, which a blank field leaves to the node.
-    let harnesses = strings(&node["harnesses"]);
     let first = harnesses
         .first()
         .map(|h| format!("{h} (the machine's default)"))
@@ -361,8 +372,21 @@ mod tests {
             {"node": "studio", "harnesses": ["claude"], "managers": ["herdr"], "folders": [], "full": "8 of 8 sessions",
              "room": "8 of 8 sessions"},
             {"node": "workers", "harnesses": ["claude", "codex"], "managers": ["herdr", "tmux"],
-             "folders": ["/srv/api", "/srv/docs"], "room": "2 of 8 sessions", "ask": true},
+             "folders": ["/srv/api", "/srv/docs"], "room": "2 of 8 sessions", "ask": true,
+             "defaultTabs": {"claude": "claude-3", "codex": "codex-1"}},
         ]})
+    }
+
+    /// Name and folder may be left blank: the placeholders say what the machine will use (sc-12518).
+    #[test]
+    fn a_blank_name_and_folder_show_what_the_machine_will_use() {
+        let shown = page(Ok(&options()), Some("workers"), "c1", None, None);
+        assert!(shown.contains(r#"placeholder="claude-3""#), "{shown}");
+        assert!(shown.contains(r#"placeholder="New folder: ~/fleetlayer/claude-3""#), "{shown}");
+        assert!(!shown.contains(r#"name="tab" required"#) && !shown.contains(r#"name="cwd" required"#));
+        // A machine whose plane doesn't say: the harness's first.
+        let shown = page(Ok(&options()), Some("studio"), "c1", None, None);
+        assert!(shown.contains(r#"placeholder="claude-1""#), "{shown}");
     }
 
     #[test]
@@ -436,11 +460,17 @@ mod tests {
         f.tier = "12".into();
         assert!(body(&f).is_err());
         f.tier = String::new();
+        // Blank name and folder are left to the control plane and the machine (sc-12518).
         f.tab = "  ".into();
-        assert_eq!(body(&f).unwrap_err(), "Give it a name.");
+        f.cwd = String::new();
+        assert_eq!(body(&f).unwrap()["tab"], Value::Null);
+        assert_eq!(body(&f).unwrap()["cwd"], Value::Null);
         f.tab = "docs".into();
         f.cwd = "~/code".into();
+        assert_eq!(body(&f).unwrap()["cwd"], "~/code");
+        f.cwd = "code".into();
         assert!(body(&f).unwrap_err().contains("full path"));
+        f.cwd = "/srv/docs".into();
         // What was typed comes back after a refusal, escaped.
         f.tab = "<b>x</b>".into();
         let kept = page(Ok(&options()), None, "c", Some(&f), Some("start limit reached"));
