@@ -206,7 +206,7 @@ fleetlayer endpoints                              # the endpoints you may read, 
   endpoint config`, which takes the same flags. Fleetlayer's default approvals ask the person before an agent's
   first `write` (held 30 days); a fleet with `ask: []` never asks.
 - Settings that would refuse every delivery are refused when they're set: an endpoint with a signing secret can't be
-  pinned to a reader whose sender never signs (generic, Alertmanager).
+  pinned to a reader whose sender never signs (Alertmanager).
 - Alertmanager's filters and templates read each alert (`labels.severity`, `annotations.summary`, `status`,
   `fingerprint`, `receiver`), not the batch, so each alert keeps its own subject and repeat key.
 - A repeat-key template naming a path the delivery doesn't have keeps the reader's own key, and a filled subject or
@@ -221,7 +221,11 @@ a webhook sender](guides/webhook-parsers.md); the protocol: [Webhook parsers](pr
 **Signatures.** `endpoint add --secret-file <f>` (or `endpoint secret <id> --secret-file <f>` later) stores the secret
 the sender signs deliveries with, and from then on a delivery without a signature that verifies is refused with a 401.
 GitHub (`X-Hub-Signature-256`), Sentry (`Sentry-Hook-Signature`, the integration's client secret), CircleCI
-(`circleci-signature`, its v1) and VisualCI (`X-VisualCI-Signature-256`, the secret set on the project) sign theirs; an endpoint with a pinned reader takes only its sender's signature.
+(`circleci-signature`, its v1) and VisualCI (`X-VisualCI-Signature-256`, the secret set on the project) sign theirs;
+an endpoint with a pinned reader takes only its sender's signature. Any other sender, your own services included, can
+sign by the [Standard Webhooks](https://www.standardwebhooks.com) spec: headers `webhook-id`, `webhook-timestamp` and
+`webhook-signature`, with a `whsec_` secret or any other. A signed delivery whose timestamp is more than five minutes
+off is refused as a replay. Such a sender's endpoint can be pinned to the generic reader.
 Alertmanager, Gatus and most monitors don't sign, so their endpoints rely on the secret in the URL. The secret is read
 from a file, never a command line, and never shown again ([Credentials](credentials.md)).
 

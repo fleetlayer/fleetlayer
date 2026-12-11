@@ -451,9 +451,10 @@ mod tests {
         assert!(change(&["a=1"; 21]).apply_to(&c).is_err());
         assert_eq!(c.describe(), ["reader: circleci", "filter: a=1"]);
 
-        // A signed endpoint can't be pinned to a reader whose sender never signs: every delivery would be refused.
+        // A signed endpoint can't be pinned to a reader whose sender never signs (Alertmanager): every delivery would be
+        // refused. Generic senders may sign with Standard Webhooks.
         let pin = |r: &str| ConfigChange { reader: Some(r.into()), ..Default::default() };
-        assert!(pin("generic").apply_to_endpoint(&EndpointConfig::default(), true).is_err());
+        assert!(pin("generic").apply_to_endpoint(&EndpointConfig::default(), true).is_ok(), "Standard Webhooks");
         assert!(pin("alertmanager").apply_to_endpoint(&EndpointConfig::default(), true).is_err());
         assert!(pin("sentry").apply_to_endpoint(&EndpointConfig::default(), true).is_ok());
         assert!(pin("generic").apply_to_endpoint(&EndpointConfig::default(), false).is_ok());
