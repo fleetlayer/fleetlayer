@@ -17,6 +17,7 @@ import ai.fleetlayer.mobile.core.SessionSection
 import ai.fleetlayer.mobile.core.Status
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.TranscriptSearch
+import ai.fleetlayer.mobile.core.ViewSettings
 import ai.fleetlayer.mobile.core.homeAsTilde
 import ai.fleetlayer.mobile.core.searched
 import ai.fleetlayer.mobile.core.statusMark
@@ -264,7 +265,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
                         .padding(Measure.rowInsets(compact)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    SessionRow(session, now, showsNode = model.settings.grouping == Grouping.NONE, modifier = Modifier.weight(1f))
+                    SessionRow(session, now, showsNode = showsMachine(model.settings), modifier = Modifier.weight(1f))
                 }
             }
             when {
@@ -701,12 +702,17 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
                 }
             },
     ) {
-        // The actions under the row, uncovered as it slides.
+        // The actions under the row, uncovered as it slides, the row's full height (matchParentSize: a plain
+        // fillMaxHeight in a list has no height to fill, and left the action inset from the row's edges).
         if (drag.value > 0f && leading != null) {
-            ActionButton(leading, Modifier.align(Alignment.CenterStart).fillMaxHeight().width(with(density) { drag.value.toDp() }))
+            Box(Modifier.matchParentSize()) {
+                ActionButton(leading, Modifier.align(Alignment.CenterStart).fillMaxHeight().width(with(density) { drag.value.toDp() }))
+            }
         }
         if (drag.value < 0f) {
-            ActionButton(trailing, Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(with(density) { (-drag.value).toDp() }))
+            Box(Modifier.matchParentSize()) {
+                ActionButton(trailing, Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(with(density) { (-drag.value).toDp() }))
+            }
         }
         Row(
             Modifier
@@ -787,7 +793,7 @@ private fun SessionCard(session: Session, section: SessionSection, place: Place,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // No chevron: every row opens, and the time sits at the edge as in the proposal.
-            SessionRow(session, now, showsNode = model.settings.grouping == Grouping.NONE, modifier = Modifier.weight(1f))
+            SessionRow(session, now, showsNode = showsMachine(model.settings), modifier = Modifier.weight(1f))
         }
         if (menu) {
             val items = buildList {
@@ -828,23 +834,8 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
     val icon = model.icon(session)
     val density = LocalDensity.current
     val bold = mark == StatusMark.UNREAD || mark == StatusMark.NEEDS_YOU || mark == StatusMark.JUST_FINISHED
-    // With an icon, the mark and the icon sit at the row's middle, the icon as tall as the row's two lines.
-    Row(
-        modifier.padding(vertical = Measure.rowPadding(compact)),
-        verticalAlignment = if (icon == null) Alignment.Top else Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Measure.rowGap(compact)),
-    ) {
-        val markSize = Measure.mark(compact)
-        if (icon == null) {
-            // The mark's foot sits 3 points under the name's baseline.
-            val nameStyle = Measure.name(compact)
-            val baseline = with(density) { (nameStyle.lineHeight.toDp() + nameStyle.fontSize.toDp() * 0.7f) / 2 }
-            MarkView(mark, markSize, Modifier.padding(top = baseline - markSize + 3.dp))
-        } else {
-            MarkView(mark, markSize)
-            IconView(icon, if (compact) 34.dp else 40.dp)
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Measure.lineGap(compact))) {
+    val nameAndLine: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(Measure.lineGap(compact))) {
             Row(Modifier.fillMaxWidth()) {
                 Row(Modifier.weight(1f).alignByBaseline(), verticalAlignment = Alignment.CenterVertically) {
                     Txt(
@@ -870,17 +861,55 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
             }
             val line = session.summary ?: if (showsNode) null else session.cwd?.let { homeAsTilde(it, model.user(session)) }
             if (line != null) Txt(line, Measure.detail(compact), colours.secondary, maxLines = if (compact) 1 else 2)
-            val foot = listOfNotNull(session.node.takeIf { showsNode }, session.sharedBy?.let { "shared by $it" })
-            if (foot.isNotEmpty()) Txt(foot.joinToString(" · "), Type.caption, colours.tertiary, maxLines = 1)
-            session.pausedForUsage?.let { pause ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Symbol(Symbols.pauseCircleFill, colours.warnInk, 13.dp)
-                    Txt(paused(pause, now), Type.caption, colours.warnInk, maxLines = 1)
+        }
+    }
+    // The machine, who shared it and a pause: under the name and line, never moving the mark or icon.
+    val foot = listOfNotNull(session.node.takeIf { showsNode }, session.sharedBy?.let { "shared by $it" })
+    val pause = session.pausedForUsage
+    val extras: @Composable () -> Unit = {
+        if (foot.isNotEmpty()) Txt(foot.joinToString(" · "), Type.caption, colours.tertiary, maxLines = 1)
+        pause?.let {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Symbol(Symbols.pauseCircleFill, colours.warnInk, 13.dp)
+                Txt(paused(it, now), Type.caption, colours.warnInk, maxLines = 1)
+            }
+        }
+    }
+    val hasExtras = foot.isNotEmpty() || pause != null
+    val markSize = Measure.mark(compact)
+    val gap = Measure.rowGap(compact)
+    if (icon == null) {
+        Row(modifier.padding(vertical = Measure.rowPadding(compact)), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            // The mark's foot sits 3 points under the name's baseline.
+            val nameStyle = Measure.name(compact)
+            val baseline = with(density) { (nameStyle.lineHeight.toDp() + nameStyle.fontSize.toDp() * 0.7f) / 2 }
+            MarkView(mark, markSize, Modifier.padding(top = baseline - markSize + 3.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Measure.lineGap(compact))) {
+                nameAndLine()
+                if (hasExtras) extras()
+            }
+        }
+    } else {
+        // The mark and the icon sit at the middle of the name and line (sc-12468), the icon as tall as those two.
+        val iconSize = if (compact) 34.dp else 40.dp
+        Column(modifier.padding(vertical = Measure.rowPadding(compact)), verticalArrangement = Arrangement.spacedBy(Measure.lineGap(compact))) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) {
+                MarkView(mark, markSize)
+                IconView(icon, iconSize)
+                Box(Modifier.weight(1f)) { nameAndLine() }
+            }
+            if (hasExtras) {
+                Column(Modifier.padding(start = markSize + gap + iconSize + gap), verticalArrangement = Arrangement.spacedBy(Measure.lineGap(compact))) {
+                    extras()
                 }
             }
         }
     }
 }
+
+/** Whether rows name their machine: the person's setting, unless the list's groups are machines already. */
+internal fun showsMachine(settings: ViewSettings): Boolean =
+    settings.showMachine && settings.grouping != Grouping.MACHINE && settings.grouping != Grouping.NODE
 
 private fun LazyListScope.transcripts(text: String, found: Found?, ask: () -> Unit, open: (String) -> Unit) {
     if (TranscriptSearch.problem(text) != null && found?.text != text) return

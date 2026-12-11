@@ -625,14 +625,17 @@ internal fun EditableRow(
                 }
             },
     ) {
+        // The row's full height, as the session rows' actions.
         if (drag.value < 0f) {
-            Box(
-                Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(with(density) { (-drag.value).toDp() }).background(colours.red).clickable {
-                    asking = false
-                    delete()
-                },
-                contentAlignment = Alignment.Center,
-            ) { Txt(action, Type.body, Color.White, maxLines = 1) }
+            Box(Modifier.matchParentSize()) {
+                Box(
+                    Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(with(density) { (-drag.value).toDp() }).background(colours.red).clickable {
+                        asking = false
+                        delete()
+                    },
+                    contentAlignment = Alignment.Center,
+                ) { Txt(action, Type.body, Color.White, maxLines = 1) }
+            }
         }
         Row(
             Modifier

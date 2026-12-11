@@ -137,6 +137,14 @@ object Symbols {
         }
     }
 
+    val desktopcomputer = symbol("desktopcomputer") {
+        stroke(1.6f) {
+            roundRect(2.5f, 3.5f, 21.5f, 16.5f, 2.5f)
+            moveTo(12f, 16.5f); lineTo(12f, 20.5f)
+            moveTo(8f, 20.5f); lineTo(16f, 20.5f)
+        }
+    }
+
     val textMagnifyingGlass = symbol("text.magnifyingglass") {
         stroke(1.9f) {
             moveTo(3f, 6f); lineTo(16f, 6f)

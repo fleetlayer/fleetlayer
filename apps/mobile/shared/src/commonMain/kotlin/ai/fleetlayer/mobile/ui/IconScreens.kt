@@ -521,13 +521,9 @@ private fun SavedPictures(chosen: String?, choose: (String) -> Unit) {
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             model.settings.pictures.forEach { picture ->
                 RemovesPicture(picture, removed = { if (chosen == picture) choose("") }, onClick = { choose(picture) }) {
-                    Box(
-                        Modifier
-                            .size(side)
-                            .then(if (chosen == picture) Modifier.border(2.5.dp, colours.accent, RoundedCornerShape(14.dp)) else Modifier)
-                            .padding(3.dp),
-                        contentAlignment = Alignment.Center,
-                    ) { IconView(IconChoice(image = picture), side - 6.dp) }
+                    // The chosen one's border lies on the picture's own edge, the same shape, with no gap between them.
+                    val border = if (chosen == picture) Modifier.border(2.5.dp, colours.accent, RoundedCornerShape(side * 0.26f)) else Modifier
+                    IconView(IconChoice(image = picture), side, border)
                 }
             }
             Spacer(Modifier.width(8.dp))

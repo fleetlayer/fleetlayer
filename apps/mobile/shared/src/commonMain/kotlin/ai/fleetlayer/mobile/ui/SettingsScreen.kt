@@ -129,6 +129,7 @@ fun SettingsScreen(push: (Route) -> Unit) {
                 }
                 row { PushRow(it, "Status marks", lineStart = TILED_LINE, leading = { SettingTile(Symbols.squareGrid) }) { push(Route.Marks) } }
                 row { PushRow(it, "Icons", lineStart = TILED_LINE, leading = { SettingTile(Symbols.photoOnRectangle) }) { push(Route.Icons) } }
+                row { ToggleRow(it, "Show machine", settings.showMachine, tile = Symbols.desktopcomputer) { on -> model.settings = model.settings.copy(showMachine = on) } }
                 row { ToggleRow(it, "Show tool steps", settings.expandTools, tile = Symbols.terminal) { on -> model.settings = model.settings.copy(expandTools = on) } }
                 // Said the positive way round: on unless the person stopped them.
                 row { ToggleRow(it, "Animations", !settings.still, tile = Symbols.sparkle) { on -> model.settings = model.settings.copy(still = !on) } }
