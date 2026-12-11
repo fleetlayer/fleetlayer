@@ -105,7 +105,9 @@ data class DemoOptions(
     val prompt: String? = null,
     /**
      * With `-demoExtras`, what `docs` asks without stopping (`-demoForm step`): `step`, one step for the person to do
-     * (a box to write in, Send and Done). Without it, a choice with a recommendation, and words.
+     * (a box to write in, Send and Done); `one`, one question with one pick (its choices sent on a tap); `yes-no`, a
+     * yes or no from deploy and nothing else waiting, so answering it leaves the list caught up. Without it, a choice
+     * with a recommendation, and words.
      */
     val form: String? = null,
     /**
@@ -248,7 +250,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     private var docsQueue = mutableListOf<JsonObject>()
 
     /** With `-demoExtras`: `docs` asked a question without stopping (sc-10287), until it's answered. */
-    private var formOpen = options.extras
+    private var formOpen = options.extras || options.form == "yes-no"
     private var view: JsonObject = obj("groups" to JsonArray(emptyList()), "icons" to JsonObject(emptyMap()))
     private var viewRev = 0
     private var rev = 1
@@ -943,9 +945,24 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 "approval" to obj("id" to "ap_1", "line" to APPROVAL_LINE, "from" to "release@studio", "verb" to "call", "to" to "tool:1password/reveal/deploy@secrets", "status" to "pending", "strong" to true),
             )
         }
+        // The yes or no waits alone: answered, the list is caught up.
+        if (options.form == "yes-no") {
+            val only = if (formOpen) {
+                listOf(
+                    obj(
+                        "id" to "form:server:deploy-1:f-1", "kind" to "question", "title" to "Run the migration on staging?", "from" to from("deploy", "server"),
+                        "where" to "anywhere", "done" to "answer", "form" to yesNo(), "askedAt" to (launched - 120.seconds).toEpochMilliseconds(),
+                    ),
+                )
+            } else {
+                emptyList()
+            }
+            return obj("rev" to todoRev(), "count" to only.size, "presence" to (options.presence ?: "unknown"), "items" to JsonArray(only))
+        }
         if (formOpen) {
             items += obj(
-                "id" to "form:server:docs-1:f-1", "kind" to "question", "title" to "Before I publish the install guide", "from" to from("docs", "server"),
+                "id" to "form:server:docs-1:f-1", "kind" to "question",
+                "title" to if (options.form == "one") "Publish the install guide now?" else "Before I publish the install guide", "from" to from("docs", "server"),
                 "where" to "anywhere", "done" to "answer", "form" to docsForm(), "askedAt" to (launched - 300.seconds).toEpochMilliseconds(),
             )
         }
@@ -1051,7 +1068,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     }
 
     /** What `docs` asks without stopping, with `-demoExtras`: a choice with a recommendation, and words; or a step. */
-    private fun docsForm(): JsonObject = if (options.form == "step") docsStep() else obj(
+    private fun docsForm(): JsonObject = if (options.form == "step") docsStep() else if (options.form == "one") docsChoice() else if (options.form == "yes-no") yesNo() else obj(
         "id" to "f-1", "version" to 1, "plugin" to "questions", "title" to "Before I publish the install guide", "topic" to "docs",
         "askedAt" to time(launched - 300.seconds),
         "questions" to JsonArray(
@@ -1067,6 +1084,39 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     ),
                 ),
                 obj("header" to "Leave out", "question" to "Anything the guide should leave out?", "kind" to "text", "options" to JsonArray(emptyList())),
+            ),
+        ),
+    )
+
+    /** One question with one pick (`-demoForm one`): its choices are buttons, sent on a tap. */
+    private fun docsChoice(): JsonObject = obj(
+        "id" to "f-1", "version" to 1, "plugin" to "questions", "topic" to "docs",
+        "askedAt" to time(launched - 300.seconds),
+        "questions" to JsonArray(
+            listOf(
+                obj(
+                    "question" to "Publish the install guide now?", "kind" to "one", "recommended" to 0, "other" to true,
+                    "options" to JsonArray(
+                        listOf(
+                            obj("label" to "Publish it"),
+                            obj("label" to "Wait for the screenshots", "description" to "They're being retaken this afternoon"),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+
+    /** A yes or no (`-demoForm yes-no`): two choices with nothing more to say, so two pills. */
+    private fun yesNo(): JsonObject = obj(
+        "id" to "f-1", "version" to 1, "plugin" to "questions", "topic" to "deploy",
+        "askedAt" to time(launched - 120.seconds),
+        "questions" to JsonArray(
+            listOf(
+                obj(
+                    "question" to "Run the migration on staging?", "kind" to "one", "other" to true,
+                    "options" to JsonArray(listOf(obj("label" to "Yes"), obj("label" to "No"))),
+                ),
             ),
         ),
     )
