@@ -41,7 +41,8 @@ fleetlayer-scheduler add --name "remind me: deploy" --to me@server --at 2026-11-
   (`Europe/London`). `--at`: one moment, in UTC with a `Z`, or `2026-11-28 15:00` with `--tz`. Exactly one of the
   three. `add` refuses an `at` already past and a name already in use, and refuses when no scheduler plugin is
   running for your user on this node ("no scheduler plugin has run on this node…": nothing would send it). Then
-  don't force it: tell your person, or ask the session on the machine that runs the scheduler. `--force` writes it
+  don't force it: the refusal names the nodes whose scheduler runs, so ask a session on one of them to add it (its
+  entry still messages sessions on any node), or tell your person. `--force` writes it
   anyway, only when you know a scheduler is about to start here.
 - `--skip-if-busy` drops a fire when the session is waiting on a person; by default it tries every minute until it
   gets through or the next fire comes.
