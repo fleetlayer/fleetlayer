@@ -174,6 +174,10 @@ pub struct Registry {
     sessions: RwLock<BTreeMap<String, Session>>,
     /// The session managers that have listed their sessions since the node started (`has_listed`).
     listed_by: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// The plugins the node started with that haven't yet listed their sessions or given up (`expect_plugins`). Until
+    /// none is left, a harness's names wait: a pane can't be told apart from another manager's session that manager
+    /// hasn't listed yet (sc-12206).
+    unsettled: std::sync::Mutex<std::collections::HashSet<String>>,
     changes: broadcast::Sender<Change>,
     /// Sessions a session manager can't name (`@<address>`) that a harness plugin named by their address: the unnamed
     /// ID, then the harness's ID and the plugin that said so. A harness whose agent the manager doesn't recognise (Gemini
@@ -229,6 +233,7 @@ impl Default for Registry {
         Registry {
             sessions: RwLock::default(),
             listed_by: Default::default(),
+            unsettled: Default::default(),
             changes: broadcast::channel(1024).0,
             aliases: Default::default(),
             said: Default::default(),
@@ -563,6 +568,11 @@ impl Registry {
     /// Take a harness plugin's names for unnamed sessions (its entries that carry an address), and move each unnamed
     /// session listed so far to its real ID.
     fn take_names(&self, plugin: &str, list: &[SessionInfo], sessions: &mut BTreeMap<String, Session>) {
+        // While the node starts, a manager that hasn't listed yet may run the session this harness names: Orca's chat,
+        // the one unnamed pane in a folder, took a herdr tab's session that herdr hadn't listed yet (sc-12206).
+        if self.settling() {
+            return;
+        }
         let mut aliases = self.aliases.lock().expect("aliases");
         aliases.retain(|_, (_, p)| p != plugin);
         for info in list {
@@ -612,6 +622,23 @@ impl Registry {
     pub fn has_listed(&self, plugin: Option<&str>) -> bool {
         let listed = self.listed_by.lock().unwrap_or_else(|e| e.into_inner());
         plugin.map_or(!listed.is_empty(), |p| listed.contains(p))
+    }
+
+    /// The plugins the node starts with: a harness's names wait until each has listed its sessions or given up
+    /// ([`Registry::plugin_settled`]).
+    pub fn expect_plugins(&self, names: impl IntoIterator<Item = String>) {
+        self.unsettled.lock().unwrap_or_else(|e| e.into_inner()).extend(names);
+    }
+
+    /// Plugin `plugin` listed its sessions, or stopped before it could. True when it was the last one the node waited
+    /// for: the harnesses' names can be taken now.
+    pub fn plugin_settled(&self, plugin: &str) -> bool {
+        let mut u = self.unsettled.lock().unwrap_or_else(|e| e.into_inner());
+        u.remove(plugin) && u.is_empty()
+    }
+
+    fn settling(&self) -> bool {
+        !self.unsettled.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
     }
 
     pub async fn replace(&self, plugin: &str, role: Role, mut list: Vec<SessionInfo>) -> Vec<String> {
@@ -2091,6 +2118,40 @@ mod tests {
         let s1 = r.get("s1").await.unwrap();
         assert_eq!((s1.manager.as_deref(), s1.tab()), (Some("herdr"), Some("mobile")), "still herdr's tab");
         assert!(r.get("@orca_session_id:c1").await.is_some());
+        // The same while the node starts, when the harness lists before herdr does: its names wait for every plugin.
+        let r = Registry::default();
+        r.expect_plugins(["herdr", "orca", "claude"].map(String::from));
+        let chat = at(
+            info("@orca_session_id:c1", "main", json!({"harness": "claude", "address": "orca_session_id:c1"})),
+            "/w",
+        );
+        r.replace("orca", Role::Manager, vec![chat]).await;
+        assert!(!r.plugin_settled("orca"));
+        let claude = at(info("s1", "", json!({"harness": "claude", "address": null, "deliverable": true})), "/w");
+        r.replace("claude", Role::Harness, vec![claude.clone()]).await;
+        assert!(!r.plugin_settled("claude"));
+        assert!(r.get("@orca_session_id:c1").await.is_some(), "the chat isn't taken before herdr lists");
+        r.replace("herdr", Role::Manager, vec![at(info("s1", "mobile", json!({"harness": "claude"})), "/w")]).await;
+        assert!(r.plugin_settled("herdr"), "the last one");
+        r.replace("claude", Role::Harness, vec![claude]).await;
+        let s1 = r.get("s1").await.unwrap();
+        assert_eq!((s1.manager.as_deref(), s1.tab()), (Some("herdr"), Some("mobile")), "herdr's tab");
+        assert!(r.get("@orca_session_id:c1").await.is_some(), "the chat stays apart");
+        // Once every plugin has listed, the one unnamed pane in a folder takes its name as before.
+        let r = Registry::default();
+        r.expect_plugins(["orca", "claude"].map(String::from));
+        let chat = at(
+            info("@orca_session_id:c1", "main", json!({"harness": "claude", "address": "orca_session_id:c1"})),
+            "/w",
+        );
+        r.replace("orca", Role::Manager, vec![chat]).await;
+        let claude = at(info("s1", "", json!({"harness": "claude", "address": null, "deliverable": true})), "/w");
+        r.replace("claude", Role::Harness, vec![claude.clone()]).await;
+        assert!(r.get("@orca_session_id:c1").await.is_some(), "not yet");
+        assert!(!r.plugin_settled("orca") && r.plugin_settled("claude"));
+        r.replace("claude", Role::Harness, vec![claude]).await;
+        assert!(r.get("@orca_session_id:c1").await.is_none(), "named now");
+        assert_eq!(r.get("s1").await.unwrap().manager.as_deref(), Some("orca"));
     }
 
     #[tokio::test]

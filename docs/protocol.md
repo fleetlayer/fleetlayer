@@ -197,7 +197,9 @@ A harness session that names no address (Codex can't say which pane shows a thre
 unnamed session of the same harness only when nothing else could be meant: exactly one such unnamed session in the
 same folder, and exactly one session of that harness without an address there in the plugin's list. Otherwise both
 stay listed apart, since a wrong join would send a person's words to another agent. Such a session, with no session
-manager, takes its status from the harness plugin.
+manager, takes its status from the harness plugin. While the node starts, a harness's sessions join none until every
+plugin has listed its sessions or failed to start: one manager's session could otherwise be taken for another's
+unnamed session before that manager lists it. Then each harness plugin is asked for its list again.
 
 For a say the node makes the same checks as for typing one (who may, the text, the pictures, written to the session's
 inbox first, whose files it passes), refuses it while a prompt shows, and passes the person's words exactly, with no

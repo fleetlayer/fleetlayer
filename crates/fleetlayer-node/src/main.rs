@@ -545,6 +545,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         crate::sealed_say::seal_by_config();
     }
     restart_needed::at_start(&node);
+    node.registry.expect_plugins(node.plugins.iter().filter(|p| p.config.enabled).map(|p| p.name().to_string()));
     for p in &node.plugins {
         tokio::spawn(plugins::supervise(node.clone(), p.clone()));
     }

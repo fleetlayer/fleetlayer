@@ -214,7 +214,9 @@ pub async fn supervise(node: Arc<Node>, plugin: Arc<PluginHandle>) {
     let mut backoff = Duration::from_secs(1);
     loop {
         let started = Instant::now();
-        let reason = match run_once(&node, &plugin).await {
+        let ran = run_once(&node, &plugin).await;
+        settled(&node, &plugin);
+        let reason = match ran {
             Ok(reason) => reason,
             Err(Fatal(reason)) => {
                 tracing::error!(plugin = plugin.name(), "{reason}; not restarting it");
@@ -350,6 +352,7 @@ async fn run_once(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Result<String
     if meta.roles.session_manager.is_some() || meta.roles.harness.is_some() {
         relist(node, plugin).await;
     }
+    settled(node, plugin);
     // Which harnesses it can start sessions with changed: the control plane hears it (`fleetlayer me`).
     if meta.roles.harness.is_some() {
         crate::me::announce(node).await;
@@ -469,6 +472,22 @@ pub async fn relist(node: &Arc<Node>, plugin: &Arc<PluginHandle>) -> Vec<String>
             vec![]
         }
     }
+}
+
+/// Plugin `plugin` has listed its sessions, or stopped before it could. When the node waited for no other, each
+/// harness lists again, so the names it gave while the node started are taken now ([`Registry::plugin_settled`]).
+fn settled(node: &Arc<Node>, plugin: &Arc<PluginHandle>) {
+    if !node.registry.plugin_settled(plugin.name()) {
+        return;
+    }
+    let node = node.clone();
+    tokio::spawn(async move {
+        for p in &node.plugins {
+            if p.roles().await.harness.is_some() {
+                relist(&node, p).await;
+            }
+        }
+    });
 }
 
 /// Read a plugin's sessions again soon, once however many times it asks within the wait.
