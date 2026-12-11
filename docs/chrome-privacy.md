@@ -19,7 +19,7 @@ haven't given it, Chrome's own pages (`chrome://`), other extensions' pages, or 
   agent up: Fleetlayer for Chrome sends it nowhere else.
 - **To your dashboard.** The side panel shows the agent's chat from the Fleetlayer dashboard address you type in. The
   dashboard is yours, or whoever runs your fleet, and the panel talks to it as your browser does to any site.
-- **To us: nothing.** DocSpring, Inc., which makes Fleetlayer, receives nothing from the extension. Everything the
+- **To us: nothing.** DocSpring, Inc., which makes Fleetlayer and publishes the extension, receives nothing from the extension. Everything the
   extension runs comes inside it; the side panel shows your dashboard's page in a frame, as a tab would.
 
 ## What it keeps
@@ -42,6 +42,6 @@ Removing the extension deletes all of it.
 
 ## Contact
 
-hello@fleetlayer.ai
+Fleetlayer for Chrome is published by DocSpring, Inc. Write to hello@fleetlayer.ai.
 
-Last changed: 10 December 2026.
+Last changed: 11 December 2026.
