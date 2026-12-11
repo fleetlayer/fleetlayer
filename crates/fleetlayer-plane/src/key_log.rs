@@ -154,6 +154,51 @@ mod tests {
         assert!(Binding::make("fr_x", "a\nkey", &a, 100).is_err());
     }
 
+    /// The bytes the phone app signs too (apps/mobile KeyLogTests checks the same hex), so the two can't drift.
+    #[test]
+    fn the_signed_bytes_match_the_phone_apps() {
+        // The envelope vector's admin (seed 01 01 …, kid gr2q7gf5lh6pzfdn), which the phone app's tests name too
+        let signer = EdSigner::new(crate::Key::from_seed(&[1; 32])).admin().clone();
+        assert_eq!(signer.kid, "gr2q7gf5lh6pzfdn");
+        let key = "fleetlayer-keys-v2/0123456789abcdef+1a2b3c4d+AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfG=";
+        let hex: String = bytes("fr_kxcqjhl3luc6xztrkjyuf2hvuh", key, &signer, 1_765_000_000)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(
+            hex,
+            "666c6565746c61796572206b6579206c6f672076310a726f6f742032393a66725f6b7863716a686c336c756336787a74726b6a79756632687675680a6b65792039313a666c6565746c617965722d6b6579732d76322f303132333435363738396162636465662b31613262336334642b4162436445664768496a4b6c4d6e4f705172537455765778597a303132333435363738392b2f416243644566473d0a7369676e65722036363a67723271376766356c6836707a66646e20456444534120696f6a6a3358514a385a583955747374504c70646373706e436238646c42496238335349416251506231770a61742031303a313736353030303030300a"
+        );
+    }
+
+    /// A phone's admin key is ES256 (its secure hardware's P-256): a binding it signs counts like a command line
+    /// device's (sc-12411), and one with its signature altered doesn't.
+    #[test]
+    fn a_phones_es256_binding_counts() {
+        struct P256(ring::signature::EcdsaKeyPair, Admin);
+        impl Signer for P256 {
+            fn admin(&self) -> &Admin {
+                &self.1
+            }
+            fn sign(&self, msg: &[u8]) -> Vec<u8> {
+                self.0.sign(&ring::rand::SystemRandom::new(), msg).unwrap().as_ref().to_vec()
+            }
+        }
+        let rng = ring::rand::SystemRandom::new();
+        let alg = &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING;
+        let pkcs8 = ring::signature::EcdsaKeyPair::generate_pkcs8(alg, &rng).unwrap();
+        let pair = ring::signature::EcdsaKeyPair::from_pkcs8(alg, pkcs8.as_ref(), &rng).unwrap();
+        let admin = Admin::new(crate::root::Alg::ES256, ring::signature::KeyPair::public_key(&pair).as_ref()).unwrap();
+        let phone = P256(pair, admin.clone());
+        let s = state(vec![admin]);
+        let bound = Binding::make("fr_x", KEY, &phone, 100).unwrap();
+        assert_eq!(bound.check(&s), Ok(KEY));
+        assert_eq!(vouched(KEY, &[serde_json::to_value(&bound).unwrap()], &s, 100, 300), Some(100));
+        let mut altered = bound.clone();
+        altered.at = 101;
+        assert!(altered.check(&s).is_err());
+    }
+
     #[test]
     fn bindings_round_trip_through_json() {
         let a = EdSigner::new(crate::Key::from_seed(&[1; 32]));

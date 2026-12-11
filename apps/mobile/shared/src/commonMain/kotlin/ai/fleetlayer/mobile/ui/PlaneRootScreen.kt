@@ -1,7 +1,9 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.app.KeyLogStanding
 import ai.fleetlayer.mobile.app.RecoveryKit
 import ai.fleetlayer.mobile.app.RootStanding
+import ai.fleetlayer.mobile.core.KeyLog
 import ai.fleetlayer.mobile.core.PlaneRootProblem
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -43,6 +45,8 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
     var recovering by remember { mutableStateOf(false) }
     val binding = remember(model.client) { model.sealingKeyBinding() }
     var reading by remember { mutableStateOf(false) }
+    var keyLog by remember { mutableStateOf<KeyLogStanding?>(null) }
+    var vouching by remember { mutableStateOf<KeyLogStanding.NotVouched?>(null) }
 
     fun run(work: suspend () -> Unit) {
         busy = true
@@ -61,7 +65,32 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
             }
         }
     }
-    fun refresh() = run { standing = roots?.standing() }
+    // Where the key log's key stands: a control plane that can't say leaves its section out, never the whole screen.
+    suspend fun keyLogStanding() {
+        val made = standing as? RootStanding.Made
+        keyLog = if (made?.admin == true) {
+            try {
+                roots?.keyLog()?.standing(made.state)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+    }
+    // After the kit is made or recovered, this admin phone vouches for the key log at once, as the command line does,
+    // but only the first time: a key that changed since an earlier binding waits for the person to look at it.
+    suspend fun vouchOnceMade() {
+        val made = standing as? RootStanding.Made
+        if (made?.admin == true) roots?.keyLog()?.vouchFirstTime(made.state)
+        keyLogStanding()
+    }
+    fun refresh() = run {
+        standing = roots?.standing()
+        keyLogStanding()
+    }
     LaunchedEffect(roots) { if (roots != null) refresh() }
 
     Pushed("Recovery kit", back) {
@@ -93,6 +122,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                             model.rootKit = roots?.make(s.plane, setupCode)
                             setupCode = ""
                             standing = roots?.standing()
+                            vouchOnceMade()
                         }
                     }
                 }
@@ -123,6 +153,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                             }
                         }
                     }
+                    if (s.admin) KeyLogSection(keyLog, enabled = !busy) { vouching = it }
                     if (s.keyGone) {
                         FormSection {
                             row {
@@ -160,12 +191,54 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                     model.rootKit = roots?.recover(recoveryCode)
                     recoveryCode = ""
                     standing = roots?.standing()
+                    vouchOnceMade()
                 }
             },
             dismiss = { recovering = false },
         )
     }
+    vouching?.let { v ->
+        Confirm(
+            "Vouch for key log key ${KeyLog.id(v.key)}?",
+            v.previous?.let {
+                "It was ${KeyLog.id(it)}. If you or whoever runs your control plane didn't change it, don't vouch: ask them first."
+            } ?: "Your machines then check signed records against it.",
+            "Vouch",
+            destructive = v.previous != null,
+            act = {
+                run {
+                    roots?.keyLog()?.vouch(v.key)
+                    keyLogStanding()
+                }
+            },
+            dismiss = { vouching = null },
+        )
+    }
     model.rootKit?.let { KitSheet(it) { model.rootKit = null } }
+}
+
+/**
+ * Whether one of the fleet key's admins vouches for the control plane's key log key (sc-12411): the footer says where
+ * it stands, and the button comes back whenever no current admin vouches for the key served now.
+ */
+@Composable
+private fun KeyLogSection(standing: KeyLogStanding?, enabled: Boolean, vouch: (KeyLogStanding.NotVouched) -> Unit) {
+    when (standing) {
+        is KeyLogStanding.Vouched -> FormSection(footer = "Your machines check signed records against it.") {
+            row { ValueRow(it, "Key log", KeyLog.id(standing.key), mono = true) }
+        }
+        is KeyLogStanding.NotVouched -> FormSection(
+            footer = if (standing.previous != null) {
+                "Your control plane's key log key changed from ${KeyLog.id(standing.previous)} to ${KeyLog.id(standing.key)} since an admin vouched for it, so your machines don't check records against it. If you or whoever runs it didn't change it, don't vouch: ask them first."
+            } else {
+                "No admin vouches for your control plane's key log yet, so your machines don't check records against it."
+            },
+            footerColour = colours.warnInk,
+        ) {
+            row { ButtonRow(it, "Vouch for the key log", enabled = enabled) { vouch(standing) } }
+        }
+        is KeyLogStanding.NoKey, null -> {}
+    }
 }
 
 /** The recovery kit, shown once: the code, and the page to print or keep in a password manager. */

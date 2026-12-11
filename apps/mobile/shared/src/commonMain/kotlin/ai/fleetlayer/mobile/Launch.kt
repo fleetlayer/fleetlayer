@@ -283,7 +283,7 @@ private fun demo(options: DemoOptions, scope: CoroutineScope, handoff: Folder? =
         transport = { endpoint ->
             when {
                 endpoint.address == DemoOptions.ADDRESS && options.root ->
-                    DemoPlane(DemoTransport(server, endpoint.address), options.launched.epochSeconds, rootless = options.page == "planeroot.new")
+                    DemoPlane(DemoTransport(server, endpoint.address), options.launched.epochSeconds, rootless = options.page == "planeroot.new", vouched = options.page == "planeroot.vouched")
                 endpoint.address in DEMO_ADDRESSES -> DemoTransport(server, endpoint.address)
                 else -> NoNetwork
             }

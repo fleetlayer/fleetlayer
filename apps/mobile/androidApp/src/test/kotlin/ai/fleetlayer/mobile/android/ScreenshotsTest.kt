@@ -127,7 +127,9 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // The fleet's recovery kit (sc-11335): before it's made, the kit just made, and the screen once it is.
             "recovery-kit-new" to Screen(listOf("-demoPage", "planeroot.new"), "Make the recovery kit"),
             "recovery-kit-made" to Screen(listOf("-demoPage", "planeroot.kit"), "Save the kit"),
-            "recovery-kit" to Screen(listOf("-demoPage", "planeroot"), "Fleet key"),
+            "recovery-kit" to Screen(listOf("-demoPage", "planeroot"), "Vouch for the key log"),
+            // The key log's key vouched for by this admin phone (sc-12411)
+            "recovery-kit-vouched" to Screen(listOf("-demoPage", "planeroot.vouched"), "Your machines check signed records against it."),
             // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
             "connect" to Screen(listOf("-fresh", "-demoPage", "signin.pair"), "Connect to laptop.\u200Btail1234.\u200Bts.\u200Bnet?"),
             "connect-long" to Screen(listOf("-fresh", "-demoPage", "signin.pair.long"), "Connect to studio-workstation-2.\u200Btailnet-abc123.\u200Bts.\u200Bnet:8443?"),
