@@ -32,8 +32,7 @@ fleet: https://fleet.example.com        # your control plane's public address
 
 - **`fleet:`**: the page they land on after making their passkey tells them to install the app and shows this
   address, with an **Open in the Fleetlayer app** button and a QR code. Without it, the page tells them to ask you
-  for the address. On a fleet reached through Fleetlayer's relay, the page points to the dashboard and to Tailscale
-  instead, since today's apps can't yet check it's really talking to your computer there.
+  for the address.
 - **The app** signs in through the service's built-in `mobile` client. Everyone may use it by default; nothing else
   needs a rule.
 

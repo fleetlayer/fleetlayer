@@ -21,8 +21,8 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
   control plane and keep its account, move `tls.dir` the way you'd move any secret: encrypted, never in the clear.
 - **Its certificate key stays the same across renewals**, so its pin does too: the SHA-256 of the certificate's public
   key, shown as `tls.pin` in `/healthz`. The QR code `fleetlayer up` and `fleetlayer phone` print through the relay
-  carries it, so the phone app can refuse any other server answering for the name, even one with a valid certificate
-  (once the pairing link reaches the app: today's apps can't check it). A control plane that
+  carries it, so the phone app can refuse any other server answering for the name, even one with a valid certificate.
+  A control plane that
   moved without `tls.dir`, or whose key file was lost, has a new key and pin: phones paired by QR code then need a new
   code. Changing the key on purpose works the same way for now (delete the key file in `tls.dir`, restart, scan again).
 - **A key file its group can read is still used, and reported.** On Kubernetes, a pod's `fsGroup` makes every file on
