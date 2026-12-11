@@ -82,7 +82,8 @@ its tools is running. So Codex sessions' questions show on the phone, the dashbo
   session's first, then high priority, then the oldest. With `--json`, one line `{questions: [{sessionId, node, tab,
   address, mine, ended?, form}], nodes: [{node, online, questions}]}` (each node, whether it's linked now and how many
   of the questions are its own, so a linked node with none is told apart from an offline one), again on each change with `--follow`, and `{error}` while the node or the control
-  plane can't be reached. `ended` is when the asking session ended, on a question whose session has (the plain list
+  plane can't be reached, or when the control plane's view lists no nodes at all (without `--follow`, that prints
+  the questions with `nodes: null` and exits non-zero: no list is never shown as an empty one). `ended` is when the asking session ended, on a question whose session has (the plain list
   marks it "(session ended: answering resumes it)").
 - `fleetlayer ask answer <session> <question ID> --version <n> --answers '<json>'`: answer from this session's
   terminal, one answer per question (`[{"chosen": [0]}, {"text": "eu first"}]`, options counted from 0). It prints

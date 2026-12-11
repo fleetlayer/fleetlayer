@@ -149,14 +149,6 @@ async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: b
             }
         }
     }
-    if forms {
-        // The questions' view names no nodes: what it shows is in the sessions.
-        fleet.as_object_mut().map(|o| o.remove("nodes"));
-        return Ok(fleet);
-    }
-    // Whether this node may seal its summaries to the admins' devices (sc-9683): only a machine that's
-    // the admins'. A member's own sessions stay hers.
-    fleet["adminDevices"] = json!(crate::authz::admins_node(app, tenant, node).await);
     // Nodes too: one this node may read nothing of (not even `-@<node>`) isn't shown at all.
     if let Some(nodes) = fleet["nodes"].as_array_mut() {
         let all = std::mem::take(nodes);
@@ -167,6 +159,17 @@ async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: b
             }
         }
     }
+    if forms {
+        // Each node only by name and whether it's linked, as the dashboard's questions view shows them, so a node with
+        // no questions is told apart from one that's offline (sc-11938; `fleetlayer ask pending` showed none).
+        for n in fleet["nodes"].as_array_mut().into_iter().flatten() {
+            *n = json!({"name": n["name"], "online": n["online"] == json!(true)});
+        }
+        return Ok(fleet);
+    }
+    // Whether this node may seal its summaries to the admins' devices (sc-9683): only a machine that's
+    // the admins'. A member's own sessions stay hers.
+    fleet["adminDevices"] = json!(crate::authz::admins_node(app, tenant, node).await);
     Ok(fleet)
 }
 

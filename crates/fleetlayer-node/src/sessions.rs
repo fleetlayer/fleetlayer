@@ -860,6 +860,12 @@ impl Registry {
                 s.meta.deliverable = None;
                 s.meta.queued = None;
             }
+            // Another plugin's questions stay: a session manager that restarts lists the session again, and the
+            // questions with it (they used to go until the node restarted, and Needs you lost them).
+            if s.manager.is_none() && s.harness_plugin.is_none() && s.ended.is_none() && s.meta.forms.is_some() {
+                s.ended = Some(Ended { at: Timestamp::now(), how: How::TabClosed });
+                s.meta.running = Some(false);
+            }
             s.manager.is_some() || s.harness_plugin.is_some() || s.ended.is_some()
         });
         drop(sessions);

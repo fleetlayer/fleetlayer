@@ -272,3 +272,29 @@ async fn the_dashboard_waits_on_the_questions_view_as_its_person() {
     assert_eq!(next["sessions"][0]["meta"]["forms"][0]["id"], "q_1");
     assert!(next["sessions"][0]["meta"].get("status").is_none(), "nothing that changes with its work");
 }
+
+#[tokio::test]
+async fn a_nodes_questions_view_names_each_node_it_may_read() {
+    // `fleetlayer ask pending` reads this view through its node: without the nodes, a node with no questions looked
+    // like one that had gone (sc-11938's list was empty there).
+    let app = app().await;
+    crate::authz::store(&app.db, DEFAULT_TENANT, "version: 2\ndefault: allow\n").await.unwrap();
+    for name in ["laptop", "box"] {
+        sqlx::query("INSERT INTO nodes (tenant, name, token_hash, created_at) VALUES ('default', ?, ?, 0)")
+            .bind(name)
+            .bind(format!("h-{name}"))
+            .execute(&app.db)
+            .await
+            .unwrap();
+    }
+    session_with(&app, "s1", json!({"tab": "api", "status": "idle", "forms": [{"id": "q_1"}]})).await;
+    let v = crate::fleet_view::for_node(&app, DEFAULT_TENANT, "laptop", json!({"forms": true})).await.unwrap();
+    // The same nodes as its full view (one it may read nothing of isn't named), each only by name and whether linked.
+    let full = crate::fleet_view::for_node(&app, DEFAULT_TENANT, "laptop", json!({})).await.unwrap();
+    let names = |v: &Value| v["nodes"].as_array().unwrap().iter().map(|n| n["name"].clone()).collect::<Vec<_>>();
+    assert_eq!(names(&v), names(&full));
+    assert!(names(&v).contains(&json!("laptop")));
+    assert!(v["nodes"].as_array().unwrap().iter().all(|n| n.as_object().unwrap().len() == 2 && n["online"] == false));
+    assert_eq!(v["sessions"][0]["meta"]["forms"][0]["id"], "q_1");
+    assert!(v.get("adminDevices").is_none(), "only what the questions view needs");
+}

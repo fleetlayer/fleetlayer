@@ -61,6 +61,9 @@ enum Command {
 struct Config {}
 
 const NODE_TIMEOUT: Duration = Duration::from_secs(20);
+/// After a start, the pauses (in seconds) before showing again the questions the node couldn't take yet; then every
+/// minute.
+const QUICK_RETRY: [u64; 4] = [2, 4, 8, 16];
 /// How long a resume through the control plane may take: a session start waits for the agent to take input.
 const RESUME_TIMEOUT: Duration = Duration::from_secs(150);
 /// How long the person's device waits to hear what became of an answer to an ended session (its resume) before it's
@@ -197,7 +200,13 @@ impl Plugin {
             Err(e) if e.code == code::REFUSED && e.message.starts_with("no session") => {
                 self.unshown.lock().await.insert(session_id.to_string());
             }
-            Err(e) => tracing::warn!("couldn't show {session_id}'s questions: {}", e.message),
+            Err(e) => {
+                tracing::warn!("couldn't show {session_id}'s questions: {}", e.message);
+                // A node that didn't answer in time is asked again; forms it calls invalid stay as they are.
+                if e.code != code::INVALID_PARAMS {
+                    self.unshown.lock().await.insert(session_id.to_string());
+                }
+            }
         }
     }
 
@@ -427,6 +436,18 @@ impl Plugin {
         let sessions = self.store.lock().await.as_ref().map(Store::sessions).unwrap_or_default();
         for s in sessions {
             self.show(&s).await;
+        }
+        // Right after the node starts its session managers haven't listed yet: try again soon, so the questions are
+        // back within seconds of a deploy rather than a minute.
+        for secs in QUICK_RETRY {
+            if self.unshown.lock().await.is_empty() || self.peer().map_or(true, Peer::is_closed) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            let unshown: Vec<String> = self.unshown.lock().await.iter().cloned().collect();
+            for s in unshown {
+                self.show(&s).await;
+            }
         }
         loop {
             let unshown: Vec<String> = self.unshown.lock().await.iter().cloned().collect();
