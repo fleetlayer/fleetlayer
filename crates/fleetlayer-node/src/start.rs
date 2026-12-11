@@ -864,9 +864,13 @@ fn build_args(
     spec: &StartSpec,
     with_mcp: bool,
 ) -> Result<Vec<String>, RpcError> {
-    let mut own = node.harnesses.get(harness).map(|h| h.args.clone()).unwrap_or_default();
+    // node.yaml's arguments (the harness's and a preset's) are how the node runs the agent in a terminal. A chat's
+    // manager runs it its own way, in the permission mode and the rest of the chat's own settings there: none of
+    // them apply, as with any session the person starts in that app (sc-12206).
+    let chat = spec.surface.as_deref() == Some("chat");
+    let mut own = if chat { vec![] } else { node.harnesses.get(harness).map(|h| h.args.clone()).unwrap_or_default() };
     // A preset's own arguments come after the harness's.
-    if let Some(name) = &spec.preset {
+    if let Some(name) = spec.preset.as_ref().filter(|_| !chat) {
         let p = preset(node, name)?;
         if !p.args.is_empty() && !with_mcp {
             // with_mcp is off when a harness plugin creates the session (Codex, through its daemon): its command line
@@ -1612,6 +1616,17 @@ mod tests {
         assert!(joined.contains("--model opus"), "{joined}");
         let e = super::plan(&node, &spec("Nope")).await.err().unwrap();
         assert!(e.message.contains("has no preset \"Nope\" (it has: Deep review)"), "{e:?}");
+        // node.yaml's arguments go to a terminal, never to a chat, which runs in its own settings' mode.
+        std::sync::Arc::get_mut(&mut node).expect("only this test holds it").harnesses.insert(
+            "claude".into(),
+            crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()], models: None },
+        );
+        let joined = super::plan(&node, &spec("Deep review")).await.unwrap().args.join(" ");
+        assert!(joined.contains("--dangerously-skip-permissions --append-system-prompt Review only"), "{joined}");
+        let chat = StartSpec { surface: Some("chat".into()), ..spec("Deep review") };
+        let joined = super::plan(&node, &chat).await.unwrap().args.join(" ");
+        assert!(!joined.contains("dangerously") && !joined.contains("Review only"), "{joined}");
+        assert!(joined.contains("--model opus"), "the preset's model and effort still apply: {joined}");
         let clash = StartSpec { model: Some("haiku".into()), ..spec("Deep review") };
         let e = super::plan(&node, &clash).await.err().unwrap();
         assert!(e.message.contains("runs model opus, not haiku"), "{e:?}");

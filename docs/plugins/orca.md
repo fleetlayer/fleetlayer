@@ -50,11 +50,10 @@ have no channel of their own.
   the worktrees: add the repository in Orca first. Without `--manager`, a session opens in the first session manager
   in `node.yaml` that can open one, and `fleetlayer up` lists Orca after herdr, Rex and tmux.
 - **Starting as a chat.** Add `--chat` to open Claude Code in Orca's chat panel instead of a terminal, with the first
-  prompt sent once the chat is ready. A chat takes its permission mode and its account from Orca's chat settings, and
-  only a model and an effort from Fleetlayer: when `node.yaml`'s arguments for Claude Code set anything else (a
-  permission mode, `--dangerously-skip-permissions`), the start is refused, naming the argument, rather than opening a
-  chat that runs differently from what you set. So a chat runs in the permission mode Orca's chat panel is set to
-  (its Agent permissions setting), whatever Fleetlayer uses for terminals: set it there. An approval to start a session
+  prompt sent once the chat is ready. Orca runs a chat its own way: it takes its permission mode and its account from
+  Orca's chat settings (Agent permissions), like a chat you open in Orca yourself, and only a model and an effort from
+  Fleetlayer. The arguments `node.yaml` gives Claude Code (`harnesses:` and a preset's `args:`, such as
+  `--dangerously-skip-permissions`) are for terminals and don't apply to a chat. An approval to start a session
   names a chat, and approving one in a terminal doesn't approve it as a chat. Fleetlayer's own tools reach a chat only if Claude Code's settings name
   the `fleetlayer` MCP server. Other session managers refuse `--chat`, and so does Orca when chats are off on that host.
 - **Closing and interrupting.** Closing a session closes its Orca terminal. Interrupting presses Esc.
