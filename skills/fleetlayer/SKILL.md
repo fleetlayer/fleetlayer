@@ -676,7 +676,8 @@ terminal, and keep the kit where no agent can read it. You may run `fleetlayer p
 admins; if it says the fleet key changed, was rolled back, or that the address now shows another control plane, stop and tell the
 person. Never run it with `--repin`: re-pinning is the person's call, made at their terminal. `fleetlayer plane root seal-key` and
 `fleetlayer plane root key-log` (vouching for the control plane's key transparency log key) ask for the device's passphrase
-too: they're the person's to run, like `init`, and so is `fleetlayer plane root sign-policy`,
+too: they're the person's to run, like `init` (where their only admin is a phone, it's **Vouch for the key log** on its
+Settings, Recovery kit screen: tell them, nothing more), and so is `fleetlayer plane root sign-policy`,
 which signs the access policy. The same goes for `fleetlayer plane chain` (`start`, `show`, `revoke`, `add-node`, `add-device`, `join`, `approve`, `deny`: a person's
 [device chain](https://fleetlayer.ai/docs/device-chains/)), which opens that key with its passphrase: suggest the
 command, and let the person run it. `start`, `add-device`, `approve` and `sign-policy` ask at the terminal

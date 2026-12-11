@@ -45,6 +45,10 @@ class PlaneRootsTests {
     /** The plane's ID from fixed card keys: the same value `fleetlayer_plane`'s test pins. */
     private val plane = "fp_6xivncmyupqlp7upwdevwlwkg4"
 
+    private companion object {
+        const val LOG_KEY = "fleetlayer-keys-v2/0123456789abcdef+1a2b3c4d+AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfG="
+    }
+
     /** A control plane: its card, the root's versions, and taking a version as `plane_root::accept` does. */
     private inner class FakePlane : Transport {
         val versions = mutableListOf<PlaneRootVersion>()
@@ -321,6 +325,52 @@ class PlaneRootsTests {
         assertEquals(listOf("lee"), pairing.list().map { it.handle })
         pairing.unpair("k1")
         assertEquals(listOf("k1"), server.revoked)
+    }
+
+    /** A control plane's key log (sc-12411): its key, and the bindings sent to it, served as they came. */
+    private inner class KeyLogPlane(val inner: FakePlane, var key: String = LOG_KEY) : Transport {
+        val bindings = mutableListOf<String>()
+
+        override suspend fun send(request: APIRequest): TransportResponse = when (request.path) {
+            ".well-known/fleetlayer-key-log" ->
+                TransportResponse(200, """{"key":"$key","bindings":[${bindings.joinToString(",")}]}""".encodeToByteArray())
+            "v1/key-log/bindings" -> {
+                bindings += request.body!!.decodeToString()
+                TransportResponse(200, """{"ok":true}""".encodeToByteArray())
+            }
+            else -> inner.send(request)
+        }
+    }
+
+    @Test
+    fun theAdminPhoneVouchesForTheKeyLogsKeyAndSeesWhenItChanges() = runTest {
+        val server = KeyLogPlane(FakePlane())
+        val hardware = SoftHardware()
+        val roots = roots(server, hardware)
+        roots.make(plane, "frs_good")
+        val state = (roots.standing() as RootStanding.Made).state
+        val keyLog = roots.keyLog()
+        assertEquals(KeyLogStanding.NotVouched(LOG_KEY, before = false), keyLog.standing(state))
+
+        keyLog.vouch()
+        assertEquals("Vouch for your control plane's key log", hardware.prompts.last())
+        val sent = readJson(server.bindings.single()) { it.asObject() }
+        assertEquals(state.root, sent["root"]!!.asString())
+        assertEquals(state.admins.single().toJson(), sent["signer"])
+        assertEquals(KeyLogStanding.Vouched(LOG_KEY), keyLog.standing(state))
+
+        // The control plane's key log key changes: the binding was for the old one
+        server.key = LOG_KEY.replace("1a2b3c4d", "4d3c2b1a")
+        assertEquals(KeyLogStanding.NotVouched(server.key, before = true), keyLog.standing(state))
+
+        // A binding with its signature swapped for another's doesn't count, and neither does the unkeyed key
+        server.key = LOG_KEY
+        server.bindings[0] = server.bindings[0].replace(Regex("\"sig\":\"[^\"]+\""), "\"sig\":\"${PlaneRoot.base64url(ByteArray(70))}\"")
+        assertIs<KeyLogStanding.NotVouched>(keyLog.standing(state))
+        server.key = ai.fleetlayer.mobile.core.KeyLog.UNKEYED_KEY
+        assertIs<KeyLogStanding.NoKey>(keyLog.standing(state))
+        assertContains(problem { keyLog.vouch() }, "key_log_key_file")
+        assertEquals(1, server.bindings.size)
     }
 
     @Test

@@ -216,6 +216,9 @@ class PlaneRoots(
     /** The browsers paired with the plane, which this phone pairs and unpairs as one of the root's admins. */
     fun browsers(): BrowserPairing = BrowserPairing(client, this, crypto, now)
 
+    /** Vouching for the control plane's key log key with this phone's admin key, and where that stands (sc-12411). */
+    fun keyLog(): KeyLogBinding = KeyLogBinding(client, this, crypto, now)
+
     /** Why this phone can't hold an admin key (no secure hardware, no face or fingerprint set up); null when it can. */
     fun unavailable(): String? = hardware.unavailable()
 

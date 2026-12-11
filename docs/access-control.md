@@ -1240,7 +1240,9 @@ the log.
   says so when it starts checking. A node that doesn't trust its control plane (a hosted cell's) takes no new root or policy
   version until node.yaml lists witnesses.
 - **Until an admin vouches for the log's key.** A control plane set up before the key log has no admin binding for its
-  key until an admin runs `fleetlayer plane root key-log` once. Until then a node that trusts its control plane and
+  key until an admin vouches for it once: `fleetlayer plane root key-log` on a command line admin device, or **Vouch for
+  the key log** on an admin phone (Settings, Recovery kit), which a phone also does by itself when it makes or recovers
+  the fleet key. Until then a node that trusts its control plane and
   has no witnesses takes signed records unchecked against the log, as before it, and its health says why; a node with
   witnesses, or one that doesn't trust its control plane, takes none. Once a node has kept a key it stands by it: a
   binding that later goes missing never makes it take records unchecked.

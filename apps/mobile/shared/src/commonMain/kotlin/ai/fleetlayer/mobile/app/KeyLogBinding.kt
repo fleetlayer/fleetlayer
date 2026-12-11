@@ -1,0 +1,104 @@
+package ai.fleetlayer.mobile.app
+
+import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.KeyLog
+import ai.fleetlayer.mobile.core.PlaneRootAdmin
+import ai.fleetlayer.mobile.core.PlaneRootCrypto
+import ai.fleetlayer.mobile.core.PlaneRootProblem
+import ai.fleetlayer.mobile.core.PlaneRootState
+import ai.fleetlayer.mobile.core.asArray
+import ai.fleetlayer.mobile.core.asObject
+import ai.fleetlayer.mobile.core.asString
+import ai.fleetlayer.mobile.core.readJson
+import ai.fleetlayer.mobile.core.requestBody
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonElement
+
+/** Where the key log's key stands for the fleet key ([KeyLogBinding.standing]). */
+sealed class KeyLogStanding {
+    /** One of the fleet key's admins vouches for the key the control plane serves: machines check records against it. */
+    data class Vouched(val key: String) : KeyLogStanding()
+
+    /** No admin vouches for the key served now. `before`: one vouched for another key, so it has changed since. */
+    data class NotVouched(val key: String, val before: Boolean) : KeyLogStanding()
+
+    /** The control plane serves no key of its own (no key_log_key_file), or none at all: nothing to vouch for. */
+    data class NoKey(val why: String) : KeyLogStanding()
+}
+
+/**
+ * Vouching for the control plane's key log key with this phone's admin key (sc-12411, docs/plane-root.md): the
+ * binding, signed with the admin key, goes to `POST /v1/key-log/bindings`, as `fleetlayer plane root key-log` sends
+ * one from a command line admin. Machines take records only with a log key one of the fleet key's admins vouches for
+ * now, so a fleet whose only admin is a phone needs this. The admin key asks for the person's face or fingerprint each
+ * time.
+ */
+class KeyLogBinding(
+    private val client: Client<*>,
+    private val roots: PlaneRoots,
+    private val crypto: PlaneRootCrypto,
+    /** Seconds since 1970. */
+    private val now: () -> Long,
+) {
+    /** Where the key log's key stands for the fleet key `s`, from what the control plane serves now. */
+    suspend fun standing(s: PlaneRootState): KeyLogStanding {
+        val (key, bindings) = served() ?: return KeyLogStanding.NoKey(NO_LOG)
+        KeyLog.refusal(key)?.let { return KeyLogStanding.NoKey(it) }
+        if (KeyLog.vouched(key, bindings, s, crypto)) return KeyLogStanding.Vouched(key)
+        val before = bindings.any { b -> runCatching { b.asObject().getValue("root").asString() == s.root }.getOrDefault(false) }
+        return KeyLogStanding.NotVouched(key, before)
+    }
+
+    /** Signs the binding of the key the control plane serves now (asking for the person's face or fingerprint) and sends it. */
+    suspend fun vouch() {
+        val (key, _) = served() ?: throw PlaneRootProblem(NO_LOG)
+        KeyLog.refusal(key)?.let { throw PlaneRootProblem(it) }
+        val at = now()
+        lateinit var signer: PlaneRootAdmin
+        lateinit var root: String
+        val signed = roots.signAsAdmin("Vouch for your control plane's key log") { state, kid ->
+            signer = state.admins.firstOrNull { it.kid == kid } ?: throw PlaneRootProblem("This phone isn't one of your fleet's admin devices.")
+            root = state.root
+            KeyLog.bytes(root, key, signer, at)
+        }
+        val body = KeyLog.json(root, key, signer, at, signed.signature)
+        // Once the signed binding has gone, the answer is the control plane's: the screen closing doesn't cancel it.
+        val answer = withContext(NonCancellable) {
+            try {
+                client.transport.send(APIRequest(method = "POST", path = "v1/key-log/bindings", body = requestBody(body)))
+            } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw PlaneRootProblem("Couldn't reach the control plane. Asking again is safe.")
+            }
+        }
+        if (answer.status !in 200..299) throw PlaneRootProblem(BrowserPairing.refusal(answer))
+    }
+
+    /** The key log's key and its bindings, as `GET /.well-known/fleetlayer-key-log` serves them; null when it serves none. */
+    private suspend fun served(): Pair<String, List<JsonElement>>? {
+        val answer = try {
+            client.transport.send(APIRequest(path = ".well-known/fleetlayer-key-log"))
+        } catch (e: kotlin.coroutines.cancellation.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            throw PlaneRootProblem("Couldn't reach the control plane.")
+        }
+        if (answer.status == 404) return null
+        if (answer.status !in 200..299) throw PlaneRootProblem(BrowserPairing.refusal(answer))
+        return try {
+            readJson(answer.body.decodeToString()) { json ->
+                val o = json.asObject()
+                o.getValue("key").asString() to (o["bindings"]?.asArray() ?: emptyList())
+            }
+        } catch (_: Exception) {
+            throw PlaneRootProblem("The control plane's key log answer isn't one this phone reads.")
+        }
+    }
+
+    private companion object {
+        const val NO_LOG = "Your control plane doesn't keep a key log yet."
+    }
+}

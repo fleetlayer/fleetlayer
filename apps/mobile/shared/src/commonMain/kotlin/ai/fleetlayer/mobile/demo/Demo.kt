@@ -117,7 +117,8 @@ data class DemoOptions(
     /**
      * The made-up fleet's plane has a root, and this phone is its admin (`-demoRoot`), for the pictures and the simulator's
      * checks of pairing a browser ([DemoPlane]). The `planeroot`, `browsers` and `pair` pages turn it on too;
-     * `planeroot.new` shows the plane before its root is made, and `planeroot.kit` the kit just made.
+     * `planeroot.new` shows the plane before its root is made, `planeroot.kit` the kit just made, and
+     * `planeroot.vouched` the key log's key vouched for (sc-12411).
      */
     val root: Boolean = false,
     /**
@@ -194,7 +195,7 @@ data class DemoOptions(
                 prompt = after("-demoPrompt"),
                 form = after("-demoForm"),
                 share = "-demoShare" in arguments,
-                root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "planeroot.new", "planeroot.kit", "browsers", "pair"),
+                root = "-demoRoot" in arguments || after("-demoPage") in setOf("planeroot", "planeroot.new", "planeroot.kit", "planeroot.vouched", "browsers", "pair"),
                 blip = after("-demoBlip")?.let { raw -> Blip.entries.firstOrNull { it.name.lowercase() == raw } },
                 one = after("-demoFleet") == "one",
                 working = "-demoWorking" in arguments,

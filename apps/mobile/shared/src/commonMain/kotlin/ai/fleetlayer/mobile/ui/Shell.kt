@@ -138,7 +138,7 @@ data class Start(
         get() = when (page) {
             null -> null
             "icon", "view", "view.custom", "groups", "new" -> Tab.SESSIONS.number
-            "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "planeroot.new", "planeroot.kit", "browsers", "pair" -> Tab.SETTINGS.number
+            "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "planeroot.new", "planeroot.kit", "planeroot.vouched", "browsers", "pair" -> Tab.SETTINGS.number
             else -> if (page.startsWith("ap_") || page.startsWith("todo")) Tab.TODO.number else null
         }
 
@@ -149,7 +149,7 @@ data class Start(
             "mark.working" -> listOf(Route.Marks, Route.MarkColour(StatusMark.WORKING))
             "icons", "rule" -> listOf(Route.Icons)
             "approver" -> listOf(Route.Approver)
-            "planeroot", "planeroot.new", "planeroot.kit" -> listOf(Route.PlaneRoot)
+            "planeroot", "planeroot.new", "planeroot.kit", "planeroot.vouched" -> listOf(Route.PlaneRoot)
             "browsers", "pair" -> listOf(Route.PlaneRoot, Route.Browsers)
             else -> emptyList()
         }
