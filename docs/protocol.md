@@ -1168,9 +1168,12 @@ or a desktop app. The plugin keeps each question; the node only shows it and pas
   answer. It's checked as their `answer` on the session (shares included); the node
   refuses it when the form has a `to` naming someone else. An agent, a node or a service sending a form's answer by any
   other route than these two is refused, whatever it says about who answered. The control plane names the person
-  (`by: {person, from, at}`, `from` their device's name or the app's token name) and sends it to the session's node
+  (`by: {person, from, at, id}`, `from` their device's name or the app's token name, `id` their person ID, which a
+  sealed answer's signer must be) and sends it to the session's node
   (`SessionAction` `form_answer`), which asks the form's plugin with `_fleetlayer.dev/form/answer`
-  `{sessionId, formId, version, answers, by, dismiss?}` (20 seconds to answer). The person's Needs you list
+  `{sessionId, formId, version, answers, by, dismiss?}` (20 seconds to answer). The plugin takes only the first answer
+  to each version of a form and answers any later one as answered: the node passes a sealed answer sent again on to
+  it, so a plugin that owns forms must keep to this. The person's Needs you list
   over these and approvals is `GET /v1/todo` ([Needs you](plugins/questions.md#needs-you)).
 - **From a terminal.** A session's node may send an answer typed in that session's terminal (Claude Code's Fleetlayer
   plugin, [Questions in Claude Code's terminal](plugins/claude-code-terminal.md)): local `node/form_answer` `{caller,

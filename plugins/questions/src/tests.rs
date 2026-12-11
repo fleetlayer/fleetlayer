@@ -27,7 +27,7 @@ fn ship() -> Ask {
 }
 
 fn by(person: &str) -> AnsweredBy {
-    AnsweredBy { person: person.into(), from: "iPhone".into(), at: Timestamp::now() }
+    AnsweredBy { person: person.into(), from: "iPhone".into(), at: Timestamp::now(), id: None }
 }
 
 fn answer(id: &str, version: u32, person: &str) -> FormAnswer {

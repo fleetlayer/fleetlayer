@@ -558,7 +558,17 @@ mod sealed_say {
         let open = |sealed: String, version: u32, question: usize, chosen: Vec<u32>| {
             let node = hers.clone();
             async move {
-                crate::sealed_say::open_answer(&node, "sid-1", "f-deploy", version, question, &chosen, &sealed).await
+                crate::sealed_say::open_answer(
+                    &node,
+                    "sid-1",
+                    "f-deploy",
+                    version,
+                    question,
+                    &chosen,
+                    Some("p_a"),
+                    &sealed,
+                )
+                .await
             }
         };
 
@@ -578,6 +588,13 @@ mod sealed_say {
         assert!(e.message.contains("another message") || e.message.contains("another question"), "{}", e.message);
         let e = open(answer("f-other", 2, 0, vec![1], "no"), 2, 0, vec![1]).await.unwrap_err();
         assert!(e.message.contains("another message") || e.message.contains("another question"), "{}", e.message);
+
+        // The plane says someone else answered (or no one): the signer settles who said it.
+        let s = answer("f-deploy", 2, 0, vec![1], "not yet");
+        for who in [Some("p_b"), None] {
+            let e = crate::sealed_say::open_answer(&hers, "sid-1", "f-deploy", 2, 0, &[1], who, &s).await.unwrap_err();
+            assert!(e.message.contains("another person"), "{}", e.message);
+        }
 
         // A say isn't an answer, and an answer isn't a say.
         let id = fleetlayer_protocol::sealed_say::answer_id("f-deploy", 2, 0);

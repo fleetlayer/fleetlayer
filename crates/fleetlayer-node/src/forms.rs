@@ -119,9 +119,9 @@ pub async fn answer(node: &Node, session: &Session, a: Given, caller: &str) -> R
             if a.text.is_some() {
                 return Err(RpcError::invalid_params("a sealed answer's words go only inside it"));
             }
+            let (sid, signer) = (&session.session_id, by.id.as_deref());
             a.text =
-                crate::sealed_say::open_answer(node, &session.session_id, &form_id, version, i, &a.chosen, &sealed)
-                    .await?;
+                crate::sealed_say::open_answer(node, sid, &form_id, version, i, &a.chosen, signer, &sealed).await?;
         }
     }
     if dismiss {
