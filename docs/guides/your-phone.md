@@ -2,14 +2,15 @@
 
 The Fleetlayer app shows every agent on every computer in your fleet: what each is doing, the questions and approvals
 waiting on you, and their conversations, where you can type a reply. It's free on the
-[App Store](https://apps.apple.com/app/fleetlayer/id6841242922). An Android app is built but not released yet.
+[App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and
+[Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app).
 
 ## Connect your phone
 
 On your computer:
 
 1. Run `fleetlayer phone` (or `fleetlayer up` the first time). It ends with a QR code.
-2. Scan it with your phone's camera. Without the app, the page that opens has the App Store button.
+2. Scan it with your phone's camera. Without the app, the page that opens links to both stores.
 3. In the app, enter the address the page shows.
 4. On the same screen, turn on Device token and paste what `fleetlayer phone --token` prints on your computer.
 
