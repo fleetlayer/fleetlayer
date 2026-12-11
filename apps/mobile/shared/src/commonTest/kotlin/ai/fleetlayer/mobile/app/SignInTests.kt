@@ -82,7 +82,7 @@ class SignInTests {
     }
 
     /** A model with no fleet yet, as just installed; only the made-up fleets' addresses answer. */
-    private fun TestScope.fresh(signIn: SignIn = DemoSignIn(), tokens: TokenStore = MemoryTokens()): AppModel {
+    private fun TestScope.fresh(signIn: SignIn = DemoSignIn(), tokens: TokenStore = MemoryTokens(), made: (Endpoint) -> Unit = {}): AppModel {
         DisplayClock.fixed = options.launched
         val server = DemoServer(options, backgroundScope)
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
@@ -93,6 +93,7 @@ class SignInTests {
             scope,
             {
                 endpoints += it
+                made(it)
                 if (it.address == DemoOptions.ADDRESS || it.address == "https://fleet.example.com") DemoTransport(server, it.address) else nowhere
             },
             emptyList(),
@@ -254,6 +255,27 @@ class SignInTests {
     }
 
     private val code = "flp_abcdefghijklmnopqrstuvwxyz234567"
+
+    /**
+     * sc-12508: the pairing question is what the screen shows, and the screen's scope runs [ConnectForm.pair], so it
+     * stays until connecting has answered. Taken away as soon as the code was traded, the screen left and cancelled
+     * connecting halfway: a new device on the fleet, and a phone back at the form with no fleet and no error.
+     */
+    @Test
+    fun thePairingQuestionStaysUntilTheFleetIsKept() = runTest {
+        var form: ConnectForm? = null
+        val asked = mutableListOf<Boolean>()
+        val model = fresh(PairingSignIn(listOf(Result.success("fld_paired")))) { asked += form?.pairing != null }
+        model.linked(Invite("https://fleet.example.com", code))
+        runCurrent()
+        form = ConnectForm(model).also { f -> model.takeInvited()?.let(f::prefill) }
+        form.pair()
+        runCurrent()
+        assertTrue(asked.isNotEmpty() && asked.all { it }, "the question shows while connecting")
+        assertNull(form.pairing)
+        assertNull(form.problem)
+        assertEquals("https://fleet.example.com", model.current?.address)
+    }
 
     @Test
     fun aPairingLinkAsksFirstThenConnectsWithTheCode() = runTest {
