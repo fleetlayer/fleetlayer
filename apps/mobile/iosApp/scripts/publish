@@ -1,34 +1,102 @@
 #!/usr/bin/env bash
 # Archive the shared (Kotlin Multiplatform) iPhone app as the App Store's Fleetlayer and upload it to App Store Connect
-# (docs/guides/phone-app.md, "Publishing from the command line"). Uses Xcode's signed-in account for the upload.
+# (docs/guides/phone-app.md, "Publishing from the command line").
 #
 #   DEVELOPMENT_TEAM=<team ID> apps/mobile/iosApp/scripts/publish <build number>
 #
-# It builds under the App Store's identity, ai.fleetlayer.app named "Fleetlayer", in place of the project's own
-# side-by-side one. Optional:
+# It signs with the team's own Apple Distribution certificate and App Store profiles, and uploads with an App Store
+# Connect API key, all read from 1Password for the run and deleted after it. So it never needs Xcode's signed-in
+# account, whose session lapses every few days. The 1Password references (override them for anyone else's):
+#   FLEETLAYER_IOS_DISTRIBUTION  the item holding the certificate and its private key as `p12` (its password is the
+#                                item's password) and each target's profile as `<app|share|notifications>/mobileprovision`.
+#   FLEETLAYER_ASC_KEY           the item holding the API key: `p8`, `key ID` and `issuer ID`. A key with the Developer
+#                                role is enough: it only uploads.
+# With --xcode-account it signs and uploads as Xcode's signed-in account instead (Apple's cloud signing), for anyone
+# without those. Optional:
 #   SENTRY_DSN          where the build's crash reports go (CrashReports.kt). Unset: the build sends none.
 #   SENTRY_AUTH_TOKEN   with SENTRY_ORG and SENTRY_PROJECT, uploads the archive's debug symbols to Sentry.
 #   JAVA_HOME           a JDK 17 or later, for the shared Kotlin's build.
 set -euo pipefail
-
-build=${1:?usage: publish <build number>}
+xcode_account=false
+if [ "${1:-}" = --xcode-account ]; then
+  xcode_account=true
+  shift
+fi
+build=${1:?usage: publish [--xcode-account] <build number>}
 : "${DEVELOPMENT_TEAM:?set DEVELOPMENT_TEAM to the team that publishes the app}"
+distribution=${FLEETLAYER_IOS_DISTRIBUTION:-op://Employee/fleetlayer-ios-distribution}
+asc_key=${FLEETLAYER_ASC_KEY:-op://Employee/g7fccqrkipi577a5525xqswkqm}
+app_id=ai.fleetlayer.app
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=$(mktemp -d "${TMPDIR:-/tmp}/fleetlayer-publish.XXXXXX")
 archive="$out/Fleetlayer.xcarchive"
+# The signing material lives here only for the run.
+secrets=$(mktemp -d "${TMPDIR:-/tmp}/fleetlayer-signing.XXXXXX")
+keychain="$secrets/signing.keychain-db"
+searched=$(security list-keychains -d user | tr -d '"' | xargs)
+installed=()
+cleanup() {
+  if [ -f "$keychain" ]; then
+    # shellcheck disable=SC2086 # the search list is a list of paths without spaces
+    security list-keychains -d user -s $searched
+    security delete-keychain "$keychain" || true
+  fi
+  for profile in ${installed[@]+"${installed[@]}"}; do rm -f "$profile"; done
+  rm -rf "$secrets"
+}
+trap cleanup EXIT
+
+signing=(CODE_SIGN_STYLE=Automatic -allowProvisioningUpdates)
+export_signing="<key>signingStyle</key><string>automatic</string>"
+upload_auth=(-allowProvisioningUpdates)
+if ! $xcode_account; then
+  op read --out-file "$secrets/dist.p12" "$distribution/p12" > /dev/null
+  password=$(op read "$distribution/password")
+  keychain_password=$(openssl rand -hex 16)
+  security create-keychain -p "$keychain_password" "$keychain"
+  security set-keychain-settings "$keychain"
+  security unlock-keychain -p "$keychain_password" "$keychain"
+  security import "$secrets/dist.p12" -k "$keychain" -P "$password" -T /usr/bin/codesign -T /usr/bin/security > /dev/null
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+  # shellcheck disable=SC2086 # the search list is a list of paths without spaces
+  security list-keychains -d user -s "$keychain" $searched
+  # Each target's profile, where Xcode looks for them, under its own UUID.
+  profiles_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+  mkdir -p "$profiles_dir"
+  export_profiles=""
+  for target in app share notifications; do
+    op read --out-file "$secrets/$target.mobileprovision" "$distribution/$target/mobileprovision" > /dev/null
+    security cms -D -i "$secrets/$target.mobileprovision" > "$secrets/$target.plist"
+    uuid=$(plutil -extract UUID raw "$secrets/$target.plist")
+    name=$(plutil -extract Name raw "$secrets/$target.plist")
+    cp "$secrets/$target.mobileprovision" "$profiles_dir/$uuid.mobileprovision"
+    installed+=("$profiles_dir/$uuid.mobileprovision")
+    case $target in
+      app) bundle=$app_id; setting=APP_PROFILE ;;
+      *) bundle=$app_id.$target; setting=$(echo "$target" | tr '[:lower:]' '[:upper:]')_PROFILE ;;
+    esac
+    signing+=("$setting=$name")
+    export_profiles+="<key>$bundle</key><string>$name</string>"
+  done
+  signing=(CODE_SIGN_STYLE=Manual "CODE_SIGN_IDENTITY=Apple Distribution" "OTHER_CODE_SIGN_FLAGS=--keychain $keychain" "${signing[@]:2}")
+  export_signing="<key>signingStyle</key><string>manual</string>
+	<key>signingCertificate</key><string>Apple Distribution</string>
+	<key>provisioningProfiles</key><dict>$export_profiles</dict>"
+  op read --out-file "$secrets/AuthKey.p8" "$asc_key/p8" > /dev/null
+  upload_auth=(-authenticationKeyPath "$secrets/AuthKey.p8" -authenticationKeyID "$(op read "$asc_key/key ID")"
+    -authenticationKeyIssuerID "$(op read "$asc_key/issuer ID")")
+fi
 
 cd "$here"
 xcodegen generate
 xcodebuild archive -project FleetlayerNext.xcodeproj -scheme Fleetlayer -configuration Release \
   -destination 'generic/platform=iOS' -archivePath "$archive" -derivedDataPath "$out/build" \
-  -allowProvisioningUpdates DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" CODE_SIGN_STYLE=Automatic \
-  APP_ID=ai.fleetlayer.app INFOPLIST_KEY_CFBundleDisplayName=Fleetlayer \
+  DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" "${signing[@]}" \
+  APP_ID="$app_id" INFOPLIST_KEY_CFBundleDisplayName=Fleetlayer \
   CURRENT_PROJECT_VERSION="$build" SENTRY_DSN="${SENTRY_DSN:-}"
-
 if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
   sentry-cli debug-files upload --include-sources "$archive/dSYMs"
 fi
-
 cat >"$out/export.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -37,12 +105,12 @@ cat >"$out/export.plist" <<PLIST
 	<key>method</key><string>app-store-connect</string>
 	<key>destination</key><string>upload</string>
 	<key>teamID</key><string>$DEVELOPMENT_TEAM</string>
-	<key>signingStyle</key><string>automatic</string>
+	$export_signing
 	<key>manageAppVersionAndBuildNumber</key><false/>
 </dict>
 </plist>
 PLIST
 # Homebrew's rsync, first on PATH, makes the export fail with "Copy failed".
 PATH=/usr/bin:/bin:/usr/sbin:/sbin xcodebuild -exportArchive -archivePath "$archive" \
-  -exportOptionsPlist "$out/export.plist" -exportPath "$out/export" -allowProvisioningUpdates
+  -exportOptionsPlist "$out/export.plist" -exportPath "$out/export" "${upload_auth[@]}"
 echo "Uploaded build $build. The archive is in $archive."

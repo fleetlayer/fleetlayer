@@ -84,6 +84,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
+        # The App Store profile scripts/publish signs with, by name; empty for automatic signing.
+        PROVISIONING_PROFILE_SPECIFIER: $(APP_PROFILE)
         # Where crash reports go, given on the command line by the builds that reach people (SENTRY_DSN=…, from
         # 1Password) and kept out of the repository, so nobody else's build reports to DocSpring's Sentry. Empty: none.
         SENTRY_DSN: ""
@@ -165,6 +167,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).share
+        PROVISIONING_PROFILE_SPECIFIER: $(SHARE_PROFILE)
         SENTRY_DSN: ""
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
@@ -199,6 +202,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).notifications
+        PROVISIONING_PROFILE_SPECIFIER: $(NOTIFICATIONS_PROFILE)
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: Fleetlayer (new)
         TARGETED_DEVICE_FAMILY: "1"
