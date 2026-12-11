@@ -1,0 +1,370 @@
+/* Hallmark · genre: modern-minimal · the product pages (messaging, pages, phone, accounts, safety) share this one
+ * structure: a hero with the product working beside the promise, then sections that each show one real screen, one
+ * door for agents (the real command), a row of smaller facts, and the call to action with the other product pages.
+ * Material: the homepage's (one cobalt light behind the hero's product, windows with one hairline ring and one soft
+ * lift, a graphite panel for the terminal), from tokens.css. Scoped to .pp so nothing reaches other pages.
+ * Hallmark · pre-emit critique: P5 H5 E4 S5 R5 V4 */
+
+.pp {
+  --window-ring: color-mix(in oklch, var(--color-ink) 9%, transparent);
+  --shadow-window: 0 0 0 1px var(--window-ring), 0 32px 64px -24px oklch(20% 0.05 260 / 0.3),
+    0 10px 20px -12px oklch(20% 0.05 260 / 0.18);
+  --glow: oklch(62% 0.2 258 / 0.24);
+  overflow-x: clip;
+  color: var(--color-ink);
+}
+.pp h1 {
+  font: 600 clamp(2.4rem, 1.6rem + 2.6vw, 3.4rem) / 1.05 var(--font-display);
+  letter-spacing: -0.035em;
+  text-wrap: balance;
+}
+.pp h2 {
+  font: 600 clamp(1.75rem, 1.3rem + 1.8vw, 2.6rem) / 1.1 var(--font-display);
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+.pp h3 {
+  font: 600 var(--text-lg) / 1.3 var(--font-display);
+  letter-spacing: -0.01em;
+}
+.pp p {
+  text-wrap: pretty;
+}
+.pp figure {
+  margin: 0;
+}
+.pp img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.pp .wrap {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+/* A screenshot in a window: one hairline ring and one soft lift. `--crop` shows the top of a tall screen. */
+.pp .window {
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--color-paper);
+  box-shadow: var(--shadow-window);
+}
+.pp .window--crop img {
+  aspect-ratio: var(--ratio, 1440 / 900);
+  object-fit: cover;
+  object-position: top left;
+}
+/* `--zoom` shows one region of a screen at a size you can read: the window takes the region's shape (--ratio), and the
+ * screenshot is scaled up (--zoom, the screen's width over the region's) and moved so the region fills it (--x and --y,
+ * the region's top-left corner as a share of the screen). */
+.pp .window--zoom {
+  aspect-ratio: var(--ratio);
+}
+.pp .window--zoom img {
+  width: calc(var(--zoom) * 100%);
+  max-width: none;
+  transform: translate(calc(-1 * var(--x, 0%)), calc(-1 * var(--y, 0%)));
+}
+/* The phone, as on the homepage: a thin black bezel and a hairline titanium edge. */
+.pp .handset {
+  border-radius: 16% / 7.4%;
+  background: var(--color-bezel);
+  padding: 6px;
+  box-shadow:
+    0 0 0 1.5px oklch(62% 0.01 255),
+    0 0 0 2.5px oklch(30% 0.01 255),
+    0 40px 70px -24px oklch(15% 0.05 260 / 0.45);
+}
+.pp .handset__screen {
+  border-radius: 13% / 6%;
+  overflow: hidden;
+  background: var(--color-paper);
+}
+
+/* Hero: the promise on the left, the product doing that job on the right, lit from behind. */
+.pp-hero {
+  padding: 72px 0 96px;
+}
+.pp-hero .wrap {
+  display: grid;
+  gap: 48px;
+  align-items: center;
+}
+.pp-hero__words {
+  display: grid;
+  gap: 20px;
+  justify-items: start;
+}
+.pp-hero .kicker {
+  font: 600 var(--text-sm) / 1 var(--font-body);
+  color: var(--color-accent);
+}
+.pp-hero .sub {
+  font-size: var(--text-lg);
+  line-height: 1.55;
+  color: var(--color-ink-2);
+  max-width: 34rem;
+}
+.pp-hero .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 4px;
+}
+.pp-hero .proof {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+.pp-stage {
+  position: relative;
+}
+.pp-stage::before {
+  content: "";
+  position: absolute;
+  inset: 10% -12% -14% 4%;
+  z-index: -1;
+  background: radial-gradient(50% 55% at 50% 50%, var(--glow), transparent 75%);
+  filter: blur(40px);
+}
+.pp-stage .handset {
+  position: absolute;
+  width: 27%;
+  left: -7%;
+  bottom: -12%;
+}
+/* One request on two surfaces: a window, and the phone in front of its right edge. */
+.pp-stage--pair {
+  padding-right: 31%;
+}
+.pp-stage--pair .handset {
+  left: auto;
+  right: 0;
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-46%);
+  width: 27%;
+}
+@media (min-width: 64rem) {
+  .pp-stage.pp-stage--pair .window {
+    width: 100%;
+  }
+  .pp-hero {
+    padding: 88px 0 120px;
+  }
+  .pp-hero .wrap {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 56px;
+  }
+  /* The window runs on past the column, toward the page's edge. */
+  .pp-stage .window {
+    width: 118%;
+  }
+}
+
+/* Sections: one idea each, a real screen each, no two laid out the same. */
+.pp-sec {
+  padding: 96px 0;
+}
+.pp-sec + .pp-sec {
+  border-top: 1px solid var(--color-rule);
+}
+.pp-head {
+  display: grid;
+  gap: 14px;
+  max-width: 38rem;
+}
+.pp-head p {
+  font-size: var(--text-lg);
+  line-height: 1.55;
+  color: var(--color-ink-2);
+}
+.pp-head .more {
+  font-size: var(--text-base);
+}
+.pp a.more {
+  color: var(--color-accent);
+  text-underline-offset: 3px;
+}
+
+/* Words beside a screen. --flip puts the screen first on a wide page. */
+.pp-split .wrap {
+  display: grid;
+  gap: 40px;
+  align-items: center;
+}
+@media (min-width: 64rem) {
+  .pp-split .wrap {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 64px;
+  }
+  .pp-split--flip .wrap {
+    grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);
+  }
+  .pp-split--flip .pp-head {
+    order: 2;
+  }
+}
+
+/* The headline centred over one wide screen. */
+.pp-wide .pp-head {
+  margin: 0 auto 48px;
+  text-align: center;
+  justify-items: center;
+}
+
+/* The door for agents: the real commands, on graphite. */
+.pp-code .wrap {
+  display: grid;
+  gap: 40px;
+  align-items: center;
+}
+@media (min-width: 64rem) {
+  .pp-code .wrap {
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    gap: 64px;
+  }
+}
+.pp .term {
+  margin: 0;
+  padding: 24px 26px;
+  border-radius: 14px;
+  background: var(--color-graphite);
+  color: var(--color-on-graphite);
+  box-shadow: var(--shadow-window);
+  font: 400 0.8125rem / 1.75 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pp .term .dim {
+  color: var(--color-on-graphite-muted);
+}
+.pp .term .ok {
+  color: var(--color-ok-on-graphite);
+}
+.pp .term .from {
+  color: var(--color-accent-on-graphite);
+}
+.pp .term hr {
+  border: 0;
+  border-top: 1px solid var(--color-graphite-rule);
+  margin: 14px 0;
+}
+
+/* Smaller facts in a row of three, on one hairline. */
+.pp-facts .wrap > h2 {
+  margin-bottom: 40px;
+}
+.pp-facts ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 32px;
+}
+.pp-facts li {
+  display: grid;
+  gap: 8px;
+  align-content: start;
+  padding-top: 20px;
+  border-top: 1px solid var(--color-rule-2);
+}
+.pp-facts li p {
+  color: var(--color-ink-2);
+  line-height: 1.55;
+}
+@media (min-width: 48rem) {
+  .pp-facts ul {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+/* The end: the one action again, then the other product pages. */
+.pp-end {
+  padding: 112px 0 96px;
+  background: linear-gradient(var(--color-paper), var(--color-accent-wash));
+  border-top: 1px solid var(--color-rule);
+}
+.pp-end .pp-head {
+  margin: 0 auto;
+  text-align: center;
+  justify-items: center;
+}
+.pp-end .actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 8px;
+}
+.pp-next {
+  list-style: none;
+  margin: 80px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.pp-next a {
+  display: grid;
+  gap: 4px;
+  height: 100%;
+  padding: 18px 20px;
+  border-radius: var(--radius-md, 10px);
+  border: 1px solid var(--color-rule);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  text-decoration: none;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.pp-next a:hover {
+  border-color: var(--color-accent);
+}
+.pp-next a:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.pp-next b {
+  font: 600 var(--text-base) / 1.3 var(--font-display);
+}
+.pp-next span {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+  line-height: 1.45;
+}
+@media (min-width: 48rem) {
+  .pp-next {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (min-width: 64rem) {
+  .pp-next {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pp-next a {
+    transition: none;
+  }
+}
+
+/* Phones in place of windows (the phone page): one, a pair side by side, or the hero's pair, staggered. */
+.pp-phones {
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  gap: clamp(16px, 4vw, 40px);
+}
+.pp-phones .handset {
+  position: static;
+  width: min(300px, 70%);
+}
+.pp-phones--pair .handset {
+  width: min(280px, 44%);
+}
+.pp-phones--hero .handset {
+  width: min(280px, 44%);
+}
+.pp-phones--hero .handset:nth-child(2) {
+  margin-top: 12%;
+}

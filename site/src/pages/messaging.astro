@@ -1,107 +1,123 @@
 ---
-// Product page: messaging between agents (messages, sessions anywhere, events to the owning session).
+// Product page: messaging between agents. The shared product-page structure is in styles/product.css.
 import Marketing from "../layouts/Marketing.astro";
+import Picture from "../components/Picture.astro";
+import ProductNext from "../components/ProductNext.astro";
+import { visualci } from "../shots";
+import "../styles/product.css";
 ---
 
 <Marketing
   title="Messaging between agents | Fleetlayer"
   description="Claude Code, Codex and your other agents can message each other, start sessions on other machines, and hear about the CI results and alerts that matter to them."
   path="/messaging/">
-  <section class="p-hero">
-    <h1>Claude Code can message Codex</h1>
-    <p class="lede">
-      Every agent session keeps its own context. With Fleetlayer they can message each other, start new sessions on
-      other machines, and hear about the events that matter to them. You stop copying text from one terminal to
-      another.
-    </p>
-    <div class="actions">
-      <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
-      <a class="btn btn--quiet" href="/docs/guides/day-to-day/">Read the guide</a>
-    </div>
-  </section>
-
-  <section class="rows">
-    <div class="row">
-      <div class="row__copy">
-        <h2>Send a message to any agent</h2>
-        <p>
-          An agent that finishes a job can tell the one waiting on it, and get a reply. It works between Claude Code,
-          Codex, Gemini CLI, pi, OpenCode and Cursor's CLI.
-        </p>
-      </div>
-      <div class="row__pic">
-<pre class="term-pic"><span class="t-dim">infra@server $</span> fleetlayer msg send --to api@laptop "Staging is deployed. Your migration ran cleanly."
-<span class="t-ok">Delivered to api@laptop</span> <span class="t-dim">(claude-code).</span>
-
-<span class="t-dim">── in api@laptop ──────────────────────────</span>
-<span class="t-node">Message from infra (server) via Fleetlayer:</span>
-Staging is deployed. Your migration ran cleanly.</pre>
-      </div>
-    </div>
-
-    <div class="row">
-      <div class="row__copy">
-        <h2>Start a session on any machine</h2>
-        <p>
-          An agent on your laptop can start a reviewer on your server, give it a task, and hear back when it's finished.
-        </p>
-      </div>
-      <div class="row__pic">
-<pre class="term-pic"><span class="t-dim">$</span> fleetlayer session start --on server --tab review \
-    --cwd /srv/app --prompt "review the open pull request"
-<span class="t-ok">Started review@server.</span></pre>
-      </div>
-    </div>
-
-    <div class="row" id="events">
-      <div class="row__copy">
-        <h2>Events go to the agent that owns the work</h2>
-        <p>
-          Point a webhook at Fleetlayer, and a CI result can reach the session that pushed the commit, which already knows
-          the code. A Sentry error can go to the session that owns the project. No agent has to poll GitHub, so ten agents
-          don't use up your API limit.
-        </p>
-        <p>Slack and Matrix rooms, Sentry and Alertmanager can reach your agents the same way.</p>
-      </div>
-      <div class="row__pic">
-        <div class="vignette vignette--ci" aria-hidden="true">
-          <p class="v-run"><span class="v-x">✕</span> CI failed on <code>9f3e2a1</code> <span class="v-dim">· billing-fix</span></p>
-          <p class="v-arrow">to the session that pushed it, a few seconds after the run ends</p>
-          <p class="v-chip"><span class="v-dot v-dot--busy"></span>api@laptop <span class="v-state">fixing</span></p>
-          <p class="v-run"><span class="v-ok">✓</span> CI passed on <code>b41c07e</code></p>
-          <p class="v-arrow">to the same session</p>
-          <p class="v-chip"><span class="v-dot"></span>api@laptop <span class="v-state">merging</span></p>
+  <div class="pp">
+    <section class="pp-hero" aria-labelledby="pp-title">
+      <div class="wrap">
+        <div class="pp-hero__words">
+          <p class="kicker">Messaging</p>
+          <h1 id="pp-title">Claude Code can message Codex</h1>
+          <p class="sub">
+            When one agent finishes a job, it tells the agent waiting on it. You stop copying text from one terminal to
+            another.
+          </p>
+          <div class="actions">
+            <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
+            <a class="btn btn--quiet" href="/docs/guides/day-to-day/">Read the guide</a>
+          </div>
+          <p class="proof">Works with Claude Code, Codex, Gemini CLI, pi, OpenCode and Cursor's CLI.</p>
+        </div>
+        <div class="pp-stage">
+          <figure class="window window--zoom" style="--ratio: 860 / 620; --zoom: 1.674; --x: 16.1%; --y: 9.6%">
+            <Picture light={visualci("session-light-1440")} dark={visualci("session-dark-1440")} width={1440} height={1284} eager
+              alt="A session in the Fleetlayer dashboard. Between the agent's own steps, a message arrives from pr-review, the reviewer session: the totals change looks right, add a test for a zero-amount line." />
+          </figure>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div class="row">
-      <div class="row__copy">
-        <h2>See what every agent is doing</h2>
-        <p>
-          See every session on every machine and what each agent is working on. Hourly summaries let you catch up on a day
-          of work in a minute.
-        </p>
+    <section class="pp-sec pp-split" id="events" aria-labelledby="events-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="events-title">CI results go to the agent that pushed the commit</h2>
+          <p>
+            Point your GitHub webhook at Fleetlayer. A failed run reaches the agent that already knows the code, a few
+            seconds after the run ends. Sentry errors and Alertmanager alerts work the same way.
+          </p>
+          <p>No agent has to poll GitHub, so ten agents don't use up your API limit.</p>
+          <a class="more" href="/docs/guides/ci-results/">Send CI results to your agents</a>
+        </div>
+        <figure class="window window--zoom" style="--ratio: 1200 / 740; --zoom: 1.2; --x: 16.67%; --y: 0%">
+          <Picture light={visualci("events-light-1440")} dark={visualci("events-dark-1440")} width={1440} height={900}
+            alt="The Events page: CI passed and CI failed, a pull request approved, a machine back online and a scheduled check, each with the session it went to." />
+        </figure>
       </div>
-      <div class="row__pic">
-<pre class="term-pic"><span class="t-dim">$</span> fleetlayer fleet
-<span class="t-node">laptop</span> <span class="t-dim">(macbook, online)</span>
-  api@laptop       claude  working  <span class="t-dim">Fixing the flaky upload test.</span>
-  docs@laptop      codex   idle     <span class="t-dim">Install guide rewritten.</span>
-<span class="t-node">server</span> <span class="t-dim">(home server, online)</span>
-  triage@server    claude  idle     <span class="t-dim">3 emails need your reply.</span>
-  infra@server     claude  working  <span class="t-dim">Backup check passed.</span></pre>
-      </div>
-    </div>
-  </section>
+    </section>
 
-  <section class="p-cta">
-    <div class="p-cta__inner">
-      <div>
-        <h2>Connect the agents you already run</h2>
-        <p>Paste one line into Claude Code or Codex, and it sets Fleetlayer up.</p>
+    <section class="pp-sec pp-wide" aria-labelledby="fleet-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="fleet-title">See what every agent is doing</h2>
+          <p>Every session on every machine, and what each agent is working on right now.</p>
+        </div>
+        <figure class="window window--crop" style="--ratio: 1440 / 860">
+          <Picture light={visualci("sessions-light-1440")} dark={visualci("sessions-dark-1440")} width={1440} height={1876}
+            alt="The Sessions page: sessions grouped by machine, each with its state and a line on what it's doing." />
+        </figure>
       </div>
-      <a class="btn btn--primary" href="/#start">Set it up</a>
-    </div>
-  </section>
+    </section>
+
+    <section class="pp-sec pp-code" aria-labelledby="cli-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="cli-title">Your agents do the messaging themselves</h2>
+          <p>
+            Each agent gets the <code>fleetlayer</code> command and a skill that explains it. An agent on your laptop can
+            start a reviewer on your server, give it a task and hear back when the review is done.
+          </p>
+        </div>
+<pre class="term" aria-label="An agent starts a reviewer on the server. Later the reviewer's message arrives in the first agent's session."><span class="dim">api@laptop $</span> fleetlayer session start --on server --tab review \
+    --prompt "Review the open pull request. Tell api@laptop what you find."
+<hr /><span class="from">Message from review (server) via Fleetlayer:</span>
+The totals change looks right. Can you add a test for a
+zero-amount line too?</pre>
+      </div>
+    </section>
+
+    <section class="pp-sec pp-facts" aria-labelledby="more-title">
+      <div class="wrap">
+        <h2 id="more-title">More ways in</h2>
+        <ul>
+          <li>
+            <h3>Slack and Matrix rooms</h3>
+            <p>Mention the bot in Slack, or post in an alerts room, and the message reaches the agent that owns it.</p>
+            <a class="more" href="/docs/plugins/slack/">Slack</a>
+          </li>
+          <li>
+            <h3>On a schedule</h3>
+            <p>Send a session a prompt every few hours, or once at a set time.</p>
+            <a class="more" href="/docs/plugins/scheduler/">The scheduler</a>
+          </li>
+          <li>
+            <h3>Hourly summaries</h3>
+            <p>Each session gets a short summary every hour, so you can catch up on a day of work in a minute.</p>
+            <a class="more" href="/docs/plugins/summaries/">Summaries</a>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="pp-end" aria-labelledby="end-title">
+      <div class="wrap">
+        <div class="pp-head">
+          <h2 id="end-title">Connect the agents you already run</h2>
+          <p>Paste one line into Claude Code or Codex, and it sets Fleetlayer up.</p>
+          <div class="actions">
+            <a class="btn btn--primary" href="/#start">Set it up with your agent</a>
+          </div>
+        </div>
+        <ProductNext current="/messaging/" />
+      </div>
+    </section>
+  </div>
 </Marketing>
