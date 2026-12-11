@@ -160,7 +160,7 @@ pub fn signing_senders() -> String {
 }
 
 /// How far a Standard Webhooks delivery's timestamp may be from now, either way, before it's refused as a replay.
-const STANDARD_WEBHOOK_TOLERANCE_SECS: i64 = 300;
+const STANDARD_WEBHOOK_TOLERANCE_SECS: u64 = 300;
 
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -179,7 +179,8 @@ fn standard_webhook_ok(secret: &str, headers: &HeaderMap, body: &[u8], now: i64)
         return false;
     };
     let Ok(t) = ts.trim().parse::<i64>() else { return false };
-    if (now - t).abs() > STANDARD_WEBHOOK_TOLERANCE_SECS {
+    // abs_diff: the sender chooses t, and i64::MIN's abs() overflows
+    if now.abs_diff(t) > STANDARD_WEBHOOK_TOLERANCE_SECS {
         return false;
     }
     let key = match secret.strip_prefix("whsec_") {
@@ -842,6 +843,9 @@ mod tests {
         assert!(standard_webhook_ok(secret, &with(good), body, t + 300), "five minutes late");
         assert!(!standard_webhook_ok(secret, &with(good), body, t + 301), "a replay past five minutes");
         assert!(!standard_webhook_ok(secret, &with(good), body, t - 301), "from the future");
+        let mut far = with(good);
+        far.insert("webhook-timestamp", i64::MIN.to_string().parse().unwrap());
+        assert!(!standard_webhook_ok(secret, &far, body, t), "the earliest time there is");
         assert!(standard_webhook_ok(secret, &with(&format!("v1,AAAA {good}")), body, t), "any v1 that verifies");
         assert!(!standard_webhook_ok(secret, &with(&good.replace("v1,", "v2,")), body, t), "only v1");
         assert!(!standard_webhook_ok(secret, &with(good), br#"{"test": 1}"#, t), "another body");
