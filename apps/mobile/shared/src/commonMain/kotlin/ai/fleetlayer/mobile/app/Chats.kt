@@ -21,6 +21,7 @@ import ai.fleetlayer.mobile.core.SayBackoff
 import ai.fleetlayer.mobile.core.SentAnyway
 import ai.fleetlayer.mobile.core.SayTry
 import ai.fleetlayer.mobile.core.Sayable
+import ai.fleetlayer.mobile.core.SaySealing
 import ai.fleetlayer.mobile.core.Sender
 import ai.fleetlayer.mobile.core.SentMessage
 import ai.fleetlayer.mobile.core.Session
@@ -214,6 +215,13 @@ class Chats(
 
     /** Messages said to a session while it was working. */
     private val saidWhileWorking = HashSet<String>()
+
+    /** Seals each message for its session's node (sc-10486), when this phone can: [SaySealer]. */
+    var sealing: SaySealing?
+        get() = sender.sealing
+        set(value) {
+            sender.sealing = value
+        }
 
     init {
         val saved = store.read(OUTBOX)?.let { runCatching { Outbox.fromJson(Json.parseToJsonElement(it)) }.getOrNull() } ?: Outbox()

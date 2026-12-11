@@ -21,6 +21,13 @@ import ai.fleetlayer.mobile.app.FileIconPictures
 import ai.fleetlayer.mobile.app.HardwareSigner
 import ai.fleetlayer.mobile.app.HttpTransport
 import ai.fleetlayer.mobile.app.IssuerReads
+import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.app.SealedNodes
+import ai.fleetlayer.mobile.app.SealTarget
+import ai.fleetlayer.mobile.app.SaySealer
+import ai.fleetlayer.mobile.app.PhoneStore
+import ai.fleetlayer.mobile.app.MessagesKey
+import ai.fleetlayer.mobile.app.IssuerPosts
 import ai.fleetlayer.mobile.app.Lock
 import ai.fleetlayer.mobile.app.MemoryIconPictures
 import ai.fleetlayer.mobile.app.MemoryTokens
@@ -135,6 +142,7 @@ fun launch(
         senderPins = phone.secrets,
         secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
         issuerReads = issuerReads(fetch),
+        saySealingFor = { account, approver, target, store -> saySealer(fetch, phone.approverKeys, account, approver, target, store) },
         chains = chains(phone.approverKeys, preferences, phone.secrets) { address ->
             fleetTransport(http, pinnedHttp, Endpoint(address, "", made?.pinsAt(address).orEmpty()))
         },
@@ -337,6 +345,28 @@ private fun secretPutter(fetch: Fetch, client: Client<*>, approver: Approver?): 
     val sealer = platformNodeSealer() ?: return null
     val crypto = platformPlaneRootCrypto() ?: return null
     return SecretPutter(issuerReads(fetch), client, approver, issuer, sealer, crypto) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
+}
+
+/**
+ * Sealing what the person says for each session's node (sc-10486), with this phone's messages key beside its approver
+ * keys: none for the made-up fleets, or on a phone without secure hardware or the cryptography to check node keys.
+ */
+private fun saySealer(
+    fetch: Fetch,
+    hardware: ApproverHardware?,
+    account: Account,
+    approver: () -> Approver?,
+    target: (String) -> SealTarget?,
+    store: PhoneStore,
+): SaySealing? {
+    if (madeUp(account.address)) return null
+    val hardware = hardware ?: return null
+    val crypto = platformPlaneRootCrypto() ?: return null
+    val posts = IssuerPosts { url, body -> fetch.postJson(url, body, most = 64_000).let { it.status to it.body.decodeToString() } }
+    return SaySealer(
+        issuerReads(fetch), posts, approver, MessagesKey(hardware, approverTag(account)), platformNodeSealer(), crypto, target,
+        SealedNodes(store),
+    ) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
 }
 
 /** Reads from a fleet's sign-in service: at most 64 KB, within 15 seconds. */

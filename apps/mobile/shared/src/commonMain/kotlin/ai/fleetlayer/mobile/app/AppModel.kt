@@ -1,5 +1,7 @@
 package ai.fleetlayer.mobile.app
 
+import ai.fleetlayer.mobile.core.SealedSays
+import ai.fleetlayer.mobile.core.SaySealing
 import ai.fleetlayer.mobile.core.JoinHost
 import ai.fleetlayer.mobile.core.PlaneRoot
 import ai.fleetlayer.mobile.core.SealedDirectory
@@ -161,6 +163,11 @@ class AppModel(
     private val secretSenderFor: (Client<Transport>, Approver?) -> SecretSender? = { _, _ -> null },
     /** Reads from a fleet's sign-in service, to add this phone as a reader of the person's machines (sc-10382). */
     private val issuerReads: IssuerReads? = null,
+    /**
+     * Sealing what the person says for each session's node (sc-10486), with this fleet's client, the approver key that
+     * counts, where a message goes, and the fleet's store: null where the phone can't (the demo, no secure hardware).
+     */
+    private val saySealingFor: (Account, () -> Approver?, (String) -> SealTarget?, PhoneStore) -> SaySealing? = { _, _, _, _ -> null },
     /** This phone's places on its person's chains (sc-10755): null where it can't hold chain keys (the demo). */
     private val chains: Chains? = null,
 ) {
@@ -537,6 +544,22 @@ class AppModel(
         return secretSenderFor(client, approvals?.approver?.takeIf { approvals.enrolment?.active == true })
     }
 
+    /** Where a message to `to` (`<tab or ID>@<node>`) goes, as the fleet lists it now; null when it isn't listed. */
+    private fun sealTarget(to: String): SealTarget? {
+        val session = fleet.sessions.firstOrNull { it.address == to } ?: return null
+        val node = fleet.nodes.firstOrNull { it.name == session.node }
+        return SealTarget(session.node, session.sessionId, node?.linkCapabilities?.contains(SealedSays.CAPABILITY) == true)
+    }
+
+    /**
+     * Whether a message to `session` goes in the clear though this phone could seal it: its node doesn't take sealed
+     * messages (yet), as the fleet says. False where the phone can't seal at all, or the node takes them.
+     */
+    fun sendsClear(session: Session): Boolean {
+        if (chats?.sealing == null || approvals?.enrolment?.active != true) return false
+        return sealTarget(session.address)?.takesSealed != true
+    }
+
     /** Making this phone a reader of the shown fleet's sealed summaries; null where it has no sealing key or root. */
     fun sealingKeyBinding(): SealingKeyBinding? {
         if (sealingKey === NoSealingKey) return null
@@ -566,6 +589,7 @@ class AppModel(
             // The display clock, so a frozen demo's snoozes hold still with its badge.
             ai.fleetlayer.mobile.core.DisplayClock.now.toEpochMilliseconds()
         }
+        chats?.sealing = saySealingFor(account, { approving?.approver?.takeIf { approving.enrolment?.active == true } }, ::sealTarget, store)
         // Needs you starts reading once the fleet has loaded (follow), so a removed device asks nothing more.
         todos = waiting
         // The app icon's badge follows Needs you while the app is open; pushes set it while it isn't.

@@ -252,6 +252,10 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
             }
             length != null -> Txt(length, Type.caption.copy(fontFeatureSettings = "tnum"), colours.secondary, Modifier.padding(horizontal = 20.dp))
         }
+        // This phone seals what it sends where it can (sc-10486): one going in the clear is said while it's written.
+        if (draft.isNotEmpty() && !closed && model.sendsClear(session)) {
+            Txt(clearNote(session.node), Type.caption, colours.secondary, Modifier.padding(horizontal = 20.dp))
+        }
         if (attached.isNotEmpty() || files.isNotEmpty() || reading > 0) {
             Row(
                 // Each with room for its mark at the top right, which the scrolling would otherwise cut off.
@@ -475,3 +479,6 @@ internal fun explain(problem: SayProblem): String = when (problem) {
     SayProblem.UnsayableCharacter -> "It holds a character that can't be typed."
     is SayProblem.CommandLine -> "Line ${problem.line} starts with / or !, which would run as a command."
 }
+
+/** Said under a message being written to a machine that doesn't take sealed messages, which goes in the clear. */
+internal fun clearNote(node: String) = "Not sealed: $node doesn't take sealed messages yet, so your fleet's server can read this one."

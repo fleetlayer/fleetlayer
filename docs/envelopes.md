@@ -497,7 +497,9 @@ says:
 ```
 
 Turn it on once the apps the node's people use seal their messages: until then their messages are refused. The
-dashboard and pages seal theirs once they have the `say.seal` grant; the phone apps follow in a later stage.
+dashboard and pages seal theirs once they have the `say.seal` grant; the Fleetlayer app seals with its messages key for
+every node that agrees `say-messages-key` ([the phone app guide](guides/phone-app.md#sealed-messages)), and once it
+has sealed to a node it never sends that node a message in the clear again.
 
 ## The API
 
