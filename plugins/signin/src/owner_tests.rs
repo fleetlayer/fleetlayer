@@ -226,6 +226,8 @@ async fn an_admin_records_the_owners_of_older_keys_in_one_go() {
     crate::admins::add(dir.path(), "t_acme", "p_a", "operator").unwrap();
     let page = call(&app, "GET", "/workload/owners", Some(&session), None, "").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.text);
+    // Recording them all ends on a done pane (DESIGN.md, "A finished task ends on a done pane").
+    assert!(page.text.contains("mark is-ok") && page.text.contains("Owners recorded"), "{}", page.text);
     assert!(
         page.text.contains("agents") && page.text.contains("agents-desk") && page.text.contains("nathan (p_nathan)"),
         "{}",

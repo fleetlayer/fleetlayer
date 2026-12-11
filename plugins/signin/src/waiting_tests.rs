@@ -120,6 +120,9 @@ async fn an_untrusted_control_plane_ticks_nothing() {
     assert!(page.text.contains("so nothing comes ticked"), "{}", page.text);
     assert!(!page.text.contains("another key") && !page.text.contains("no key on record"), "no verdict: {}", page.text);
     assert!(page.text.contains("Tick a machine to confirm") && page.text.contains(" disabled>"), "{}", page.text);
+    // Confirming them all ends on a done pane, not the finished form (DESIGN.md, "A finished task ends on a done
+    // pane"): the script swaps the card for the done mark and a heading.
+    assert!(page.text.contains("mark is-ok") && page.text.contains("Machines confirmed"), "{}", page.text);
 }
 
 /// A key that replaces one already confirmed for its node is never ticked, even when the control plane vouches for it:
