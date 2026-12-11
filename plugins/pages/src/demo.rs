@@ -80,7 +80,10 @@ What's in this month's release, in plain words.
 | Exports in bulk | Admins |
 ";
 
-const VOICES: &str = "# Narration voices
+const VOICES: &str = "---
+chat: off
+---
+# Narration voices
 
 Two voices for the explainer's narration: play each and pick one.
 

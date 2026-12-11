@@ -411,6 +411,9 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
     // Each local image's width and height, by the address the page uses for it, so the page reserves its space.
     let mut sizes: HashMap<String, (usize, usize)> = HashMap::new();
     let mut files: HashMap<String, PathBuf> = HashMap::new();
+    // For each open image, whether it was dropped: an image or media file that isn't the page's own (refused,
+    // elsewhere, outside the folder) shows as its caption's text, never as an element or a link to where it points.
+    let mut dropped: Vec<bool> = vec![];
     for (ev, range) in TextMergeWithOffset::new(Parser::new_ext(body_src, options()).into_offset_iter()) {
         no_autolink =
             (no_autolink + usize::from(opens_no_autolink(&ev))).saturating_sub(usize::from(closes_no_autolink(&ev)));
@@ -457,6 +460,7 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
                         if file {
                             files.insert(dest_url.to_string(), rel);
                         }
+                        dropped.push(false);
                         events.push(Event::Start(Tag::Image { link_type, dest_url, title, id }));
                         ranges.push(range);
                         continue;
@@ -469,7 +473,15 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
                     }
                     Dest::Refused => problems.push(Problem::new(format!("The image {dest_url} isn't allowed."))),
                 }
-                Event::Start(Tag::Image { link_type, dest_url, title, id })
+                let _ = (link_type, title, id);
+                dropped.push(true);
+                continue;
+            }
+            Event::End(TagEnd::Image) => {
+                if dropped.pop().unwrap_or(false) {
+                    continue;
+                }
+                Event::End(TagEnd::Image)
             }
             e => e,
         };
@@ -1074,6 +1086,24 @@ mod tests {
         assert!(!b.contains("autoplay") && !b.contains("<img"), "{b}");
         assert!(b.contains(r#" and <a href="bright.m4a?v="#) && b.contains(r#"">this one</a> inline."#), "{b}");
         assert_eq!(media_kind("clip.MOV?v=3"), Some(Media::Video));
+        // One that isn't the page's own is its caption's text: no player, no image, no link to where it points.
+        for dest in ["javascript:alert(1)", "https://example.com/a.mp3", "../../outside.mp3", "/etc/a.jpg"] {
+            let r = markdown(
+                &format!("# T\n\nS.\n\nHear ![the clip]({dest}) now.\n\n![Alone]({dest})\n"),
+                d.path(),
+                Path::new("p"),
+            );
+            assert!(!r.problems.is_empty(), "{dest}");
+            assert!(
+                !r.body.contains(dest)
+                    && !r.body.contains("<a ")
+                    && !r.body.contains("<audio")
+                    && !r.body.contains("<img"),
+                "{dest}: {}",
+                r.body
+            );
+            assert!(r.body.contains("Hear the clip now.") && r.body.contains("Alone"), "{dest}: {}", r.body);
+        }
         assert_eq!(media_kind("a.jpg"), None);
     }
 
