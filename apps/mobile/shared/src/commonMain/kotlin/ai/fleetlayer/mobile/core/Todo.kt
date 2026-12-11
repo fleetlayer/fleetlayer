@@ -65,6 +65,8 @@ data class TodoItem(
     val page: Page? = null,
     /** When it was asked, in milliseconds since 1970; null when the control plane doesn't know (it sends 0). */
     val askedAt: Long? = null,
+    /** What a note's words follow, as the control plane frames a note ("A note on your question …: "), so a sealed one reads the same (sc-12455). */
+    val notePrefix: String? = null,
 ) {
     enum class Kind(val raw: String) {
         APPROVAL("approval"), QUESTION("question"),
@@ -163,6 +165,7 @@ data class TodoItem(
                 form = lenient { o.optional("form") { SessionForm.fromJson(it) } },
                 approval = lenient { o.optional("approval") { ListedApproval.fromJson(it) } },
                 askedAt = lenient { o.optional("askedAt") { it.asLong() } }?.takeIf { it > 0 },
+                notePrefix = lenient { o.optional("notePrefix") { it.asString() } },
                 page = lenient {
                     o.optional("page") { p ->
                         val q = p.asObject()
@@ -225,6 +228,13 @@ suspend fun <T : Transport> Client<T>.todo(unless: String? = null, wait: Int? = 
 
 /** Carries out an action. One on an item that's already gone answers as done: a retry is harmless. */
 suspend fun <T : Transport> Client<T>.act(action: TodoAction): TodoActed = TodoActed.from(raw(action.request))
+
+/**
+ * A note written whole and sealed to the session's node (sc-12455): the control plane checks the item is the person's
+ * and passes it on unread, under `messageId`, the ID sealed in it.
+ */
+fun APIRequest.Companion.todoNoteSealed(item: String, sealed: String, messageId: String, key: String): APIRequest =
+    APIRequest(method = "POST", path = "v1/todo/${item.pathSegment()}/note", body = requestBody(jsonObjectOf("sealed" to sealed.json, "messageId" to messageId.json, "key" to key.json)))
 
 /**
  * What the control plane said about an action it answered: whether it was taken (`ok`; Done on a question that

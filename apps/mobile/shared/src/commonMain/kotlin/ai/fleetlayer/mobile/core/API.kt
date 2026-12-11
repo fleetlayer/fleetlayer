@@ -273,8 +273,8 @@ sealed class APIError(message: String) : Exception(message) {
 
     data object NotFound : APIError("not found")
 
-    /** 409: the thing asked about has changed (a prompt that's gone, a session that's working). */
-    data class Conflict(val reason: String) : APIError(reason)
+    /** 409: the thing asked about has changed (a prompt that's gone, a session that's working). [code] is the answer's `error`, when it names one (`ended`). */
+    data class Conflict(val reason: String, val code: String? = null) : APIError(reason)
 
     data object TooManyRequests : APIError("too many requests")
 
@@ -338,7 +338,7 @@ sealed class APIError(message: String) : Exception(message) {
                 }
                 401 -> SignedOut
                 404 -> NotFound
-                409 -> Conflict(text)
+                409 -> Conflict(text, parsed?.second)
                 429 -> TooManyRequests
                 503 -> if (saysNodeOffline(body)) NodeOffline else Server(status)
                 in 500 until 600 -> Server(status)

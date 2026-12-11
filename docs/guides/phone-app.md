@@ -319,6 +319,11 @@ agrees the link capability `say-messages-key`, so the fleet's server carries it 
 - The composer says, under what you're writing, when a message will go in the clear ("Not sealed: your fleet's server
   can read this message.", with the reason: the machine doesn't take sealed messages yet, or this phone can't seal right
   now). For a machine it has sealed to before and can't seal to now, it says the message won't be sent, and Send stays off.
+- **Notes and follow-ups in Needs you** are sealed the same way (sc-12455). The phone writes the whole message, with
+  the words the control plane would have put before yours (`notePrefix` on an item, `followUpPrefix` on an answered
+  row). It posts only the sealed copy and its message ID. When a follow-up's session has ended, the control plane
+  answers `ended` and sends nothing, because resuming a session needs its first prompt in words it can read. The phone
+  then says so, and only a second Send resumes the session with your words unsealed.
 
 ## Sending a secret to a machine
 
