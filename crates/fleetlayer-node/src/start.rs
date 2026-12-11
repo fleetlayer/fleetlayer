@@ -878,6 +878,12 @@ fn build_args(
         }
         own.extend(p.args.iter().cloned());
     }
+    // A chat's manager runs the agent in the permission mode the chat's own settings pick (Orca's), as with a chat the
+    // person opens there: node.yaml's permission mode is for terminals and goes unused (sc-12206). Every other
+    // argument still goes, and the manager refuses one a chat can't take, so a restriction is never dropped.
+    if spec.surface.as_deref() == Some("chat") {
+        own = without_permission_mode(&own);
+    }
     let mut args = agent_args(harness, &own, tab, resume)?;
     let mut ours = model_args(harness, spec.model.as_deref(), spec.effort.as_deref())?;
     if node.mcp_server && with_mcp {
@@ -888,6 +894,23 @@ fn build_args(
     }
     args.splice(own.len()..own.len(), ours);
     Ok(args)
+}
+
+/// `args` without the flags that set Claude Code's permission mode.
+fn without_permission_mode(args: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {}
+            "--permission-mode" => {
+                it.next();
+            }
+            a if a.starts_with("--permission-mode=") => {}
+            _ => out.push(a.clone()),
+        }
+    }
+    out
 }
 
 /// The harness plugin that creates sessions of `harness` through the agent's own API, if one runs.
@@ -1612,6 +1635,44 @@ mod tests {
         assert!(joined.contains("--model opus"), "{joined}");
         let e = super::plan(&node, &spec("Nope")).await.err().unwrap();
         assert!(e.message.contains("has no preset \"Nope\" (it has: Deep review)"), "{e:?}");
+        // node.yaml's permission mode goes to a terminal, never to a chat, which runs in its own settings' mode. Every
+        // other argument still goes (the chat's manager refuses what a chat can't take).
+        let bypass = |extra: &[&str]| {
+            let mut args =
+                vec!["--dangerously-skip-permissions".to_string(), "--permission-mode".into(), "auto".into()];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            crate::config::HarnessConfig { args, models: None }
+        };
+        std::sync::Arc::get_mut(&mut node)
+            .expect("only this test holds it")
+            .harnesses
+            .insert("claude".into(), bypass(&[]));
+        let joined = super::plan(&node, &spec("Deep review")).await.unwrap().args.join(" ");
+        assert!(
+            joined.contains("--dangerously-skip-permissions --permission-mode auto --append-system-prompt"),
+            "{joined}"
+        );
+        let chat = |preset: Option<&str>| StartSpec {
+            surface: Some("chat".into()),
+            preset: preset.map(String::from),
+            model: Some("opus".into()),
+            ..spec("")
+        };
+        let joined = super::plan(&node, &chat(None)).await.unwrap().args.join(" ");
+        assert!(!joined.contains("dangerously") && !joined.contains("permission-mode"), "{joined}");
+        assert!(joined.contains("--model opus"), "{joined}");
+        let joined = super::plan(&node, &chat(Some("Deep review"))).await.unwrap().args.join(" ");
+        assert!(joined.contains("--append-system-prompt Review only"), "a preset's own arguments still go: {joined}");
+        std::sync::Arc::get_mut(&mut node)
+            .expect("only this test holds it")
+            .harnesses
+            .insert("claude".into(), bypass(&["--disallowedTools", "Bash"]));
+        let joined = super::plan(&node, &chat(None)).await.unwrap().args.join(" ");
+        assert!(joined.contains("--disallowedTools Bash") && !joined.contains("dangerously"), "{joined}");
+        assert_eq!(
+            super::without_permission_mode(&["--permission-mode=plan".into(), "--x".into()]),
+            ["--x".to_string()]
+        );
         let clash = StartSpec { model: Some("haiku".into()), ..spec("Deep review") };
         let e = super::plan(&node, &clash).await.err().unwrap();
         assert!(e.message.contains("runs model opus, not haiku"), "{e:?}");

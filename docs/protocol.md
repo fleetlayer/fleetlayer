@@ -1468,7 +1468,7 @@ toSessionId, at}` (the newest), matched by session ID when known; `/v1/handoffs`
 
 ### Terminals
 
-A session manager that sets `chat: true` in its role also opens a session as a chat (`surface: "chat"` on `_fleetlayer.dev/session/open`, from `fleetlayer session start --chat`); the node refuses a chat to one that doesn't.
+A session manager that sets `chat: true` in its role also opens a session as a chat (`surface: "chat"` on `_fleetlayer.dev/session/open`, from `fleetlayer session start --chat`); the node refuses a chat to one that doesn't. A chat's `args` leave out the permission mode in node.yaml's arguments for the harness (it runs in its manager's own chat settings); a manager refuses any argument a chat can't take.
 
 A session manager that sets `terminal: true` in its role lets its sessions' terminals be watched and driven from
 anywhere in the fleet, under the access policy: `read` to watch, `attach` to type.
