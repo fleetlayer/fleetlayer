@@ -4,8 +4,9 @@
 
 use crate::web::{Settings, esc};
 
-/// Fleetlayer's phone app in the App Store.
-const APP_STORE: &str = "https://apps.apple.com/app/fleetlayer/id6841242922";
+/// Where to get Fleetlayer's phone app: the App Store and Google Play (sc-12492).
+const STORES: &str = "<a href=\"https://apps.apple.com/app/fleetlayer/id6841242922\">App Store</a> or \
+    <a href=\"https://play.google.com/store/apps/details?id=ai.fleetlayer.app\">Google Play</a>";
 
 /// Whether the phone app checks the pin in a link (sc-11359). The App Store app does from the update that pairs by
 /// code; sc-11310's release sets this to true, and the relay's fleets get the link and the address again.
@@ -23,7 +24,7 @@ pub(crate) fn phone_app_next(s: &Settings, reach: Option<&crate::control::Reach>
     let (Some(f), Some(reach)) = (&s.fleet, reach) else {
         return format!(
             "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
-             (<a href=\"{APP_STORE}\">App Store</a>), type your fleet's address when it asks (whoever invited you \
+             ({STORES}), type your fleet's address when it asks (whoever invited you \
              has it), and sign in with the passkey you just made.</p></div>"
         );
     };
@@ -46,7 +47,7 @@ pub(crate) fn phone_app_next(s: &Settings, reach: Option<&crate::control::Reach>
     }
     format!(
         "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
-         (<a href=\"{APP_STORE}\">App Store</a>), type <b class=\"address\">{}</b> when it asks for your fleet, and \
+         ({STORES}), type <b class=\"address\">{}</b> when it asks for your fleet, and \
          sign in with the passkey you just made.</p>\
          <a class=\"btn btn-block\" href=\"{}\">Open in the Fleetlayer app</a>\
          <p class=\"hint\">On a computer? Scan this with your phone's camera:</p>{}</div>",
@@ -82,7 +83,7 @@ fn relay_next(dashboard: Option<&str>) -> String {
     });
     format!(
         "<div class=\"next\"><p><b>Next: the Fleetlayer app.</b> Install it on your phone \
-         (<a href=\"{APP_STORE}\">App Store</a>); you'll sign in to this fleet from the app's next update.{browser} \
+         ({STORES}); you'll sign in to this fleet from the app's next update.{browser} \
          Whoever invited you can make the app work today by \
          <a href=\"https://fleetlayer.ai/docs/guides/your-phone/\">connecting the fleet with Tailscale</a>.</p></div>"
     )
