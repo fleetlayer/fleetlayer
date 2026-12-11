@@ -243,8 +243,10 @@ is the number waiting.
 - **One row per item:** its title, who asked and how long ago ("just now", "5m ago", "2h ago", "yesterday", then the
   day: "3 Dec"), the same words as the dashboard's; the open item says it after who asked ("docs on server · 5m ago").
   A tap opens it: an approval's screen (Refuse, or Approve with Face
-  ID), a question's choices and own words then **Send answer**, a step's **Done** and **Snooze**, a page's **Open the
-  page**. A stopped session opens its conversation.
+  ID), a question's choices and own words, a step's **Done** and **Snooze**, a page's **Open the page**. A question
+  with one pick answers on one tap: each choice is a button, and **Send answer** appears only for words you type. A
+  question with several parts or several picks takes **Send answer** once each part has its answer. A stopped session
+  opens its conversation.
 - **Every item has a box to write in,** always open, because words to the agent are how you redirect it. On a step or
   a page, the arrow inside the box (shown once there are words) gives the agent your words and keeps the item, and
   **Done** finishes it, with your words or without.

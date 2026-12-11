@@ -1,0 +1,1 @@
+- **A question with one pick answers on one tap in the phone app.** In Needs you and in a conversation, each choice is a button that sends straight away. "Send answer" now only sends words typed into the box. Questions with several parts, or several picks, still take Send.

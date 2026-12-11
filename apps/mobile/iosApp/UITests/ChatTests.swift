@@ -578,4 +578,36 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(element(app, containing: "waiting on a prompt").waitForExistence(timeout: 10), "a refusal says why")
         shot("22-refused")
     }
+
+    /// 23. A question with one pick answers on a tap (sc-12398): its choices are buttons, Send answer waits for typed
+    /// words, and the tapped choice sends it, in Needs you and in the chat alike.
+    func test23AnswersAChoiceOnATap() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-demo", "-plain", "-demoExtras", "-demoForm", "one", "-demoPage", "todo:form:server:docs-1:f-1"]
+        app.launch()
+        let publish = element(app, containing: "Publish it")
+        XCTAssertTrue(publish.waitForExistence(timeout: 15), "the choice, a button")
+        XCTAssertFalse(element(app, containing: "Send answer").exists, "no Send answer before there are words")
+        let words = element(app, containing: "Or write your own")
+        words.tap()
+        let tip = app.buttons["Continue"]
+        if tip.waitForExistence(timeout: 2) { tip.tap() }
+        app.typeText("Soon")
+        XCTAssertTrue(element(app, containing: "Send answer").waitForExistence(timeout: 5), "Send answer for typed words")
+        shot("23-words")
+        // A tap outside puts the keyboard away; then the choice answers, whatever was typed.
+        element(app, containing: "Publish the install guide now?").tap()
+        publish.tap()
+        XCTAssertTrue(element(app, containing: "Publish the install guide now?").waitForNonExistence(timeout: 15), "it leaves once it's taken")
+        shot("23-answered")
+        app.terminate()
+
+        let chat = launch("docs-1@server", ["-demoForm", "one"])
+        let wait = element(chat, containing: "Wait for the screenshots")
+        XCTAssertTrue(wait.waitForExistence(timeout: 10), "the card's choice, a button")
+        XCTAssertFalse(chat.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch.exists, "no Send before there are words")
+        shot("23-card")
+        wait.tap()
+        XCTAssertTrue(element(chat, containing: "Publish the install guide now?").waitForNonExistence(timeout: 15), "the card goes once it's answered")
+    }
 }

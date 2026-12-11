@@ -89,6 +89,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -685,6 +688,8 @@ private fun ToolAsked(tool: BlockedPrompt.Tool) {
 private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
     var problem by remember(prompt.id) { mutableStateOf<String?>(null) }
     var sending by remember(prompt.id) { mutableStateOf(false) }
+    // The choice tapped, while its answer is on its way.
+    var tapped by remember(prompt.id) { mutableStateOf<Int?>(null) }
     val form = remember(prompt) { PromptForm(prompt, session.answersOther, session.answersOtherOnMultipleChoice) }
     val scope = rememberCoroutineScope()
     val terminal = "Answer this one in its terminal."
@@ -727,8 +732,13 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
                             if (headed) Txt(question.header!!.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary, if (q == 0) besideFold else Modifier)
                             Box(if (q == 0 && !headed) besideFold else Modifier) { QuestionText(question.question) }
                             for (option in form.options(q)) {
-                                OptionCard(option, picked = form.picked(q, option.n), multi = form.isMulti(q), enabled = can && !sending) {
-                                    if (form.answersOnTap) send(listOf(PromptAnswer(pick = option.n))) else form.tap(q, option.n)
+                                if (form.answersOnTap) {
+                                    ChoiceButton(option, enabled = can && !sending, sending = sending && tapped == option.n) {
+                                        tapped = option.n
+                                        send(listOf(PromptAnswer(pick = option.n)))
+                                    }
+                                } else {
+                                    OptionCard(option, picked = form.picked(q, option.n), multi = form.isMulti(q), enabled = can && !sending) { form.tap(q, option.n) }
                                 }
                             }
                             if (can && form.offersOther(q)) WordsField("Type something", form.typed(q), form.typing(q), !sending) { form.type(q, it) }
@@ -774,8 +784,9 @@ private fun PromptView(session: Session, prompt: BlockedPrompt, chats: Chats) {
 
 /**
  * A question the agent asked without stopping (sc-10287), on a card of its own colour: the session keeps working while
- * it waits. Filled in as a blocked prompt's questions are, and sent with Send, never on a tap: nothing is waiting on
- * it, so a slip shouldn't answer for the person. Dismiss ends it without an answer. It goes from the chat once the
+ * it waits. Filled in as a blocked prompt's questions are: one question with one pick has its choices as buttons, sent
+ * on a tap, as in Needs you (Nathan, 11 Dec); the rest are picked, then sent with Send, which also sends typed words.
+ * Dismiss ends it without an answer. It goes from the chat once the
  * agent has the answer. A question outlives its session: on an ended one, the card says answering resumes it.
  */
 @Composable
@@ -789,6 +800,8 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
     val open = !busy
     val mark = formSessionMark(session)
     var folded by rememberSaveable(form.id) { mutableStateOf(false) }
+    // The choice tapped on a question that answers on a tap, so its spinner shows while the answer goes.
+    var tapped by remember(form.id, form.version) { mutableStateOf<Int?>(null) }
     Column(
         Modifier.fillMaxWidth().background(colours.orange.copy(alpha = 0.1f), RoundedCornerShape(14.dp)).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -816,8 +829,15 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 if (several && question.header != null) Txt(question.header.uppercase(), Type.caption.weight(FontWeight.SemiBold), colours.secondary)
                 QuestionText(question.question)
                 for (option in answers.options(q)) {
-                    OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = open, recommended = question.recommended == option.n) {
-                        answers.tap(q, option.n)
+                    if (answers.answersOnTap) {
+                        ChoiceButton(option, enabled = open, sending = busy && tapped == option.n, recommended = question.recommended == option.n) {
+                            tapped = option.n
+                            go(form.answers(listOf(PromptAnswer(pick = option.n))))
+                        }
+                    } else {
+                        OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = open, recommended = question.recommended == option.n) {
+                            answers.tap(q, option.n)
+                        }
                     }
                 }
                 // Every question has a box to write in (Nathan, 9 Dec). Return starts a new line: the answer reaches the
@@ -831,9 +851,13 @@ internal fun FormView(session: Session, form: SessionForm, chats: Chats) {
                 WordsField(placeholder, answers.typed(q), answers.typing(q), open, lines = WORDS_LINES) { answers.type(q, it) }
             }
         }
-        SendButton("Send", answers.complete && open, busy) {
-            val given = answers.answers() ?: return@SendButton
-            go(form.answers(given))
+        // A question that answers on a tap shows Send only for typed words.
+        if (!answers.answersOnTap || answers.options(0).isEmpty() || answers.typed(0).isNotBlank()) {
+            SendButton("Send", answers.complete && open, busy && tapped == null) {
+                tapped = null
+                val given = answers.answers() ?: return@SendButton
+                go(form.answers(given))
+            }
         }
         // Secondary to Send: ends the question without an answer, and its asker is told.
         DismissButton(open, dismiss)
@@ -933,6 +957,66 @@ internal fun OptionCard(
                 option.description?.let { Txt(it, Type.subheadline, colours.secondary) }
             }
         }
+        option.preview?.let { preview ->
+            Box(Modifier.fillMaxWidth().background(colours.background, RoundedCornerShape(8.dp)).horizontalScroll(rememberScrollState())) {
+                Txt(preview, Type.caption.mono(), modifier = Modifier.padding(10.dp), maxLines = 20)
+            }
+        }
+    }
+}
+
+/**
+ * A choice that answers on its own (one question, one pick): a button, sent on a tap, never a radio to pick and then
+ * send (Nathan, 11 Dec: "why not just one tap on Yes, making it a blue button?"). A description or preview goes inside
+ * it; while its answer is on its way a spinner takes its words, and the other choices wait.
+ */
+@Composable
+internal fun ChoiceButton(option: BlockedPrompt.Option, enabled: Boolean, sending: Boolean, recommended: Boolean = false, tap: () -> Unit) {
+    val ink = Color.White
+    val label: @Composable () -> Unit = {
+        if (sending) {
+            Spinner(Modifier.semantics { contentDescription = "Sending ${option.label}" }, size = 18.dp, colour = ink)
+        } else {
+            Txt(option.label, Type.body.weight(FontWeight.SemiBold), ink)
+        }
+    }
+    val chip: @Composable () -> Unit = {
+        Txt(
+            "Recommended",
+            Type.caption.weight(FontWeight.SemiBold),
+            ink,
+            Modifier.border(1.dp, ink.copy(alpha = 0.5f), RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp),
+            maxLines = 1,
+        )
+    }
+    // A label alone is the screen's own button; one with more to say is a card of the same blue.
+    if (option.description == null && option.preview == null) {
+        BigButton(enabled = enabled || sending, prominent = true, modifier = Modifier.fillMaxWidth(), go = { if (enabled) tap() }) {
+            label()
+            if (recommended && !sending) {
+                Spacer(Modifier.width(8.dp))
+                chip()
+            }
+        }
+        return
+    }
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (!enabled && !sending) 0.5f else if (pressed) 0.7f else 1f }
+            .background(colours.accentFill, RoundedCornerShape(14.dp))
+            .clickable(interaction, indication = null, enabled = enabled, onClick = tap)
+            .semantics { role = Role.Button }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            label()
+            if (recommended && !sending) chip()
+        }
+        option.description?.let { Txt(it, Type.subheadline, ink.copy(alpha = 0.85f)) }
         option.preview?.let { preview ->
             Box(Modifier.fillMaxWidth().background(colours.background, RoundedCornerShape(8.dp)).horizontalScroll(rememberScrollState())) {
                 Txt(preview, Type.caption.mono(), modifier = Modifier.padding(10.dp), maxLines = 20)

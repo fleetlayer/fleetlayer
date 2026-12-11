@@ -105,7 +105,8 @@ data class DemoOptions(
     val prompt: String? = null,
     /**
      * With `-demoExtras`, what `docs` asks without stopping (`-demoForm step`): `step`, one step for the person to do
-     * (a box to write in, Send and Done). Without it, a choice with a recommendation, and words.
+     * (a box to write in, Send and Done); `one`, one question with one pick (its choices sent on a tap). Without it, a
+     * choice with a recommendation, and words.
      */
     val form: String? = null,
     /**
@@ -945,7 +946,8 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         }
         if (formOpen) {
             items += obj(
-                "id" to "form:server:docs-1:f-1", "kind" to "question", "title" to "Before I publish the install guide", "from" to from("docs", "server"),
+                "id" to "form:server:docs-1:f-1", "kind" to "question",
+                "title" to if (options.form == "one") "Publish the install guide now?" else "Before I publish the install guide", "from" to from("docs", "server"),
                 "where" to "anywhere", "done" to "answer", "form" to docsForm(), "askedAt" to (launched - 300.seconds).toEpochMilliseconds(),
             )
         }
@@ -1051,7 +1053,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     }
 
     /** What `docs` asks without stopping, with `-demoExtras`: a choice with a recommendation, and words; or a step. */
-    private fun docsForm(): JsonObject = if (options.form == "step") docsStep() else obj(
+    private fun docsForm(): JsonObject = if (options.form == "step") docsStep() else if (options.form == "one") docsChoice() else obj(
         "id" to "f-1", "version" to 1, "plugin" to "questions", "title" to "Before I publish the install guide", "topic" to "docs",
         "askedAt" to time(launched - 300.seconds),
         "questions" to JsonArray(
@@ -1067,6 +1069,25 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     ),
                 ),
                 obj("header" to "Leave out", "question" to "Anything the guide should leave out?", "kind" to "text", "options" to JsonArray(emptyList())),
+            ),
+        ),
+    )
+
+    /** One question with one pick (`-demoForm one`): its choices are buttons, sent on a tap. */
+    private fun docsChoice(): JsonObject = obj(
+        "id" to "f-1", "version" to 1, "plugin" to "questions", "topic" to "docs",
+        "askedAt" to time(launched - 300.seconds),
+        "questions" to JsonArray(
+            listOf(
+                obj(
+                    "question" to "Publish the install guide now?", "kind" to "one", "recommended" to 0, "other" to true,
+                    "options" to JsonArray(
+                        listOf(
+                            obj("label" to "Publish it"),
+                            obj("label" to "Wait for the screenshots", "description" to "They're being retaken this afternoon"),
+                        ),
+                    ),
+                ),
             ),
         ),
     )

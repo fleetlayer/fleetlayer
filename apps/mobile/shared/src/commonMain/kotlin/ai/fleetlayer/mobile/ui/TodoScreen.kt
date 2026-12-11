@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.drop
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.FORM_ENDED_MARK
 import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.PromptAnswer
 import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.TodoAction
 import ai.fleetlayer.mobile.core.DoneItem
@@ -208,7 +209,8 @@ private fun kindSymbol(kind: TodoItem.Kind): ImageVector = when (kind) {
 
 /**
  * One question, step or page, opened from the list: the whole of what the agent wrote, beside the orange bar that marks
- * its words, then what the person can do. A question's choices and own words, then Send answer; a step's or a page's
+ * its words, then what the person can do. A question's choices and own words, then Send answer (a question with one
+ * pick has its choices as buttons, sent on a tap, and Send answer only for typed words); a step's or a page's
  * box to write to the agent, always open, with the arrow inside it sending the words alone and Done (with them or without). Each can be
  * snoozed.
  */
@@ -241,6 +243,8 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     // Answering a question goes through its session's chat; everything else is the list's own action, whose state
     // the model keeps, so it's the same when the screen is opened again.
     var answering by remember(id) { mutableStateOf(false) }
+    // The choice tapped on a question that answers on a tap, while its answer is on its way.
+    var tapped by remember(id) { mutableStateOf<Int?>(null) }
     var dismissing by remember(id) { mutableStateOf(false) }
     var problem by remember(id) { mutableStateOf<String?>(null) }
     val state = todos.state(id)
@@ -277,9 +281,34 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     }
     // The session that asked, in the fleet shown: a question is answered or dismissed through its chat.
     fun asker() = model.fleet.sessions.firstOrNull { it.id == item.sessionId } ?: model.fleet.sessions.firstOrNull { it.address == item.from.session }
-    val doneSpins = busy && (answering || pending is TodoAction.Done)
+    val doneSpins = busy && ((answering && tapped == null) || pending is TodoAction.Done)
     val noteSpins = busy && pending is TodoAction.Note
     val snoozeSpins = busy && (pending is TodoAction.SnoozeUntil || pending is TodoAction.SnoozeForDesk || pending is TodoAction.Unsnooze)
+    // Sends a question's answer through its session's chat. It stays, with a spinner on what was pressed, until that's
+    // taken, then leaves the list; refused or unreached, it stays with the reason (Nathan, 8 Dec).
+    fun answer(given: List<PromptAnswer>, pick: Int? = null) {
+        val session = asker()
+        val chats = model.chats
+        if (session == null || chats == null || form == null) {
+            problem = "Its session isn't in your fleet now."
+            return
+        }
+        answering = true
+        tapped = pick
+        problem = null
+        scope.launch {
+            problem = chats.answerForm(session, form, form.answers(given))
+            answering = false
+            tapped = null
+            // Taken: it leaves the list now, as the control plane's next read will say.
+            if (problem == null) {
+                chats.dropAnswerDraft(id)
+                chats.formNote(session)?.let { todos.noted(id, it) }
+                todos.finish(id)
+                leave()
+            }
+        }
+    }
     Pushed("", back, background = colours.screen) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val scroll = rememberScrollState()
@@ -318,7 +347,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     problem != null -> Notice(NoticeKind.ERROR, problem!!)
                 }
                 if (form != null && answers != null) {
-                    FormBody(item, form, answers, enabled = !busy)
+                    FormBody(item, form, answers, enabled = !busy, tapped = tapped) { pick -> answer(listOf(PromptAnswer(pick = pick)), pick) }
                 }
                 item.page?.url?.let { url ->
                     val uri = LocalUriHandler.current
@@ -348,29 +377,14 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                     ) { note = it }
                 }
                 Spacer(Modifier.height(4.dp))
+                // A choice that answers on a tap leaves Send answer to typed words: shown once there are some.
+                val sendShown = answers == null || !answers.answersOnTap || answers.options(0).isEmpty() || answers.typed(0).isNotBlank()
                 if (isQuestion) {
-                    BigButton(enabled = !busy && answers?.complete == true, prominent = true, modifier = Modifier.fillMaxWidth(), go = {
-                        val given = answers?.answers() ?: return@BigButton
-                        val session = asker()
-                        val chats = model.chats
-                        if (session == null || chats == null || form == null) {
-                            problem = "Its session isn't in your fleet now."
-                            return@BigButton
-                        }
-                        answering = true
-                        problem = null
-                        scope.launch {
-                            problem = chats.answerForm(session, form, form.answers(given))
-                            answering = false
-                            // Taken: it leaves the list now, as the control plane's next read will say.
-                            if (problem == null) {
-                                chats.dropAnswerDraft(id)
-                                chats.formNote(session)?.let { todos.noted(id, it) }
-                                todos.finish(id)
-                                leave()
-                            }
-                        }
-                    }) { ink -> ButtonLabel("Send answer", ink, doneSpins, "Sending your answer") }
+                    if (sendShown) {
+                        BigButton(enabled = !busy && answers?.complete == true, prominent = true, modifier = Modifier.fillMaxWidth(), go = {
+                            answers?.answers()?.let { answer(it) }
+                        }) { ink -> ButtonLabel("Send answer", ink, doneSpins, "Sending your answer") }
+                    }
                 } else {
                     // Done finishes it, with the words or without.
                     BigButton(enabled = !busy, prominent = true, modifier = Modifier.fillMaxWidth(), go = {
@@ -439,7 +453,7 @@ private fun ButtonLabel(title: String, ink: Color, spinning: Boolean, said: Stri
 
 /** A question's or a step's words, each beside the bar that marks them as the agent's, with a question's choices. */
 @Composable
-private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, enabled: Boolean) {
+private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, enabled: Boolean, tapped: Int?, onTap: (Int) -> Unit) {
     val several = form.questions.size > 1
     form.questions.forEachIndexed { q, question ->
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -448,8 +462,12 @@ private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, ena
             if (question.question != item.title || several) AgentWords(question.question, Type.body, selectable = true)
             if (item.kind == TodoItem.Kind.QUESTION) {
                 for (option in answers.options(q)) {
-                    OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = enabled, recommended = question.recommended == option.n) {
-                        answers.tap(q, option.n)
+                    if (answers.answersOnTap) {
+                        ChoiceButton(option, enabled = enabled, sending = tapped == option.n, recommended = question.recommended == option.n) { onTap(option.n) }
+                    } else {
+                        OptionCard(option, picked = answers.picked(q, option.n), multi = answers.isMulti(q), enabled = enabled, recommended = question.recommended == option.n) {
+                            answers.tap(q, option.n)
+                        }
                     }
                 }
                 // Every question has a box to write in (Nathan, 9 Dec).

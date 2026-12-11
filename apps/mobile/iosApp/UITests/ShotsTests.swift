@@ -103,6 +103,8 @@ final class ShotsTests: XCTestCase {
         // A step whose session has ended: the line says Done resumes it, and the box has no send of its own.
         Screen(name: "needs-you-ended", arguments: ["-demoPage", "todo:form:server:support-1:t-4"], shows: "answering resumes it"),
         Screen(name: "needs-you-question", arguments: ["-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"], shows: "Send answer"),
+        // One pick: its choices are buttons, sent on a tap, and no Send answer until there are words (sc-12398).
+        Screen(name: "needs-you-choice", arguments: ["-demoExtras", "-demoForm", "one", "-demoPage", "todo:form:server:docs-1:f-1"], shows: "Wait for the screenshots"),
         // Nothing waiting (sc-12075): the nine squares all green, how many sessions are at work, and what was answered
         // lately; then Done's list, and one answered question opened with its follow-up box.
         Screen(name: "needs-you-caught-up", arguments: ["-demoCaughtUp", "-place.tab", "5"], shows: "Answered lately"),
