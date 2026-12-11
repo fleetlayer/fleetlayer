@@ -2670,6 +2670,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sha2 0.11.2",
  "toml 1.2.3+spec-1.1.0",
  "yaml_serde",
 ]

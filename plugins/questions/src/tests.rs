@@ -27,16 +27,19 @@ fn ship() -> Ask {
 }
 
 fn by(person: &str) -> AnsweredBy {
-    AnsweredBy { person: person.into(), from: "iPhone".into(), at: Timestamp::now() }
+    AnsweredBy { person: person.into(), from: "iPhone".into(), at: Timestamp::now(), id: None }
 }
 
 fn answer(id: &str, version: u32, person: &str) -> FormAnswer {
-    let chosen = |c| QuestionAnswer { chosen: vec![c], text: None };
+    let chosen = |c| QuestionAnswer { chosen: vec![c], text: None, sealed: None };
     FormAnswer {
         session_id: "s1".into(),
         form_id: id.into(),
         version,
-        answers: vec![chosen(0), QuestionAnswer { chosen: vec![], text: Some("eu, but tell me first".into()) }],
+        answers: vec![
+            chosen(0),
+            QuestionAnswer { chosen: vec![], text: Some("eu, but tell me first".into()), sealed: None },
+        ],
         by: by(person),
         dismiss: false,
     }
@@ -312,7 +315,7 @@ fn a_step_reads_as_done_their_words_or_both() {
             session_id: format!("s{session}"),
             form_id: q.form.id.clone(),
             version: 1,
-            answers: vec![QuestionAnswer { chosen, text: text.map(str::to_owned) }],
+            answers: vec![QuestionAnswer { chosen, text: text.map(str::to_owned), sealed: None }],
             by: by("nathan"),
             dismiss: false,
         });

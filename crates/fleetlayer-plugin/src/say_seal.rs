@@ -36,7 +36,35 @@ pub async fn seal_say(peer: &Peer, node: &str, id: &str, person: &str, via: &str
         "text": say["text"], "images": say.get("images").cloned().unwrap_or_else(|| json!([])),
         "files": say.get("files").cloned().unwrap_or_else(|| json!([])),
     });
-    match peer.request_within::<_, Value>(ext::method::SAY_SEAL, &p, Duration::from_secs(30)).await {
+    ask(peer, &p, node, id, via).await
+}
+
+/// A person's answer to question `question` (from 0) of version `version` of form `form_id` on session `id` of `node`
+/// (sc-12477): its words (empty for none) and its chosen options, sealed by this plugin's node for `person` as
+/// [`answer_id`](fleetlayer_protocol::sealed_say::answer_id) names it, to go as the answer's `sealed` with no `text`.
+/// [`Sealing::Clear`] and [`Sealing::Refused`] as for [`seal_say`].
+pub async fn seal_answer(
+    peer: &Peer,
+    node: &str,
+    id: &str,
+    person: &str,
+    via: &str,
+    form_id: &str,
+    version: u32,
+    question: usize,
+    text: &str,
+    chosen: &[u32],
+) -> Sealing {
+    let p = json!({
+        "node": node, "session": id, "forPerson": person, "via": via, "text": text, "answer": chosen,
+        "id": fleetlayer_protocol::sealed_say::answer_id(form_id, version, question),
+    });
+    ask(peer, &p, node, id, via).await
+}
+
+/// Asks this plugin's node to seal `p` (a `say.seal` request).
+async fn ask(peer: &Peer, p: &Value, node: &str, id: &str, via: &str) -> Sealing {
+    match peer.request_within::<_, Value>(ext::method::SAY_SEAL, p, Duration::from_secs(30)).await {
         Ok(v) => match v["sealed"].as_str() {
             Some(s) => Sealing::Sealed(s.to_string()),
             None => Sealing::Refused("this machine's node didn't seal the message".into()),
