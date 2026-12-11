@@ -89,7 +89,14 @@ Two voices for the explainer's narration: play each and pick one.
 
 ![Calm, a little slower](voices/calm.wav)
 ![Bright, a little faster](voices/bright.wav)
+
+The opening shot, first cut, without sound yet:
+
+![Opening shot, first cut](voices/opening.webm)
 ";
+
+/// The opening shot's clip: three seconds of a square crossing a grey screen, 640×360, made with ffmpeg.
+const OPENING: &[u8] = include_bytes!("demo-opening.webm");
 
 /// A silent WAV of `tenths` tenths of a second (8 kHz, 8-bit, mono): a player shows its real length, and the bytes
 /// are the same every time.
@@ -148,6 +155,7 @@ pub fn make(root: &Path, state: &Path) -> anyhow::Result<history::History> {
     std::fs::create_dir_all(voices.join("voices"))?;
     std::fs::write(voices.join("voices/calm.wav"), silence(84))?;
     std::fs::write(voices.join("voices/bright.wav"), silence(61))?;
+    std::fs::write(voices.join("voices/opening.webm"), OPENING)?;
     std::fs::write(voices.join("index.md"), VOICES)?;
     rec(&voices, "2026-11-26-narration-voices", "disk", "2026-11-26T16:30:00Z")?;
     Ok(h)
@@ -273,5 +281,8 @@ mod tests {
         // The voices page's samples are real WAV files a player can read: 8.4 s of silence.
         let wav = std::fs::read(a.path().join("v/demo/2026-11-26-narration-voices/voices/calm.wav")).unwrap();
         assert_eq!((&wav[..4], &wav[8..12], wav.len()), (&b"RIFF"[..], &b"WAVE"[..], 44 + 8000 * 84 / 10));
+        // The opening shot is a WebM clip (an EBML header) a video player can show.
+        let clip = std::fs::read(a.path().join("v/demo/2026-11-26-narration-voices/voices/opening.webm")).unwrap();
+        assert_eq!(&clip[..4], &[0x1a, 0x45, 0xdf, 0xa3]);
     }
 }
