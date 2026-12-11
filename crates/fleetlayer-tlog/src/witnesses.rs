@@ -22,9 +22,11 @@ pub fn check<'a>(field: &str, list: impl IntoIterator<Item = (&'a str, &'a str)>
 }
 
 /// A witness's submission prefix: `…/add-checkpoint` is posted under it. A refusal comes with the address as it may
-/// be shown: without its user name and password, which mustn't reach a log.
+/// be shown: without its user name and password, which mustn't reach a log. Before it parses, an address with an `@`
+/// in it isn't shown at all, since what comes before the `@` may be one.
 fn prefix(s: &str) -> Result<(), (&'static str, String)> {
-    let refuse = |why| Err((why, s.to_string()));
+    let shown = if s.contains('@') { "an address with an '@' in it".to_string() } else { s.to_string() };
+    let refuse = |why| Err((why, shown.clone()));
     if s.trim() != s {
         return refuse("it has spaces around it");
     }
@@ -79,6 +81,11 @@ mod tests {
             ("https://w1.example/#x", "query or fragment"),
             (" https://w1.example/", "spaces around it"),
             ("https://w1.example/\n", "spaces around it"),
+            // Refused before they parse (or as another scheme): what's before the '@' may be a password, so the address
+            // isn't shown
+            (" https://user:pw@w1.example/", "spaces around it"),
+            ("https//user:pw@w1.example/", "isn't a URL"),
+            ("user:pw@w1.example", "isn't http(s)"),
         ] {
             let err = check("audit_witnesses", [(url, k.as_str())]).unwrap_err();
             assert!(err.starts_with("audit_witnesses: ") && err.contains(why), "{url:?}: {err}");

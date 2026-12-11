@@ -1,0 +1,1 @@
+- **A refused witness address never shows what could be its password.** A witness list's refusal no longer repeats an address that contains `@` when the address didn't parse or isn't http(s), since what comes before the `@` may be a user name and password.
