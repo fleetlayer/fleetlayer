@@ -1,6 +1,6 @@
 # Privacy: Fleetlayer for Chrome
 
-Fleetlayer for Chrome lets the AI agents you run use your own Chrome. You can watch every tab they open. The extension
+Fleetlayer for Chrome lets your AI agents use your own Chrome. You can watch every tab they open. The extension
 only talks to programs on your own computer and to the Fleetlayer dashboard you connect it to. It doesn't send us
 anything. There are no analytics, crash reports or tracking, and you don't need an account with us.
 

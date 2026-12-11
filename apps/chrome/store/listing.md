@@ -17,7 +17,7 @@ Share your browser with your AI agents. Each agent gets its own tab group and a 
 
 Share your browser with your AI agents.
 
-Fleetlayer for Chrome lets the agents you run with Fleetlayer use your own Chrome. They're signed in to the same sites
+Fleetlayer for Chrome lets your AI agents use your own Chrome. They're signed in to the same sites
 you are, so they can do work that needs your accounts. You can watch every tab they open.
 
 Each agent's tabs go in a tab group with the agent's name. Click the Fleetlayer button and the side panel shows that
