@@ -60,6 +60,9 @@ fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
                     options == null && form.loadFailed != null && !form.loading ->
                         Unavailable(form.loadFailed ?: "", Symbols.wifiSlash, action = "Try Again") { scope.launch { form.load() } }
                     options == null -> Spinner(Modifier.align(Alignment.Center))
+                    // No machine has an agent: the control plane says what to do (sc-12513); an older one says nothing.
+                    options.unavailable.isNotEmpty() ->
+                        Unavailable("No agent installed", Symbols.machines, detail = options.unavailable.joinToString("\n\n") { it.reason })
                     else -> Unavailable("No machine you may start on", Symbols.machines)
                 }
             }

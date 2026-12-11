@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.NoAgent
 import ai.fleetlayer.mobile.core.Scripted
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.StartOptions
@@ -51,6 +52,20 @@ class NewSessionFormTests {
             {"node":"spare","harnesses":["codex"]}]}""")
         spare.load()
         assertEquals("spare", spare.node)
+    }
+
+    /** sc-12513: a machine with no agent comes with the control plane's sentence; an older control plane sends none. */
+    @Test
+    fun aMachineWithNoAgentSaysWhatToDo() {
+        val options = StartOptions.fromJson(
+            Json.parseToJsonElement(
+                """{"suggested":null,"nodes":[],"unavailable":[
+                    {"node":"box","reason":"No agent is installed on box: install Claude Code, then run fleetlayer up --add claude-code.","owner":"yours"},
+                    {"node":"broken"}]}""",
+            ),
+        )
+        assertEquals(listOf(NoAgent("box", "No agent is installed on box: install Claude Code, then run fleetlayer up --add claude-code.", "yours")), options.unavailable)
+        assertEquals(emptyList(), StartOptions.fromJson(Json.parseToJsonElement("""{"suggested":null,"nodes":[]}""")).unavailable)
     }
 
     @Test

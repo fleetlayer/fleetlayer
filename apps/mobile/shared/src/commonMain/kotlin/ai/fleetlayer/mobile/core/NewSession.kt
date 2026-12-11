@@ -6,7 +6,12 @@ import kotlinx.serialization.json.JsonElement
  * Where the person may start a new session, and with what (`GET /v1/sessions/start`, sc-9584): each node's harnesses,
  * session managers, recent folders and room, and the node with the most room.
  */
-data class StartOptions(val suggested: String?, val nodes: List<StartNode>) {
+data class StartOptions(
+    val suggested: String?,
+    val nodes: List<StartNode>,
+    /** Machines the person may start on that have no agent installed (sc-12513), each with what to do about it. */
+    val unavailable: List<NoAgent> = emptyList(),
+) {
     fun node(name: String?): StartNode? = nodes.firstOrNull { it.node == name }
 
     companion object {
@@ -15,6 +20,23 @@ data class StartOptions(val suggested: String?, val nodes: List<StartNode>) {
             return StartOptions(
                 suggested = o.optional("suggested") { it.asString() },
                 nodes = o.optional("nodes") { list -> list.asList { StartNode.fromJson(it) } } ?: emptyList(),
+                // An older control plane sends none. An entry missing its node or reason is skipped, not a failure.
+                unavailable = o.optional("unavailable") { list -> list.asList { runCatching { NoAgent.fromJson(it) }.getOrNull() }.filterNotNull() }
+                    ?: emptyList(),
+            )
+        }
+    }
+}
+
+/** A machine with no agent to start, and the control plane's sentence on what to do, shown as it comes. */
+data class NoAgent(val node: String, val reason: String, val owner: String? = null) {
+    companion object {
+        fun fromJson(json: JsonElement): NoAgent {
+            val o = json.asObject()
+            return NoAgent(
+                node = o.required("node") { it.asString() },
+                reason = o.required("reason") { it.asString() },
+                owner = o.optional("owner") { it.asString() },
             )
         }
     }
