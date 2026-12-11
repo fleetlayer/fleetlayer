@@ -115,6 +115,9 @@ const val TODO_UNREACHED = "Not sent: your fleet couldn't be reached. Trying aga
  */
 const val TODO_RESUME_ASK = "This session has ended. Resuming it sends your note to your fleet's server unsealed, so the server can read it. Tap Send again to resume."
 
+/** The same, for Done with a note on an item whose session has ended ([Todos.done] with `resume`). */
+const val TODO_DONE_RESUME_ASK = "This session has ended. Resuming it sends your note to your fleet's server unsealed, so the server can read it. Tap Done again to resume."
+
 /**
  * The person's Needs you list, read from `GET /v1/todo` and kept current by waiting on it. What the person does is written
  * to the phone first, then sent from this model's own scope (leaving the screen never cancels it), and the item stays
@@ -362,11 +365,13 @@ class Todos(
     /**
      * Done, with the person's note if they wrote one. Done takes its words in the clear, so unless the box's line said
      * they go unsealed (or the phone doesn't seal at all), the words go first as a sealed note and Done goes without
-     * them, only once the note was taken (sc-12455, hosted audit on #466).
+     * them, only once the note was taken (sc-12455, hosted audit on #466). An ended session takes no note: Done carries
+     * the words to resume it, so that asks first ([TODO_DONE_RESUME_ASK]) and goes only with `resume`.
      */
-    suspend fun done(id: String, note: String?, noteKey: String): String? {
+    suspend fun done(id: String, note: String?, noteKey: String, resume: Boolean = false): String? {
         val words = note?.trim()?.ifEmpty { null } ?: return act(TodoAction.Done(id))
         if (sealing() == null || noteMark(id) is SealMark.Clear) return act(TodoAction.Done(id, words))
+        if (item(id)?.ended == true) return if (resume) act(TodoAction.Done(id, words)) else TODO_DONE_RESUME_ASK
         act(TodoAction.Note(id, words, noteKey))?.let { return it }
         return act(TodoAction.Done(id))
     }

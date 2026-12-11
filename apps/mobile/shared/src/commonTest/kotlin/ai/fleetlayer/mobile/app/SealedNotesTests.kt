@@ -190,5 +190,15 @@ class SealedNotesTests {
         val (clear, plain) = phone(Seals().apply { marks = { SealMark.Clear("server") } })
         assertNull(clear.done(step, "Plain", "k3"))
         assertEquals("Plain", plain.posted.single().second["text"]!!.jsonPrimitive.content)
+
+        // Its session has ended: it takes no note, and Done resumes it with the words in the clear, so it asks first.
+        val ended = "form:server:support-1:t-4"
+        val (resuming, asked) = phone(Seals())
+        assertTrue(assertNotNull(resuming.item(ended)).ended)
+        assertEquals(TODO_DONE_RESUME_ASK, resuming.done(ended, "Renewed it.", "k4"))
+        assertTrue(asked.posted.isEmpty())
+        assertNull(resuming.done(ended, "Renewed it.", "k4", resume = true))
+        assertEquals("/v1/todo/$ended/done", asked.posted.single().first)
+        assertEquals("Renewed it.", asked.posted.single().second["text"]!!.jsonPrimitive.content)
     }
 }
