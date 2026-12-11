@@ -451,7 +451,10 @@ pub(crate) fn parse<'a>(src: &'a str, space: &Path, page: &Path) -> Parsed<'a> {
             Event::Start(Tag::Image { link_type, dest_url, title, id }) => {
                 match classify(&dest_url, page) {
                     Dest::Local(rel) => {
-                        let meta = check_local(space, &rel, "image", &dest_url, true, &mut problems);
+                        // Audio and video play in place: the 5 MB cap is for images (sc-12387).
+                        let media = media_kind(&dest_url).is_some();
+                        let what = if media { "file" } else { "image" };
+                        let meta = check_local(space, &rel, what, &dest_url, !media, &mut problems);
                         let file = meta.as_ref().is_some_and(std::fs::Metadata::is_file);
                         let dest_url = versioned(dest_url, meta);
                         if file && let Ok(d) = imagesize::size(space.join(&rel)) {
@@ -1064,9 +1067,11 @@ mod tests {
     #[test]
     fn audio_and_video_lines_become_players() {
         let d = space();
-        for f in ["calm.mp3", "bright.m4a", "demo.mp4"] {
+        for f in ["calm.mp3", "bright.m4a"] {
             std::fs::write(d.path().join("p").join(f), b"x").unwrap();
         }
+        // A video over the images' 5 MB cap is fine: the cap is for images.
+        std::fs::File::create(d.path().join("p").join("demo.mp4")).unwrap().set_len(MAX_IMAGE + 1).unwrap();
         let src = "# Voices\n\nPick one.\n\n![Calm & slow](calm.mp3)\n![Bright](bright.m4a)\n\n\
             ![The demo](demo.mp4)\n\nOr hear [it](calm.mp3) and ![this one](bright.m4a) inline.\n";
         let r = markdown(src, d.path(), Path::new("p"));
