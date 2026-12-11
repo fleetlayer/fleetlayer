@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.PromptForm
+import ai.fleetlayer.mobile.app.TODO_DONE_RESUME_ASK
 import ai.fleetlayer.mobile.app.TODO_UNREACHED
 import ai.fleetlayer.mobile.app.TodoGroups
 import ai.fleetlayer.mobile.app.TodoState
@@ -247,6 +248,8 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     var tapped by remember(id) { mutableStateOf<Int?>(null) }
     var dismissing by remember(id) { mutableStateOf(false) }
     var problem by remember(id) { mutableStateOf<String?>(null) }
+    // Told its session has ended and that resuming sends the note unsealed: the next Done resumes it (sc-12455).
+    var resume by remember(id) { mutableStateOf(false) }
     val state = todos.state(id)
     val pending = todos.pending(id)
     val busy = answering || dismissing || state == TodoState.Sending || state == TodoState.Unreached
@@ -271,8 +274,16 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
     fun act(action: TodoAction, leaves: Boolean) {
         problem = null
         scope.launch {
-            // Done carries the note itself; anything else that ends or hides the item sends it first.
-            if (note.isNotBlank() && action !is TodoAction.Done && !item.ended) {
+            // Done takes the note itself (sealed first where the box's line said nothing); anything else that ends or
+            // hides the item sends it first.
+            if (action is TodoAction.Done) {
+                val said = todos.done(id, action.text, noteKey, resume)
+                resume = said == TODO_DONE_RESUME_ASK
+                if (resume) problem = said
+                if (said == null && leaves) leave()
+                return@launch
+            }
+            if (note.isNotBlank() && !item.ended) {
                 if (todos.act(TodoAction.Note(id, note.trim(), noteKey)) != null) return@launch
                 note = ""
             }
@@ -344,7 +355,7 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                         TextLink("Cancel", enabled = true) { todos.cancel(id) }
                     }
                     state is TodoState.Refused -> Notice(NoticeKind.ERROR, state.why)
-                    problem != null -> Notice(NoticeKind.ERROR, problem!!)
+                    problem != null -> Notice(if (problem == TODO_DONE_RESUME_ASK) NoticeKind.WARNING else NoticeKind.ERROR, problem!!)
                 }
                 if (form != null && answers != null) {
                     FormBody(item, form, answers, enabled = !busy, tapped = tapped) { pick -> answer(listOf(PromptAnswer(pick = pick)), pick) }
@@ -375,6 +386,8 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                             }
                         },
                     ) { note = it }
+                    // Said as for a message (sc-12455): a note that will go unsealed, or won't go at all.
+                    if (note.isNotBlank() && !item.ended) SealLine(todos.noteMark(id))
                 }
                 Spacer(Modifier.height(4.dp))
                 // A choice that answers on a tap leaves Send answer to typed words: shown once there are some.

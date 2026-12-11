@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.core.DoneItem
 import ai.fleetlayer.mobile.core.followUp
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.todoFollowUpSealed
 import ai.fleetlayer.mobile.core.todoNoteSealed
@@ -114,6 +115,9 @@ const val TODO_UNREACHED = "Not sent: your fleet couldn't be reached. Trying aga
  */
 const val TODO_RESUME_ASK = "This session has ended. Resuming it sends your note to your fleet's server unsealed, so the server can read it. Tap Send again to resume."
 
+/** The same, for Done with a note on an item whose session has ended ([Todos.done] with `resume`). */
+const val TODO_DONE_RESUME_ASK = "This session has ended. Resuming it sends your note to your fleet's server unsealed, so the server can read it. Tap Done again to resume."
+
 /**
  * The person's Needs you list, read from `GET /v1/todo` and kept current by waiting on it. What the person does is written
  * to the phone first, then sent from this model's own scope (leaving the screen never cancels it), and the item stays
@@ -218,6 +222,19 @@ class Todos(
     /** The action on its way for an item (sent, or kept to send), for showing which button it came from. */
     fun pending(id: String): TodoAction? = inFlight[id] ?: queued.lastOrNull { it.item == id && it !is TodoAction.Note }
 
+    /** What the note box says about a note to an item's session: whether it will go unsealed, or not at all. */
+    fun noteMark(id: String): SealMark? = item(id)?.let { sealing()?.mark(it.from.session) }
+
+    /**
+     * What the follow-up box says about a follow-up to `item`'s session. An ended session says nothing here: its
+     * follow-up asks before it goes unsealed.
+     */
+    fun followUpMark(item: DoneItem): SealMark? {
+        if (item.node.isEmpty() || item.sessionId.isEmpty()) return null
+        val mark = sealing()?.mark("${item.sessionId}@${item.node}")
+        return if (item.ended && mark is SealMark.Blocked) null else mark
+    }
+
     /** Starts reading and waiting on the list. */
     fun start() {
         if (following != null) return
@@ -290,8 +307,10 @@ class Todos(
     suspend fun followUp(item: DoneItem, text: String, key: String, resume: Boolean = false): String? = scope.async {
         try {
             val words = text.trim()
+            // No session to seal to: unsealed only on the person's second Send, as for one that has ended.
+            if (!resume && sealing() != null && (item.node.isEmpty() || item.sessionId.isEmpty())) return@async TODO_RESUME_ASK
             // Sealed to the session's machine where the phone can (sc-12455): written whole, as the plane would frame it.
-            val sealer = sealing()?.takeIf { !resume && item.node.isNotEmpty() && item.sessionId.isNotEmpty() }
+            val sealer = sealing()?.takeIf { !resume }
             val sealed = sealer?.seal(
                 OutboxMessage(id = sealedID(key), to = "${item.sessionId}@${item.node}", text = (item.followUpPrefix ?: fallbackPrefix(item)) + words, createdAt = kotlin.time.Instant.fromEpochMilliseconds(now()), ifStatusChangedAt = null),
                 emptyList(),
@@ -341,6 +360,20 @@ class Todos(
             }
             settle(action, sent)
         }.await()
+    }
+
+    /**
+     * Done, with the person's note if they wrote one. Done takes its words in the clear, so unless the box's line said
+     * they go unsealed (or the phone doesn't seal at all), the words go first as a sealed note and Done goes without
+     * them, only once the note was taken (sc-12455, hosted audit on #466). An ended session takes no note: Done carries
+     * the words to resume it, so that asks first ([TODO_DONE_RESUME_ASK]) and goes only with `resume`.
+     */
+    suspend fun done(id: String, note: String?, noteKey: String, resume: Boolean = false): String? {
+        val words = note?.trim()?.ifEmpty { null } ?: return act(TodoAction.Done(id))
+        if (sealing() == null || noteMark(id) is SealMark.Clear) return act(TodoAction.Done(id, words))
+        if (item(id)?.ended == true) return if (resume) act(TodoAction.Done(id, words)) else TODO_DONE_RESUME_ASK
+        act(TodoAction.Note(id, words, noteKey))?.let { return it }
+        return act(TodoAction.Done(id))
     }
 
     /** Stops trying to send what's kept for an item: it stays in the list as it was. */
