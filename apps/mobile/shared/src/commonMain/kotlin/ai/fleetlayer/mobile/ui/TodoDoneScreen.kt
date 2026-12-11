@@ -291,6 +291,7 @@ fun DoneItemScreen(id: String, back: () -> Unit, openSession: (String) -> Unit) 
                         }
                     },
                 ) { words = it }
+                if (words.isNotBlank()) SealLine(todos.followUpMark(item))
             }
             ScrollBar(scroll, bottom = LocalBottomClearance.current)
         }

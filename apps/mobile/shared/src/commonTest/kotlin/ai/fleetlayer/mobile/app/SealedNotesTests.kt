@@ -6,6 +6,8 @@ import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.SayFile
 import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.DoneItem
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.TodoAction
 import ai.fleetlayer.mobile.core.Transport
@@ -27,6 +29,9 @@ import kotlin.test.assertTrue
 /** Sealing what it's asked to, or answering as set: what it was asked, kept. */
 private class Seals(var answer: (OutboxMessage) -> Sealing = { Sealing.Sealed("ENVELOPE") }) : SaySealing {
     val asked = mutableListOf<OutboxMessage>()
+    var marks: (String) -> SealMark = { SealMark.Sealed }
+
+    override fun mark(to: String): SealMark = marks(to)
 
     override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing {
         asked += message
@@ -113,5 +118,44 @@ class SealedNotesTests {
         seals.answer = { Sealing.Refused(SaySealer.NO_SESSION) }
         assertEquals(TODO_RESUME_ASK, todos.followUp(item, "More", "k2"))
         assertEquals(2, notes.posted.size)
+    }
+
+    @Test
+    fun aFollowUpWithNoSessionToSealToAsksFirst() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false, caughtUp = true), backgroundScope)
+        val notes = Notes(DemoTransport(server, DemoOptions.ADDRESS))
+        val seals = Seals()
+        val todos = Todos(backgroundScope, Client(notes), MemoryStore(), approver = { null }, sealing = { seals }) { 1_796_100_000_000 }
+        val nowhere = DoneItem(id = "d_nowhere", kind = "question")
+        assertEquals(TODO_RESUME_ASK, todos.followUp(nowhere, "Hello", "k1"))
+        assertTrue(notes.posted.isEmpty())
+        assertTrue(seals.asked.isEmpty())
+        assertNull(todos.followUp(nowhere, "Hello", "k1", resume = true))
+        assertEquals("Hello", notes.posted.single().second["text"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun theBoxesSayWhenWordsWillGoUnsealed() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false), backgroundScope)
+        val seals = Seals()
+        val todos = Todos(backgroundScope, Client(Notes(DemoTransport(server, DemoOptions.ADDRESS))), MemoryStore(), approver = { null }, sealing = { seals }) { 1_796_100_000_000 }
+        todos.refresh()
+        val step = "form:server:billing-1:t-1"
+        val asked = mutableListOf<String>()
+        seals.marks = { asked += it; SealMark.Clear("server") }
+        assertEquals(SealMark.Clear("server"), todos.noteMark(step))
+        assertEquals(listOf(todos.item(step)!!.from.session), asked)
+
+        val live = DoneItem(id = "d_1", kind = "question", node = "server", sessionId = "abc")
+        assertEquals(SealMark.Clear("server"), todos.followUpMark(live))
+        assertEquals("abc@server", asked.last())
+        // An ended session's follow-up asks before going unsealed, so the box doesn't also say it won't go.
+        seals.marks = { SealMark.Blocked("server") }
+        assertNull(todos.followUpMark(live.copy(ended = true)))
+        assertEquals(SealMark.Blocked("server"), todos.followUpMark(live))
+        assertNull(todos.followUpMark(DoneItem(id = "d_2", kind = "question")))
+        // No sealing on this phone: nothing to say.
+        val plain = Todos(backgroundScope, Client(DemoTransport(server, DemoOptions.ADDRESS)), MemoryStore(), approver = { null }) { 1_796_100_000_000 }
+        assertNull(plain.followUpMark(live))
     }
 }

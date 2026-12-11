@@ -6,6 +6,7 @@ import ai.fleetlayer.mobile.core.DoneItem
 import ai.fleetlayer.mobile.core.followUp
 import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.todoFollowUpSealed
 import ai.fleetlayer.mobile.core.todoNoteSealed
@@ -218,6 +219,19 @@ class Todos(
     /** The action on its way for an item (sent, or kept to send), for showing which button it came from. */
     fun pending(id: String): TodoAction? = inFlight[id] ?: queued.lastOrNull { it.item == id && it !is TodoAction.Note }
 
+    /** What the note box says about a note to an item's session: whether it will go unsealed, or not at all. */
+    fun noteMark(id: String): SealMark? = item(id)?.let { sealing()?.mark(it.from.session) }
+
+    /**
+     * What the follow-up box says about a follow-up to `item`'s session. An ended session says nothing here: its
+     * follow-up asks before it goes unsealed.
+     */
+    fun followUpMark(item: DoneItem): SealMark? {
+        if (item.node.isEmpty() || item.sessionId.isEmpty()) return null
+        val mark = sealing()?.mark("${item.sessionId}@${item.node}")
+        return if (item.ended && mark is SealMark.Blocked) null else mark
+    }
+
     /** Starts reading and waiting on the list. */
     fun start() {
         if (following != null) return
@@ -290,8 +304,10 @@ class Todos(
     suspend fun followUp(item: DoneItem, text: String, key: String, resume: Boolean = false): String? = scope.async {
         try {
             val words = text.trim()
+            // No session to seal to: unsealed only on the person's second Send, as for one that has ended.
+            if (!resume && sealing() != null && (item.node.isEmpty() || item.sessionId.isEmpty())) return@async TODO_RESUME_ASK
             // Sealed to the session's machine where the phone can (sc-12455): written whole, as the plane would frame it.
-            val sealer = sealing()?.takeIf { !resume && item.node.isNotEmpty() && item.sessionId.isNotEmpty() }
+            val sealer = sealing()?.takeIf { !resume }
             val sealed = sealer?.seal(
                 OutboxMessage(id = sealedID(key), to = "${item.sessionId}@${item.node}", text = (item.followUpPrefix ?: fallbackPrefix(item)) + words, createdAt = kotlin.time.Instant.fromEpochMilliseconds(now()), ifStatusChangedAt = null),
                 emptyList(),

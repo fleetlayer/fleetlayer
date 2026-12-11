@@ -375,6 +375,8 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                             }
                         },
                     ) { note = it }
+                    // Said as for a message (sc-12455): a note that will go unsealed, or won't go at all.
+                    if (note.isNotBlank() && !item.ended) SealLine(todos.noteMark(id))
                 }
                 Spacer(Modifier.height(4.dp))
                 // A choice that answers on a tap leaves Send answer to typed words: shown once there are some.

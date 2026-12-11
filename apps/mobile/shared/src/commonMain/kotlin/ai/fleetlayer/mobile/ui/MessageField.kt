@@ -257,13 +257,7 @@ fun Composer(session: Session, closed: Boolean = false, sent: () -> Unit) {
             length != null -> Txt(length, Type.caption.copy(fontFeatureSettings = "tnum"), colours.secondary, Modifier.padding(horizontal = 20.dp))
         }
         // This phone seals what it sends where it can (sc-10486): one going in the clear is said while it's written.
-        if (draft.isNotEmpty() && !closed) {
-            when (val mark = sealMark) {
-                is SealMark.Clear -> Txt(clearNote(mark.node), Type.caption, colours.secondary, Modifier.padding(horizontal = 20.dp))
-                is SealMark.Blocked -> Txt(blockedNote(mark.node), Type.caption, colours.red, Modifier.padding(horizontal = 20.dp))
-                SealMark.Sealed, null -> {}
-            }
-        }
+        if (draft.isNotEmpty() && !closed) SealLine(sealMark, Modifier.padding(horizontal = 20.dp))
         if (attached.isNotEmpty() || files.isNotEmpty() || reading > 0) {
             Row(
                 // Each with room for its mark at the top right, which the scrolling would otherwise cut off.
@@ -489,6 +483,16 @@ internal fun explain(problem: SayProblem): String = when (problem) {
 }
 
 /** Said under a message being written that will go in the clear: `node` doesn't take sealed messages, or null for this phone. */
+/** The line under words being written that says they'll go unsealed, or won't go; nothing when they'll be sealed. */
+@Composable
+internal fun SealLine(mark: SealMark?, modifier: Modifier = Modifier) {
+    when (mark) {
+        is SealMark.Clear -> Txt(clearNote(mark.node), Type.caption, colours.secondary, modifier)
+        is SealMark.Blocked -> Txt(blockedNote(mark.node), Type.caption, colours.red, modifier)
+        SealMark.Sealed, null -> {}
+    }
+}
+
 internal fun clearNote(node: String?) = "Not sealed: your fleet's server can read this message. " +
     if (node != null) "$node doesn't take sealed messages yet." else "This phone can't seal messages right now."
 
