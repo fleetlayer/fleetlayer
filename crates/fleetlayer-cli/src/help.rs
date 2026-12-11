@@ -55,6 +55,7 @@ const COMMANDS: &[(usize, &str, &str, bool)] = &[
     (3, "move", "Move one part of Fleetlayer to another machine", false),
     (3, "services", "Every web service here and where it runs", false),
     (3, "plane", "Who administers the fleet, and its recovery kit", false),
+    (3, "recover", "Make this computer the only admin, with your recovery kit", false),
     (3, "identity", "This machine's identity for short-lived tokens", false),
     (3, "contracts", "The protocol versions this build speaks", false),
 ];

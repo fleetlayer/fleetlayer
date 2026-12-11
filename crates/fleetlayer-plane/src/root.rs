@@ -515,12 +515,15 @@ pub fn kit_text(plane: &str, root: &str, address: &str, key: &Key, made: &str) -
          \n\
          Recovery code: {code}\n\
          \n\
-         This code replaces every admin device of the fleet above, when they're all lost or one was stolen: in the \
-         Fleetlayer app (Settings, then Recovery kit), or on a computer with:\n\
+         Lost every admin device, or one was stolen? This code makes a new admin device and replaces all the old \
+         ones.\n\
          \n\
-         fleetlayer plane root recover --url {address}\n\
+         On your phone: in the Fleetlayer app, open Settings, then Recovery kit.\n\
+         On a computer, run:\n\
          \n\
-         Using it makes a new kit, and this one stops working.\n\
+         fleetlayer recover --url {address} --kit-out new-recovery-kit.txt\n\
+         \n\
+         Either way you get a new recovery kit (on a computer, in new-recovery-kit.txt), and this one stops working.\n\
          \n\
          Keep it where only you can reach it: printed, or in your own password manager. Not anywhere an agent can \
          read. Nobody can recover the fleet without it or one of its admin devices, not even whoever runs its control \
