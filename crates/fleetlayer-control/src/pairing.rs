@@ -62,8 +62,8 @@ pub async fn new_code(db: &Db, tenant: &str, person: &str, by: &str) -> anyhow::
 }
 
 /// The person a pairing code is for, when nobody's named: the tenant's first admin, or, on a fleet nobody has joined
-/// yet, a new admin called `handle` (the owner, who can add a passkey later through the sign-in service). Answers the
-/// person's ID and handle.
+/// yet, a new admin called `handle` (the owner, who can add a passkey later through the sign-in service), who then owns
+/// every node nobody owns yet ([`crate::people::give_ownerless_to_first`]). Answers the person's ID and handle.
 pub async fn owner(db: &Db, tenant: &str, handle: &str, by: &str) -> anyhow::Result<(String, String)> {
     let admin: Option<(String, String)> = sqlx::query_as(
         "SELECT person, handle FROM members WHERE tenant = ? AND role = 'admin' AND removed_at IS NULL
@@ -102,6 +102,9 @@ pub async fn owner(db: &Db, tenant: &str, handle: &str, by: &str) -> anyhow::Res
     crate::people::log(&mut *tx, tenant, by, "member.owner", &format!("person:{handle}"), "the fleet's first admin")
         .await?;
     tx.commit().await?;
+    // The machines `fleetlayer up` enrolled before anyone joined are theirs, as when the first admin signs up: without
+    // this, the owner who paired by QR code may start nothing on their own computer (sc-12516).
+    crate::people::give_ownerless_to_first(db, tenant, &person).await?;
     Ok((person, handle.to_string()))
 }
 
@@ -203,5 +206,21 @@ mod tests {
         assert_eq!((again.as_str(), handle.as_str()), (first.as_str(), "sam"), "an admin exists: no second owner");
         assert!(crate::people::signs_in(&db, &first).await.unwrap(), "the owner can add a passkey later");
         assert!(owner(&crate::db::open_memory().await.unwrap(), DEFAULT_TENANT, "Not A Handle", "cli").await.is_err());
+    }
+
+    /// `fleetlayer up` enrols its machine before anyone has joined, then makes the owner with the first pairing code: the
+    /// machine is theirs, or the default policy lets them start nothing on it from the phone (sc-12516, the stranger
+    /// run). A machine enrolled after that keeps the owner it was given.
+    #[tokio::test]
+    async fn the_first_owner_owns_the_machines_enrolled_before_them() {
+        use crate::people::{Owner, owner_of_node};
+        let db = db().await;
+        crate::db::enrol(&db, DEFAULT_TENANT, "laptop").await.unwrap();
+        assert_eq!(owner_of_node(&db, DEFAULT_TENANT, "laptop").await.unwrap(), None);
+        let (person, _) = owner(&db, DEFAULT_TENANT, "sam", "cli").await.unwrap();
+        assert_eq!(owner_of_node(&db, DEFAULT_TENANT, "laptop").await.unwrap(), Some(Owner::Person(person.clone())));
+        crate::db::enrol(&db, DEFAULT_TENANT, "shared").await.unwrap();
+        owner(&db, DEFAULT_TENANT, "sam", "cli").await.unwrap();
+        assert_eq!(owner_of_node(&db, DEFAULT_TENANT, "shared").await.unwrap(), None, "only when the owner is made");
     }
 }
