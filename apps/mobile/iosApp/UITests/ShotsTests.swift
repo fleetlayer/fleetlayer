@@ -133,7 +133,7 @@ final class ShotsTests: XCTestCase {
         Screen(name: "recovery-kit-made", arguments: ["-demoPage", "planeroot.kit"], shows: "Save the kit"),
         Screen(name: "recovery-kit", arguments: ["-demoPage", "planeroot"], shows: "Vouch for the key log"),
         // The key log's key vouched for by this admin phone (sc-12411)
-        Screen(name: "recovery-kit-vouched", arguments: ["-demoPage", "planeroot.vouched"], shows: "Your machines check signed records against it."),
+        Screen(name: "recovery-kit-vouched", arguments: ["-demoPage", "planeroot.vouched"], shows: "Your machines check signed records against this key."),
         // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
         Screen(name: "connect", arguments: ["-fresh", "-demoPage", "signin.pair"], shows: "Connect to laptop"),
         Screen(name: "connect-long", arguments: ["-fresh", "-demoPage", "signin.pair.long"], shows: "Connect to studio-workstation-2"),

@@ -194,6 +194,8 @@ struct Fake {
 }
 
 const FAKE_KEY_LOG: &str = "fleetlayer-keys/0123456789abcdef+01234567+AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB";
+/// Another key log key, as after the control plane changed its key.
+const OTHER_KEY_LOG: &str = "fleetlayer-keys/0123456789abcdef+89abcdef+AQICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgIC";
 
 async fn serve(fake: std::sync::Arc<std::sync::Mutex<Fake>>) -> String {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -576,6 +578,7 @@ async fn init_refuses_a_plane_that_sets_itself_up_by_hand_around_the_kit() {
         passphrase: Some(PASS.into()),
         setup_code: Some("frs_good".into()),
         repin: None,
+        key_log_id: None,
         account_wait: Some(std::time::Duration::ZERO),
         state: None,
     };
@@ -604,6 +607,7 @@ async fn init_sets_up_a_waiting_plane_with_one_kit() {
         passphrase: Some(PASS.into()),
         setup_code: Some(code.into()),
         repin: None,
+        key_log_id: None,
         account_wait: None,
         state: None,
     };
@@ -654,7 +658,14 @@ async fn init_sets_up_a_waiting_plane_with_one_kit() {
             &dir.path().join(name),
             show,
             false,
-            Inputs { passphrase: None, setup_code: None, repin: None, account_wait: None, state: None },
+            Inputs {
+                passphrase: None,
+                setup_code: None,
+                repin: None,
+                key_log_id: None,
+                account_wait: None,
+                state: None,
+            },
         )
         .await
     };
@@ -711,6 +722,7 @@ async fn the_account_confirms_a_plane_just_set_up_before_its_root() {
         passphrase: Some(PASS.into()),
         setup_code: Some("frs_good".into()),
         repin: None,
+        key_log_id: None,
         account_wait: Some(std::time::Duration::ZERO),
         state: None,
     };
@@ -781,6 +793,7 @@ async fn init_then_recover_against_a_plane() {
         passphrase: Some(PASS.into()),
         setup_code: Some(code.into()),
         repin: None,
+        key_log_id: None,
         account_wait: None,
         state: None,
     };
@@ -833,7 +846,9 @@ async fn init_then_recover_against_a_plane() {
     assert_eq!(vouched.len(), 1);
     assert_eq!(vouched[0].signer, admin);
     assert_eq!(vouched[0].key, FAKE_KEY_LOG);
-    run_in(&cfg, RootCommand::KeyLog { url: Some(url.clone()), action: None }, false, inputs("")).await.unwrap();
+    // The key an earlier binding named: `key-log` vouches again without asking.
+    let key_log = |yes: bool| RootCommand::KeyLog { url: Some(url.clone()), yes, action: None };
+    run_in(&cfg, key_log(false), false, inputs("")).await.unwrap();
     assert_eq!(fake.lock().unwrap().key_log.len(), 2);
     // `seal-key` publishes it again with the passphrase.
     run_in(&cfg, RootCommand::SealKey { url: url.clone() }, false, inputs("")).await.unwrap();
@@ -862,7 +877,28 @@ async fn init_then_recover_against_a_plane() {
         kit: Some(from.to_path_buf()),
         kit_out: to.to_path_buf(),
     };
+    let (sealed_before, vouched_before) = {
+        let f = fake.lock().unwrap();
+        (f.bindings.len(), f.key_log.len())
+    };
     run_in(&cfg, recover(&kit, &kit2), false, inputs("")).await.unwrap();
+    // It publishes its new sealing key, but leaves vouching for the key log's key to the person (`key-log`): the fleet
+    // existed before, so the control plane could have hidden the bindings that would show its key changed.
+    assert_eq!(fake.lock().unwrap().bindings.len(), sealed_before + 1);
+    assert_eq!(fake.lock().unwrap().key_log.len(), vouched_before);
+    // A key no binding names: `key-log` asks for its ID, refuses another answer, and vouches when it's typed (or with
+    // `--yes`, which a script passes).
+    fake.lock().unwrap().key_log_key = OTHER_KEY_LOG.into();
+    let typed = |id: &str| Inputs { key_log_id: Some(id.into()), ..inputs("") };
+    let refused = run_in(&cfg, key_log(false), false, typed("01234567")).await.unwrap_err();
+    assert!(refused.to_string().contains("nothing was vouched for"), "{refused:#}");
+    assert_eq!(fake.lock().unwrap().key_log.len(), vouched_before);
+    run_in(&cfg, key_log(false), false, typed("89abcdef")).await.unwrap();
+    let newest = fake.lock().unwrap().key_log.last().unwrap().clone();
+    assert_eq!((newest.key.as_str(), fake.lock().unwrap().key_log.len()), (OTHER_KEY_LOG, vouched_before + 1));
+    run_in(&cfg, key_log(true), false, inputs("")).await.unwrap();
+    assert_eq!(fake.lock().unwrap().key_log.len(), vouched_before + 2);
+    assert_eq!(key_log_id(OTHER_KEY_LOG), "89abcdef");
     let pin2 = read_pins(&cfg).unwrap()[&id].clone();
     assert_eq!((pin2.root.as_str(), pin2.version), (pin.root.as_str(), 2));
     assert_ne!(pin2.device, pin.device);
@@ -914,6 +950,7 @@ async fn a_root_admin_starts_shows_and_revokes_on_its_own_chain() {
         passphrase: Some(PASS.into()),
         setup_code: Some("frs_good".into()),
         repin: None,
+        key_log_id: None,
         account_wait: None,
         state: None,
     };
@@ -968,6 +1005,7 @@ async fn a_root_admin_invites_a_node_and_adds_it_to_its_own_chain() {
         passphrase: Some(PASS.into()),
         setup_code: Some("frs_good".into()),
         repin: None,
+        key_log_id: None,
         account_wait: None,
         state: None,
     };
@@ -1050,6 +1088,7 @@ async fn another_plane_at_a_pinned_address_is_refused_until_re_pinned() {
         passphrase: Some(PASS.into()),
         setup_code: Some(code.into()),
         repin: repin.map(str::to_string),
+        key_log_id: None,
         account_wait: None,
         state: None,
     };
@@ -1202,6 +1241,7 @@ async fn rooted(kit: bool) -> (String, std::sync::Arc<std::sync::Mutex<Fake>>, t
         passphrase: Some(PASS.into()),
         setup_code: Some("frs_good".into()),
         repin: None,
+        key_log_id: None,
         account_wait: None,
         state: None,
     };
@@ -1355,6 +1395,7 @@ fn signing() -> Inputs {
         passphrase: Some(PASS.into()),
         setup_code: Some("frs_good".into()),
         repin: None,
+        key_log_id: None,
         account_wait: None,
         state: None,
     }

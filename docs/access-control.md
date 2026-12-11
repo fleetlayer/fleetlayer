@@ -1176,7 +1176,7 @@ the log.
   against the log until the control plane has a key file and an admin vouches for its key. Its health warns of it
   meanwhile.
 - **Its key, vouched for by an admin.** An admin device signs a binding of the key log's key to the fleet key
-  (`fleetlayer plane root key-log`, also run by `init` and `recover`), served at `GET /.well-known/fleetlayer-key-log`
+  (`fleetlayer plane root key-log`, also run by `init`), served at `GET /.well-known/fleetlayer-key-log`
   (`{key, bindings}`) and taken at `POST /v1/key-log/bindings` from an admin of the fleet key now, for this control plane's key
   only (no token: 10 posts a minute per address). A binding counts only while its signer is an admin: once they leave the root, an admin signs one again. So a
   node never takes the log's key from the control plane's word.
@@ -1241,8 +1241,8 @@ the log.
   version until node.yaml lists witnesses.
 - **Until an admin vouches for the log's key.** A control plane set up before the key log has no admin binding for its
   key until an admin vouches for it once: `fleetlayer plane root key-log` on a command line admin device, or **Vouch for
-  the key log** on an admin phone (Settings, Recovery kit), which a phone also does by itself when it makes or recovers
-  the fleet key and nothing was vouched for before. Until then a node that trusts its control plane and
+  the key log** on an admin phone (Settings, Recovery kit), which a phone also does by itself when it makes the fleet
+  key and nothing was vouched for before. After a recovery, the admin vouches by hand. Until then a node that trusts its control plane and
   has no witnesses takes signed records unchecked against the log, as before it, and its health says why; a node with
   witnesses, or one that doesn't trust its control plane, takes none. Once a node has kept a key it stands by it: a
   binding that later goes missing never makes it take records unchecked.
