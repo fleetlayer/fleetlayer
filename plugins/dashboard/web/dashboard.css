@@ -904,7 +904,10 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 /* Send first in the form (Enter in a field never dismisses), shown on the right with Dismiss before it. */
 .q-send { flex-direction: row-reverse; justify-content: flex-start; gap: var(--space-2xs); }
 .q-ended { margin: 0; }
-.btn.is-busy { position: relative; color: transparent; pointer-events: none; }
+/* No fade: the label goes at once, so it never shows through the spinner while it fades (Nathan, 11 Dec 2026). */
+.btn.is-busy { position: relative; color: transparent; pointer-events: none; transition: none; }
+/* Disabled while it sends, but drawn as it was: full colour, no faded fill, only the spinner (Nathan, 11 Dec 2026). */
+.btn.is-busy:disabled { opacity: 1; cursor: progress; }
 /* A button busy sending: a calm spinner, one quarter arc on a faint ring, a full turn every 1.4s. It never restarts
    while the post is out: the live view waits for it (dashboard.js, tick). */
 .btn.is-busy::after, .box-send.is-busy::after {
