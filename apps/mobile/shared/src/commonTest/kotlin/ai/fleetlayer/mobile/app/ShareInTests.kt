@@ -2,6 +2,12 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Scripted
+import ai.fleetlayer.mobile.core.Sealing
+import ai.fleetlayer.mobile.core.SealedSays
+import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.SayImage
+import ai.fleetlayer.mobile.core.SayFile
+import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.HexColour
 import ai.fleetlayer.mobile.core.SessionIcon
 import ai.fleetlayer.mobile.core.MarkColours
@@ -153,6 +159,73 @@ class ShareInTests {
         assertTrue("\"to\":\"api@mac\"" in sent, sent)
         assertTrue("look at this" in sent, sent)
         assertTrue("\"mediaType\":\"image/png\"" in sent, sent)
+    }
+
+    /** The fleet's answer for `api@mac`, on a machine that takes sealed messages. */
+    private val sealedFleet =
+        """{"nodes":[{"name":"mac","link":{"capabilities":["${SealedSays.CAPABILITY}"]}}],"sessions":[{"node":"mac","sessionId":"1","meta":{"tab":"api"},"status":"idle"}]}"""
+
+    /** Seals as `answer` says, recording where each message was going. */
+    private class Sealer(val answer: Sealing) : SaySealing {
+        val targets = mutableListOf<SealTarget?>()
+        var target: (String) -> SealTarget? = { null }
+        override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing {
+            targets += target(message.to)
+            return answer
+        }
+    }
+
+    private fun sealing(sealer: Sealer): (HandoffFleet, (String) -> SealTarget?) -> SaySealing? = { _, target -> sealer.also { it.target = target } }
+
+    @Test
+    fun theShareSheetSendsSealedWhereItCan() = runTest {
+        val asked = mutableListOf<APIRequest>()
+        val sealer = Sealer(Sealing.Sealed("sealed-bytes"))
+        val share = ShareIn(
+            handoff(), tokens(home), { Scripted { r -> asked += r; if (r.path == "v1/fleet") 200 to sealedFleet else 200 to "{}" } }, tiny,
+            sealingFor = sealing(sealer),
+        )
+        share.chosen = "api@mac"
+        assertTrue(share.send("hello", emptyList()))
+        assertEquals(listOf<SealTarget?>(SealTarget("mac", "1", true)), sealer.targets, "it asked the fleet which machines take sealed messages first")
+        val sent = body(asked.single { it.path == "v1/sessions/say" })
+        assertTrue("\"sealed\":\"sealed-bytes\"" in sent, sent)
+        assertFalse("hello" in sent, sent)
+    }
+
+    @Test
+    fun aMessageTheShareSheetCantSealWaitsForTheAppWhereTheMachineTakesOnlySealedOnes() = runTest {
+        // Turned away in the clear by a machine that takes only sealed messages: the app seals it and sends it.
+        var says = 0
+        val sent = MemoryFolder()
+        val share = ShareIn(
+            handoff(), tokens(home),
+            { Scripted { r -> if (r.path == "v1/fleet") 200 to sealedFleet else { says++; 403 to """{"error":"this node takes people's messages only sealed to it"}""" } } },
+            tiny, sentFolder = sent, sealingFor = sealing(Sealer(Sealing.Clear)),
+        )
+        share.chosen = "api@mac"
+        assertTrue(share.send("hello", emptyList()))
+        assertEquals(1, says)
+        assertEquals(ShareState.Queued(ShareIn.ONLY_SEALED), share.state)
+        assertTrue(sent.names().any { it.endsWith(".json") }, "left for the app")
+
+        // One it mustn't send in the clear isn't sent at all: it waits for the app.
+        says = 0
+        val refused = ShareIn(
+            handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to sealedFleet else { says++; 200 to "{}" } } }, tiny,
+            sentFolder = MemoryFolder(), sealingFor = sealing(Sealer(Sealing.Refused("Not sent."))),
+        )
+        refused.chosen = "api@mac"
+        assertTrue(refused.send("hello", emptyList()))
+        assertEquals(0, says)
+        assertEquals(ShareState.Queued(ShareIn.ONLY_SEALED), refused.state)
+    }
+
+    @Test
+    fun theHandoffCarriesWhoSeals() {
+        val fleet = HandoffFleet(home, emptyList(), sealing = HandoffSealing("apk_1", "https://signin.example"))
+        assertEquals(fleet, HandoffFleet.fromJson(fleet.toJson()))
+        assertNull(HandoffFleet.fromJson(HandoffFleet(home, emptyList()).toJson()).sealing)
     }
 
     @Test

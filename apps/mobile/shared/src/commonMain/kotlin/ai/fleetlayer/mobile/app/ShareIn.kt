@@ -4,6 +4,10 @@ import ai.fleetlayer.mobile.core.AttachLimits
 import ai.fleetlayer.mobile.core.Client
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.OutboxMessage
+import ai.fleetlayer.mobile.core.Sealing
+import ai.fleetlayer.mobile.core.SealedSays
+import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.Node
 import ai.fleetlayer.mobile.core.SayFile
 import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.Sayable
@@ -92,7 +96,17 @@ data class Handoff(
 }
 
 /** One fleet in the [Handoff]: its sessions, most recently opened first is the share sheet's job, and the last one opened. */
-data class HandoffFleet(val account: Account, val sessions: List<HandoffSession>, val last: String? = null) {
+data class HandoffFleet(
+    val account: Account,
+    val sessions: List<HandoffSession>,
+    val last: String? = null,
+    /**
+     * Who seals what the share sheet sends to this fleet: the approver key's ID and the sign-in service, as the app's
+     * enrolment has them (sc-12541). Neither is a secret: the key itself stays in the Secure Enclave. Null when this
+     * phone doesn't approve for the fleet, and then the share sheet sends in the clear.
+     */
+    val sealing: HandoffSealing? = null,
+) {
     fun toJson(): JsonElement = jsonObjectOf(
         "id" to account.id.json,
         "address" to account.address.json,
@@ -100,6 +114,7 @@ data class HandoffFleet(val account: Account, val sessions: List<HandoffSession>
         "pins" to Pins.json(account.pins),
         "sessions" to JsonArray(sessions.map { it.toJson() }),
         "last" to last.json,
+        "sealing" to sealing?.let { jsonObjectOf("keyID" to it.keyID.json, "issuer" to it.issuer.json) },
     )
 
     companion object {
@@ -114,10 +129,19 @@ data class HandoffFleet(val account: Account, val sessions: List<HandoffSession>
                 ),
                 sessions = o.optional("sessions") { (it as JsonArray).mapNotNull { s -> runCatching { HandoffSession.fromJson(s) }.getOrNull() } } ?: emptyList(),
                 last = o.optional("last") { it.asString() },
+                sealing = o.optional("sealing") { j ->
+                    runCatching {
+                        val x = j.asObject()
+                        HandoffSealing(x.required("keyID") { it.asString() }, x.optional("issuer") { it.asString() })
+                    }.getOrNull()
+                },
             )
         }
     }
 }
+
+/** The approver key's ID and the fleet's sign-in service, for the share sheet to seal as the app does ([SealingAs]). */
+data class HandoffSealing(val keyID: String, val issuer: String?)
 
 /** A session as the share sheet lists it: where messages go, its name and machine, and whether it needs the person. */
 data class HandoffSession(
@@ -183,6 +207,12 @@ class ShareIn(
     suggested: String? = null,
     /** Where a message sent from here is left for the app to show in its conversation ([SharedMessage]). */
     private val sentFolder: Folder? = null,
+    /**
+     * Seals what's sent to a fleet's sessions, as the app does, where this share sheet can (sc-12541): given the fleet
+     * and where each address goes. Null for a fleet it can't seal for: then it goes in the clear, or waits for the app
+     * when its machine takes only sealed messages.
+     */
+    private val sealingFor: (HandoffFleet, (String) -> SealTarget?) -> SaySealing? = { _, _ -> null },
 ) {
     /** The fleets the phone holds a token for. */
     val fleets: List<HandoffFleet> = handoff.fleets.filter { tokens.token(it.account.tokenName) != null }
@@ -227,10 +257,27 @@ class ShareIn(
     /** The sessions as the fleet last answered, for what each takes (how many pictures, how big). */
     private var live: Map<String, Session> = emptyMap()
 
+    /** The machines as the fleet last answered, for which take sealed messages. */
+    private var liveNodes: List<Node> = emptyList()
+
+    /** The sealer for the fleet shown, made once for it. */
+    private var sealer: Pair<HandoffFleet, SaySealing?>? = null
+
+    private fun sealing(fleet: HandoffFleet): SaySealing? =
+        sealer?.takeIf { it.first == fleet }?.second ?: sealingFor(fleet, ::sealTarget).also { sealer = fleet to it }
+
+    /** Where a message to `to` goes, as the fleet last answered; null when it isn't listed. */
+    private fun sealTarget(to: String): SealTarget? {
+        val session = live[to] ?: live.values.firstOrNull { "${it.sessionId}@${it.node}" == to } ?: return null
+        val node = liveNodes.firstOrNull { it.name == session.node }
+        return SealTarget(session.node, session.sessionId, node?.linkCapabilities?.contains(SealedSays.CAPABILITY) == true)
+    }
+
     fun show(next: HandoffFleet) {
         if (next == fleet) return
         fleet = next
         live = emptyMap()
+        liveNodes = emptyList()
         sessions = order(next.sessions, next.last)
         chosen = next.last?.takeIf { last -> sessions.any { it.address == last } } ?: sessions.firstOrNull()?.address
     }
@@ -243,6 +290,7 @@ class ShareIn(
         if (fleet != shown) return
         val running = answer.sessions.filter { it.running }
         live = running.associateBy { it.address }
+        liveNodes = answer.nodes
         val now = DisplayClock.now
         sessions = order(running.map { HandoffSession.of(it, now) }, shown.last)
         if (chosen == null || sessions.none { it.address == chosen }) chosen = sessions.firstOrNull()?.address
@@ -284,7 +332,21 @@ class ShareIn(
         val again = tried?.takeIf { it.fleet == shown && it.message.to == to && it.text == text && it.items == items }
         val attempt = again ?: build(shown, to, text, items) ?: return false
         tried = attempt
-        val outcome = client.say(attempt.message, attempt.images, attempt.files)
+        // Sealed where the machine and this phone can (sc-12541); the fleet's word on the machines comes first.
+        val sealing = sealing(shown)
+        if (sealing != null && live.isEmpty()) refresh()
+        val sealed = sealing?.seal(attempt.message, attempt.images, attempt.files) ?: Sealing.Clear
+        val outcome = when (sealed) {
+            is Sealing.Sealed -> client.say(attempt.message, sealed = sealed.sealed)
+            Sealing.Clear -> client.say(attempt.message, attempt.images, attempt.files)
+            // Not sealed here, and not to go in the clear: the app seals it.
+            is Sealing.Refused -> return queue(attempt, ONLY_SEALED) ?: failed(sealed.why, text, keep = true)
+            is Sealing.TryLater -> return queue(attempt, sealed.why) ?: failed(sealed.why, text, keep = true)
+        }
+        // A machine that takes only sealed messages refuses one in the clear: the app seals it and sends it.
+        if (outcome is SendOutcome.Refused && sealed == Sealing.Clear && sealTarget(to)?.takesSealed == true) {
+            return queue(attempt, ONLY_SEALED) ?: failed(outcome.why, text)
+        }
         return when (outcome) {
             is SendOutcome.Sent -> sent(attempt)
             // As the chat does: kept to go again, here by the app, which takes it from the App Group when it next runs.
@@ -458,6 +520,9 @@ class ShareIn(
     }
 
     companion object {
+        /** Why a message waits for the app: said after "Not delivered yet: ". */
+        const val ONLY_SEALED = "its machine takes only sealed messages"
+
         fun order(sessions: List<HandoffSession>, last: String?): List<HandoffSession> {
             fun rank(s: HandoffSession): Int = when {
                 s.address == last -> 0

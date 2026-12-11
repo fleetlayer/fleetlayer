@@ -141,6 +141,11 @@ class Phone(
     val secrets: TokenStore = MemoryTokens(),
     /** Where approver keys are made and used: the Secure Enclave, the Android Keystore; null where there's none. */
     val approverKeys: ApproverHardware? = null,
+    /**
+     * Where the messages key is kept when that's not with the approver keys: on iOS, the Secure Enclave in the App Group's
+     * part of the Keychain, so the share sheet can seal too (sc-12541). Null: beside the approver keys.
+     */
+    val messagesKeys: ApproverHardware? = null,
     /** This device's sealing key, which sealed summaries open with ([SealingKey]); none where the platform has none yet. */
     val sealingKey: SealingKey = NoSealingKey,
     /** The system's sign-in sheet: `ASWebAuthenticationSession` on iOS, a Custom Tab on Android. */

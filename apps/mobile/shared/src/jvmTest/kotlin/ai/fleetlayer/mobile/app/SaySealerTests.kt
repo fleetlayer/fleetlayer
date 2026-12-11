@@ -97,7 +97,7 @@ class SaySealerTests {
         val approver = Approver(Client<Transport>(NoPlane), signer, "apk_1", ApproverFleet("default", "Fleet", "$ISSUER/"))
         val target = { to: String -> if (to == "ops@mac") SealTarget("mac", "sid-1", takesSealed) else null }
         return SaySealer(
-            signIn, signIn, { approver }, MessagesKey(hardware, "tag"), platformNodeSealer(), BouncyCastlePlaneRootCrypto, target,
+            signIn, signIn, { SealingAs.of(approver) }, MessagesKey(hardware, "tag"), platformNodeSealer(), BouncyCastlePlaneRootCrypto, target,
             SealedNodes(prefs, address),
         ) { 1_700_000_000_000 }
     }
@@ -253,6 +253,56 @@ class SaySealerTests {
         val fresh = SignIn().also { it.kept = "AAAA"; it.postStatus = 409 }
         val s = sealer(fresh, signer)
         assertIs<Sealing.Clear>(s.seal(message("m-2"), emptyList(), emptyList()), "409 with someone else's kept: not set up")
+    }
+
+    /** The share sheet's sealer (sc-12541): the same key and sign-in service, and nothing that can vouch. */
+    private fun shareSheet(signIn: SignIn, prefs: Preferences = MemoryPreferences(), keys: ApproverHardware = hardware): SaySealer {
+        val target = { to: String -> if (to == "ops@mac") SealTarget("mac", "sid-1", takesSealed) else null }
+        return SaySealer(
+            signIn, signIn, { SealingAs("apk_1", "$ISSUER/") }, MessagesKey(keys, "tag"), platformNodeSealer(), BouncyCastlePlaneRootCrypto, target,
+            SealedNodes(prefs, PLANE),
+        ) { 1_700_000_000_000 }
+    }
+
+    @Test
+    fun theShareSheetSealsWithTheKeyTheAppVouchedForAndNeverMakesOne() = runTest {
+        val signIn = SignIn()
+        // Before the app has set the key up: nothing is made or vouched, and it isn't sealed.
+        assertIs<Sealing.Clear>(shareSheet(signIn).seal(message("m-0"), emptyList(), emptyList()))
+        assertTrue(hardware.keys.isEmpty(), "no key made")
+        assertTrue(signIn.posted.isEmpty(), "nothing vouched")
+
+        // The app sets it up (one prompt), then the share sheet seals with the same key, with no prompt of its own.
+        val signer = Signer()
+        assertIs<Sealing.Sealed>(sealer(signIn, signer).seal(message("m-1"), emptyList(), emptyList()))
+        val sealed = assertIs<Sealing.Sealed>(shareSheet(signIn).seal(message("m-2"), emptyList(), emptyList()))
+        assertEquals(1, signer.prompts.size)
+        assertEquals(1, signIn.posted.size)
+        val signed = Json.parseToJsonElement(node.open(sealed.sealed).decodeToString()).jsonObject
+        val sig = Base64.getUrlDecoder().decode(signed["sig"]!!.jsonPrimitive.content)
+        val messagesKey = hardware.keys["tag.messages"]!!.public
+        assertTrue(verifies(messagesKey, SealedSays.deviceMessage(signed["body"]!!.jsonPrimitive.content), sig))
+    }
+
+    @Test
+    fun theShareSheetWontSendInTheClearToAMachineItSealedToBefore() = runTest {
+        val signIn = SignIn()
+        val prefs = MemoryPreferences()
+        assertIs<Sealing.Sealed>(sealer(signIn, Signer()).seal(message("m-1"), emptyList(), emptyList()))
+        assertIs<Sealing.Sealed>(shareSheet(signIn, prefs).seal(message("m-2"), emptyList(), emptyList()))
+        // The key went (a new phone, a reset): the share sheet can't set it up, and won't fall back to the clear.
+        hardware.delete("tag.messages")
+        assertEquals(Sealing.Refused(SaySealer.NOT_SET_UP), shareSheet(signIn, prefs).seal(message("m-3"), emptyList(), emptyList()))
+    }
+
+    @Test
+    fun makingTheKeyInItsNewPlaceRemovesTheOneInItsOldPlace() = runTest {
+        val old = SoftHardware(presenceOnly = false)
+        MessagesKey(old, "tag").make()
+        assertTrue(old.keys.containsKey("tag.messages"))
+        MessagesKey(hardware, "tag", previous = old).make()
+        assertTrue(hardware.keys.containsKey("tag.messages"))
+        assertTrue(!old.keys.containsKey("tag.messages"), "the old one goes")
     }
 
     @Test

@@ -454,7 +454,7 @@ address or another port for a pinned host is refused before anything is sent.
 ## Sharing a screenshot straight to a session
 
 The share sheet's "Fleetlayer" is an iOS share extension: a second program in its own sandbox, which can't read the
-app's files or its Keychain items. Sending from it needs three things the app leaves where the extension can reach,
+app's files or its Keychain items. Sending from it needs four things the app leaves where the extension can reach,
 all through one App Group:
 
 - **The sessions to offer**, in a file in the App Group's folder (`share.json`): each fleet's sessions as last heard and
@@ -464,6 +464,13 @@ all through one App Group:
   deleted with the app's own; a token saved before the update gets its copy the first time the app reads it. The app's
   own items stay in its default group (no `keychain-access-groups` entitlement, which would change that default and lose
   them).
+- **The messages key**, so what's shared goes sealed as the app's messages do (sc-12541). The iPhone app makes it in
+  the Secure Enclave with the App Group as its Keychain access group, and finds and deletes it there alone; one made
+  before then, in the app's own group, is deleted when the new one is made, and the app vouches for the new one with
+  one Face ID the next time it seals. The handoff names each fleet's approver key ID and sign-in service. The extension
+  seals with that key, and never makes or vouches for one. A message it can't seal goes in the clear only to a machine
+  that takes that; to a machine that takes only sealed messages, it waits for the app, which seals it and sends it. The
+  extension keeps its own list of machines sealed to: one it has sealed to never gets a message in the clear from it.
 - **Suggestions.** Each session the person opens is donated as an `INSendMessageIntent` (its identifier the session's
   address), which puts it in the share sheet's top row; the extension lists `INSendMessageIntent` in `IntentsSupported`
   and reads `extensionContext.intent` to pick it. The app needs `NSUserActivityTypes` with `INSendMessageIntent` too.
@@ -489,8 +496,8 @@ Traps on the way:
   `$(MARKETING_VERSION)` and `$(CURRENT_PROJECT_VERSION)` in both targets' `info:`, or the App Store refuses an
   extension whose version isn't the app's.
 
-On Android it's simpler: the share activity is the app's own process, so it reads the app's files and token store
-directly. Opened sessions become long-lived sharing shortcuts in the category a `<share-target>` in
+On Android it's simpler: the share activity is the app's own process, so it reads the app's files, token store and
+messages key directly, and shares the app's list of machines sealed to. Opened sessions become long-lived sharing shortcuts in the category a `<share-target>` in
 `res/xml/shortcuts.xml` names (with `android.app.shortcuts` meta-data on the launcher activity); the share sheet
 starts the activity with `Intent.EXTRA_SHORTCUT_ID`, which picks the session. Give the share activity
 `taskAffinity=""` and `excludeFromRecents`, or sharing brings the app's own task forward and replaces what it showed.

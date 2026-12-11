@@ -434,13 +434,14 @@ class AppModel(
         val sessions = fleet.sessions.filter { it.running }.map { HandoffSession.of(it, now) }
         val last = lastOpened
         val look = settings
+        val sealing = approvals?.takeIf { it.enrolment?.active == true }?.approver?.let { HandoffSealing(it.keyID, it.fleet?.issuer) }
         handingOff?.cancel()
         handingOff = scope.launch {
             delay(at)
             withContext(Dispatchers.IO) {
                 keepHandoff {
                     val before = fleets.firstOrNull { it.account.id == account.id && it.account.address == account.address }
-                    with(HandoffFleet(account, sessions, last ?: before?.last)).keeping(accounts).copy(look = look)
+                    with(HandoffFleet(account, sessions, last ?: before?.last, sealing)).keeping(accounts).copy(look = look)
                 }
             }
         }
