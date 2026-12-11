@@ -759,7 +759,9 @@ pub(super) async fn done_note(
     }
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(serde_json::json!({"done": "said"})),
-        (Source::Control(c), person) => c.post_for(&format!("/v1/todo/done/{}/note", enc(&id)), &body, person).await,
+        (Source::Control(c), person) => {
+            c.post_coded_for(&format!("/v1/todo/done/{}/note", enc(&id)), &body, person).await
+        }
     };
     match answer {
         Ok(a) => {
@@ -770,19 +772,16 @@ pub(super) async fn done_note(
         }
         // Sealed, to a session the control plane says has ended: resuming takes the words in the clear, so only the
         // person's second press sends them (a plane that lied about it learns nothing without it).
-        Err(Failed::Refused(m)) if sealed && m.starts_with(ENDED) => no_store(
+        Err((_, Some(code))) if sealed && code == "ended" => no_store(
             (
                 StatusCode::UNPROCESSABLE_ENTITY,
                 axum::Json(serde_json::json!({"ok": false, "resume": true, "words": RESUME_WORDS})),
             )
                 .into_response(),
         ),
-        Err(e) => said(false, act_refused(&e)),
+        Err((e, _)) => said(false, act_refused(&e)),
     }
 }
-
-/// How the control plane's refusal of a sealed follow-up to an ended session starts (`todo_done::post_followup`).
-const ENDED: &str = "this session has ended";
 
 /// What the person is told then: pressing Send again resumes the session with their words, in the clear.
 pub(crate) const RESUME_WORDS: &str = "This session has ended. Resuming it sends your note to your fleet's server \

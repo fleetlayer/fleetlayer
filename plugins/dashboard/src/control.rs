@@ -138,23 +138,34 @@ impl Control {
     }
 
     async fn send(&self, req: reqwest::RequestBuilder, path: &str) -> Result<Value, Failed> {
+        self.send_coded(req, path).await.map_err(|(f, _)| f)
+    }
+
+    /// [`Control::send`], keeping a refusal's error code (`error` in its JSON) beside it.
+    async fn send_coded(&self, req: reqwest::RequestBuilder, path: &str) -> Result<Value, (Failed, Option<String>)> {
         let r = ride_out(req.bearer_auth(&self.token), path, &self.down)
             .await
-            .map_err(|e| Failed::Down(format!("the control plane can't be reached ({})", e.without_url())))?;
+            .map_err(|e| (Failed::Down(format!("the control plane can't be reached ({})", e.without_url())), None))?;
         let status = r.status();
         let body = r.text().await.unwrap_or_default();
+        let code = serde_json::from_str::<Value>(&body).ok().and_then(|v| v["error"].as_str().map(str::to_string));
+        Self::answer(status, &body, path).map_err(|f| (f, code))
+    }
+
+    /// What an answer means: its JSON, or why it failed.
+    fn answer(status: reqwest::StatusCode, body: &str, path: &str) -> Result<Value, Failed> {
         match status.as_u16() {
-            200..=299 => serde_json::from_str(&body).map_err(|e| Failed::Down(format!("{path}: {e}"))),
+            200..=299 => serde_json::from_str(body).map_err(|e| Failed::Down(format!("{path}: {e}"))),
             // A refusal in the control plane's own words: its JSON error's message, or the plain text it sent.
-            401 | 403 => Err(Failed::Unauthorized(words(&body))),
-            400 | 409 | 422 | 429 => Err(Failed::Refused(words(&body))),
+            401 | 403 => Err(Failed::Unauthorized(words(body))),
+            400 | 409 | 422 | 429 => Err(Failed::Refused(words(body))),
             404 => Err(Failed::Missing(if body.trim().is_empty() {
                 format!("{path} isn't there")
             } else {
                 body.trim().into()
             })),
             // The node's words, not its JSON (a say that timed out: "didn't answer within 35s").
-            _ => Err(Failed::Down(format!("{path} answered {status}: {}", words(&body)))),
+            _ => Err(Failed::Down(format!("{path} answered {status}: {}", words(body)))),
         }
     }
 
@@ -216,6 +227,17 @@ impl Control {
     pub async fn post_for(&self, path: &str, body: &Value, person: Option<&str>) -> Result<Value, Failed> {
         let req = self.http.post(format!("{}{path}", self.base)).json(body);
         self.send(Self::as_person(req, person), path).await
+    }
+
+    /// [`Control::post_for`], keeping a refusal's error code beside it (a follow-up refused as `ended`).
+    pub async fn post_coded_for(
+        &self,
+        path: &str,
+        body: &Value,
+        person: Option<&str>,
+    ) -> Result<Value, (Failed, Option<String>)> {
+        let req = self.http.post(format!("{}{path}", self.base)).json(body);
+        self.send_coded(Self::as_person(req, person), path).await
     }
 
     /// `POST <path>` with a JSON body, as `person` in their sign-in session `sid` (`Fleetlayer-Sid`): for the changes

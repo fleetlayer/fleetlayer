@@ -27,7 +27,7 @@ async fn plane() -> (String, Posts) {
                 let sealed = b["sealed"].is_string();
                 p.lock().unwrap().push(b);
                 if sealed {
-                    let body = serde_json::json!({"error": "ended", "message": "this session has ended: resuming it sends your follow-up as its first prompt"});
+                    let body = serde_json::json!({"error": "ended", "message": "worded any way at all: the code is what counts"});
                     (StatusCode::CONFLICT, axum::Json(body))
                 } else {
                     (StatusCode::OK, axum::Json(serde_json::json!({"done": "resumed"})))
