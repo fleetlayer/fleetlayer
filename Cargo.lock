@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-1password"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
@@ -1963,7 +1963,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-accounts"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
@@ -1975,7 +1975,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-acp"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1994,7 +1994,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-ai-auth"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2025,7 +2025,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-approve-mac"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
@@ -2039,7 +2039,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-capacity"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2058,7 +2058,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-cells"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "age",
  "anyhow",
@@ -2095,7 +2095,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-claude-code"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
@@ -2115,7 +2115,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-cli"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "age",
  "anyhow",
@@ -2149,7 +2149,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-control"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "age",
  "anyhow",
@@ -2196,7 +2196,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-cookies"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "aes",
  "anyhow",
@@ -2224,7 +2224,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-dashboard"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2253,7 +2253,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-egress"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2274,7 +2274,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-file-sync"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2293,7 +2293,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-gateway"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2318,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-harness"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
@@ -2338,7 +2338,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-herdr"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2356,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-herdr-fleet"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-leases"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2396,7 +2396,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-machines"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "age",
  "anyhow",
@@ -2423,7 +2423,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-mail"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2449,14 +2449,14 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-models"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "stateright",
 ]
 
 [[package]]
 name = "fleetlayer-node"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "age",
  "aho-corasick",
@@ -2506,7 +2506,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-oidc"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "axum",
@@ -2525,7 +2525,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-orca"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
@@ -2543,7 +2543,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-pages"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2577,7 +2577,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-plane"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "age",
  "base64 0.23.1",
@@ -2606,7 +2606,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-plane-signer"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2631,7 +2631,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-plugin"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-protocol",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-presence"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2663,7 +2663,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-protocol"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "jiff 1.0.3",
  "schemars 1.2.3",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-push"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2700,7 +2700,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-questions"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2718,7 +2718,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-relay"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "axum",
@@ -2749,7 +2749,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-rex"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2767,7 +2767,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-scheduler"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2786,7 +2786,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-secrets"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -2806,7 +2806,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-shared-folders"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2821,7 +2821,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-signin"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2860,7 +2860,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-slack"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-spend"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-summaries"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "fleetlayer-plugin",
@@ -2925,7 +2925,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-sync"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -2977,7 +2977,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-sync-server"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "aws-credential-types",
  "aws-sigv4",
@@ -3008,7 +3008,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-sync-testutil"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "async-trait",
  "bincode 1.3.3",
@@ -3020,11 +3020,11 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-tab-badge"
-version = "0.4.31"
+version = "0.4.32"
 
 [[package]]
 name = "fleetlayer-timeline"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "regex",
  "serde",
@@ -3033,7 +3033,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-tlog"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -3046,7 +3046,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-tls"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3069,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-tmux"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3086,7 +3086,7 @@ dependencies = [
 
 [[package]]
 name = "fleetlayer-web"
-version = "0.4.31"
+version = "0.4.32"
 dependencies = [
  "axum",
  "base64 0.23.1",

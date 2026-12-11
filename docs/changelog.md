@@ -68,6 +68,92 @@ Most releases need only the installer or a node's own update. These need more, o
 
 ## Unreleased
 
+## v0.4.32 (11 December 2026)
+
+Contract changes since v0.4.31 (docs/compatibility.md), additive, no version changes: the plugin contract's metadata
+gains `chat`, for a session manager that can open a session as a chat (Orca's chat panel).
+
+- **The Android app is on Google Play.** Fleetlayer for Android, free on [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app), is the same app as the iPhone one. The homepage, the phone page, the Features page and the getting-started steps link to it.
+- **What changed.** `audit verify`, and the scheduled check at `GET /v1/audit/verify`, no longer report a tampered log
+  when the log changes while it runs (sc-12334). It read the database piece by piece, so a prune between two reads
+  looked like missing rows with signatures that didn't match, and entries written meanwhile looked like hashes past the
+  last row. It now reads one snapshot. Two checks outside the database got the same care: a partial tile that a
+  publish replaced mid-check with a wider copy holding the same hashes isn't missing, and rows a running prune archived
+  after the snapshot are left for the next check, while an archived row past the log's live end is reported. The
+  server's problem count also stops counting the lines that only describe a prune.
+- **The dashboard's "Try again soon" page has a Try again button.** When the control plane doesn't answer the access
+  check, the page now offers a button that loads the page you asked for again.
+- **The control plane's database file shrinks after pruning** (sc-12254). Pruning check events, tool connections and
+  the audit log freed space that SQLite reused but never gave back, so the file stayed at its largest. A new database
+  now has incremental `auto_vacuum`, and the server gives freed pages back a few MiB at a time in the background,
+  next to its WAL checkpoints. An older database is converted by one rewrite: at start for a file up to 256 MiB,
+  otherwise with `fleetlayer-control vacuum` while the server is stopped. `/healthz`'s `database` adds `freeBytes`
+  and `autoVacuum`, warns while a database doesn't give pages back, and reports degraded when giving them back has
+  failed for 5 minutes ([control plane in a container](guides/control-plane-container.md#backups-and-monitoring)).
+- **A device key opens on a slower machine than the one that sealed it.** The command line sealed device keys with a
+  scrypt work factor timed on the machine, and refused to open one far above what the opening machine would choose, so
+  a key sealed on a fast Mac could be refused on a Raspberry Pi or a busy box, reported as a wrong passphrase. Keys are
+  now sealed at a fixed 2^18 everywhere, every machine opens up to at least 2^21 (which covers keys sealed before), and
+  a key that needs more work than that says so instead of blaming the passphrase.
+- **Vouching twice in a second is no longer refused.** The control plane refused an admin's binding (of the key
+  log's key, or of a device's sealing key) whose time wasn't later than the one it kept, so sending the same binding
+  again within a second (`plane root init` then `plane root key-log`) failed with "a newer binding … is kept
+  already". The same binding again, byte for byte, is now answered as accepted and changes nothing, not even the audit
+  log (anyone can replay a public binding); an older or a different one is still refused.
+- **The key log monitor no longer needs the admin token.** `fleetlayer plane root key-log check` reads the list of
+  subjects as the fleet key's admin: it asks for the device's passphrase and signs a fresh proof for each request,
+  good for that one read, on that control plane, for a minute. The owner of a hosted control plane, who never holds
+  its admin token, can now run it, and then sign their first policy. `--admin-token-file` is optional and still works
+  for unattended runs. A run that couldn't read the list leaves `sign-policy` refusing.
+- **`/healthz` says whether the control plane has rules of its own.** `planePolicy` is true once the default tenant's
+  policy is its owner's (signed, or from a policy file) rather than the built-in rules. A hosted cell's manager reports it
+  as `plane_policy`, so the account service can ask the owner to sign their first policy.
+- **The questions plugin's rule is smaller** (sc-12302). Since a resume under a session's own tab stopped needing
+  `close` and `read` of it, the plugin needs only `start` and `message` of its node's sessions to resume one with an
+  answer. The [questions](plugins/questions.md#setup) setup rule now says `can: [start, message]`.
+- **A relay key that others can read names the likely cause on Kubernetes.** The control plane still refuses to start
+  with it. The message, and docs/relay.md, now say that a pod's `fsGroup` loosens the key's mode on each mount, and
+  that `fsGroupChangePolicy: OnRootMismatch` keeps it at 600. Found while running a canary control plane on the public
+  relay.
+- **`fleetlayer-scheduler add` refuses an entry nothing would send** (sc-12333). Where no scheduler plugin runs for
+  that user (none has ever run, or it stopped saving its state), `add` used to write the entry and say the scheduler
+  would read it, and one-off reminders never fired. It now refuses, saying how to enable the plugin in `node.yaml`;
+  `--force` writes the entry anyway. `list` says no scheduler has run (in place of a raw "No such file") and lists
+  the entries nothing has picked up, and a node with scheduler entries but no scheduler plugin reports that as a
+  health problem ([scheduler](plugins/scheduler.md#watching-it)).
+- **One check for witness lists.** The control plane's witness settings and the hosted provisioner's
+  `key_log_witnesses` go through the same check, which now parses each address: an http(s) address with a host, and
+  no user name, password, query or fragment. An address with any of those was accepted before.
+- **A TLS key that others can read no longer gets quietly replaced** (sc-12349). On Kubernetes, a pod's `fsGroup` makes
+  every file on the volume group-readable at each mount. HTTPS (the control plane's own, and the relay's) then ignored
+  its key and ACME account, and ordered a new certificate at every restart. Each one counted against Let's Encrypt's
+  weekly limit and refused handshakes for a few seconds, and on a control plane the new key changed the pin that
+  paired phones check. Now a file only its group can also read is still used, so the pin stays, and `/healthz`
+  reports the control plane degraded (the relay, a problem) naming the file and the fix (`fsGroupChangePolicy:
+  OnRootMismatch`, `chmod 600`) until it's private again. A file any user can read or change, which may have been
+  copied, or a link where a key belongs, stops the start: neither served nor written over.
+- **Hosted cells' pods keep their files private across restarts** (sc-12349): the control, signer, dashboard and
+  provisioner pods set `fsGroupChangePolicy: OnRootMismatch` beside `fsGroup`, so kubelet no longer makes the
+  volume's keys group-readable at each mount. The container guide's example does the same.
+- **Every change to main is tested as an upgrade.** The Compat workflow now sets up a whole fleet on the last release
+  (device chains, a signed policy, the key log monitor, an approved run), upgrades the control plane and one node to
+  the new build, and checks that everything still works, with an older device and node beside them. A failed upgrade
+  turns the run red. `scripts/compat-old` fetches and verifies the last release's binaries for running it yourself.
+- **`fleetlayer session start --manager orca --chat` opens Claude Code in Orca's chat panel.** The first prompt is
+  sent once the chat is ready. A chat takes its permission mode and account from Orca's chat settings and only a model
+  and an effort from Fleetlayer, so a start whose node.yaml arguments set a permission mode is refused, naming the
+  argument, rather than opened running differently. The MCP tool takes `chat: true`; other managers refuse it.
+- **Agents can email you a page.** `fleetlayer pages email <space>/<folder>` sends a Markdown page as an HTML email,
+  its JPEG, PNG and GIF images inside, to the agent's person or to someone the page is shared with. Only to people who
+  turned it on themselves (dashboard, Access, Notifications: off until they do), as the `email` verb on the page, 20 a
+  day per agent, each in the audit log. It needs the mail plugin, named by an admin in the policy's new `mailers`
+  list, and the pages service's `base_url`.
+  [Sending a page as an email](plugins/pages.md#sending-a-page-as-an-email), and
+  [a daily report by email](guides/daily-report-email.md).
+- **`fleetlayer up --add <plugin>` adds a session plugin to a node.yaml written before it.** Install Orca, tmux,
+  herdr or a harness after setting up, and `up` now says which command adds it (`fleetlayer up --add orca`), and that
+  command puts in the same item a fresh setup writes. `up` still never edits node.yaml unless you ask.
+
 ## v0.4.31 (10 December 2026)
 
 **Fixes v0.4.30's version number:** its binaries said 0.4.29, and nodes on the release channel kept reinstalling
