@@ -55,7 +55,18 @@ pub async fn run(socket: &Path, follow: bool, as_json: bool) -> anyhow::Result<(
         };
         backoff = Duration::from_secs(2);
         let list = pending(&fleet, me.as_deref());
-        let nodes = nodes(&fleet, &list);
+        let Some(nodes) = nodes(&fleet, &list) else {
+            // Without the nodes, a node with no questions can't be told from one that's gone: never shown as none.
+            let why = "the control plane's questions view lists no nodes, so which machines' questions it has can't be \
+                       told (is the control plane older than its nodes?)";
+            if !follow {
+                print(&list, &Value::Null, as_json);
+                anyhow::bail!("{why}");
+            }
+            trouble(as_json, why);
+            tokio::time::sleep(Duration::from_secs(WAIT_S)).await;
+            continue;
+        };
         let now = vec![json!(list), nodes.clone()];
         if shown.as_ref() != Some(&now) {
             print(&list, &nodes, as_json);
@@ -195,19 +206,19 @@ fn print(list: &[Value], nodes: &Value, as_json: bool) {
 
 /// Each node in the view, whether it's linked to the control plane now and how many of `list`'s questions are its
 /// own: `[{node, online, questions}]`, so an empty list from a linked node is told apart from one that's offline
-/// (sc-11938). Empty from a control plane too old to list nodes in this view.
-pub fn nodes(fleet: &Value, list: &[Value]) -> Value {
+/// (sc-11938). None when the view lists no nodes at all (a control plane too old to): that's an error to say, never
+/// an empty list.
+pub fn nodes(fleet: &Value, list: &[Value]) -> Option<Value> {
     let out: Vec<Value> = fleet["nodes"]
-        .as_array()
-        .into_iter()
-        .flatten()
+        .as_array()?
+        .iter()
         .filter_map(|n| n["name"].as_str().map(|name| (name, n["online"] == true)))
         .map(|(name, online)| {
             let questions = list.iter().filter(|q| q["node"] == name).count();
             json!({"node": name, "online": online, "questions": questions})
         })
         .collect();
-    json!(out)
+    Some(json!(out))
 }
 
 /// The questions in a `forms` fleet view, one entry per form: `me`'s session first, then high priority, then the
@@ -254,11 +265,12 @@ mod tests {
         ]});
         let list = pending(&fleet, None);
         assert_eq!(
-            nodes(&fleet, &list),
+            nodes(&fleet, &list).unwrap(),
             json!([{"node": "laptop", "online": true, "questions": 2}, {"node": "box", "online": false, "questions": 0},
                 {"node": "quiet", "online": true, "questions": 0}])
         );
-        assert_eq!(nodes(&json!({"sessions": []}), &[]), json!([]));
+        assert_eq!(nodes(&json!({"nodes": [], "sessions": []}), &[]), Some(json!([])));
+        assert_eq!(nodes(&json!({"sessions": []}), &[]), None, "no list at all isn't an empty one");
     }
 
     #[test]

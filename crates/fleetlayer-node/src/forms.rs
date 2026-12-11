@@ -263,4 +263,29 @@ mod tests {
         // Its questions answered: dropped once its ended time is past.
         r.set_forms("s1", "questions", vec![], None).await.unwrap();
     }
+
+    #[tokio::test]
+    async fn a_session_managers_restart_keeps_the_questions() {
+        use crate::sessions::{Registry, Role};
+        crate::test_watchdog::watch();
+        let r = Registry::default();
+        let info = |id: &str| {
+            let meta = serde_json::json!({"tab": "review", "status": "idle", "running": true});
+            serde_json::from_value(serde_json::json!({"sessionId": id, "_meta": {"fleetlayer.dev/session": meta}}))
+                .unwrap()
+        };
+        // A session only its manager reports (no harness plugin), with a question on it.
+        r.replace("herdr", Role::Manager, vec![info("s1"), info("s2")]).await;
+        r.set_forms("s1", "questions", vec![form("q_1", "questions", 1)], None).await.unwrap();
+        r.plugin_gone("herdr").await;
+        assert!(r.get("s2").await.is_none(), "nothing kept it");
+        assert!(r.get("s1").await.is_some_and(|s| s.meta.forms.is_some()), "kept for its question");
+        // herdr back: the session is listed, running, with its question; nobody had to send it again.
+        r.replace("herdr", Role::Manager, vec![info("s1")]).await;
+        let s1 = r.get("s1").await.unwrap();
+        assert!(s1.running() && s1.ended.is_none() && s1.meta.forms.as_ref().is_some_and(|f| f[0].id == "q_1"));
+        // The questions plugin's own restart still takes its questions with it (it sends them again when it starts).
+        r.plugin_gone("questions").await;
+        assert!(r.get("s1").await.unwrap().meta.forms.is_none());
+    }
 }
