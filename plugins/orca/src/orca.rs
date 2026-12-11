@@ -471,6 +471,31 @@ impl Orca {
         sent(&r)
     }
 
+    /// The terminal's screen as Orca renders it now, one string per row, and whether its program has exited. Orca's
+    /// screen read is plain text: no colours and no cursor.
+    pub async fn screen(&self, handle: &str) -> Result<(Vec<String>, bool), Failure> {
+        let r = self.call("terminal.read", json!({"terminal": handle, "screen": true})).await?;
+        screen_of(&r)
+    }
+
+    /// Write `text` into a terminal as it is, control characters included (keys, a paste, raw input): no paste
+    /// handling and no Return of Orca's own.
+    pub async fn write(&self, handle: &str, text: &str) -> Result<(), Failure> {
+        let r = self.call("terminal.send", json!({"terminal": handle, "text": text})).await?;
+        sent(&r)
+    }
+
+    /// The newest `lines` lines of what the terminal printed, as plain text, and whether there was more before them.
+    pub async fn history(&self, handle: &str, lines: u64) -> Result<(String, bool), Failure> {
+        let r = self.call("terminal.read", json!({"terminal": handle, "limit": lines})).await?;
+        let t = r
+            .get("terminal")
+            .ok_or_else(|| Failure::Other("Orca's answer to terminal.read had no `terminal`".into()))?;
+        let rows = rows_of(t);
+        let more = ["truncated", "limited"].iter().any(|k| t.get(*k).and_then(Value::as_bool) == Some(true));
+        Ok((rows.join("\n"), more))
+    }
+
     pub async fn close(&self, handle: &str) -> Result<(), Failure> {
         self.call("terminal.close", json!({"terminal": handle})).await.map(|_| ())
     }
@@ -752,6 +777,28 @@ pub fn uuid() -> String {
     b[8] = (b[8] & 0x3f) | 0x80;
     let x = hex::encode(b);
     format!("{}-{}-{}-{}-{}", &x[0..8], &x[8..12], &x[12..16], &x[16..20], &x[20..32])
+}
+
+/// A `terminal.read` answer's rows (`tail`).
+fn rows_of(t: &Value) -> Vec<String> {
+    t.get("tail")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+        .unwrap_or_default()
+}
+
+/// A screen read (`{"terminal": {status, tail, source}}`) as its rows and whether the program exited. A host that
+/// can't render the screen (`screen-unavailable`, or an older Orca that answers with its output instead) is a
+/// failure, not an empty screen.
+pub fn screen_of(r: &Value) -> Result<(Vec<String>, bool), Failure> {
+    let t =
+        r.get("terminal").ok_or_else(|| Failure::Other("Orca's answer to terminal.read had no `terminal`".into()))?;
+    match t.get("source").and_then(Value::as_str) {
+        Some("screen") => {}
+        Some("screen-unavailable") => return Err(Failure::Other("Orca can't show this terminal's screen".into())),
+        _ => return Err(Failure::Other("this Orca doesn't read a terminal's screen: update Orca".into())),
+    }
+    Ok((rows_of(t), t.get("status").and_then(Value::as_str) == Some("exited")))
 }
 
 /// Whether a `terminal.send` answer (`{"send": {...}}`) says the text went in.

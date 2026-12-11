@@ -2528,6 +2528,7 @@ name = "fleetlayer-orca"
 version = "0.4.32"
 dependencies = [
  "async-trait",
+ "base64 0.23.1",
  "fleetlayer-plugin",
  "fleetlayer-protocol",
  "hex",

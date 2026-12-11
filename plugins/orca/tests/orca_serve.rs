@@ -195,6 +195,74 @@ fn initialize(d: &mut Driver, sb: &Sandbox) -> Value {
     .unwrap()
 }
 
+/// A terminal helper the node would run for `fleetlayer attach`, spoken to over its stdin and stdout.
+struct Attached {
+    child: Child,
+    lines: std::sync::mpsc::Receiver<Value>,
+}
+
+impl Attached {
+    fn start(sb: &Sandbox, tc: &Value) -> Attached {
+        let mut c = Command::new(tc["command"].as_str().unwrap());
+        c.args(tc["args"].as_array().unwrap().iter().map(|a| a.as_str().unwrap()));
+        Sandbox::env_of(&sb.home, &mut c).stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let out = child.stdout.take().unwrap();
+        let (tx, lines) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for l in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                let _ = tx.send(serde_json::from_str(&l).unwrap_or_default());
+            }
+        });
+        Attached { child, lines }
+    }
+
+    fn send(&mut self, v: Value) {
+        use std::io::Write;
+        writeln!(self.child.stdin.as_mut().unwrap(), "{v}").unwrap();
+    }
+
+    /// The next line of type `kind`, skipping frames, within 20 seconds.
+    fn next(&mut self, kind: &str) -> Value {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            let v = self.lines.recv_timeout(left).unwrap_or_else(|_| panic!("no {kind} within 20 seconds"));
+            if v["type"] == kind {
+                return v;
+            }
+            assert_ne!(v["type"], "terminal.closed", "closed while waiting for {kind}: {v}");
+        }
+    }
+
+    /// Wait for a frame showing `text`.
+    fn screen_with(&mut self, text: &str) {
+        use base64::Engine;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut last = String::new();
+        while Instant::now() < deadline {
+            let Ok(v) = self.lines.recv_timeout(Duration::from_secs(1)) else { continue };
+            if v["type"] != "terminal.frame" {
+                continue;
+            }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(v["bytes"].as_str().unwrap()).unwrap();
+            last = String::from_utf8_lossy(&bytes).into_owned();
+            if last.contains(text) {
+                return;
+            }
+        }
+        panic!("no frame showed {text:?} within 20 seconds; the last was {last:?}");
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 /// The listed session at `address`, waiting up to 30 seconds for Orca to see its agent.
 fn at(d: &mut Driver, address: &str) -> Value {
     let deadline = Instant::now() + Duration::from_secs(30);
@@ -231,6 +299,30 @@ fn the_plugin_lists_reaches_opens_and_closes_agents_in_a_real_orca() {
     // A message is typed in and taken as one prompt.
     assert_eq!(deliver(&mut d, &planning, "hello there").unwrap()["via"], "typed");
     sb.wait_heard("person-0000-0000-0000-000000000001: hello there");
+
+    // Attaching (`fleetlayer attach`): the helper the plugin names shows the screen and types keys and pastes in.
+    let tc = d
+        .call(
+            "_fleetlayer.dev/terminal/command",
+            json!({"sessionId": sid(&planning), "mode": "input", "cols": 100, "rows": 30}),
+        )
+        .unwrap();
+    let mut t = Attached::start(&sb, &tc);
+    assert_eq!(t.next("terminal.opened")["mode"], "input");
+    t.screen_with("heard: hello there");
+    t.send(json!({"type": "terminal.keys", "keys": ["o", "k", "enter"], "id": "k1"}));
+    assert_eq!(t.next("terminal.typed")["id"], "k1");
+    sb.wait_heard("person-0000-0000-0000-000000000001: ok");
+    t.screen_with("heard: ok");
+    t.send(json!({"type": "terminal.paste", "text": "pasted", "id": "p1"}));
+    assert_eq!(t.next("terminal.typed")["id"], "p1");
+    t.send(json!({"type": "terminal.keys", "keys": ["enter"], "id": "k2"}));
+    assert_eq!(t.next("terminal.typed")["id"], "k2");
+    sb.wait_heard("pasted");
+    t.send(json!({"type": "terminal.scrollback", "lines": 50, "id": "s1"}));
+    assert!(t.next("terminal.scrollback")["text"].as_str().unwrap().contains("heard: hello there"));
+    t.send(json!({"type": "terminal.release"}));
+    assert_eq!(t.next("terminal.closed")["code"], "detached");
 
     // An address that isn't an agent's is never typed into.
     let bogus = json!({"sessionId": "nobody", "_meta": {"fleetlayer.dev/session": {"address": "term_nobody"}}});
