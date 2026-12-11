@@ -98,10 +98,11 @@ pub fn frame(rows: &[String]) -> Screen {
     Screen { width, height: rows.len().max(1) as u64, bytes }
 }
 
-/// Text to paste, bracketed so the program takes it as one paste: with escape characters left out, so the text can't
-/// end the paste early and type keys of its own.
+/// Text to paste, bracketed so the program takes it as one paste. Control characters other than tab and the line
+/// endings are left out (ESC and its one-character form, U+009B, among them), so the text can't end the paste early
+/// and type keys of its own.
 pub fn bracketed(text: &str) -> String {
-    let clean: String = text.chars().filter(|c| *c != '\u{1b}').collect();
+    let clean: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\t' | '\n' | '\r')).collect();
     format!("\u{1b}[200~{clean}\u{1b}[201~")
 }
 
@@ -251,6 +252,8 @@ mod tests {
             "\u{1b}[200~a[201~\rrm -rf ~\u{1b}[201~",
             "can't end the paste early"
         );
+        assert_eq!(bracketed("a\u{9b}201~\rb"), "\u{1b}[200~a201~\rb\u{1b}[201~", "nor with CSI's one-character form");
+        assert_eq!(bracketed("tab\there\u{7}"), "\u{1b}[200~tab\there\u{1b}[201~");
     }
 
     #[test]
