@@ -166,9 +166,9 @@ class AppModel(
     private val issuerReads: IssuerReads? = null,
     /**
      * Sealing what the person says for each session's node (sc-10486), with this fleet's client, the approver key that
-     * counts, where a message goes, and the fleet's store: null where the phone can't (the demo, no secure hardware).
+     * counts and where a message goes: null where the phone can't (the demo, no secure hardware).
      */
-    private val saySealingFor: (Account, () -> Approver?, (String) -> SealTarget?, PhoneStore) -> SaySealing? = { _, _, _, _ -> null },
+    private val saySealingFor: (Account, () -> Approver?, (String) -> SealTarget?) -> SaySealing? = { _, _, _ -> null },
     /** This phone's places on its person's chains (sc-10755): null where it can't hold chain keys (the demo). */
     private val chains: Chains? = null,
 ) {
@@ -584,7 +584,7 @@ class AppModel(
             // The display clock, so a frozen demo's snoozes hold still with its badge.
             ai.fleetlayer.mobile.core.DisplayClock.now.toEpochMilliseconds()
         }
-        chats?.sealing = saySealingFor(account, { approving?.approver?.takeIf { approving.enrolment?.active == true } }, ::sealTarget, store)
+        chats?.sealing = saySealingFor(account, { approving?.approver?.takeIf { approving.enrolment?.active == true } }, ::sealTarget)
         // Needs you starts reading once the fleet has loaded (follow), so a removed device asks nothing more.
         todos = waiting
         // The app icon's badge follows Needs you while the app is open; pushes set it while it isn't.

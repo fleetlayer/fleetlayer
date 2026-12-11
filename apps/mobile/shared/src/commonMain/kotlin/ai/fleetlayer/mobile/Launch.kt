@@ -25,7 +25,6 @@ import ai.fleetlayer.mobile.core.SaySealing
 import ai.fleetlayer.mobile.app.SealedNodes
 import ai.fleetlayer.mobile.app.SealTarget
 import ai.fleetlayer.mobile.app.SaySealer
-import ai.fleetlayer.mobile.app.PhoneStore
 import ai.fleetlayer.mobile.app.MessagesKey
 import ai.fleetlayer.mobile.app.IssuerPosts
 import ai.fleetlayer.mobile.app.Lock
@@ -142,7 +141,7 @@ fun launch(
         senderPins = phone.secrets,
         secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
         issuerReads = issuerReads(fetch),
-        saySealingFor = { account, approver, target, store -> saySealer(fetch, phone.approverKeys, account, approver, target, store) },
+        saySealingFor = { account, approver, target -> saySealer(fetch, phone.approverKeys, preferences, account, approver, target) },
         chains = chains(phone.approverKeys, preferences, phone.secrets) { address ->
             fleetTransport(http, pinnedHttp, Endpoint(address, "", made?.pinsAt(address).orEmpty()))
         },
@@ -354,10 +353,10 @@ private fun secretPutter(fetch: Fetch, client: Client<*>, approver: Approver?): 
 private fun saySealer(
     fetch: Fetch,
     hardware: ApproverHardware?,
+    preferences: Preferences,
     account: Account,
     approver: () -> Approver?,
     target: (String) -> SealTarget?,
-    store: PhoneStore,
 ): SaySealing? {
     if (madeUp(account.address)) return null
     val hardware = hardware ?: return null
@@ -365,7 +364,7 @@ private fun saySealer(
     val posts = IssuerPosts { url, body -> fetch.postJson(url, body, most = 64_000).let { it.status to it.body.decodeToString() } }
     return SaySealer(
         issuerReads(fetch), posts, approver, MessagesKey(hardware, approverTag(account)), platformNodeSealer(), crypto, target,
-        SealedNodes(store),
+        SealedNodes(preferences, account.address),
     ) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
 }
 
