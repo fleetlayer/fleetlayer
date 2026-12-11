@@ -29,11 +29,16 @@ fun interface IssuerPosts {
 data class SealTarget(val node: String, val session: String, val takesSealed: Boolean)
 
 /**
- * The machines this phone has sealed a message to, kept with the fleet: once it has, it never sends one there in the
- * clear again, whatever the control plane says the machine offers now.
+ * The machines this phone has sealed a message to at a fleet's address: once it has, it never sends one there in the
+ * clear again, whatever the control plane says the machine offers now. Kept in the phone's preferences, not the fleet's
+ * own store, so signing out of the fleet and back in doesn't reset it (sc-12424): the plane could otherwise get the
+ * first message after a new sign-in in the clear by hiding the machine's keys. Keyed by the address, as [PlaneRoots]
+ * keeps the plane an address showed first; a fleet moved to a new address starts again.
  */
-class SealedNodes(private val store: PhoneStore) {
-    private var nodes: Set<String> = store.read(KEY)?.let { text ->
+class SealedNodes(private val preferences: Preferences, address: String) {
+    private val key = "$KEY.${address.trimEnd('/')}"
+
+    private var nodes: Set<String> = preferences.string(key)?.let { text ->
         runCatching { (Json.parseToJsonElement(text) as JsonArray).map { it.jsonPrimitive.content }.toSet() }.getOrNull()
     } ?: emptySet()
 
@@ -42,11 +47,11 @@ class SealedNodes(private val store: PhoneStore) {
     fun add(node: String) {
         if (node in nodes) return
         nodes = nodes + node
-        store.write(KEY, JsonArray(nodes.sorted().map(::JsonPrimitive)).toString())
+        preferences.set(key, JsonArray(nodes.sorted().map(::JsonPrimitive)).toString())
     }
 
     private companion object {
-        const val KEY = "sealedSaysNodes"
+        const val KEY = "sealedSays"
     }
 }
 

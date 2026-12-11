@@ -23,6 +23,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 import kotlin.time.Instant
+import kotlin.uuid.ExperimentalUuidApi
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -91,12 +93,12 @@ class SaySealerTests {
 
     private var takesSealed = true
 
-    private fun sealer(signIn: SignIn, signer: Signer, store: MemoryStore = MemoryStore()): SaySealer {
+    private fun sealer(signIn: SignIn, signer: Signer, prefs: Preferences = MemoryPreferences(), address: String = PLANE): SaySealer {
         val approver = Approver(Client<Transport>(NoPlane), signer, "apk_1", ApproverFleet("default", "Fleet", "$ISSUER/"))
         val target = { to: String -> if (to == "ops@mac") SealTarget("mac", "sid-1", takesSealed) else null }
         return SaySealer(
             signIn, signIn, { approver }, MessagesKey(hardware, "tag"), platformNodeSealer(), BouncyCastlePlaneRootCrypto, target,
-            SealedNodes(store),
+            SealedNodes(prefs, address),
         ) { 1_700_000_000_000 }
     }
 
@@ -141,33 +143,58 @@ class SaySealerTests {
     @Test
     fun aMachineThatHadASealedMessageNeverGetsOneInTheClear() = runTest {
         val (signIn, signer) = SignIn() to Signer()
-        val store = MemoryStore()
+        val prefs = MemoryPreferences()
         // Before any: a machine that doesn't take sealed messages gets them in the clear, as before.
         takesSealed = false
-        assertEquals(Sealing.Clear, sealer(signIn, signer, store).seal(message("m-1"), emptyList(), emptyList()))
+        assertEquals(Sealing.Clear, sealer(signIn, signer, prefs).seal(message("m-1"), emptyList(), emptyList()))
         takesSealed = true
-        assertIs<Sealing.Sealed>(sealer(signIn, signer, store).seal(message("m-2"), emptyList(), emptyList()))
-        // After one, remembered with the fleet: the capability hidden, the keys withheld, the session unlisted.
+        assertIs<Sealing.Sealed>(sealer(signIn, signer, prefs).seal(message("m-2"), emptyList(), emptyList()))
+        // After one, remembered for the fleet's address: the capability hidden, the keys withheld, the session unlisted.
         takesSealed = false
-        val hidden = assertIs<Sealing.Refused>(sealer(signIn, signer, store).seal(message("m-3"), emptyList(), emptyList()))
+        val hidden = assertIs<Sealing.Refused>(sealer(signIn, signer, prefs).seal(message("m-3"), emptyList(), emptyList()))
         assertTrue("mac" in hidden.why && "sealed" in hidden.why, hidden.why)
         takesSealed = true
         signIn.bindings = """{"binding":null}"""
-        assertIs<Sealing.Refused>(sealer(signIn, signer, store).seal(message("m-4"), emptyList(), emptyList()))
-        assertIs<Sealing.Refused>(sealer(signIn, signer, store).seal(message("m-5", to = "gone@mac"), emptyList(), emptyList()))
+        assertIs<Sealing.Refused>(sealer(signIn, signer, prefs).seal(message("m-4"), emptyList(), emptyList()))
+        assertIs<Sealing.Refused>(sealer(signIn, signer, prefs).seal(message("m-5", to = "gone@mac"), emptyList(), emptyList()))
         // The sign-in service out of reach: tried again later, never in the clear.
         signIn.bindings = node.binding()
         signIn.down = true
-        assertIs<Sealing.TryLater>(sealer(signIn, signer, store).seal(message("m-6"), emptyList(), emptyList()))
-        // Another fleet's store hasn't sealed there: out of reach before any, it goes in the clear.
-        assertEquals(Sealing.Clear, sealer(signIn, signer).seal(message("m-7"), emptyList(), emptyList()))
+        assertIs<Sealing.TryLater>(sealer(signIn, signer, prefs).seal(message("m-6"), emptyList(), emptyList()))
+        // Another fleet's address hasn't sealed there: out of reach before any, it goes in the clear.
+        assertEquals(Sealing.Clear, sealer(signIn, signer, prefs, "https://other.example").seal(message("m-7"), emptyList(), emptyList()))
+    }
+
+    @OptIn(ExperimentalUuidApi::class)
+    @Test
+    fun signingOutAndBackInKeepsTheMachinesSealedTo() = runTest {
+        // As on Android: the first fleet's files and the phone's preferences share the app's folder.
+        val root = Folder(temporaryPath() + "/fleetlayer-test-" + Uuid.random().toString())
+        try {
+            val (signIn, signer) = SignIn() to Signer()
+            val fleet = FileStore(root, "")
+            fleet.write("outbox", "[]")
+            assertIs<Sealing.Sealed>(sealer(signIn, signer, FilePreferences(root)).seal(message("m-1"), emptyList(), emptyList()))
+            // Signed out: the fleet's own files go (AppModel's forget), the machines sealed to stay.
+            fleet.clear()
+            assertEquals(null, FileStore(root, "").read("outbox"))
+            // Back in, with a control plane that now hides the machine's keys: still refused, never in the clear.
+            takesSealed = false
+            val again = sealer(signIn, signer, FilePreferences(root))
+            assertEquals(SealMark.Blocked("mac"), again.mark("ops@mac"))
+            assertIs<Sealing.Refused>(again.seal(message("m-2"), emptyList(), emptyList()))
+            // The address is the key, however it was written.
+            assertIs<Sealing.Refused>(sealer(signIn, signer, FilePreferences(root), "$PLANE/").seal(message("m-3"), emptyList(), emptyList()))
+        } finally {
+            root.delete()
+        }
     }
 
     @Test
     fun theComposerSaysWhenAMessageGoesClearOrWontGo() = runTest {
         val (signIn, signer) = SignIn() to Signer()
-        val store = MemoryStore()
-        val s = sealer(signIn, signer, store)
+        val prefs = MemoryPreferences()
+        val s = sealer(signIn, signer, prefs)
         assertEquals(SealMark.Sealed, s.mark("ops@mac"))
         takesSealed = false
         assertEquals(SealMark.Clear("mac"), s.mark("ops@mac"))
@@ -180,7 +207,7 @@ class SaySealerTests {
         // No approver key that counts: before any seal, it goes clear, and says so.
         val none = SaySealer(
             signIn, signIn, { null }, MessagesKey(hardware, "tag"), platformNodeSealer(), BouncyCastlePlaneRootCrypto,
-            { to -> if (to == "ops@pi") SealTarget("pi", "sid-2", true) else null }, SealedNodes(store),
+            { to -> if (to == "ops@pi") SealTarget("pi", "sid-2", true) else null }, SealedNodes(prefs, PLANE),
         ) { 1 }
         assertEquals(SealMark.Clear(null), none.mark("ops@pi"))
         assertEquals(SealMark.Blocked("mac"), none.mark("ops@mac"))
@@ -189,12 +216,12 @@ class SaySealerTests {
     @Test
     fun aDeclinedPromptIsAskedAgainForAMachineSealedToBefore() = runTest {
         val signIn = SignIn()
-        val store = MemoryStore()
-        assertIs<Sealing.Sealed>(sealer(signIn, Signer(), store).seal(message("m-1"), emptyList(), emptyList()))
+        val prefs = MemoryPreferences()
+        assertIs<Sealing.Sealed>(sealer(signIn, Signer(), prefs).seal(message("m-1"), emptyList(), emptyList()))
         // The phone reinstalled its key: a new vouch is needed, and she turns the prompt down.
         hardware.delete("tag.messages")
         val signer = Signer(cancel = true)
-        val s = sealer(signIn, signer, store)
+        val s = sealer(signIn, signer, prefs)
         assertEquals(SealMark.Sealed, s.mark("ops@mac"))
         assertEquals(Sealing.Refused(SaySealer.NOT_SET_UP), s.seal(message("m-2"), emptyList(), emptyList()))
         assertEquals(Sealing.Refused(SaySealer.NOT_SET_UP), s.seal(message("m-3"), emptyList(), emptyList()))
@@ -241,5 +268,6 @@ class SaySealerTests {
 
     private companion object {
         const val ISSUER = "https://signin.example"
+        const val PLANE = "https://fleet.example"
     }
 }

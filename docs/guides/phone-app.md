@@ -311,9 +311,11 @@ agrees the link capability `say-messages-key`, so the fleet's server carries it 
   there it asks again at the next message.
 - The machine's keys come from the sign-in service, as for a secret, and a message is sealed again at each try, since
   a machine takes one only for ten minutes.
-- **No falling back.** The phone remembers, with the fleet, each machine it has sealed a message to. From then on a
-  message there that it can't seal (the machine stops offering the capability or its keys, the session leaves the list)
-  isn't sent, with the reason under it; one the sign-in service can't be reached for waits and tries again.
+- **No falling back.** The phone remembers each machine it has sealed a message to, by the fleet's address, in its
+  own preferences. Signing out of the fleet and back in keeps that list. From then on a message there that it can't seal
+  (the machine stops offering the capability or its keys, the session leaves the list) isn't sent, with the reason
+  under it; one the sign-in service can't be reached for waits and tries again. Deleting the app, or moving the fleet
+  to a new address, starts the list again.
 - The composer says, under what you're writing, when a message will go in the clear ("Not sealed: your fleet's server
   can read this message.", with the reason: the machine doesn't take sealed messages yet, or this phone can't seal right
   now). For a machine it has sealed to before and can't seal to now, it says the message won't be sent, and Send stays off.
