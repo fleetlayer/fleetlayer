@@ -286,6 +286,12 @@ async fn find_node(node: &Node, id: &str) -> Result<Option<String>, RpcError> {
     if found.is_some() {
         return Ok(found);
     }
+    // Closed, so no node lists it: the control plane's index of every session, ended ones too, says where it ran
+    // (a Codex thread closed a minute ago, before it had a summary: sc-12674).
+    let found: Value = peer.request(l::method::FIND, &json!({"text": id})).await?;
+    if let Some(n) = found_on(&found, id) {
+        return Ok(Some(n));
+    }
     // Long gone from every list: the summaries remember where it ran.
     let hits: Value = peer.request(l::method::SUMMARIES_SEARCH, &json!({"session": id, "limit": 1})).await?;
     let list = hits["summaries"].as_array().or(hits.as_array()).cloned().unwrap_or_default();
@@ -293,6 +299,16 @@ async fn find_node(node: &Node, id: &str) -> Result<Option<String>, RpcError> {
         Some(n) => Ok(Some(n.to_string())),
         None => Err(unknown()),
     }
+}
+
+/// The node `find`'s answer lists session `id` on: only an exact match of its ID.
+fn found_on(found: &Value, id: &str) -> Option<String> {
+    found["sessions"]
+        .as_array()?
+        .iter()
+        .find(|s| s["sessionId"].as_str() == Some(id))
+        .and_then(|s| s["node"].as_str())
+        .map(str::to_string)
 }
 
 /// Where a stored session worked, from the harness plugins that can say.
@@ -1535,6 +1551,17 @@ async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, withi
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    #[test]
+    fn a_closed_session_s_node_comes_from_find() {
+        let found = serde_json::json!({"sessions": [
+            {"sessionId": "01a26ab1-x", "node": "box-3", "tab": "t"},
+            {"sessionId": "@w1:pV", "node": "box-2", "tab": "t"},
+        ]});
+        assert_eq!(super::found_on(&found, "01a26ab1-x").as_deref(), Some("box-3"));
+        assert_eq!(super::found_on(&found, "01a26ab1"), None, "only an exact ID");
+        assert_eq!(super::found_on(&serde_json::json!({}), "x"), None);
+    }
 
     /// A control plane that says every node has room.
     struct Roomy;
