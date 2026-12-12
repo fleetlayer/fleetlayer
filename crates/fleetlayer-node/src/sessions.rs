@@ -583,7 +583,14 @@ impl Registry {
             return;
         }
         let mut aliases = self.aliases.lock().expect("aliases");
-        aliases.retain(|_, (_, p)| p != plugin);
+        // This plugin's names are found again from its list, except a join made by folder (`only_pane`): once made,
+        // its pane is part of the session and can't be found again, so it's kept while the session is listed and
+        // still joined to that pane. Dropped, herdr's next list split the pane off again (sc-12674).
+        aliases.retain(|pane, (to, p)| {
+            p != plugin
+                || (list.iter().any(|i| &i.session_id == to)
+                    && sessions.get(to.as_str()).is_some_and(|s| s.manager_id.as_deref() == Some(pane.as_str())))
+        });
         for info in list {
             let meta = meta_of(info);
             if info.session_id.starts_with('@') {
@@ -2101,6 +2108,18 @@ mod tests {
         r.replace("herdr", Role::Manager, vec![pane("w1:p1", "/w")]).await;
         r.replace("codex", Role::Harness, vec![thread("t1", "/w"), thread("t2", "/w")]).await;
         assert!(r.get("t1").await.unwrap().manager.is_none() && r.get("t2").await.unwrap().manager.is_none());
+        // A folder join holds through the lists after it: the pane it took is gone from the registry then, so it can't
+        // be found again, and herdr's next list brought it back as a session of its own (sc-12674, after a restart).
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![pane("w1:p1", "/w")]).await;
+        r.replace("codex", Role::Harness, vec![thread("t1", "/w")]).await;
+        for _ in 0..2 {
+            r.replace("codex", Role::Harness, vec![thread("t1", "/w")]).await;
+            r.replace("herdr", Role::Manager, vec![pane("w1:p1", "/w")]).await;
+            let ids: Vec<String> = r.all().await.into_iter().map(|s| s.session_id).collect();
+            assert_eq!(ids, vec!["t1".to_string()], "one session");
+            assert_eq!(r.get("t1").await.unwrap().manager.as_deref(), Some("herdr"));
+        }
         // A thread named after another tab is never that tab's: after a restart of the node, the pane of a session
         // whose thread wasn't listed took a start's new thread in the same folder (sc-12674). Named after the pane's
         // tab, it joins.
