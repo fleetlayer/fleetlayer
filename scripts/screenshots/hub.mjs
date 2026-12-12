@@ -27,6 +27,9 @@ setTimeout(() => {
 }, 5 * 60 * 1000).unref();
 
 async function shot(p, name, theme, width, full = true) {
+  // The mouse off the page's controls: after a click it rests where the button was, and whatever takes that place
+  // (codex-code's Cancel) shows its hover or not by timing, so the shot flipped between two versions (sc-12665).
+  await p.mouse.move(0, 0);
   // Fonts and images loaded, but never waiting more than ten seconds on them.
   await p.evaluate(async () => {
     document.activeElement?.blur();
