@@ -1320,7 +1320,7 @@ mod tests {
         let c = calls(&mut seen);
         assert!(c.contains(&"thread/unsubscribe".to_string()) && !c.contains(&"thread/resume".to_string()), "{c:?}");
         // Resumed through Fleetlayer: followed again
-        f.give_mcp("t", None).await.unwrap();
+        f.give_mcp("t", None, &[]).await.unwrap();
         assert_eq!(f.listed().len(), 1, "followed again");
     }
 
