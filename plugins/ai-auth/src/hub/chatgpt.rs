@@ -165,7 +165,8 @@ impl Hub {
             let renewed =
                 crate::chatgpt::renew(&self.cfg.codex, &crate::chatgpt::root(&self.cfg.dir).join(&home)).await;
             let mut store = self.store.lock().await;
-            let Some(a) = store.codex.get_mut(&n) else { continue };
+            // The same account still: a number taken again by a new sign-in while this one renewed has another folder.
+            let Some(a) = store.codex.get_mut(&n).filter(|a| same_sign_in(a, &home)) else { continue };
             let Some(held) = a.chatgpt.as_mut() else { continue };
             held.tried_at = Some(Timestamp::now());
             match renewed {
@@ -185,6 +186,12 @@ impl Hub {
             }
         }
     }
+}
+
+/// Whether account `a` is still the sign-in kept in folder `home`: its number may have been removed and taken by a new
+/// sign-in while the hub talked to Codex.
+fn same_sign_in(a: &crate::codex::Account, home: &str) -> bool {
+    a.chatgpt.as_ref().is_some_and(|h| h.home == home)
 }
 
 /// A renewed sign-in into its account: the machines get its new token with their next bundle.
@@ -223,7 +230,7 @@ impl Hub {
             readings.extend(fleetlayer_plugin::codex_usage::reading(&account, &limits, "poll"));
             let Some(s) = renewed else { continue };
             let mut store = self.store.lock().await;
-            let Some(a) = store.codex.get_mut(&n) else { continue };
+            let Some(a) = store.codex.get_mut(&n).filter(|a| same_sign_in(a, &home)) else { continue };
             took(a, s);
             tracing::info!(number = n, "Codex renewed a ChatGPT sign-in while reading its usage");
             let snapshot = store.clone();
@@ -317,5 +324,18 @@ mod tests {
         ]);
         assert_eq!(machine_failed(1, &health), Some("2026-12-12T01:00:00Z".parse().unwrap()));
         assert_eq!(machine_failed(3, &health), None);
+    }
+
+    #[test]
+    fn a_renewal_lands_only_on_the_account_that_still_has_its_folder() {
+        let a: crate::codex::Account = serde_json::from_value(json!({"kind": "chatgpt", "secret": "t",
+            "addedAt": "2026-12-12T00:00:00Z", "chatgpt": {"tokens": {}, "home": "a1"}}))
+        .unwrap();
+        assert!(same_sign_in(&a, "a1"));
+        assert!(!same_sign_in(&a, "b2"), "the number was taken by another sign-in meanwhile");
+        let key: crate::codex::Account = serde_json::from_value(json!({"kind": "apiKey", "secret": "sk-x",
+            "addedAt": "2026-12-12T00:00:00Z"}))
+        .unwrap();
+        assert!(!same_sign_in(&key, "a1"), "or by an API key");
     }
 }
