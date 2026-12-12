@@ -48,17 +48,16 @@ fn rewrite_line(line: &str) -> String {
         let name = file.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or(&file);
         return format!("{indent}Visualization: `{name}`");
     }
-    if let Some((d, rest)) = parse(content) {
-        if d.name == "code-comment" {
-            if let Some(comment) = review_comment(&d) {
-                let (rest, receipts) = strip_inline(rest);
-                let mut s = format!("{indent}- {}\n{indent}  {}{rest}", comment.0, comment.1);
-                for r in receipts {
-                    s.push_str(&format!("\n{indent}{r}"));
-                }
-                return s;
-            }
+    if let Some((d, rest)) = parse(content)
+        && d.name == "code-comment"
+        && let Some(comment) = review_comment(&d)
+    {
+        let (rest, receipts) = strip_inline(rest);
+        let mut s = format!("{indent}- {}\n{indent}  {}{rest}", comment.0, comment.1);
+        for r in receipts {
+            s.push_str(&format!("\n{indent}{r}"));
         }
+        return s;
     }
     let (visible, receipts) = strip_inline(content);
     let mut s = String::new();
