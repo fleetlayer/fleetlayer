@@ -10,9 +10,25 @@ final class ShareViewController: UIViewController {
     /// As many pictures, and as many files, as a message takes, and as the activation rule lets through.
     private static let most = 4
 
+    /// How many sheets this process has shown, and which one this controller's is. iOS can suspend the process the
+    /// moment a request is answered and resume it for the next share, so an end that was due for one sheet must never
+    /// reach the next one.
+    private static var shares = 0
+    private var share = 0
+    /// Its request is answered: once the sheet has gone, the process ends.
+    private var finished = false
+
     override func viewDidLoad() {
         super.viewDidLoad()
+        Self.shares += 1
+        share = Self.shares
         view.backgroundColor = .systemBackground
+        // The CryptoKit pieces the shared Kotlin seals with, as the app sets them up: without them the share sheet can't
+        // seal, and every message to a machine that takes sealed ones waits for the app (sc-12541).
+        if #available(iOS 26.0, *) {
+            IosSealingBridge.shared.sealToNode = { x25519, pq, plain in try? AgeSeal.nested(x25519: x25519, pq: pq, plain: plain as Data) }
+        }
+        PlaneRootKeys.install()
         let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
         let pictures = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }.prefix(Self.most)
         let files = providers
@@ -45,16 +61,47 @@ final class ShareViewController: UIViewController {
         return out
     }
 
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        // Kotlin's collector doesn't hear iOS's warnings by itself, and the share extension has 120 MB in all (sc-12579).
+        ShareMemory.shared.relieve()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if finished { Self.end(share) }
+    }
+
+    /// Ends the extension's process once its sheet is answered. iOS keeps a finished extension's process and reuses it
+    /// for the next share, with the last sheet's Compose screen, drawing surfaces and Kotlin heap still in it: that one
+    /// went over the share extension's memory limit and was killed as it opened, so every other share closed by itself
+    /// (sc-12559). Everything a share leaves for the app is written before its request is answered.
+    private static func end(_ share: Int) {
+        // A sheet shown since, in this same process, is left alone.
+        guard share == shares else { return }
+        exit(0)
+    }
+
     private func show(_ items: SharedItems, suggested: String?) {
         let screen = ShareViewControllerKt.ShareViewController(
             items: items,
             suggested: suggested
         ) { [weak self] sent in
-            guard let context = self?.extensionContext else { return }
+            guard let self, let context = self.extensionContext else { return }
+            self.finished = true
+            let share = self.share
             if sent.boolValue {
                 context.completeRequest(returningItems: nil)
             } else {
                 context.cancelRequest(withError: NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError))
+            }
+            // iOS suspends the process as soon as the request is answered, before the sheet has gone or any timer
+            // fires, and later resumes it for the next share. Asking for a little time keeps it running long enough for
+            // the answer to reach the app that shared, and then it ends.
+            ProcessInfo.processInfo.performExpiringActivity(withReason: "Ending the share sheet") { expired in
+                guard !expired else { return }
+                Thread.sleep(forTimeInterval: 0.5)
+                DispatchQueue.main.sync { Self.end(share) }
             }
         }
         addChild(screen)
