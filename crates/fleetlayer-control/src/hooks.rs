@@ -33,6 +33,9 @@ use crate::readers::{self, Reader, header};
 #[path = "hooks_circleci.rs"]
 mod circleci;
 
+#[path = "hooks_holds.rs"]
+mod holds;
+
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
@@ -390,7 +393,13 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
         tracing::warn!("clearing {repo}'s missed deliveries: {e}");
     }
     let Some(run) = commit_run(&event) else {
-        return publish_other(&app, &tenant, event, &source).await;
+        // A CircleCI job on hold or passed: stored first, then read with the commit's other statuses (sc-12570).
+        let hold = holds::status_of(&event);
+        publish_other(&app, &tenant, event, &source).await;
+        if let Some((repo, sha)) = hold {
+            holds::tell_green_at_hold(&app, &tenant, &endpoint.channel, &repo, &sha).await;
+        }
+        return;
     };
     let channel = endpoint.channel.as_str();
     let commit = format!("{}@{}", run.repo, run.sha);
@@ -1240,6 +1249,8 @@ fn github_body(kind: &str, j: &Value) -> Value {
         // A commit status (CircleCI and others report each job as one): its job and state
         ("context", first(&["/context"]).filter(|_| kind == "status")),
         ("state", first(&["/state"]).filter(|_| kind == "status")),
+        // CircleCI's says an approval job is on hold (sc-12570)
+        ("description", first(&["/description"]).filter(|_| kind == "status")),
         (
             "url",
             first(&[
@@ -2191,10 +2202,12 @@ mod tests {
         use super::*;
         use crate::link::NodeConn;
 
-        /// A linked node that accepts every delivery, keeping (target name, text).
+        /// A linked node that accepts every delivery, keeping (target name, text). Like a real node, it takes a
+        /// delivery ID once: a repeat is answered as delivered and kept nowhere.
         #[derive(Default)]
         pub(in crate::hooks) struct Inbox {
             pub(in crate::hooks) got: AsyncMutex<Vec<(String, String)>>,
+            seen: AsyncMutex<std::collections::HashSet<String>>,
             /// Refuse every delivery, as a node that's linked but whose session can't take it.
             pub(in crate::hooks) refuse: std::sync::atomic::AtomicBool,
         }
@@ -2205,6 +2218,9 @@ mod tests {
                 assert_eq!(method, fleetlayer_protocol::link::method::DELIVER);
                 if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(RpcError::internal("the session isn't taking messages now"));
+                }
+                if !self.seen.lock().await.insert(p["deliveryId"].to_string()) {
+                    return Ok(json!({"via": "harness_channel"}));
                 }
                 self.got.lock().await.push((p["name"].as_str().unwrap().into(), p["text"].as_str().unwrap().into()));
                 Ok(json!({"via": "harness_channel"}))

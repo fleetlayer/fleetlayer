@@ -126,12 +126,26 @@ pub fn shown(list: &[Outcome]) -> Value {
 
 /// Tell `target` the commit's summary. False when it couldn't be told (offline): it's tried again later.
 pub async fn tell(app: &App, tenant: &str, channel: &str, subject: &str, target: &str, words: &str) -> bool {
+    tell_as(app, tenant, &format!("commit-summary-{channel}-{subject}-{target}"), channel, subject, target, words).await
+}
+
+/// Tell `target` something about the commit under `delivery_id`. A node delivers an ID once in ten minutes, so a
+/// message that isn't the summary needs an ID of its own, or the summary that follows it is dropped (sc-12581).
+pub async fn tell_as(
+    app: &App,
+    tenant: &str,
+    delivery_id: &str,
+    channel: &str,
+    subject: &str,
+    target: &str,
+    words: &str,
+) -> bool {
     if target.starts_with("plugin:") || !crate::route::grant_holds(app, tenant, target, channel).await {
         return true;
     }
     let d = fleetlayer_protocol::link::DeliverRequest {
         name: String::new(),
-        delivery_id: format!("commit-summary-{channel}-{subject}-{target}"),
+        delivery_id: delivery_id.to_string(),
         deadline_ms: None,
         kind: fleetlayer_protocol::ext::DeliveryKind::Message,
         subkind: Some("subscription.summary".into()),
