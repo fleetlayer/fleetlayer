@@ -226,8 +226,39 @@ pub fn print(machine: &str, reach: &Reach, code: Option<&str>) -> anyhow::Result
     Ok(())
 }
 
+/// `fleetlayer phone --json`: what the QR code carries, for an agent or a phone's SSH app to hand on. `link` is the
+/// QR code's link: opened on the phone, it pairs as the scan does. When the phone can't reach this computer yet,
+/// `ready` is false and `message` says what to do.
+pub fn json(machine: &str, reach: &Reach, code: Option<&str>) -> serde_json::Value {
+    match (reach, code) {
+        (Reach::Tailnet(addr, _) | Reach::Relay(addr, _), Some(code)) => {
+            let pin = match reach {
+                Reach::Relay(_, pin) => pin.as_deref(),
+                _ => None,
+            };
+            let mut v = serde_json::json!({
+                "ready": true,
+                "machine": machine,
+                "address": addr,
+                "via": if matches!(reach, Reach::Relay(..)) { "relay" } else { "tailnet" },
+                "link": connect_link(addr, code, pin),
+                "code": code,
+                "expiresInSeconds": 600,
+            });
+            if let Reach::Tailnet(_, phone) = reach {
+                v["phoneOnTailnet"] = (*phone).into();
+            }
+            v
+        }
+        (Reach::Tailnet(addr, _) | Reach::Relay(addr, _), None) => {
+            serde_json::json!({"ready": false, "machine": machine, "address": addr})
+        }
+        (Reach::Not(what), _) => serde_json::json!({"ready": false, "machine": machine, "message": what}),
+    }
+}
+
 /// `fleetlayer phone`: a new code for the phone, on the machine whose control plane `up` started.
-pub async fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()> {
+pub async fn phone(token: bool, control_port: Option<u16>, as_json: bool) -> anyhow::Result<()> {
     let db = up::state_dir().join("control/control.db");
     anyhow::ensure!(
         db.exists(),
@@ -244,12 +275,16 @@ pub async fn phone(token: bool, control_port: Option<u16>) -> anyhow::Result<()>
         None => reach(control_port, false),
     };
     if token {
-        return print_token(&reach, &control_bin, &db);
+        return print_token(&reach, &control_bin, &db, as_json);
     }
     let code = match &reach {
         Reach::Tailnet(..) | Reach::Relay(..) => Some(pair_code(&control_bin, &db)?),
         Reach::Not(_) => None,
     };
+    if as_json {
+        println!("{}", json(&machine_name(), &reach, code.as_deref()));
+        return Ok(());
+    }
     print(&machine_name(), &reach, code.as_deref())
 }
 
@@ -260,14 +295,18 @@ const RELAY_NEEDS_PIN: &str = "The Fleetlayer app can't pair with this computer 
 
 /// `fleetlayer phone --token`: the address and a device token for the owner, typed into today's App Store app (its
 /// first screen, then "Device token"). Goes once the app that pairs by code is out (sc-11310).
-fn print_token(reach: &Reach, control_bin: &Path, db: &Path) -> anyhow::Result<()> {
+fn print_token(reach: &Reach, control_bin: &Path, db: &Path, as_json: bool) -> anyhow::Result<()> {
     let addr = match reach {
         Reach::Tailnet(addr, _) => addr,
         // Today's app takes an address and a token and trusts any publicly valid certificate: through the relay, whose
         // operator could get one for this name, that's no check at all. Only the QR's pin is (sc-11359).
         Reach::Relay(..) => anyhow::bail!(RELAY_NEEDS_PIN),
         Reach::Not(what) => {
-            println!("{what}");
+            if as_json {
+                println!("{}", serde_json::json!({"ready": false, "message": what}));
+            } else {
+                println!("{what}");
+            }
             return Ok(());
         }
     };
@@ -282,6 +321,10 @@ fn print_token(reach: &Reach, control_bin: &Path, db: &Path) -> anyhow::Result<(
     anyhow::ensure!(token.starts_with("fld_"), "fleetlayer-control device add printed no token");
     // "Device … added for <handle>. …": who it signs in as, the fleet's first admin.
     let who = said.split(" added for ").nth(1).and_then(|r| r.split('.').next()).unwrap_or(&owner).to_string();
+    if as_json {
+        println!("{}", serde_json::json!({"ready": true, "address": addr, "token": token, "signsInAs": who}));
+        return Ok(());
+    }
     println!("In the Fleetlayer app on your phone, enter this address:");
     println!();
     println!("  {addr}");
@@ -305,6 +348,24 @@ pub fn machine_name() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_carries_the_qr_codes_link_or_says_what_to_do() {
+        let code = "flp_abc";
+        let v = json("mac", &Reach::Tailnet("https://mac.tail1.ts.net".into(), true), Some(code));
+        assert_eq!(v["ready"], true);
+        assert_eq!(v["via"], "tailnet");
+        assert_eq!(v["link"], "https://fleetlayer.ai/connect#fleet=mac.tail1.ts.net&pair=flp_abc");
+        assert_eq!((v["code"].as_str(), v["phoneOnTailnet"].as_bool()), (Some(code), Some(true)));
+        let pin = "A".repeat(43);
+        let v = json("mac", &Reach::Relay("https://k7.fleetlayer.link".into(), Some(pin.clone())), Some(code));
+        assert_eq!(v["via"], "relay");
+        assert_eq!(v["link"], format!("https://fleetlayer.ai/connect#fleet=k7.fleetlayer.link&pair=flp_abc&pin={pin}"));
+        assert!(v.get("phoneOnTailnet").is_none());
+        let v = json("mac", &Reach::Not("Run fleetlayer up first.".into()), None);
+        assert_eq!((v["ready"].as_bool(), v["message"].as_str()), (Some(false), Some("Run fleetlayer up first.")));
+        assert!(v.get("link").is_none());
+    }
 
     #[test]
     fn the_relay_block_round_trips_and_existing_tls_is_left_alone() {
@@ -350,7 +411,7 @@ mod tests {
     #[test]
     fn the_token_route_is_refused_through_the_relay() {
         let reach = Reach::Relay("https://k7m2qx4fpa.fleetlayer.link".into(), Some("p".repeat(43)));
-        let err = print_token(&reach, Path::new("/nonexistent"), Path::new("/nonexistent")).unwrap_err();
+        let err = print_token(&reach, Path::new("/nonexistent"), Path::new("/nonexistent"), false).unwrap_err();
         assert!(err.to_string().contains("Connect it with Tailscale instead"), "{err}");
     }
 
