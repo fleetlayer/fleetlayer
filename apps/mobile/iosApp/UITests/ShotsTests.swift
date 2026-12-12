@@ -179,11 +179,27 @@ final class ShotsTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
     }
 
-    /** Whether a picture shows `text`, read off it with Vision's text recognition, spaces and case aside. */
-    private static func pictured(_ png: Data, _ text: String) -> Bool {
+    /**
+     * Whether a picture shows `text` where the app says it is (`frame`, in the window `screen`), read off it with
+     * Vision's text recognition, spaces and case aside. Only that part of the picture is read: the whole of it took CI's
+     * runner about 3.5 s a picture, and ran the job past its 45 minutes. Words from an earlier moment aren't there.
+     */
+    private static func pictured(_ png: Data, _ text: String, at frame: CGRect, on screen: CGRect) -> Bool {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
+        if !frame.isEmpty, screen.width > 0, screen.height > 0 {
+            // Vision's region is a fraction of the picture, from its bottom left; a little room around the words.
+            let room = frame.insetBy(dx: -24, dy: -12).intersection(screen)
+            if !room.isNull, !room.isEmpty {
+                request.regionOfInterest = CGRect(
+                    x: (room.minX - screen.minX) / screen.width,
+                    y: 1 - (room.maxY - screen.minY) / screen.height,
+                    width: room.width / screen.width,
+                    height: room.height / screen.height
+                )
+            }
+        }
         guard (try? VNImageRequestHandler(data: png).perform([request])) != nil else { return true }
         let squash = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
         let seen = squash((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " "))
@@ -286,7 +302,7 @@ final class ShotsTests: XCTestCase {
                     }
                     // And the picture is of that screen: CI's slow runner has found a screen's words and then pictured an
                     // earlier moment (the Sessions list mid-load, Usage's spinner, no New Session sheet: build 5498, 5502).
-                    if let lacking = (screen.reads ?? words.map { [$0] } ?? []).first(where: { !Self.pictured(picture, $0) }) {
+                    if let lacking = (screen.reads ?? words.map { [$0] } ?? []).first(where: { !Self.pictured(picture, $0, at: Self.find(app, $0).frame, on: app.windows.firstMatch.frame) }) {
                         problem = "\"\(lacking)\" isn't in its picture"
                         continue
                     }
