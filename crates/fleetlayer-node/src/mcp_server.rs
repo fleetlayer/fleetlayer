@@ -120,6 +120,7 @@ where
                     async move {
                         let name = params["name"].as_str().unwrap_or_default();
                         let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+                        let caller = codex_thread(&node, &caller, &params).await.unwrap_or_else(|| (*caller).clone());
                         let result = match call(&node, &caller, name, &args).await {
                             Ok(r) => r.into_result(),
                             Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
@@ -144,9 +145,24 @@ where
 }
 
 /// Who calls: the CLI's caller fields, and the session's `$FLEETLAYER_LEASES`.
+#[derive(Clone)]
 struct Caller {
     fields: Value,
     leases: Option<String>,
+}
+
+/// The caller of a tool call from Codex, named by the thread that made it (sc-12618). Codex runs its MCP servers in its
+/// daemon, whose environment holds whatever the TUI that started the daemon had (another session's pane, or nothing),
+/// and puts the calling thread in each call's `_meta.threadId`. Taken only for a thread this node lists as a Codex
+/// session its harness plugin follows, so it can name no session but one of Codex's own on this node.
+async fn codex_thread(node: &Node, caller: &Caller, params: &Value) -> Option<Caller> {
+    let thread = params["_meta"]["threadId"].as_str()?;
+    let s = node.registry.get(thread).await?;
+    let codex = s.meta.harness.as_deref() == Some("codex") && s.harness_plugin.is_some() && s.ended.is_none();
+    codex.then(|| Caller {
+        fields: json!({"sessionId": s.session_id, "address": caller.fields["address"]}),
+        leases: caller.leases.clone(),
+    })
 }
 
 fn ok(id: Value, result: Value) -> Value {
@@ -867,6 +883,33 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<OpenRequest>(other).is_err(), "{other}");
         }
+    }
+
+    /// A Codex tool call is made by the thread its `_meta.threadId` names, when that's a Codex session its plugin
+    /// follows here; any other ID (another harness's session, one no plugin follows, an unknown one) leaves the caller
+    /// as the connection named it (sc-12618).
+    #[tokio::test]
+    async fn a_codex_call_is_made_by_the_thread_it_names() {
+        crate::test_watchdog::watch();
+        use crate::sessions::Role;
+        let home = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(home.path());
+        let info = |id: &str, harness: &str| -> fleetlayer_protocol::acp::SessionInfo {
+            let meta = json!({"harness": harness, "tab": id, "status": "idle", "running": true});
+            serde_json::from_value(json!({"sessionId": id, "_meta": {"fleetlayer.dev/session": meta}})).unwrap()
+        };
+        node.registry.replace("codex", Role::Harness, vec![info("t1", "codex")]).await;
+        node.registry.replace("claude-code", Role::Harness, vec![info("c1", "claude")]).await;
+        node.registry.replace("herdr", Role::Manager, vec![info("t2", "codex")]).await;
+        let daemon = Caller { fields: json!({"sessionId": null, "address": "w1:p9"}), leases: Some("l".into()) };
+        let named = |id: &str| json!({"name": "me", "_meta": {"threadId": id}});
+        let c = codex_thread(&node, &daemon, &named("t1")).await.expect("its own thread");
+        assert_eq!(c.fields, json!({"sessionId": "t1", "address": "w1:p9"}));
+        assert_eq!(c.leases.as_deref(), Some("l"));
+        for other in ["c1", "t2", "nobody"] {
+            assert!(codex_thread(&node, &daemon, &named(other)).await.is_none(), "{other}");
+        }
+        assert!(codex_thread(&node, &daemon, &json!({"name": "me"})).await.is_none());
     }
 
     #[tokio::test]

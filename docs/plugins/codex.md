@@ -55,6 +55,13 @@ grant the node drops them and the plugin's status says why.
 Any process of the same Unix user can reach the daemon's socket, as it can reach Codex's own files: the node's Unix
 user is the trust boundary ([concepts](../concepts.md)).
 
+## Which session is calling
+
+Codex runs each command from its daemon, not from the tab, so the tab's environment doesn't reach it. A `fleetlayer`
+command a Codex thread runs names its session by `CODEX_THREAD_ID`, which Codex sets for every command. A call to
+Fleetlayer's MCP tools, or to a shared tool such as the browser, names it by the thread Codex puts in each call. So
+`fleetlayer me`, messages and the browser's tab group all carry the session's name, as they do for Claude Code.
+
 ## Transcripts
 
 The plugin keeps a copy of each thread's rollout in `~/.local/state/fleetlayer/harness/codex/transcripts/<session>.jsonl`,

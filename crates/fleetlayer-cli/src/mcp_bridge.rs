@@ -28,6 +28,11 @@ pub type Writer = Box<dyn AsyncWrite + Unpin + Send>;
 /// Opens a stream to the tool: its reading and writing ends, or why it couldn't.
 pub type Connect = Box<dyn FnMut() -> Pin<Box<dyn Future<Output = Result<(Reader, Writer), String>> + Send>> + Send>;
 
+/// Where a bridge to a shared tool keeps the Codex thread its calls come from (`_meta.threadId`), which the caller it
+/// opens its link as names (`crate::caller`). Codex runs MCP servers in its daemon, whose environment doesn't name the
+/// thread (sc-12618).
+pub type Thread = &'static std::sync::Mutex<Option<String>>;
+
 /// How long a new stream has to answer the replayed `initialize`.
 const REPLAY_WITHIN: Duration = Duration::from_secs(30);
 
@@ -125,6 +130,7 @@ pub async fn bridge<I, O>(
     mut answers: Answers,
     label: &str,
     limit: Duration,
+    thread: Option<Thread>,
 ) where
     I: AsyncRead + Unpin,
     O: AsyncWrite + Unpin,
@@ -170,6 +176,22 @@ pub async fn bridge<I, O>(
                                 }
                                 continue;
                             }
+                        }
+                    }
+                    // A Codex call names its thread: a link opened as another (or as no session) is opened again as
+                    // this one, between calls, so the tool sees who calls (the browser's tab group).
+                    if let (Some(thread), Some(t)) = (thread, v.pointer("/params/_meta/threadId").and_then(Value::as_str))
+                        && v["method"] == "tools/call"
+                        && pending.is_empty()
+                    {
+                        let changed = {
+                            let mut now = thread.lock().unwrap_or_else(|e| e.into_inner());
+                            let changed = now.as_deref() != Some(t);
+                            *now = Some(t.to_string());
+                            changed
+                        };
+                        if changed && let Some(mut l) = link.take() {
+                            let _ = l.up.shutdown().await;
                         }
                     }
                     let is_request = v.get("method").is_some() && v.get("id").is_some_and(|i| !i.is_null());
@@ -393,6 +415,17 @@ mod tests {
         first: bool,
     ) -> (Client, Option<Tool>, mpsc::UnboundedSender<bool>, mpsc::UnboundedReceiver<Tool>, tokio::task::JoinHandle<()>)
     {
+        start_as(limit, answers, first, None)
+    }
+
+    /// [`start`], keeping the Codex thread calls name in `thread`.
+    fn start_as(
+        limit: Duration,
+        answers: Answers,
+        first: bool,
+        thread: Option<Thread>,
+    ) -> (Client, Option<Tool>, mpsc::UnboundedSender<bool>, mpsc::UnboundedReceiver<Tool>, tokio::task::JoinHandle<()>)
+    {
         let (client_w, stdin) = duplex(1 << 16);
         let (stdout, client_r) = duplex(1 << 16);
         let (link, tool) = if first {
@@ -416,8 +449,9 @@ mod tests {
                 Ok(l)
             })
         });
-        let task =
-            tokio::spawn(async move { bridge(stdin, stdout, link, connect, answers, "browser@laptop", limit).await });
+        let task = tokio::spawn(async move {
+            bridge(stdin, stdout, link, connect, answers, "browser@laptop", limit, thread).await
+        });
         (Client { input: client_w, output: BufReader::new(client_r).lines() }, tool, next_tx, tools_rx, task)
     }
 
@@ -476,6 +510,42 @@ mod tests {
         tool.answer(&json!(2), json!({"ok": true})).await;
         let v = client.read().await;
         assert_eq!(v["id"], 2, "the client never sees the replayed initialize's answer: {v}");
+    }
+
+    /// A Codex call names its thread: the link, opened as no session, is opened again (as that thread) before the call
+    /// goes through, once; a call from another thread opens it again (sc-12618).
+    #[tokio::test(start_paused = true)]
+    async fn a_codex_call_reopens_the_link_as_its_thread() {
+        static THREAD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let (mut client, tool, next, mut tools, _task) =
+            start_as(Duration::from_secs(120), Answers::load(None), true, Some(&THREAD));
+        let mut tool = tool.unwrap();
+        client.send(serde_json::from_str(INIT).unwrap()).await;
+        assert_eq!(tool.read().await["method"], "initialize");
+        tool.answer(&json!(0), json!({"protocolVersion": "2025-11-25"})).await;
+        assert_eq!(client.read().await["id"], 0);
+        let call = |id: u64, thread: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"browser_tabs","_meta":{"threadId":thread}}});
+        next.send(true).unwrap();
+        client.send(call(1, "t1")).await;
+        let mut tool = tools.recv().await.unwrap();
+        assert_eq!(THREAD.lock().unwrap().as_deref(), Some("t1"), "the new link opens as the thread");
+        assert_eq!(tool.read().await["id"], "fleetlayer-reinit");
+        tool.answer(&json!("fleetlayer-reinit"), json!({})).await;
+        assert_eq!(tool.read().await["id"], 1);
+        tool.answer(&json!(1), json!({"ok": true})).await;
+        assert_eq!(client.read().await["id"], 1);
+        // The same thread again: the same link
+        client.send(call(2, "t1")).await;
+        assert_eq!(tool.read().await["id"], 2);
+        tool.answer(&json!(2), json!({"ok": true})).await;
+        assert_eq!(client.read().await["id"], 2);
+        assert!(tools.try_recv().is_err(), "no new link");
+        // Another thread: a new link
+        next.send(true).unwrap();
+        client.send(call(3, "t2")).await;
+        let mut tool = tools.recv().await.unwrap();
+        assert_eq!(THREAD.lock().unwrap().as_deref(), Some("t2"));
+        assert_eq!(tool.read().await["id"], "fleetlayer-reinit");
     }
 
     #[tokio::test(start_paused = true)]

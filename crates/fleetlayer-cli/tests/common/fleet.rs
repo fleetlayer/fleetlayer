@@ -71,6 +71,7 @@ impl Machine {
             .env_remove("FLEETLAYER_PERSON")
             .env_remove("FLEETLAYER_PRESENCE")
             .env_remove("CLAUDE_CODE_SESSION_ID")
+            .env_remove("CODEX_THREAD_ID")
             .env_remove("FLEETLAYER_SESSION_ID")
             .env_remove("FLEETLAYER_SESSION_ADDRESS")
             .env_remove("HERDR_PANE_ID")
