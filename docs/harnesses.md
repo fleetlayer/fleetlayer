@@ -233,7 +233,8 @@ through Codex's own API:
   the choices the TUI always has; its others, such as "don't ask again", stay in the TUI) or a question with its options. These are human approvals, so the
   plugin says it shows them (`requiredHumanApproval`), and an answer from your phone, a page or `fleetlayer session
   answer` is yours, through the same path and policy as Claude Code's permission prompts. Whichever answers first,
-  Fleetlayer or the TUI, wins; wider permission grants and MCP servers' questions show, to answer in Codex;
+  Fleetlayer or the TUI, wins. MCP tools' approvals and MCP servers' forms and links are answered the same way; wider
+  permission grants and device checks show, to answer in Codex;
 - takes your words (and pictures) as a new turn when it's idle, steered into the running turn when it works, and
   delivers other sessions' messages the same way;
 - stops a running turn (Stop, `fleetlayer session interrupt`) through the daemon, so it works even for a thread no

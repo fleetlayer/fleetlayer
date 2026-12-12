@@ -35,7 +35,8 @@ user. Through it, the plugin:
 - **says** through `turn/start` and `turn/steer`;
 - **starts** a session's thread (`thread/start` with Fleetlayer's MCP server, `thread/name/set`), starting the daemon
   first when no Codex runs. A resume gives the existing thread the server the same way (`thread/resume` with it in
-  the config), since Codex keeps a thread's config only while its daemon runs.
+  the config), since Codex keeps a thread's config only while its daemon runs. Both also set the thread's approval
+  policy and sandbox from Codex's own arguments in node.yaml (below).
 
 When the daemon goes away, the plugin notices at once and starts a new one for the next start or resume. When
 [ai-auth](ai-auth.md) changes Codex's sign-in (it touches
@@ -90,7 +91,25 @@ Search covers the newest 300 sessions.
 
 Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`.
 
+- **Approvals and sandbox.** The TUI attaches to a thread the daemon already holds, so flags on its command line don't
+  change how that thread asks. The plugin sets them on the thread instead, from the harness's `args` in node.yaml:
+  `--dangerously-bypass-approvals-and-sandbox` (or `--yolo`) gives approval policy `never` and no sandbox, and
+  `-a`/`--ask-for-approval` and `-s`/`--sandbox` give theirs. With bypass, Codex doesn't ask before running MCP tools
+  either, as with Claude Code's bypass mode. With none of them, Codex's own `config.toml` decides.
+
 ## Answering its prompts
 
-Codex's approvals and its questions (a form of one or more questions) are answered from the dashboard, the phone and
-`fleetlayer session answer`, through the daemon as above, with an answer of your own words where Codex takes one.
+Codex's prompts are answered from Needs You, the phone, a session's page and `fleetlayer session answer`, through the
+daemon as above:
+
+- **A command or a file change:** Yes or No.
+- **An MCP tool's approval** (Codex asks before a tool such as Playwright's `browser_run_code_unsafe` runs): it shows
+  as a permission prompt with the tool's arguments. The choices are Allow, Allow for this session and Always allow
+  (each only where Codex offers it), and Deny.
+- **A question** (a form of one or more questions), with an answer of your own words where Codex takes one.
+- **An MCP server's form:** each field is a question. A list of values gives its options, a yes-or-no field Yes and
+  No, and a text or number field takes what you type. A form with no fields is Accept or Decline.
+- **An MCP server's link** (to sign in somewhere, say): the link, then Done or Decline.
+
+A device check, a form field Fleetlayer can't show, and wider permission grants are still answered in Codex. Their
+item says so and offers no box to write in, since Codex holds new messages until the prompt is answered.

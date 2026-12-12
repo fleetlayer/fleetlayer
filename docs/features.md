@@ -183,6 +183,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Orca's agents in the fleet, in its terminals and its chat panel: their status, messages by name, sessions started and resumed in Orca's worktrees, close and interrupt from anywhere, and `fleetlayer attach` on its terminals, while you keep working in Orca](plugins/orca.md)
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
+- [Codex's approvals answered from your phone and Needs You, MCP tools and servers' forms included, and its bypass flag honoured on sessions Fleetlayer starts](plugins/codex.md#answering-its-prompts)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
 - [One command line, `fleetlayer`, whose help fits one screen, with the admin commands under `fleetlayer admin`](manual-setup.md#a-control-plane-for-several-machines)
 - [Any piece moved to another machine with one command](guides/moving.md)

@@ -886,7 +886,7 @@ fn build_args(
     spec: &StartSpec,
     with_mcp: bool,
 ) -> Result<Vec<String>, RpcError> {
-    let mut own = node.harnesses.get(harness).map(|h| h.args.clone()).unwrap_or_default();
+    let mut own = own_args(node, harness, spec);
     // A preset's own arguments come after the harness's.
     if let Some(name) = &spec.preset {
         let p = preset(node, name)?;
@@ -900,12 +900,6 @@ fn build_args(
         }
         own.extend(p.args.iter().cloned());
     }
-    // A chat's manager runs the agent in the permission mode the chat's own settings pick (Orca's), as with a chat the
-    // person opens there: node.yaml's permission mode is for terminals and goes unused (sc-12206). Every other
-    // argument still goes, and the manager refuses one a chat can't take, so a restriction is never dropped.
-    if spec.surface.as_deref() == Some("chat") {
-        own = without_permission_mode(&own);
-    }
     let mut args = agent_args(harness, &own, tab, resume)?;
     let mut ours = model_args(harness, spec.model.as_deref(), spec.effort.as_deref())?;
     if node.mcp_server && with_mcp {
@@ -916,6 +910,15 @@ fn build_args(
     }
     args.splice(own.len()..own.len(), ours);
     Ok(args)
+}
+
+/// The harness's own arguments from node.yaml for this start. A chat's manager runs the agent in the permission mode the
+/// chat's own settings pick (Orca's), as with a chat the person opens there: node.yaml's permission mode is for
+/// terminals and goes unused (sc-12206). Every other argument still goes, and the manager refuses one a chat can't
+/// take, so a restriction is never dropped.
+fn own_args(node: &Node, harness: &str, spec: &StartSpec) -> Vec<String> {
+    let own = node.harnesses.get(harness).map(|h| h.args.clone()).unwrap_or_default();
+    if spec.surface.as_deref() == Some("chat") { without_permission_mode(&own) } else { own }
 }
 
 /// `args` without the flags that set Claude Code's permission mode.
@@ -973,6 +976,7 @@ async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option
         name: Some(plan.tab.clone()),
         mcp,
         resume: spec.resume.clone(),
+        args: own_args(node, &plan.harness, spec),
     };
     let r = peer.request_within::<_, ext::HarnessCreated>(ext::method::HARNESS_CREATE, &req, secs(30)).await;
     let created = match (r, &spec.resume) {

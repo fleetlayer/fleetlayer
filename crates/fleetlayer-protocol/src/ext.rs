@@ -756,6 +756,10 @@ pub struct HarnessCreate {
     /// its config, which lasts while its daemon runs). Answered with the same ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<String>,
+    /// The harness's own arguments from node.yaml, for what they set on the session itself where its command line
+    /// can't (Codex: the approval policy and sandbox of a thread its daemon holds).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

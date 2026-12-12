@@ -567,7 +567,10 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
                     let base = format!("/_/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
                     let dom = format!("todo-{}", crate::questions::dom_id(&w.key()));
                     let card = crate::prompt::card_as(x, &base, c.csrf, can, &dom);
-                    let has_box = card.contains("<textarea") || card.contains(r#"<input type="text""#);
+                    // A box only where words can reach it: a prompt answered only in its terminal refuses them.
+                    let has_box = card.contains("<textarea")
+                        || card.contains(r#"<input type="text""#)
+                        || crate::prompt::in_terminal_only(x);
                     format!(
                         r#"<div data-keep="{}">{card}</div>{}"#,
                         esc(&w.key()),
