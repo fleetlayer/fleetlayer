@@ -1110,22 +1110,31 @@ and audited as them; nothing is typed in, nobody is told when it's done, and the
 so does the dashboard for the person signed in to it (its delegate token, naming them in `Fleetlayer-Person`). Any
 other token is refused (401), and a delegate token naming nobody too:
 
-- `GET /v1/sessions/start` → where they may start one and with what: `{suggested, nodes: [{node, harnesses, models,
-  presets, managers, folders, full, room, sessions, maxSessions, memAvailable, memTotal, ask, owner}]}`. Only online nodes with
+- `GET /v1/sessions/start` → where they may start one and with what: `{suggested, nodes: [{node, harnesses,
+  defaultTabs, defaultFolder, folderRoot, models, presets, managers, folders, full, room, sessions, maxSessions,
+  memAvailable, memTotal, ask, owner}]}`. Only online nodes with
   a harness that the policy doesn't refuse them `start` on; `ask` when it wants their approval first. `harnesses` are
   those installed there (the node's announcement marks a herdr kind it didn't find `notInstalled`), `models` each
   one's models where they're known (`{harness: [model…]}`), `presets` the node's presets whose harness it offers
   (`[{name, harness, model?, effort?}]`). `managers` are the node's
   running session managers in its order (the first opens a session when none is named), `folders` the folders its
   sessions they may read worked in, newest first, `full` why it has no room (null when it has), `room` its room in words. `owner` says
-  whose it is: `yours`, `team:<name>` (the team reads its sessions), `tenant`, or null for nobody. `suggested` is the
+  whose it is: `yours`, `team:<name>` (the team reads its sessions), `tenant`, or null for nobody. `defaultTabs` is
+  the name a start with none gets there, per harness (`{"claude": "claude-3"}`: the harness and the next number past
+  every name that node's sessions have had), `defaultFolder` the folder a start with none gets for the first harness
+  (`~/fleetlayer/claude-3`), and `folderRoot` (`~/fleetlayer`) where the folders for other names go: the name in
+  lowercase, with every run of characters other than letters, digits, `-`, `_` and `.` made one `-`, and no leading `.` or `-`
+  (`fleetlayer_protocol::scratch::folder`). `suggested` is the
   emptiest of the person's own nodes with room, else the emptiest with room that no team owns: never a team's machine,
   so a private session doesn't land where the team reads it because it had more room. Null when there's none (a
   team's machine is still theirs to choose). A start that names no node (`POST` below) goes to the same one, and is
   refused (409) when there's none.
-- `POST /v1/sessions/start` `{node?, tab, cwd, harness?, model?, effort?, preset?, manager?, prompt?, tier?}` starts it, checked as
+- `POST /v1/sessions/start` `{node?, tab?, cwd?, harness?, model?, effort?, preset?, manager?, prompt?, tier?}` starts it, checked as
   their `start` on `<tab>@<node>` with the start bound to any approval, like `fleetlayer session start`: start limits,
-  room, then the policy. No `node`: the suggested one. `cwd` is a full path on that node; `harness` one the node offers
+  room, then the policy. No `node`: the suggested one. No `tab`: the harness and the next number there, as
+  `defaultTabs` says. `cwd` is a full path on that node or one under `~/` (its home); none is `~/fleetlayer/<tab>`,
+  which the node makes, private to its user, as it makes any missing folder inside `~/fleetlayer` for a new session
+  (sc-12518). `harness` one the node offers
   (`harnesses` above); `preset` one of its presets, which brings its harness, model and effort (a harness, model or
   effort given beside it must be the preset's own); `prompt` is typed in as their own message, checked as a say is (no control characters, no line
   that starts with `/` or `!`) and, on a node they don't own, with the line naming them (and the app, or the delegate

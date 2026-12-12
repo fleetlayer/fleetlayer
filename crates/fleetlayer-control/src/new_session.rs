@@ -41,7 +41,7 @@ async fn starter(app: &App, headers: &HeaderMap) -> Result<(String, String, Stri
     ))
 }
 
-/// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, nodes: [{node, harnesses, models, presets, managers, folders, full, room,
+/// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, nodes: [{node, harnesses, defaultTabs, defaultFolder, folderRoot, models, presets, managers, folders, full, room,
 /// sessions, maxSessions, memAvailable, memTotal, ask}]}`: the harnesses installed there, each one's models where
 /// they're known (`{harness: [model…]}`), and its presets (`[{name, harness, model?, effort?}]`). Only online nodes with a harness that the person isn't
 /// refused `start` on; `ask` when the policy wants their approval first. `suggested` is the emptiest of their own with
@@ -104,9 +104,22 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
             .unwrap_or_default();
         let words = fleetlayer_protocol::room::room_words(&r.node, &r.limits, r.sessions, r.host.as_ref());
         let room = words.strip_prefix(&format!("{} (", r.node)).and_then(|w| w.strip_suffix(')')).unwrap_or(&words);
+        // What a start with no name or folder gets, per harness (sc-12518): the app shows them as placeholders.
+        let mut default_tabs = serde_json::Map::new();
+        for h in &names {
+            default_tabs.insert(h.to_string(), json!(next_tab(app, tenant, &r.node, h).await?));
+        }
+        let default_folder = names
+            .first()
+            .and_then(|h| default_tabs.get(*h))
+            .and_then(Value::as_str)
+            .map(fleetlayer_protocol::scratch::folder);
         nodes.push(json!({
             "node": r.node,
             "harnesses": names,
+            "defaultTabs": default_tabs,
+            "defaultFolder": default_folder,
+            "folderRoot": fleetlayer_protocol::scratch::ROOT,
             "models": models,
             "presets": node_presets,
             "managers": managers(&statuses, &r.node),
@@ -174,8 +187,10 @@ async fn folders(app: &App, tenant: &str, who: &str, node: &str) -> anyhow::Resu
 pub struct PostStart {
     /// None: the node `GET` suggests (their own emptiest with room, never a team's machine).
     node: Option<String>,
-    tab: String,
-    cwd: String,
+    /// None or blank: the harness and the next number on that node (`claude-1`).
+    tab: Option<String>,
+    /// None or blank: the session's own folder, `~/fleetlayer/<tab>`, which the node makes.
+    cwd: Option<String>,
     harness: Option<String>,
     model: Option<String>,
     effort: Option<String>,
@@ -188,7 +203,7 @@ pub struct PostStart {
     tier: Option<u8>,
 }
 
-/// `POST /v1/sessions/start` (a device token, or a delegate token acting for a person) `{node?, tab, cwd, harness?, model?, effort?, preset?, manager?, prompt?, tier?}`: starts
+/// `POST /v1/sessions/start` (a device token, or a delegate token acting for a person) `{node?, tab?, cwd?, harness?, model?, effort?, preset?, manager?, prompt?, tier?}`: starts
 /// a session as the person, through the same checks as `fleetlayer session start`. Answers what the node started
 /// (`{node, tab, address, sessionId, …}`); a refusal says why (a full node names those with room).
 pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json<PostStart>) -> ApiResult {
@@ -207,22 +222,36 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
                 .ok_or((StatusCode::CONFLICT, "none of your machines has room: choose one".to_string()))?
         }
     };
-    // Counted on its own (`new:`), apart from acting on a running session of that name.
-    crate::authz::act_rate(&app, &who, &format!("new:{}@{node}", r.tab.trim())).map_err(crate::api::rpc_status)?;
     let some = |s: Option<String>| s.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    let harness = some(r.harness);
+    let preset = some(r.preset);
+    // No name typed: the harness it will run and the next number there (sc-12518), so the policy, the approval and
+    // the audit all see the name it gets.
+    let tab = match some(r.tab) {
+        Some(t) => t,
+        None => {
+            let runs = runs_harness(&app, &node, harness.as_deref(), preset.as_deref()).await;
+            next_tab(&app, DEFAULT_TENANT, &node, &runs)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        }
+    };
+    let cwd = some(r.cwd).unwrap_or_else(|| fleetlayer_protocol::scratch::folder(&tab));
+    // Counted on its own (`new:`), apart from acting on a running session of that name.
+    crate::authz::act_rate(&app, &who, &format!("new:{tab}@{node}")).map_err(crate::api::rpc_status)?;
     let spec = l::StartSpec {
-        tab: Some(r.tab.trim().to_string()),
-        cwd: Some(r.cwd.trim().to_string()),
-        harness: some(r.harness),
+        tab: Some(tab.clone()),
+        cwd: Some(cwd),
+        harness,
         model: some(r.model),
         effort: some(r.effort),
-        preset: some(r.preset),
+        preset,
         manager: some(r.manager),
         prompt: r.prompt.filter(|p| !p.trim().is_empty()),
         notify: Some(l::Notify::Off),
         ..Default::default()
     };
-    tracing::info!(person = %who, via = %via, node = %node, tab = ?r.tab.trim(), "a person starts a session");
+    tracing::info!(person = %who, via = %via, node = %node, tab = ?tab, "a person starts a session");
     let started = crate::route::start_as_person(&app, DEFAULT_TENANT, &who, &node, spec, &words, r.tier)
         .await
         .map_err(crate::api::rpc_status)?;
@@ -241,6 +270,34 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
         }
     }
     Ok(Json(answer))
+}
+
+/// The harness a start runs when the person names none: its preset's, else the node's default, `claude` (as the
+/// node decides).
+async fn runs_harness(app: &App, node: &str, harness: Option<&str>, preset: Option<&str>) -> String {
+    if let Some(h) = harness {
+        return h.to_string();
+    }
+    if let Some(name) = preset {
+        let presets = app.links.presets.lock().await;
+        let key = (DEFAULT_TENANT.to_string(), node.to_string());
+        if let Some(p) = presets.get(&key).and_then(|ps| ps.iter().find(|p| p.name == name)) {
+            return p.harness.clone();
+        }
+    }
+    "claude".to_string()
+}
+
+/// The name a session started with none gets on `node`: `<harness>-<n>`, past every name the node's sessions have had.
+async fn next_tab(app: &App, tenant: &str, node: &str, harness: &str) -> anyhow::Result<String> {
+    let tabs: Vec<(String,)> =
+        sqlx::query_as("SELECT DISTINCT tab FROM session_names WHERE tenant = ? AND node = ? AND tab LIKE ?")
+            .bind(tenant)
+            .bind(node)
+            .bind(format!("{harness}-%"))
+            .fetch_all(&app.db)
+            .await?;
+    Ok(fleetlayer_protocol::scratch::next_tab(harness, tabs.iter().map(|(t,)| t.as_str())))
 }
 
 #[cfg(test)]
@@ -270,5 +327,28 @@ mod tests {
         ];
         assert_eq!(managers(&statuses, "home"), vec!["herdr", "zellij"]);
         assert!(managers(&statuses, "gone").is_empty());
+    }
+
+    /// A session started with no name is named past every name the node's sessions have had, ended ones too, so a
+    /// message for an old `claude-2` never reaches the new one; other nodes and harnesses don't count (sc-12518).
+    #[tokio::test]
+    async fn an_unnamed_session_is_named_past_every_name_its_node_has_had() {
+        let app = crate::peers::tests::app().await;
+        assert_eq!(next_tab(&app, "t", "home", "claude").await.unwrap(), "claude-1");
+        for (node, id, tab) in
+            [("home", "a", "claude-1"), ("home", "b", "claude-2"), ("home", "c", "codex-5"), ("work", "d", "claude-9")]
+        {
+            sqlx::query("INSERT INTO session_names (tenant, node, session_id, tab, seen_at) VALUES ('t', ?, ?, ?, 0)")
+                .bind(node)
+                .bind(id)
+                .bind(tab)
+                .execute(&app.db)
+                .await
+                .unwrap();
+        }
+        assert_eq!(next_tab(&app, "t", "home", "claude").await.unwrap(), "claude-3");
+        assert_eq!(next_tab(&app, "t", "home", "codex").await.unwrap(), "codex-6");
+        assert_eq!(runs_harness(&app, "home", Some("codex"), None).await, "codex");
+        assert_eq!(runs_harness(&app, "home", None, Some("unknown")).await, "claude");
     }
 }

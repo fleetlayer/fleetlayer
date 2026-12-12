@@ -447,10 +447,12 @@ figures from an earlier month, and marks a figure not read for twice its interva
   the machine (the one the control plane suggests, else one of your own or nobody's with room; a full one marked and
   greyed out, since a start there is refused until it has room; a team's or the organisation's marked shared, never chosen for you, and once
   chosen the form says who else can read and message sessions there), a
-  name, the folder (a full path; that machine's recent ones offered: the folders of its sessions you may read, then
-  those the control plane remembers), its harness, session manager and model, a first message and a usage tier. The options are what the control plane says this person may start (`GET
+  name, the folder (a full path or one under `~/`; that machine's recent ones offered: the folders of its sessions
+  you may read, then those the control plane remembers), its harness, session manager and model, a first message and a usage tier. The options are what the control plane says this person may start (`GET
   /v1/sessions/start`), and the start goes through its checks as them: their `start` permission (an approval first
-  where the policy asks), start limits, room, and the first message checked as anything they say is. It needs the
+  where the policy asks), start limits, room, and the first message checked as anything they say is. Name and folder
+  may be left blank: the placeholders show what the machine uses then, its next name (`claude-3`) and a new folder
+  named after the session (`New folder: ~/fleetlayer/claude-3`), following the name as it's typed. It needs the
   delegate token and a signed-in person, not the login key. The first message isn't logged by the dashboard. Once
   started, the dashboard opens the session's page as soon as its machine lists it; a start that waits for an approval
   says so and links Needs you, and one whose usage tier couldn't be set runs without it and says why. On Sessions filtered to one machine, New session starts with that machine chosen.

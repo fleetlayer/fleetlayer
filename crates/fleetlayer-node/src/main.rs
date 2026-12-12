@@ -67,6 +67,7 @@ mod restart;
 mod restart_needed;
 mod say_record;
 mod says;
+mod scratch_dir;
 mod seal_devices;
 mod sealed;
 mod sealed_directory;

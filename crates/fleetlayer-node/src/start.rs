@@ -797,6 +797,9 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
     if running.iter().any(|s| s.tab() == Some(&tab)) {
         return Err(RpcError::refused(format!("a session is already running in a tab named {tab} on {}", node.name)));
     }
+    if spec.resume.is_none() && !interview {
+        crate::scratch_dir::make(&cwd, &node.home)?;
+    }
     let cwd = check_dir(&cwd, &node.home)?;
     if interview {
         empty_folder(&cwd)?;
