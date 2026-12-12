@@ -10,6 +10,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlin.time.TimeSource
@@ -573,6 +574,23 @@ class ConversationsTest {
         assertEquals(3, pairs.size)
         assertEquals("hi", spoken("From the phone: hi"))
         assertEquals("From the moon: hi", spoken("From the moon: hi"))
+    }
+
+    @Test
+    fun anOldMessageWhoseCopyIsntLoadedNeverTakesANewerOnesCopy() {
+        // sc-12644: "Test message" shared at 7:07 (its copy is past the page loaded) and again at 7:47.
+        val sevenForty = Instant.parse("2026-12-12T06:47:00Z")
+        val items = listOf(
+            TimelineItem(id = ItemID(offset = 10, index = 0), kind = ASSISTANT, at = "2026-12-12T06:40:00Z", text = "Try it a few times."),
+            TimelineItem(id = ItemID(offset = 20, index = 0), kind = USER, at = "2026-12-12T06:47:05Z", text = "Test message"),
+        )
+        val sent = listOf(
+            SentMessage(id = "share-old", to = "t@n", text = "Test message", after = null, at = sevenForty - 40.minutes),
+            SentMessage(id = "share-new", to = "t@n", text = "Test message", after = null, at = sevenForty),
+        )
+        assertEquals(mapOf(ItemID(offset = 20, index = 0) to "share-new"), pair(sent, items))
+        // Its copy said before it was written, beyond the clocks' difference, is someone else's.
+        assertEquals(emptyMap(), pair(sent.takeLast(1).map { it.copy(at = sevenForty + 10.minutes) }, items))
     }
 
     @Test
