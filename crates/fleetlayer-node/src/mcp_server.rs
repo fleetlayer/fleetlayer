@@ -273,6 +273,22 @@ impl<'a> Args<'a> {
     }
 }
 
+/// Comment numbers for `pages_reply`'s done: an array of numbers (or of their digits), or `1,3`.
+fn done_numbers(v: &Value) -> Result<Vec<u32>, String> {
+    let bad = || "done is the comments' numbers, like [1, 3]".to_string();
+    let one = |v: &Value| match v {
+        Value::Number(n) => n.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(bad),
+        Value::String(t) => t.trim().parse().map_err(|_| bad()),
+        _ => Err(bad()),
+    };
+    match v {
+        Value::Null => Ok(vec![]),
+        Value::Array(a) => a.iter().map(one).collect(),
+        Value::String(t) => t.split(',').map(str::trim).filter(|t| !t.is_empty()).map(|t| one(&json!(t))).collect(),
+        other => Ok(vec![one(other)?]),
+    }
+}
+
 /// What a tool call does, decided from its arguments alone (so it can be tested without a node).
 enum Plan {
     /// A local-socket request, and how to put its answer.
@@ -366,7 +382,14 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
         }
         "pages_reply" => {
             let page = a.need("page")?;
-            let params = json!({"page": page, "text": a.need("text")?, "why": a.s("why"), "caller": caller});
+            let done = done_numbers(a.get("done"))?;
+            let done = (!done.is_empty())
+                .then(|| json!({"comments": done, "file": a.s("file"), "round": a.n("round").ok().flatten()}));
+            if done.is_none() && (a.s("file").is_some() || !a.get("round").is_null()) {
+                return Err("file and round say which review done marks; give done too".into());
+            }
+            let params =
+                json!({"page": page, "text": a.need("text")?, "done": done, "why": a.s("why"), "caller": caller});
             local("node/pages_chat", params, Shape::Posted(page))
         }
         "session_start" | "session_resume" => {
@@ -785,6 +808,7 @@ mod tests {
             ("wait", _) => json!(true),
             ("notify", _) => json!("done"),
             ("tier", _) => json!("2"),
+            ("done", _) => json!([1, 3]),
             (_, Some("boolean")) => json!(true),
             (_, Some("integer")) => json!(7),
             (_, Some("object")) => json!({"account": "work"}),

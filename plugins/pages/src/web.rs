@@ -79,6 +79,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/history/{space}/{folder}/", get(crate::edit::history_page))
         .route("/_/history/{space}/{folder}/{n}/", get(crate::edit::version_page))
         .route("/_/history/{space}/{folder}/{n}/restore", post(crate::edit::restore))
+        .route("/_/history/{space}/{folder}/cut/{hash}", get(crate::cut::serve))
         .route("/_/edit/{space}/{folder}/start", post(crate::edit::start))
         .route("/_/edit/{space}/{folder}/preview", post(crate::edit::preview))
         .route("/_/edit/{space}/{folder}/beat", post(crate::edit::beat))
@@ -206,7 +207,7 @@ async fn security_headers(mut res: Response) -> Response {
 /// For a page's own files: no scripts at all, even in an SVG or HTML file opened on its own; framed only by the app.
 /// `allow-same-origin` keeps the sign-in cookie on the mock-up's own CSS and images; with no `allow-scripts`, nothing
 /// can use that origin.
-const FILE_CSP: &str = "sandbox allow-same-origin; default-src 'self'; script-src 'none'; \
+pub(crate) const FILE_CSP: &str = "sandbox allow-same-origin; default-src 'self'; script-src 'none'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'; \
     form-action 'none'; frame-ancestors 'self'; base-uri 'none'";
 
@@ -1198,7 +1199,7 @@ async fn chat_context(
 
 /// The token a page's script sends with chat requests: from the sign-in's cookie, which no other site can read. An app
 /// on a sibling subdomain is the same "site" to the browser, so SameSite alone wouldn't stop it posting.
-fn chat_token(sid: &str) -> String {
+pub(crate) fn chat_token(sid: &str) -> String {
     use sha2::{Digest, Sha256};
     hex::encode(&Sha256::digest(format!("fleetlayer-pages-chat:{sid}").as_bytes())[..16])
 }
@@ -1346,7 +1347,11 @@ async fn chat_get(
     UrlPath((space, folder)): UrlPath<(String, String)>,
 ) -> Response {
     match chat_gate(&app, &headers, &space, &folder, false).await {
-        Ok(g) => axum::Json(chat_state(&g, &space, &folder)).into_response(),
+        Ok(g) => {
+            let mut v = chat_state(&g, &space, &folder);
+            v["cuts"] = crate::cut::cuts(&app, &space, &folder, &g.chat.history(&space, &folder)).await;
+            axum::Json(v).into_response()
+        }
         Err(r) => r,
     }
 }
@@ -1435,6 +1440,10 @@ async fn chat_post(
             crate::review::check_file(&g.cfg.dir, &folder, r, m.quote.is_some(), pictures.len(), files.len())
     {
         return json_error(StatusCode::BAD_REQUEST, &e);
+    }
+    if let Some(r) = &mut m.review {
+        let cut = crate::cut::current(&app, &space, &folder, &g.cfg.dir, &r.file).await;
+        crate::review::stamp(r, cut);
     }
     if (text.is_empty() && !attaching && m.review.is_none()) || text.chars().count() > chat::MAX_TEXT {
         return json_error(
@@ -1660,7 +1669,8 @@ pub async fn agent_chat(
     let session = chat.claimed(&req.space, &req.folder, &rendered.front);
     match req.text {
         Some(text) => {
-            chat.reply(&req.space, &req.folder, &req.caller, &text, session.as_ref(), req.untrusted)
+            let done = chat
+                .reply(&req.space, &req.folder, &req.caller, &text, req.done.as_ref(), session.as_ref(), req.untrusted)
                 .await
                 .map_err(RpcError::invalid_params)?;
             // An agent that mentions a person (`@nathan, it's ready`) tells them, as this service relaying it.
@@ -1672,7 +1682,7 @@ pub async fn agent_chat(
                 let link = app.base_url.as_ref().map(|b| format!("{b}/{}/{}/", req.space, req.folder));
                 chat.tell("", Some(&req.caller), &mentioned, &page, &text, link).await
             };
-            Ok(serde_json::json!({ "posted": true, "told": told }))
+            Ok(serde_json::json!({ "posted": true, "told": told, "done": done }))
         }
         // Messages between people are counted, never shown to an agent.
         None => Ok(serde_json::json!({
@@ -2396,7 +2406,7 @@ pub(crate) fn file_body(f: std::fs::File, len: u64, headers: &HeaderMap, limits:
 
 /// One range of `bytes=a-b`, `bytes=a-` or `bytes=-n` within a file of `len` bytes; None for anything else (several
 /// ranges, out of bounds).
-fn byte_range(r: &str, len: u64) -> Option<(u64, u64)> {
+pub(crate) fn byte_range(r: &str, len: u64) -> Option<(u64, u64)> {
     let spec = r.trim().strip_prefix("bytes=")?;
     if spec.contains(',') || len == 0 {
         return None;
@@ -2528,7 +2538,7 @@ pub(crate) mod tests {
         (Arc::new(app), d)
     }
 
-    async fn get(app: &Arc<App>, path: &str, cookie: Option<&str>) -> Response {
+    pub(crate) async fn get(app: &Arc<App>, path: &str, cookie: Option<&str>) -> Response {
         let mut req = Request::get(path);
         if let Some(c) = cookie {
             req = req.header(header::COOKIE, format!("{}={c}", auth::COOKIE));
@@ -2538,7 +2548,7 @@ pub(crate) mod tests {
         router(app.clone()).oneshot(req).await.unwrap()
     }
 
-    async fn body(r: Response) -> String {
+    pub(crate) async fn body(r: Response) -> String {
         String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap()
     }
 
@@ -3298,9 +3308,9 @@ pub(crate) mod tests {
     }
 
     /// Pages with chat: `review@agents` may write the page and `p_1` may attach to it; `p_2` may read but not attach.
-    type Recorded = Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>;
+    pub(crate) type Recorded = Arc<std::sync::Mutex<Vec<(String, String, serde_json::Value)>>>;
 
-    async fn chat_app(src: &str) -> (Arc<App>, tempfile::TempDir, Recorded) {
+    pub(crate) async fn chat_app(src: &str) -> (Arc<App>, tempfile::TempDir, Recorded) {
         chat_app_with(src, false, vec![]).await
     }
 
@@ -3353,7 +3363,7 @@ pub(crate) mod tests {
         (Arc::new(app), d, seen)
     }
 
-    async fn person(app: &Arc<App>, sub: &str) -> String {
+    pub(crate) async fn person(app: &Arc<App>, sub: &str) -> String {
         app.auth
             .start(Viewer {
                 person: Some(auth::Person {
@@ -3374,7 +3384,7 @@ pub(crate) mod tests {
             .await
     }
 
-    async fn post_chat(
+    pub(crate) async fn post_chat(
         app: &Arc<App>,
         sid: &str,
         token: Option<&str>,
@@ -3407,7 +3417,7 @@ pub(crate) mod tests {
         router(app.clone()).oneshot(req).await.unwrap()
     }
 
-    const CHAT_PAGE: &str = "---\nsession: review@agents\n---\n# QA round\n\nWhat it shows.\n\n## The answers\n\nToday every **MFA** method is good.\n";
+    pub(crate) const CHAT_PAGE: &str = "---\nsession: review@agents\n---\n# QA round\n\nWhat it shows.\n\n## The answers\n\nToday every **MFA** method is good.\n";
 
     #[tokio::test]
     async fn a_page_offers_its_chat_to_its_readers_and_asking_its_agent_only_to_those_who_may() {
@@ -3469,6 +3479,7 @@ pub(crate) mod tests {
             folder: "2026-11-27-qa".into(),
             caller: "review@agents".into(),
             text: None,
+            done: None,
             untrusted: false,
         };
         let h = agent_chat(&app, req).await.unwrap();
@@ -3547,7 +3558,10 @@ pub(crate) mod tests {
         chat.deliver(&app, "personal", "2026-11-27-qa").await;
         let calls = seen.lock().unwrap().clone();
         let text = calls[0].2["text"].as_str().unwrap();
-        assert_eq!(text, "[personal/2026-11-27-qa, review of \"cut.mp4\", 1 comment] Close. ⏎ 1. 0:01.5: Slower.");
+        assert_eq!(
+            text,
+            "[personal/2026-11-27-qa, review of \"cut.mp4\", round 1, 1 comment] Close. ⏎ 1. 0:01.5: Slower."
+        );
         assert_eq!(chat.history("personal", "2026-11-27-qa")[0].review.as_ref().unwrap().file, "cut.mp4");
     }
 
@@ -3733,6 +3747,7 @@ pub(crate) mod tests {
             folder: "2026-11-27-qa".into(),
             caller: caller.into(),
             text: Some(text.into()),
+            done: None,
             untrusted: caller.ends_with("@laptop"),
         };
         agent_chat(&app, reply("review@agents", "Done: **softened**.")).await.unwrap();

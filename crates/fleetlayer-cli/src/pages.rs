@@ -231,8 +231,55 @@ pub fn chat_text(v: &Value) -> String {
         for line in m["text"].as_str().unwrap_or("").lines() {
             let _ = writeln!(o, "  │ {line}");
         }
+        if let Some(r) = m.get("review").filter(|r| r.is_object()) {
+            review_text(&mut o, r);
+        }
+        if let Some(d) = m.get("done").filter(|d| d.is_object()) {
+            let _ = writeln!(o, "  {}", done_text(d));
+        }
     }
     o
+}
+
+/// A review's comments, one a line, as the agent read them when it was sent, each one marked done saying so.
+fn review_text(o: &mut String, r: &Value) {
+    use std::fmt::Write;
+    let file = r["file"].as_str().unwrap_or("?");
+    let round = r["round"].as_u64().filter(|n| *n > 0).map(|n| format!(", round {n}")).unwrap_or_default();
+    let _ = writeln!(o, "  Review of {file}{round}:");
+    for (i, c) in r["comments"].as_array().into_iter().flatten().enumerate() {
+        let place = match (c["at"].as_u64(), c["end"].as_u64()) {
+            (Some(a), Some(b)) => format!("{}–{}", moment(a), moment(b)),
+            (Some(a), None) => moment(a),
+            _ => "the whole file".into(),
+        };
+        let mark = c["mark"]["shape"].as_str().map(|s| format!(", {s}")).unwrap_or_default();
+        let done = if c["done"] == true { " (done)" } else { "" };
+        let mut lines = c["text"].as_str().unwrap_or("").lines();
+        let _ = writeln!(o, "  │ {}. {place}{mark}{done}: {}", i + 1, lines.next().unwrap_or(""));
+        for line in lines {
+            let _ = writeln!(o, "  │    {line}");
+        }
+    }
+}
+
+/// A moment in a review, as the pages service writes it: `0:12.4`, or `1:02:03.0` past an hour.
+fn moment(ms: u64) -> String {
+    let tenths = ms / 100;
+    let (h, m, s, t) = (tenths / 36_000, tenths / 600 % 60, tenths / 10 % 60, tenths % 10);
+    if h > 0 { format!("{h}:{m:02}:{s:02}.{t}") } else { format!("{m}:{s:02}.{t}") }
+}
+
+/// What a reply's done marks did, as `{file, round, comments}` came back: `Marked comments 1 and 3 of round 2 of
+/// cut.mp4 done.`
+pub fn done_text(d: &Value) -> String {
+    let n: Vec<String> = d["comments"].as_array().into_iter().flatten().map(|c| c.to_string()).collect();
+    let list = match n.as_slice() {
+        [one] => format!("comment {one}"),
+        [rest @ .., last] => format!("comments {} and {last}", rest.join(", ")),
+        [] => "no comments".into(),
+    };
+    format!("Marked {list} of round {} of {} done.", d["round"], d["file"].as_str().unwrap_or("the review"))
 }
 
 // ---------------------------------------------------------------- sharing with people
@@ -392,6 +439,25 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("a.jpg"), "j").unwrap();
         assert!(collect(d.path()).unwrap_err().to_string().contains("index.md"));
+    }
+
+    #[test]
+    fn a_review_reads_one_comment_a_line_with_what_is_done() {
+        let v = serde_json::json!({"messages": [
+            {"at": "t", "from": "person:nathan", "state": "sent", "text": "Close.", "review": {
+                "file": "cut.mp4", "round": 2, "comments": [
+                    {"at": 1500, "text": "Slower.", "done": true},
+                    {"at": 20000, "end": 24500, "mark": {"shape": "box"}, "text": "Cut this.\nAll of it."},
+                    {"text": "Music too loud."}]}},
+            {"at": "t", "from": "cut@agents", "text": "Slowed it.",
+             "done": {"file": "cut.mp4", "round": 2, "comments": [1]}}]});
+        let t = chat_text(&v);
+        assert!(t.contains("  Review of cut.mp4, round 2:\n  │ 1. 0:01.5 (done): Slower.\n"), "{t}");
+        assert!(t.contains("  │ 2. 0:20.0–0:24.5, box: Cut this.\n  │    All of it.\n"), "{t}");
+        assert!(t.contains("  │ 3. the whole file: Music too loud.\n"), "{t}");
+        assert!(t.contains("  Marked comment 1 of round 2 of cut.mp4 done."), "{t}");
+        let three = serde_json::json!({"file": "a.mp3", "round": 1, "comments": [1, 2, 4]});
+        assert_eq!(done_text(&three), "Marked comments 1, 2 and 4 of round 1 of a.mp3 done.");
     }
 
     #[test]

@@ -295,12 +295,21 @@ at moments in the file, and the comments go to the agent together as one message
 - **What the agent receives** is one line, built by the pages service from the comments, never by the browser:
 
   ```
-  From a page: [personal/2026-12-01-launch-video, review of "cut-2.mp4", 2 comments] Close, two things. ⏎ 1. 0:04.2: Starts too early. ⏎ 2. 0:31.0, box at x 20%–45%, y 30%–60% (picture 1): Line this up with the column.
+  From a page: [personal/2026-12-01-launch-video, review of "cut-2.mp4", round 2, 2 comments] Close, two things. ⏎ 1. 0:04.2: Starts too early. ⏎ 2. 0:31.0, box at x 20%–45%, y 30%–60% (picture 1): Line this up with the column.
   ```
 
   A review that's too long for one line goes as a text file, as a long message does. The service checks the file is
   one of the page's own audio or video files, and allows up to 50 comments of 2,000 characters each. A review goes to
   the page's agent only, never to people, and in the chat it shows as a card whose times open the review there.
+- **Rounds.** Each review you send of a file is its next round. Under your drafts, the review screen lists the earlier
+  rounds, newest first. Each one shows which comments the agent has done.
+- **Done marks.** The agent marks the comments it has dealt with in its reply:
+  `fleetlayer pages reply <space>/<folder> "…" --done 1,3`. The numbers are the newest review's, unless `--file` and
+  `--round` pick another. The card in the chat counts the comments done, and the reply says which ones.
+- **New cuts.** An agent makes a new cut by writing it over the old file under the same name. The page's history keeps
+  the earlier cut (files up to 50 MB), so a round about it is marked **Earlier cut**. Clicking one of its times plays
+  that cut. A line above the player says so and takes you back to the current cut, where new comments always go.
+- **Audio** shows its waveform along the timeline.
 
 To turn it on, give the pages service a `speak` token and the `event.subscribe` grant (it follows `session.status`,
 subscribing as soon as its node links to the control plane, even when that's after it starts; without the grant it

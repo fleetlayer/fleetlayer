@@ -219,6 +219,9 @@ pub struct Message {
     /// Pictures and files sent with it: what they are, never their bytes (kept apart while it waits).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
+    /// A reply: the review comments it marked done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<crate::review::Marked>,
 }
 
 /// A picture or file sent with a person's message.
@@ -726,8 +729,9 @@ pub fn say_line(space: &str, folder: &str, about: &About, text: &str, untrusted:
     let mut head = format!("{}/{}", one_line(space), one_line(folder));
     if let About::Review(r) = about {
         let n = r.comments.len();
+        let round = if r.round > 0 { format!(", round {}", r.round) } else { String::new() };
         head.push_str(&format!(
-            ", review of {}, {n} {}",
+            ", review of {}{round}, {n} {}",
             serde_json::to_string(&one_line(&r.file)).unwrap_or_default(),
             if n == 1 { "comment" } else { "comments" }
         ));
@@ -753,6 +757,36 @@ pub fn say_line(space: &str, folder: &str, about: &About, text: &str, untrusted:
         }
     }
     format!("[{head}] {}", one_line(text))
+}
+
+/// Marks comments of a review in `messages` done: of round `d.round` (default: the newest) of file `d.file` (default:
+/// the newest review's), among the reviews that reached the agent.
+fn mark_done(
+    messages: &mut [Message],
+    d: &fleetlayer_protocol::link::PagesDone,
+) -> Result<crate::review::Marked, String> {
+    let reached = |m: &Message| m.state.as_deref() == Some("sent");
+    let file = match &d.file {
+        Some(f) => f.clone(),
+        None => messages
+            .iter()
+            .rev()
+            .filter(|m| reached(m))
+            .find_map(|m| m.review.as_ref().map(|r| r.file.clone()))
+            .ok_or("there's no review in this page's chat to mark done")?,
+    };
+    let rounds = crate::review::rounds(
+        messages.iter().enumerate().filter(|(_, m)| reached(m)).filter_map(|(i, m)| m.review.as_ref().map(|r| (i, r))),
+        &file,
+    );
+    let last = rounds.last().ok_or_else(|| format!("there's no review of {file} in this page's chat"))?.1;
+    let round = d.round.unwrap_or(last);
+    let (i, _) = rounds
+        .iter()
+        .find(|(_, n)| *n == round)
+        .ok_or_else(|| format!("{file} has no round {round}: its rounds are 1 to {last}"))?;
+    let r = messages[*i].review.as_mut().ok_or("that review is gone")?;
+    crate::review::mark(r, round, &d.comments)
 }
 
 /// Whether a line fits in one say, with the `From a page: ` the control plane puts in front.
@@ -935,10 +969,20 @@ impl Chat {
         tenant: String,
         to: &PageSession,
         text: String,
-        about: About,
+        mut about: About,
         untrusted: bool,
         mut uploads: Vec<Upload>,
     ) -> Result<Message, String> {
+        // A review is the next round of its file's: counted among the reviews that reached the agent or wait to.
+        if let About::Review(r) = &mut about {
+            let history = self.history(space, folder);
+            let kept = history
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m.state.as_deref() != Some("failed"))
+                .filter_map(|(i, m)| m.review.as_ref().map(|r| (i, r)));
+            r.round = crate::review::rounds(kept, &r.file).last().map_or(1, |l| l.1 + 1);
+        }
         // A review's comments are said after the person's own words.
         let body = match &about {
             About::Review(r) => crate::review::said(&text, r),
@@ -990,6 +1034,7 @@ impl Chat {
             to_people: vec![],
             told: None,
             attachments,
+            done: None,
         };
         // The bytes first, then the message that names them: a message never waits without its attachments.
         if !uploads.is_empty() {
@@ -1025,9 +1070,10 @@ impl Chat {
         folder: &str,
         caller: &str,
         text: &str,
+        done: Option<&fleetlayer_protocol::link::PagesDone>,
         page: Option<&PageSession>,
         outside: bool,
-    ) -> Result<(), String> {
+    ) -> Result<Option<crate::review::Marked>, String> {
         let text = text.trim();
         if text.is_empty() || text.len() > fleetlayer_protocol::link::PAGES_REPLY_MAX {
             return Err(format!("a reply is 1 to {} bytes", fleetlayer_protocol::link::PAGES_REPLY_MAX));
@@ -1051,10 +1097,17 @@ impl Chat {
             to_people: vec![],
             told: None,
             attachments: vec![],
+            done: None,
         };
+        let done = done.cloned();
         self.change(space, folder, move |h| {
+            let mut m = m;
+            if let Some(d) = &done {
+                m.done = Some(mark_done(&mut h.messages, d)?);
+            }
+            let marked = m.done.clone();
             h.messages.push(m);
-            Ok(())
+            Ok(marked)
         })
         .await
     }
@@ -1088,6 +1141,7 @@ impl Chat {
             to_people,
             told,
             attachments: vec![],
+            done: None,
         };
         let mm = m.clone();
         self.change(space, folder, move |h| {
@@ -1570,12 +1624,15 @@ mod tests {
                 mark: None,
                 picture: None,
                 text: "Slower.".into(),
+                done: false,
             }],
+            round: 2,
+            cut: None,
         };
         let body = crate::review::said("Close.", &r);
         assert_eq!(
             say_line("personal", "p", &About::Review(r), &body, false),
-            r#"[personal/p, review of "cut \"3\".mp4", 1 comment] Close. ⏎ 1. 0:01.5: Slower."#
+            r#"[personal/p, review of "cut \"3\".mp4", round 2, 1 comment] Close. ⏎ 1. 0:01.5: Slower."#
         );
     }
 

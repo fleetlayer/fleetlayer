@@ -942,7 +942,14 @@ impl Local {
                 let page = p["page"].as_str().ok_or_else(|| RpcError::invalid_params("say which page"))?;
                 let text = p["text"].as_str().map(str::to_string);
                 let why = p["why"].as_str().map(str::to_string);
-                crate::pages::chat(node, page, text, why, caller).await
+                let done = match p.get("done").filter(|d| !d.is_null()) {
+                    Some(d) => Some(
+                        serde_json::from_value::<l::PagesDone>(d.clone())
+                            .map_err(|e| RpcError::invalid_params(format!("done: {e}")))?,
+                    ),
+                    None => None,
+                };
+                crate::pages::chat(node, page, text, done, why, caller).await
             }
             "node/pages_email" => {
                 let c =

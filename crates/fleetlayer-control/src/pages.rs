@@ -141,6 +141,17 @@ pub async fn chat(app: &Arc<App>, tenant: &str, node: &str, t: l::PagesChat) -> 
     {
         return Err(RpcError::invalid_params(format!("a reply is 1 to {} bytes", l::PAGES_REPLY_MAX)));
     }
+    if let Some(d) = &t.done {
+        if t.text.is_none() {
+            return Err(RpcError::invalid_params("marking comments done goes with a reply: say what changed"));
+        }
+        if d.comments.is_empty() || d.comments.len() > l::PAGES_DONE_MAX || d.comments.contains(&0) {
+            return Err(RpcError::invalid_params(format!(
+                "mark 1 to {} comments done, by their numbers from 1",
+                l::PAGES_DONE_MAX
+            )));
+        }
+    }
     let shown = !t.caller.chars().any(|c| c.is_control() || fleetlayer_protocol::plain::is_hidden(c));
     if !shown {
         return Err(RpcError::invalid_params("the caller's name has control or hidden characters"));
@@ -168,7 +179,7 @@ pub async fn chat(app: &Arc<App>, tenant: &str, node: &str, t: l::PagesChat) -> 
         .peer(tenant, &host)
         .await
         .ok_or_else(|| RpcError::not_here(format!("the pages node for {} ({host}) is offline", t.space)))?;
-    let serve = l::PagesChatServe { space: t.space, folder: t.folder, caller, text: t.text, untrusted };
+    let serve = l::PagesChatServe { space: t.space, folder: t.folder, caller, text: t.text, done: t.done, untrusted };
     server.request_within(l::method::PAGES_CHAT_SERVE, &serve, Duration::from_secs(20)).await
 }
 

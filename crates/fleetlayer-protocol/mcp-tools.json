@@ -209,9 +209,24 @@
     "description": "Answer in a page's chat (what the person sees beside the page): say what changed, in Markdown.",
     "inputSchema": {
       "properties": {
+        "done": {
+          "description": "Review comments this reply marks done, by their numbers (`1,3`): the newest review's, unless file or round says which",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "file": {
+          "description": "With done: the reviewed file, as the review names it (default: the newest review's file)",
+          "type": "string"
+        },
         "page": {
           "description": "The page, `<space>/<folder>` (`personal/2026-11-29-signing-qa`)",
           "type": "string"
+        },
+        "round": {
+          "description": "With done: the review's round (default: that file's newest)",
+          "type": "integer"
         },
         "text": {
           "description": "What to say, in Markdown (`-` reads it from stdin)",

@@ -1121,6 +1121,16 @@ enum PagesCommand {
         page: String,
         /// What to say, in Markdown (`-` reads it from stdin).
         text: String,
+        /// Review comments this reply marks done, by their numbers (`1,3`): the newest review's, unless file or
+        /// round says which.
+        #[arg(long, value_delimiter = ',')]
+        done: Vec<u32>,
+        /// With done: the reviewed file, as the review names it (default: the newest review's file).
+        #[arg(long, requires = "done")]
+        file: Option<String>,
+        /// With done: the review's round (default: that file's newest).
+        #[arg(long, requires = "done")]
+        round: Option<u32>,
         /// Why, in one line, if the access rules ask. Default: $FLEETLAYER_WHY.
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
@@ -3328,7 +3338,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         | Command::Machines { .. }
         | Command::Attach { .. }
         | Command::Pages { command: PagesCommand::Push { .. } } => {}
-        Command::Pages { command: PagesCommand::Reply { page, text, why } } => {
+        Command::Pages { command: PagesCommand::Reply { page, text, done, file, round, why } } => {
             let text = if text == "-" {
                 let mut s = String::new();
                 std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)?;
@@ -3336,11 +3346,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 text
             };
-            let v: Value = peer
-                .request("node/pages_chat", &json!({"page": page, "text": text, "why": why, "caller": caller()}))
-                .await?;
+            let done = (!done.is_empty()).then(|| json!({"comments": done, "file": file, "round": round}));
+            let req = json!({"page": page, "text": text, "done": done, "why": why, "caller": caller()});
+            let v: Value = peer.request("node/pages_chat", &req).await?;
             if cli.json {
                 println!("{}", serde_json::to_string_pretty(&v)?);
+            } else if let Some(d) = v.get("done").filter(|d| d.is_object()) {
+                println!("Posted in the chat of {page}. {}", pages::done_text(d));
             } else {
                 println!("Posted in the chat of {page}.");
             }

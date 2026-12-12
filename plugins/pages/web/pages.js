@@ -371,7 +371,10 @@
     function reviewEl(r, note) {
       const d = el("div", "review-card");
       const n = r.comments.length;
-      d.append(el("span", "review-card-title", `Review of ${r.file.split("/").pop()}: ${n} ${n === 1 ? "comment" : "comments"}`));
+      const round = r.round ? `, round ${r.round}` : "";
+      const done = r.comments.filter((c) => c.done).length;
+      const title = `Review of ${r.file.split("/").pop()}${round}: ${n} ${n === 1 ? "comment" : "comments"}`;
+      d.append(el("span", "review-card-title", done ? `${title}, ${done} done` : title));
       if (note) d.append(el("p", "review-card-note", note));
       const ol = el("ol");
       const time = (ms) => {
@@ -394,10 +397,21 @@
           li.append(a, " ");
         }
         li.append(el("span", "", c.text));
+        if (c.done) {
+          li.classList.add("is-done");
+          li.append(" ", el("span", "review-done-tag", "Done"));
+        }
         ol.append(li);
       }
       d.append(ol);
       return d;
+    }
+
+    // What a reply marked done in a review: "Marked comments 1 and 3 of round 2 done".
+    function doneEl(d) {
+      const n = d.comments;
+      const list = n.length === 1 ? `comment ${n[0]}` : `comments ${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
+      return el("span", "msg-done", `Marked ${list} of round ${d.round} of ${d.file.split("/").pop()} done`);
     }
 
     function quoteEl(q) {
@@ -436,6 +450,7 @@
         if (person) bubble.textContent = m.text;
         else bubble.innerHTML = m.html || "";
         if (!person || (m.text && !m.review)) box_.append(bubble);
+        if (m.done) box_.append(doneEl(m.done));
         if (m.attachments && m.attachments.length) box_.append(sentAttachments(m));
         if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Waiting to send"));
         if (m.state === "failed") box_.append(el("span", "msg-state fail", `Not sent: ${m.error || "refused"}`));
@@ -503,6 +518,8 @@
       paintAttach();
       if (seenAgent < 0) seenAgent = agentCount();
       render();
+      // The review screen (review.js) follows the rounds and what's marked done.
+      document.dispatchEvent(new CustomEvent("pages:chat", { detail: state }));
     }
 
     async function post(path, body) {

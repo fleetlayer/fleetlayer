@@ -17,6 +17,7 @@
 mod apps;
 mod auth;
 mod chat;
+mod cut;
 mod demo;
 mod edit;
 mod email;
