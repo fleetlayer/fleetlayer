@@ -259,13 +259,21 @@ run() {
   # the whole scope, and cargo dies without a word.
   remote_run() {
     local unit="fleetlayer-on-dev-$$-$RANDOM"
+    # Stopping on-dev here (or losing the connection) never reached the command: plain ssh has no terminal, so the
+    # host sends it no hangup, and a quiet test ran on for two hours after its lease was released (sc-12469). So a
+    # watcher on the host waits for the ssh session that started the command to go (the command's shell is then
+    # someone else's child), and stops the command's scope and process group. Its output goes nowhere, so it never
+    # holds the connection open.
+    local stop="kill -TERM 0"
+    [ "$os" = macos ] || stop="systemctl stop $unit.scope 2>/dev/null; $stop"
+    local watch="p=\$PPID; ( while [ \"\$(ps -o ppid= -p \$\$ | tr -d ' ')\" = \"\$p\" ]; do sleep 2; done; $stop ) </dev/null >/dev/null 2>&1 & w=\$!;"
     if [ "$os" = macos ]; then
       # No memory scope on a Mac: nice keeps the person's own work ahead of the build, and a kill still says so.
-      ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:/opt/homebrew/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS=\$HOME/'$remote' && { $cache true; } && { nice -n 10 $1; s=\$?; if [ \$s -ge 128 ]; then echo \"on-dev: the command was killed by signal \$((s - 128)) (exit \$s), not by a test or a compile error.\" >&2; fi; exit \$s; }" 2>&1 |
+      ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:/opt/homebrew/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS=\$HOME/'$remote' && { $cache true; } && $watch { nice -n 10 $1; s=\$?; kill \$w 2>/dev/null; if [ \$s -ge 128 ]; then echo \"on-dev: the command was killed by signal \$((s - 128)) (exit \$s), not by a test or a compile error.\" >&2; fi; exit \$s; }" 2>&1 |
         grep --line-buffered -v setlocale | tee "$log"
       return "${PIPESTATUS[0]}"
     fi
-    ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS='$remote' && { $cache true; } && { systemd-run --scope -q --unit=$unit $scope_opts -p MemoryMax=$mem -p MemorySwapMax=0 nice -n 10 $pin $1; s=\$?; r=\$(systemctl show $unit.scope -p Result --value 2>/dev/null); systemctl reset-failed $unit.scope 2>/dev/null; if [ \"\$r\" = oom-kill ]; then echo \"on-dev: out of memory: the build's cap ($mem on $host) killed it, so the failure above (or the lack of one) isn't the code's. Run fewer tests at once (-p <crate>, or -- --test-threads 2), or run it again when the host is quieter.\" >&2; elif [ \$s -ge 128 ]; then echo \"on-dev: the command was killed by signal \$((s - 128)) (exit \$s), not by a test or a compile error.\" >&2; fi; exit \$s; }" 2>&1 |
+    ssh "$host" "cd '$remote' && export PATH=\$HOME/.cargo/bin:\$PATH MISE_TRUSTED_CONFIG_PATHS='$remote' && { $cache true; } && $watch { systemd-run --scope -q --unit=$unit $scope_opts -p MemoryMax=$mem -p MemorySwapMax=0 nice -n 10 $pin $1; s=\$?; kill \$w 2>/dev/null; r=\$(systemctl show $unit.scope -p Result --value 2>/dev/null); systemctl reset-failed $unit.scope 2>/dev/null; if [ \"\$r\" = oom-kill ]; then echo \"on-dev: out of memory: the build's cap ($mem on $host) killed it, so the failure above (or the lack of one) isn't the code's. Run fewer tests at once (-p <crate>, or -- --test-threads 2), or run it again when the host is quieter.\" >&2; elif [ \$s -ge 128 ]; then echo \"on-dev: the command was killed by signal \$((s - 128)) (exit \$s), not by a test or a compile error.\" >&2; fi; exit \$s; }" 2>&1 |
       grep --line-buffered -v setlocale | tee "$log"
     return "${PIPESTATUS[0]}"
   }
