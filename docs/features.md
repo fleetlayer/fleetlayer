@@ -135,6 +135,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [People hear of shares and mentions by Slack, email or both, as each of them chooses](guides/working-with-your-team.md#tell-people-by-slack-and-email)
 - [Share one page publicly with a link, from the page](plugins/pages.md#sharing-a-page-with-a-link)
 - [Pages play audio and video in place: a line for each voice sample makes a column of players to compare](plugins/pages.md#indexmd)
+- [Review a page's audio or video with its agent: comment at moments and ranges, and mark places on a paused frame](plugins/pages.md#reviewing-audio-and-video)
 - [Agents email you a page, pictures inside, once you've turned it on: a daily report in your inbox](plugins/pages.md#sending-a-page-as-an-email)
 - [Edit a page from the browser or your phone, with its agent told what you changed](plugins/pages.md#editing)
 - [Every version of every page kept, whoever changed it: see what changed and restore any of them](plugins/pages.md#history)

@@ -277,6 +277,31 @@ From a page: [personal/2026-11-29-signing-qa, index.md line 13, under "Desktop",
   is given up on, and says so. Before a waiting message goes, the page must still name that session, believed; signing
   out drops what you left waiting.
 
+### Reviewing audio and video
+
+Each audio or video player on a page with a chat has a **Review** button. It opens the file on a screen of its own
+(the page's address with `?review=<file>`, so a refresh keeps your place), with the chat still beside it. You comment
+at moments in the file, and the comments go to the agent together as one message.
+
+- **Comment at the playhead.** Type in the box under the timeline, or press <kbd>C</kbd>, and the comment is pinned to
+  where the player is. <kbd>I</kbd> and <kbd>O</kbd> set the start and end of a range, as does a drag along the
+  timeline. <kbd>Space</kbd> plays and pauses, <kbd>J</kbd> and <kbd>L</kbd> jump 5 seconds, and <kbd>,</kbd> and
+  <kbd>.</kbd> step one frame.
+- **Mark the frame.** On a paused video, draw a point, a box or a circle on the picture. The frame goes to the agent as
+  a picture with the mark drawn on it, and the mark's place goes in words too ("box at x 20%–45%, y 30%–60%"). A
+  session takes at most 4 pictures with one message, so marks past the fourth go in words only, and the screen says so.
+- **Drafts stay in your browser** until you press **Send review**, so you can leave and come back. You can edit or
+  delete a comment before it goes; a deleted one can be put back.
+- **What the agent receives** is one line, built by the pages service from the comments, never by the browser:
+
+  ```
+  From a page: [personal/2026-12-01-launch-video, review of "cut-2.mp4", 2 comments] Close, two things. ⏎ 1. 0:04.2: Starts too early. ⏎ 2. 0:31.0, box at x 20%–45%, y 30%–60% (picture 1): Line this up with the column.
+  ```
+
+  A review that's too long for one line goes as a text file, as a long message does. The service checks the file is
+  one of the page's own audio or video files, and allows up to 50 comments of 2,000 characters each. A review goes to
+  the page's agent only, never to people, and in the chat it shows as a card whose times open the review there.
+
 To turn it on, give the pages service a `speak` token and the `event.subscribe` grant (it follows `session.status`,
 subscribing as soon as its node links to the control plane, even when that's after it starts; without the grant it
 reads the fleet every 10 seconds instead). The statuses only tell it when to deliver, so the plugin says events merely

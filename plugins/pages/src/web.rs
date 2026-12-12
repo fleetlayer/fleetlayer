@@ -217,6 +217,7 @@ const FILE_CSP: &str = "sandbox allow-same-origin; default-src 'self'; script-sr
 pub(crate) const PAGES_CSS: &str = concat!(
     include_str!("../../../web/fonts.css"),
     include_str!("../web/pages.css"),
+    include_str!("../web/review.css"),
     include_str!("../../../web/select.css"),
     include_str!("../../../web/segmented.css")
 );
@@ -224,6 +225,7 @@ pub(crate) const PAGES_CSS: &str = concat!(
 const ASSETS: &[(&str, &str, &str)] = &[
     ("pages.css", "text/css; charset=utf-8", PAGES_CSS),
     ("pages.js", "text/javascript; charset=utf-8", include_str!("../web/pages.js")),
+    ("review.js", "text/javascript; charset=utf-8", include_str!("../web/review.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
     // CodeMirror, bundled by plugins/pages/editor (sc-8878): loaded only when someone starts editing.
     ("editor.js", "text/javascript; charset=utf-8", include_str!("../web/editor.js")),
@@ -642,6 +644,7 @@ pub(crate) fn layout_full(
 <link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/_/assets/pages.css">
 <script src="/_/assets/pages.js" defer></script>
+<script src="/_/assets/review.js" defer></script>
 {select}
 </head>
 <body{live_attr}>
@@ -1369,6 +1372,9 @@ struct ChatIn {
     /// Files of any kind: `[{name, data}]`, base64.
     #[serde(default)]
     files: Vec<FileIn>,
+    /// A review of one of the page's audio or video files; its marked frames are the pictures, in order.
+    #[serde(default)]
+    review: Option<crate::review::Review>,
 }
 
 #[derive(Deserialize)]
@@ -1424,7 +1430,13 @@ async fn chat_post(
     };
     let attaching = !(pictures.is_empty() && files.is_empty());
     let text = m.text.trim().to_string();
-    if (text.is_empty() && !attaching) || text.chars().count() > chat::MAX_TEXT {
+    if let Some(r) = &m.review
+        && let Err(e) =
+            crate::review::check_file(&g.cfg.dir, &folder, r, m.quote.is_some(), pictures.len(), files.len())
+    {
+        return json_error(StatusCode::BAD_REQUEST, &e);
+    }
+    if (text.is_empty() && !attaching && m.review.is_none()) || text.chars().count() > chat::MAX_TEXT {
         return json_error(
             StatusCode::BAD_REQUEST,
             &format!("a message is 1 to {} characters", chat::thousands(chat::MAX_TEXT)),
@@ -1439,6 +1451,9 @@ async fn chat_post(
     let to_people = chat::leading_mentions(&text);
     if to_people.is_empty() && !g.can_ask {
         return cant_ask();
+    }
+    if m.review.is_some() && !to_people.is_empty() {
+        return json_error(StatusCode::BAD_REQUEST, "A review goes to the page's agent: send it without @names.");
     }
     if attaching && !to_people.is_empty() {
         return json_error(
@@ -1513,7 +1528,11 @@ async fn chat_post(
             g.person.tenant.clone(),
             &g.session,
             text.clone(),
-            quote,
+            match (quote, m.review) {
+                (_, Some(r)) => chat::About::Review(r),
+                (Some(q), None) => chat::About::Quote(q),
+                (None, None) => chat::About::Page,
+            },
             untrusted,
             uploads,
         )
@@ -3502,6 +3521,34 @@ pub(crate) mod tests {
         assert!(!b.contains("data-chat="));
         assert!(b.contains("deploy@server, which its chat may not speak to"), "{b}");
         assert_eq!(get(&app, "/_/chat/personal/2026-11-27-qa", Some(&alice)).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_review_is_of_the_pages_own_media_and_goes_to_its_agent_as_one_line() {
+        let (app, d, seen) = chat_app(CHAT_PAGE).await;
+        let (alice, o) = (person(&app, "p_1").await, Some("https://pages.example"));
+        let token = chat_token(&alice);
+        let review = |file: &str| serde_json::json!({"text": "Close.", "review": {"file": file, "comments": [{"at": 1500, "text": "Slower."}]}});
+        for bad in ["cut.mp4", "../cut.mp4", "index.md"] {
+            let r = post_chat(&app, &alice, Some(&token), o, review(bad)).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST, "{bad}");
+        }
+        std::fs::write(d.path().join("2026-11-27-qa/cut.mp4"), b"not really a video").unwrap();
+        let mut tagged = review("cut.mp4");
+        tagged["text"] = "@bob Close.".into();
+        assert_eq!(post_chat(&app, &alice, Some(&token), o, tagged).await.status(), StatusCode::BAD_REQUEST);
+        let r = post_chat(&app, &alice, Some(&token), o, review("cut.mp4")).await;
+        assert_eq!(r.status(), StatusCode::OK, "{}", body(r).await);
+        let chat = app.chat.clone().unwrap();
+        chat.saw(
+            "review@agents",
+            chat::Seen { status: "idle".into(), session_id: Some("s-1".into()), since: None, say: None },
+        );
+        chat.deliver(&app, "personal", "2026-11-27-qa").await;
+        let calls = seen.lock().unwrap().clone();
+        let text = calls[0].2["text"].as_str().unwrap();
+        assert_eq!(text, "[personal/2026-11-27-qa, review of \"cut.mp4\", 1 comment] Close. ⏎ 1. 0:01.5: Slower.");
+        assert_eq!(chat.history("personal", "2026-11-27-qa")[0].review.as_ref().unwrap().file, "cut.mp4");
     }
 
     #[tokio::test]
