@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.core
 
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -172,21 +173,31 @@ private class WordReader(private val text: String) {
 
 /**
  * Which of the timeline's items are the session's copies of messages sent from this phone: the item's ID to the sent
- * message's. Each sent message takes the first person's message after where it was written that says the same thing,
- * and each item is taken once, so the same words sent twice pair with two items.
+ * message's. Each takes a person's message that says the same thing, after where it was written and not said before
+ * it was written (give or take [PAIR_SKEW] between the phone's clock and the machine's). The newest sent message
+ * pairs first, with the newest copy that fits, and each item is taken once. So the same words sent twice pair with two
+ * items, and an old message whose copy is past the page loaded never takes a newer message's copy (sc-12644: the
+ * share sheet's messages have no place in the timeline to start after).
  */
 fun pair(sent: List<SentMessage>, items: List<TimelineItem>): Map<ItemID, String> {
     fun same(a: String, b: String) = sameWords(spoken(a), spoken(b))
     val pairs = LinkedHashMap<ItemID, String>()
     if (sent.isEmpty()) return pairs
     val people = items.filter { it.kind == TimelineItem.Kind.USER }
-    for (message in sent.sortedBy { it.at }) {
+    val said = people.associate { item -> item.id to item.at?.let { runCatching { Instant.parse(it) }.getOrNull() } }
+    for (message in sent.sortedByDescending { it.at }) {
         val after = message.after ?: ItemID(offset = 0, index = -1)
-        val item = people.firstOrNull { it.id !in pairs && it.id > after && same(it.said, message.text) }
+        val earliest = message.at - PAIR_SKEW
+        val item = people.lastOrNull { item ->
+            item.id !in pairs && item.id > after && said[item.id]?.let { it >= earliest } != false && same(item.said, message.text)
+        }
         if (item != null) pairs[item.id] = message.id
     }
     return pairs
 }
+
+/** How far the phone's clock and a machine's may differ, for [pair]. */
+val PAIR_SKEW = 2.minutes
 
 /**
  * A session's rows as the conversation shows them: everything said, with each run of tool calls folded into one line.
