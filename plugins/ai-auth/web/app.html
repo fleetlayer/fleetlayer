@@ -48,20 +48,20 @@
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add Codex account
     </button>
   </div>
-  <p class="section-note">Each account goes to the machines that set <code>codex: true</code>. For a ChatGPT sign-in, only the hub renews it, so no machine signs the others out.</p>
+  <p class="section-note">Each account goes to the machines that set <code>codex: true</code>. The hub renews ChatGPT sign-ins itself, so machines never sign each other out.</p>
   <section class="list" id="codex" aria-label="Codex accounts"></section>
   <section class="machines" id="codex-machines" aria-label="Machines and their Codex sign-in"></section>
 </main>
 
 <dialog id="codex-dlg" aria-labelledby="codex-title">
   <form method="dialog" id="codex-form" novalidate>
-    <div class="dlg-head"><div><h2 id="codex-title">Add a Codex account</h2><p class="dlg-sub">It goes, sealed, to the machines that opted in.</p></div></div>
+    <div class="dlg-head"><div><h2 id="codex-title">Add a Codex account</h2><p class="dlg-sub">Machines that use Codex get it.</p></div></div>
     <div class="dlg-body codex-fields">
       <fieldset class="kind">
         <legend class="label">What it is</legend>
-        <label><input type="radio" name="kind" value="chatgpt" checked> <span class="kind-name">ChatGPT sign-in</span> <span class="hint">(Plus or Pro: you sign in at OpenAI)</span></label>
-        <label><input type="radio" name="kind" value="apiKey"> <span class="kind-name">OpenAI API key</span> <span class="hint">(platform.openai.com, sk-…)</span></label>
-        <label><input type="radio" name="kind" value="accessToken"> <span class="kind-name">Codex access token</span> <span class="hint">(Business or Enterprise: chatgpt.com/admin/access-tokens)</span></label>
+        <label><input type="radio" name="kind" value="chatgpt" checked><span class="kind-text"><span class="kind-name">ChatGPT sign-in</span><span class="hint">Plus or Pro. You sign in at OpenAI.</span></span></label>
+        <label><input type="radio" name="kind" value="apiKey"><span class="kind-text"><span class="kind-name">OpenAI API key</span><span class="hint">From platform.openai.com. It starts with sk-.</span></span></label>
+        <label><input type="radio" name="kind" value="accessToken"><span class="kind-text"><span class="kind-name">Codex access token</span><span class="hint">Business or Enterprise. From your workspace's admin settings.</span></span></label>
       </fieldset>
       <div id="codex-secret-row" hidden>
         <label class="label" for="codex-secret">Paste it</label>
@@ -85,7 +85,7 @@
           <h3>Enter this code</h3>
           <div class="step-content keep"><p class="device-code"><span class="copyable mono" id="codex-wait-code"></span></p></div>
         </div></li>
-        <li class="step is-current"><span class="step-mark">3</span><div>
+        <li class="step"><span class="step-mark">3</span><div>
           <h3>Come back here</h3>
           <div class="step-content keep"><div class="waiting"><span class="spinner"></span>Waiting for you to sign in…</div></div>
         </div></li>

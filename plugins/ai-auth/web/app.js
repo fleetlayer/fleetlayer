@@ -205,7 +205,7 @@ function codexExpiry(c) {
   // The hub renews a ChatGPT sign-in itself: only a renewal that failed is news.
   if (c.kind === 'chatgpt') {
     if (c.refreshError) return { tone: c.daysLeft != null && c.daysLeft < 5 ? 'bad' : 'warn', text: "Couldn't renew", sub: c.refreshError };
-    return { tone: 'ok', text: 'Renewed by the hub', sub: c.refreshedAt ? `last on ${fmtDate(c.refreshedAt)}` : '' };
+    return { tone: 'ok', text: 'By the hub', sub: c.refreshedAt ? `Last renewed ${fmtDate(c.refreshedAt)}` : '' };
   }
   if (c.daysLeft == null) return { tone: 'ok', text: c.kind === 'apiKey' ? "Doesn't expire" : 'Expiry not given' };
   return { tone: c.warn ? 'warn' : 'ok', text: `${days(c.daysLeft)} left`, sub: fmtDate(c.expiresAt) };
@@ -231,7 +231,7 @@ function codexRow(c) {
   return `<article class="acct" data-codex="${c.number}">
     <div class="acct-id"><span class="num" aria-label="Codex account ${c.number}">${c.number}</span>
       <div class="who"><div class="email" title="${esc(name)}">${esc(name)}</div><div class="meta">${codexMeta(c)}</div></div></div>
-    <dl class="acct-stats">${stat('Expires', codexExpiry(c))}${stat('Used on', codexMachinesStat(c))}</dl>
+    <dl class="acct-stats">${stat(c.kind === 'chatgpt' ? 'Renewal' : 'Expires', codexExpiry(c))}${stat('Used on', codexMachinesStat(c))}</dl>
     <div class="acct-actions"><button class="icon-btn" type="button" data-act="codex_delete" data-number="${c.number}" aria-label="Delete Codex account ${c.number}">${icon('trash')}</button></div>
   </article>`;
 }
@@ -277,7 +277,7 @@ function codexShowWait(w) {
   $('.codex-fields', codexDlg).hidden = !!w;
   $('#codex-wait').hidden = !w;
   $('#codex-save').hidden = !!w;
-  $('.dlg-sub', codexDlg).textContent = w ? 'The hub keeps this sign-in and renews it for the machines.' : 'It goes, sealed, to the machines that opted in.';
+  $('.dlg-sub', codexDlg).textContent = w ? 'The hub keeps this sign-in and renews it for the machines.' : 'Machines that use Codex get it.';
   if (!w) return;
   const safe = /^https:\/\/[^\s"'<>]+$/.test(w.url);
   $('#codex-wait-link').innerHTML = safe

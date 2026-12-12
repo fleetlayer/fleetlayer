@@ -439,9 +439,26 @@ dialog[open]::backdrop { animation: fade-in var(--dur-med) var(--ease-out); }
 .machines .node { font-weight: 550; color: var(--color-ink); }
 .codex-fields { display: grid; gap: var(--space-2xs); }
 .codex-fields .input { margin-bottom: var(--space-xs); }
-.kind { border: 0; display: grid; gap: var(--space-3xs); margin-bottom: var(--space-xs); }
-.kind label { display: flex; gap: var(--space-2xs); align-items: baseline; font-size: var(--text-sm); }
-/* The name stays on one line; its hint wraps beside it on a phone. */
-.kind-name { flex: none; }
-.kind .hint { min-width: 0; overflow-wrap: anywhere; }
+.kind { border: 0; margin: 0 0 var(--space-xs); padding: 0; min-width: 0; display: grid; gap: var(--space-2xs); }
+.kind legend { padding: 0; }
+.kind label { display: flex; gap: var(--space-xs); align-items: flex-start; font-size: var(--text-sm); cursor: pointer; }
+.kind-text { display: grid; min-width: 0; }
+.kind-name { color: var(--color-ink); }
+.kind .hint { font-size: var(--text-xs); }
+/* The hub's own radio: the browser's is a pale native circle in dark mode. */
+.kind input[type="radio"] {
+  appearance: none; -webkit-appearance: none; flex: none; margin: 0.125rem 0 0;
+  width: 1rem; height: 1rem; border-radius: 50%;
+  border: 1px solid var(--color-rule-2); background: var(--color-surface);
+  display: grid; place-content: center; cursor: pointer;
+  outline: 2px solid transparent; outline-offset: 2px;
+}
+.kind input[type="radio"]::before {
+  content: ""; width: 0.5rem; height: 0.5rem; border-radius: 50%;
+  background: var(--color-accent-fill); transform: scale(0);
+}
+.kind input[type="radio"]:checked { border-color: var(--color-accent-fill); }
+.kind input[type="radio"]:checked::before { transform: scale(1); }
+.kind input[type="radio"]:focus-visible { outline-color: var(--color-focus); }
+@media (hover: hover) { .kind label:hover input[type="radio"]:not(:checked) { border-color: var(--color-ink-3); } }
 .hint { color: var(--color-ink-3); font-weight: 400; font-size: var(--text-xs); }
