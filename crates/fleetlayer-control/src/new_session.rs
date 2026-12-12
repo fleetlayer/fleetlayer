@@ -41,11 +41,12 @@ async fn starter(app: &App, headers: &HeaderMap) -> Result<(String, String, Stri
     ))
 }
 
-/// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, nodes: [{node, harnesses, defaultTabs, defaultFolder, folderRoot, models, presets, managers, folders, full, room,
+/// `GET /v1/sessions/start` (a device token, or a delegate token acting for a person): `{suggested, unavailable: [{node, reason, owner}], nodes: [{node, harnesses, defaultTabs, defaultFolder, folderRoot, models, presets, managers, folders, full, room,
 /// sessions, maxSessions, memAvailable, memTotal, ask}]}`: the harnesses installed there, each one's models where
 /// they're known (`{harness: [model…]}`), and its presets (`[{name, harness, model?, effort?}]`). Only online nodes with a harness that the person isn't
 /// refused `start` on; `ask` when the policy wants their approval first. `suggested` is the emptiest of their own with
 /// room, else the emptiest with room that no team owns; null when there's none. `owner` says whose each node is.
+/// `unavailable` lists the online nodes they may start on that have no agent installed, each with the reason to show.
 pub async fn get(State(app): State<Arc<App>>, headers: HeaderMap) -> ApiResult {
     let (who, _, _) = starter(&app, &headers).await?;
     options(&app, DEFAULT_TENANT, &who).await.map(Json).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
@@ -84,7 +85,8 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
     let statuses = crate::readings::latest(&app.db, tenant, &["node.status".to_string()]).await?;
     let suggested = first_choice(app, tenant, who, &table).await;
     let mut nodes = vec![];
-    for r in table.iter().filter(|r| r.has_harness) {
+    let mut unavailable = vec![];
+    for r in &table {
         let ask = match crate::authz::dry(app, tenant, who, "start", &format!("-@{}", r.node)).await {
             // Refused just now: asking again would be refused too.
             Dry::Denied | Dry::Refused { .. } => continue,
@@ -96,6 +98,16 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
         let offered: Vec<&l::HarnessInfo> =
             harnesses.get(&key).map(|h| h.iter().filter(|h| !h.not_installed).collect()).unwrap_or_default();
         let names: Vec<&str> = offered.iter().map(|h| h.name.as_str()).collect();
+        let owner = match owners.get(&r.node).map(String::as_str) {
+            Some(o) if o == who => Some("yours".to_string()),
+            Some("") | None => None,
+            Some(o) => Some(o.to_string()),
+        };
+        // A machine they may start on that has no agent to start (sc-12514): said why, never left out unexplained.
+        if names.is_empty() {
+            unavailable.push(json!({"node": r.node, "reason": no_agent(&r.node), "owner": owner}));
+            continue;
+        }
         let models: serde_json::Map<String, Value> =
             offered.iter().filter(|h| !h.models.is_empty()).map(|h| (h.name.clone(), json!(h.models))).collect();
         let node_presets: Vec<&l::PresetInfo> = presets
@@ -132,14 +144,17 @@ pub async fn options(app: &App, tenant: &str, who: &str) -> anyhow::Result<Value
             "memTotal": r.host.as_ref().and_then(|h| h["memTotal"].as_u64()),
             "ask": ask,
             // Whose it is, so the app can say so: `yours`, `team:<name>` (the team reads it), `tenant`, or null.
-            "owner": match owners.get(&r.node).map(String::as_str) {
-                Some(o) if o == who => Some("yours".to_string()),
-                Some("") | None => None,
-                Some(o) => Some(o.to_string()),
-            },
+            "owner": owner,
         }));
     }
-    Ok(json!({"suggested": suggested, "nodes": nodes}))
+    Ok(json!({"suggested": suggested, "nodes": nodes, "unavailable": unavailable}))
+}
+
+/// Why `node` can't start a session: no agent is installed there.
+pub fn no_agent(node: &str) -> String {
+    format!(
+        "No agent is installed on {node}: install Claude Code (https://claude.ai/install.sh) or Codex there, then run `fleetlayer up --add claude-code` (or `--add codex`)."
+    )
 }
 
 /// The session managers a node runs (its `node.status` reading's plugins with that role, enabled and running), in the

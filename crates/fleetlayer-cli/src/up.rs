@@ -719,6 +719,14 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
     (SessionPlugins { herdr, rex, tmux, orca, claude_code, harnesses, summaries }, skipped)
 }
 
+/// The closing line for a machine with no agent to start (sc-12514): the skip line above the pairing code is easy
+/// to miss, and without an agent New Session has nothing to offer on this machine.
+fn no_agent_note(sessions: &SessionPlugins) -> Option<String> {
+    (!sessions.claude_code && sessions.harnesses.is_empty()).then(|| {
+        "No agent is installed here, so no session can start on this machine yet. Install Claude Code (https://claude.ai/install.sh) or Codex, then run `fleetlayer up --add claude-code` (or `--add codex`).".to_string()
+    })
+}
+
 /// Whether Orca has run for this user: its profile folder (`$ORCA_USER_DATA_PATH`, else Orca's own place on this
 /// system, as in plugins/orca) holds its runtime file or Electron's `Local State`.
 fn orca_has_run(home: &Path) -> bool {
@@ -944,6 +952,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
         for s in skipped {
             println!("Skipped {s}.");
         }
+        notes.extend(no_agent_note(&sessions));
         if !a.summaries && sessions.claude_code {
             notes.push("Session summaries are off (they spend tokens): `fleetlayer up --summaries` on a fresh setup, or add the summaries plugin to node.yaml (docs/plugins/summaries.md).".into());
         }
@@ -1269,6 +1278,23 @@ pub fn services(rest: &[String]) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_machine_without_an_agent_is_told_how_to_add_one() {
+        let none = SessionPlugins {
+            herdr: None,
+            rex: None,
+            tmux: None,
+            orca: false,
+            claude_code: false,
+            harnesses: vec![],
+            summaries: None,
+        };
+        assert!(no_agent_note(&none).is_some_and(|n| n.contains("fleetlayer up --add claude-code")));
+        let codex = SessionPlugins { harnesses: vec![("codex", PathBuf::from("/bin/codex"))], ..none.clone() };
+        assert!(no_agent_note(&codex).is_none());
+        assert!(no_agent_note(&SessionPlugins { claude_code: true, ..none }).is_none());
+    }
 
     #[test]
     fn orca_is_found_by_its_profile_folder() {
