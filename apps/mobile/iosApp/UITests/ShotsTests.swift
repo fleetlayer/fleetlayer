@@ -88,6 +88,10 @@ final class ShotsTests: XCTestCase {
         // The question before the system's own about notifications (sc-11101).
         Screen(name: "notifications", arguments: ["-demoPage", "notifications"], shows: "Should the release ship as 2.0.0?"),
         Screen(name: "newsession", arguments: ["-demoPage", "new"], shows: "Session manager"),
+        // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
+        // Then a start still waiting for its answer: Start's spinner.
+        Screen(name: "new-session-setup", arguments: ["-demoPage", "new.setup"], shows: "finish setup there"),
+        Screen(name: "new-session-starting", arguments: ["-demoPage", "new.starting"], shows: "Starting"),
         Screen(
             name: "prompt-form", arguments: ["-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"],
             shows: "Inline annotations"),
