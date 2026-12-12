@@ -27,12 +27,28 @@ impl Hub {
     /// sign-in's ID, the page to open and the code to enter there; the sign-in becomes a Codex account once Codex says
     /// it completed (within [`SIGNIN_WITHIN`]).
     pub async fn start_chatgpt(self: &Arc<Self>, label: Option<String>) -> Result<Value, String> {
-        // Each waits with a Codex running for up to SIGNIN_WITHIN: a few at once is plenty.
-        let waiting =
-            self.chatgpt_logins.lock().await.values().filter(|s| matches!(s.state, State_::Waiting { .. })).count();
-        if waiting >= WAITING_MAX {
-            return Err("Several ChatGPT sign-ins are already waiting for their code: finish one, or wait a quarter of an hour.".into());
+        // Each waits with a Codex running for up to SIGNIN_WITHIN: a few at once is plenty. Its place is taken now,
+        // before anything is awaited, so requests at once can't all slip under the limit.
+        let id = new_id();
+        let mut pending = self.chatgpt_logins.lock().await;
+        pending.retain(|_, s| s.at.elapsed() < KEPT);
+        if pending.values().filter(|s| matches!(s.state, State_::Waiting { .. })).count() >= WAITING_MAX {
+            return Err(
+                "Several ChatGPT sign-ins are already waiting for their code: finish one, or wait a quarter of an hour."
+                    .into(),
+            );
         }
+        let starting = State_::Waiting { url: String::new(), code: String::new() };
+        pending.insert(id.clone(), Signin { at: Instant::now(), state: starting });
+        drop(pending);
+        let started = self.begin_chatgpt(&id, label).await;
+        if started.is_err() {
+            self.chatgpt_logins.lock().await.remove(&id);
+        }
+        started
+    }
+
+    async fn begin_chatgpt(self: &Arc<Self>, id: &str, label: Option<String>) -> Result<Value, String> {
         let name = crate::chatgpt::new_home(&self.cfg.dir).map_err(|e| format!("making the sign-in's folder: {e}"))?;
         let home = crate::chatgpt::root(&self.cfg.dir).join(&name);
         let started = async {
@@ -48,26 +64,23 @@ impl Hub {
                 return Err(e);
             }
         };
-        let id = new_id();
-        let mut pending = self.chatgpt_logins.lock().await;
-        pending.retain(|_, s| s.at.elapsed() < KEPT);
         let waiting = State_::Waiting { url: url.clone(), code: code.clone() };
-        pending.insert(id.clone(), Signin { at: Instant::now(), state: waiting });
-        drop(pending);
+        self.chatgpt_logins.lock().await.insert(id.to_string(), Signin { at: Instant::now(), state: waiting });
         let hub = self.clone();
-        let key = id.clone();
+        let key = id.to_string();
         tokio::spawn(async move {
             let done = async {
                 server.finish(&login_id, SIGNIN_WITHIN).await?;
                 let (plan, email) = server.account(false).await?;
                 drop(server);
                 let signed = crate::chatgpt::signed_in(&home, plan, email)?;
-                hub.add_chatgpt(name, signed, label).await
+                hub.add_chatgpt(name.clone(), signed, label).await
             }
             .await;
             if let Err(e) = &done {
+                // Signed out at OpenAI too, so a sign-in refused as a duplicate leaves no grant without a holder.
                 tracing::warn!("a ChatGPT sign-in for Codex didn't complete: {e}");
-                let _ = std::fs::remove_dir_all(&home);
+                crate::chatgpt::forget(&hub.cfg.codex, &hub.cfg.dir, &name).await;
             }
             let state = match done {
                 Ok(n) => State_::Done(n),

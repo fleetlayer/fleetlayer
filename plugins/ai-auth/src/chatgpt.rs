@@ -267,8 +267,23 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> AppServer<R, W> {
     }
 }
 
+/// The sign-in in `home`, held while it's renewed or signed out: its refresh token works once, so two renewals at
+/// once (two hubs on one folder) would use it twice, and OpenAI may take that as reuse and end the sign-in. None while
+/// another holds it.
+pub fn lock(home: &Path) -> Option<std::fs::File> {
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(home.join(".fleetlayer-lock"))
+        .ok()?;
+    f.try_lock().ok()?;
+    Some(f)
+}
+
 /// Renew the sign-in in `home` through Codex: Err unless Codex holds a new access token afterwards.
 pub async fn renew(bin: &str, home: &Path) -> Result<SignedIn, String> {
+    let _held = lock(home).ok_or("another renewal of this sign-in is running")?;
     let (before, _, _) = read(home)?;
     let mut s = start(bin, home).await?;
     let (plan, email) = s.account(true).await?;
@@ -290,6 +305,15 @@ pub fn signed_in(home: &Path, plan: Option<String>, email: Option<String>) -> Re
 /// working too), and its folder goes.
 pub async fn forget(bin: &str, hub_dir: &Path, name: &str) {
     let home = root(hub_dir).join(name);
+    // Never while a renewal holds it: wait for that to finish (it takes seconds).
+    let mut held = None;
+    for _ in 0..60 {
+        held = lock(&home);
+        if held.is_some() || !home.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
     let out = tokio::time::timeout(
         CALL_WITHIN,
         tokio::process::Command::new(bin)
@@ -306,6 +330,7 @@ pub async fn forget(bin: &str, hub_dir: &Path, name: &str) {
         tracing::warn!("codex logout for a removed ChatGPT sign-in didn't finish: its folder goes anyway");
     }
     // Only a name the hub made (no path in it), under its own folder.
+    drop(held);
     if !name.is_empty() && !name.contains(['/', '\\']) && name != ".." && name != "." {
         let _ = std::fs::remove_dir_all(home);
     }
@@ -335,6 +360,15 @@ mod tests {
         std::fs::write(dir.path().join("auth.json"), json!({"OPENAI_API_KEY": "sk-x"}).to_string()).unwrap();
         assert!(read(dir.path()).is_err(), "an API key isn't a ChatGPT sign-in");
         assert_eq!(jwt_expiry("not.a-jwt.at-all"), None);
+    }
+
+    #[test]
+    fn one_renewal_at_a_time_holds_the_sign_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = lock(dir.path()).expect("free");
+        assert!(lock(dir.path()).is_none(), "held");
+        drop(first);
+        assert!(lock(dir.path()).is_some(), "free again");
     }
 
     #[test]
