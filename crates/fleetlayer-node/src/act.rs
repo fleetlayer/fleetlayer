@@ -945,6 +945,9 @@ fn with_kept_line(text: String, paths: &[std::path::PathBuf]) -> String {
     if text.is_empty() { line } else { format!("{text}\n{line}") }
 }
 
+/// How many times a say looks at the input line, 400 ms apart, for what it typed to read back.
+const READ_BACK_LOOKS: usize = if cfg!(test) { 1 } else { 5 };
+
 /// The most queued messages an edit takes out and puts back.
 const UNQUEUE_MOST: usize = 5;
 /// The hint Claude Code draws in its empty input box while messages are queued (2.1.332).
@@ -1419,6 +1422,7 @@ async fn type_in(
         // between the key and the answer, or a request that times out having typed it, still knows it's there.
         if let Some(id) = record {
             node.says.set_left(&session.session_id, id, text, n, &[]);
+            node.says.set_paths(&session.session_id, paths);
         }
         progress.set(Typed::InBox);
         // Pictures alone have no text to type.
@@ -1429,9 +1433,17 @@ async fn type_in(
                 Duration::from_secs(10),
             )
             .await?;
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            shown = screen(peer, session.manager_session_id(), true).await?;
-            line = input_line(&shown);
+            // A busy terminal can take longer than the first look to draw it (sc-12604: the rest and the picture were
+            // never pasted because the first line hadn't read back yet): look again for up to two seconds.
+            let typed_in = |l: &str| if rest.is_some() { first_reads(l, first) } else { text_read(l) };
+            for _ in 0..READ_BACK_LOOKS {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                shown = screen(peer, session.manager_session_id(), true).await?;
+                line = input_line(&shown);
+                if line.as_deref().is_some_and(typed_in) || menu_showing(&shown) {
+                    break;
+                }
+            }
         }
     }
     let mut paste_failed = None;
@@ -1472,8 +1484,17 @@ async fn type_in(
                 break;
             }
         }
-        shown = screen(peer, session.manager_session_id(), true).await?;
-        line = input_line(&shown);
+        // Claude Code reads each picture's file before its pill shows: look again for up to two seconds.
+        for look in 0..READ_BACK_LOOKS {
+            if look > 0 {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+            shown = screen(peer, session.manager_session_id(), true).await?;
+            line = input_line(&shown);
+            if paste_failed.is_some() || line.as_deref().is_some_and(read) || menu_showing(&shown) {
+                break;
+            }
+        }
     }
     // The pills that read back are ours: kept with the text, so a later try touches exactly those.
     if let Some((_, seen, _)) = line.as_deref().filter(|l| read(l)).and_then(|l| split_pills(l, n)) {

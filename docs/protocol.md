@@ -885,7 +885,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   never a page's chat; rate-limited and audited ([section 3](#3-initialization-and-roles)).
 - `POST /v1/sessions/send-anyway` `{to, messageId}` sends a message of theirs that a say left in the box as it stands
   there (Send anyway): the node presses Enter, so whatever the box holds goes, their message and anything typed beside
-  it. `{done, with}`: `sent` (`with` names other messages of theirs that were in the box with it, sent too) or `gone`
+  it. When only part of a message with pictures went in (its first line, without the rest or the pictures), the node
+  takes that part out and types the whole message again, pictures included, so a session never gets the words
+  without the pictures. If it can't, it answers 409 `left_unchecked` and presses nothing. `{done, with}`: `sent` (`with` names other messages of theirs that were in the box with it, sent too) or `gone`
   (the box was empty: sent or cleared in the terminal); 409 with `data.reason` `prompt` or `menu` while one shows
   (Enter would answer it), 409 `nothing` when nothing of it is held there (the node restarted), `delivered` (it went
   in, and the node doesn't hold it: one Claude Code put back in the box after it went in is held, and goes) or

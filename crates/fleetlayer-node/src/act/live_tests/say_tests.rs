@@ -250,3 +250,73 @@ async fn a_stop_never_clears_a_queued_message_it_put_back() {
         assert_eq!((l.id.as_deref(), l.restored), (Some(held), true));
     }
 }
+
+/// Nathan's case (12 Dec 2026, sc-12604): a message with a screenshot stopped after its first line, so neither its
+/// `Picture:` line nor the picture went in. Send anyway used to press Enter on the words alone, and the session never
+/// heard of the picture. Now it takes the words out and types the whole message again, picture and all.
+#[tokio::test]
+async fn send_anyway_never_sends_a_message_without_its_pictures() {
+    crate::test_watchdog::watch();
+    let paths = [std::path::PathBuf::from("/inbox/s1/a-1.jpg")];
+    let words = "Did it not get my message?";
+    let text = format!("{words}\nPicture:");
+    let (node, fake, peer, s) = setup(
+        Status::Idle,
+        None,
+        &[
+            screen_with(&format!("❯ {words}"), ""),
+            screen_with("❯ ", ""),
+            screen_with("❯ ", ""),
+            screen_with(&format!("❯ {words}"), ""),
+            screen_with(&format!("❯ {words} Picture:"), ""),
+            screen_with(&format!("❯ {words} Picture:[Image #1]"), ""),
+        ],
+    )
+    .await;
+    node.says.set_left("s1", Some("p/m-1"), &text, 1, &[]);
+    node.says.set_paths("s1", &paths);
+    node.says.set_shown("s1", Some(words), false);
+    assert_eq!(send_left(&node, &peer, &s, "p/m-1").await.unwrap().0, "sent");
+    assert_eq!(
+        keys(&fake),
+        [
+            back(words.chars().count()),
+            format!("text:{words}"),
+            "paste:\nPicture:".into(),
+            "paste:/inbox/s1/a-1.jpg".into(),
+            "key:enter".into()
+        ]
+    );
+    assert_eq!(node.says.left("s1"), None);
+
+    // A picture alone: only its `Picture:` line went in.
+    let (node, fake, peer, s) = setup(
+        Status::Idle,
+        None,
+        &[
+            screen_with("❯ Picture:", ""),
+            screen_with("❯ ", ""),
+            screen_with("❯ ", ""),
+            screen_with("❯ Picture:", ""),
+            screen_with("❯ Picture:[Image #1]", ""),
+        ],
+    )
+    .await;
+    node.says.set_left("s1", Some("p/m-2"), "Picture:", 1, &[]);
+    node.says.set_paths("s1", &paths);
+    node.says.set_shown("s1", Some("Picture:"), false);
+    assert_eq!(send_left(&node, &peer, &s, "p/m-2").await.unwrap().0, "sent");
+    assert_eq!(
+        keys(&fake),
+        [back(8), "text:Picture:".into(), "paste:/inbox/s1/a-1.jpg".into(), "key:enter".to_string()]
+    );
+
+    // Kept from before the node noted the pictures' files: refused, nothing pressed.
+    let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with(&format!("❯ {words}"), "")]).await;
+    node.says.set_left("s1", Some("p/m-3"), &text, 1, &[]);
+    node.says.set_shown("s1", Some(words), false);
+    let e = send_left(&node, &peer, &s, "p/m-3").await.unwrap_err();
+    assert_eq!(data(&e, "reason"), "left_unchecked");
+    assert!(keys(&fake).is_empty());
+    assert!(node.says.left("s1").is_some(), "still held");
+}
