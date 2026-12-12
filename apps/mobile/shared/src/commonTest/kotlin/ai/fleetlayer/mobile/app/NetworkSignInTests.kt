@@ -19,6 +19,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import kotlinx.coroutines.test.runTest
 
 class NetworkSignInTests {
@@ -231,5 +232,30 @@ class NetworkSignInTests {
         asked.clear()
         assertFailsWith<PairProblem> { signIn.pair("https://laptop.example.com", code) }
         assertEquals(listOf("plain https://laptop.example.com/v1/devices/pair"), asked)
+    }
+
+    @Test
+    fun aRefusedCodeSaysWhyInTheAppsOwnWords() = runTest {
+        val code = "flp_abcdefghijklmnopqrstuvwxyz234567"
+        suspend fun refusedWith(body: String): PairProblem {
+            val http = HttpClient(MockEngine { respond(ByteReadChannel(body), HttpStatusCode.Forbidden, json) }) { configure() }
+            return assertFailsWith<PairProblem> { NetworkSignIn(Fetch(http), NoSheet, "phone").pair("https://laptop.example.com", code) }
+        }
+        val used = refusedWith("""{"error":"anything the fleet says","reason":"used"}""")
+        assertEquals("That code was used already. Run fleetlayer phone on your computer for a new one.", used.text)
+        assertTrue(used.final)
+        assertEquals(
+            "That code expired: a code works for 10 minutes. Run fleetlayer phone on your computer for a new one.",
+            refusedWith("""{"reason":"expired"}""").text,
+        )
+        assertEquals(
+            "That computer didn't make this code. Run fleetlayer phone on the computer you mean and scan its new code.",
+            refusedWith("""{"reason":"wrong"}""").text,
+        )
+        // An older fleet answers in plain words: the words that cover all three.
+        assertEquals(
+            "That code is wrong, used or expired. Run fleetlayer phone on your computer for a new one.",
+            refusedWith("that code is wrong, used or expired: make a new one on your computer").text,
+        )
     }
 }

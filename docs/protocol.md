@@ -813,8 +813,10 @@ A phone can also pair itself from a QR code: `fleetlayer admin device pair [<han
 code) prints a one-time code, `flp_` and 32 base32 characters, for that person, or for the fleet's
 first admin when none is named. On a fleet nobody has joined yet, it first makes that admin, called `--owner`. The code
 works once, for 10 minutes, and only its hash is kept. The app trades it with no token:
-`POST /v1/devices/pair {code, label?}` → `{token, device, person, handle}`. The label defaults to `Phone`. A wrong,
-used or expired code answers 403, all three alike. A bad label answers 400 and leaves the code unused. A person who
+`POST /v1/devices/pair {code, label?}` → `{token, device, person, handle}`. The label defaults to `Phone`. A refused
+code answers 403 with `{error, reason}`: `reason` is `wrong` (never made here), `used` or `expired`, so the app can say
+which. A code is kept a day after it expires so a late try is told the truth. Every refusal is logged (never the code).
+A used or expired code is also in its tenant's audit log (`device.pair`, denied); a wrong one belongs to no tenant. A bad label answers 400 and leaves the code unused. A person who
 already has 20 devices gets 409. Making a code needs what `device add` needs, so it gives nothing more. Only its hash is kept, a person keeps at most 20, and adding and removing are audited. A device unused for 90 days
 (since it was added or last used) is signed out: its token answers 401, it gets no more push notifications, and the
 control plane removes it within ten minutes (a `/healthz` problem if it doesn't). A device's approver keys (those it
