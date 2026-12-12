@@ -317,7 +317,7 @@ pub async fn invite_send(
         return simple(
             StatusCode::FORBIDDEN,
             "Try again",
-            "<p>That form had expired. Reload the panel and try again.</p>",
+            "<p>That form had expired, so nothing was sent. Open the invite again from the panel: it has a fresh one.</p>",
         );
     }
     let Some(url) = tab_url(&f.url) else {

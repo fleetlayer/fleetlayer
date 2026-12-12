@@ -258,7 +258,7 @@ pub(super) async fn logout(State(app): St, headers: HeaderMap, Form(f): Form<Csr
     if let Some(v) = app.auth.viewer(&headers).await
         && !auth_eq(&v.csrf, &f.csrf)
     {
-        return simple(StatusCode::FORBIDDEN, "Try again", "<p>That form had expired. Reload and try again.</p>");
+        return expired();
     }
     let ended = app.auth.end(&headers).await;
     let clear = [(header::SET_COOKIE, auth::clear_cookie(app.secure_cookies()))];

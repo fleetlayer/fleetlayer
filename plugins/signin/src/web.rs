@@ -1783,6 +1783,25 @@ pub(crate) enum Mark {
     Key,
 }
 
+/// `showDone(title, text, again)`: a page whose task is finished becomes a done pane (DESIGN.md: "A finished task
+/// ends on a done pane"): the card's form goes, a done mark, what happened, and `again` (`{href, label}`) for the next
+/// one, if there's one (sc-12723).
+pub(crate) fn done_script() -> String {
+    format!(
+        "<script>function showDone(title, text, again) {{\
+           const card = document.querySelector('.login-card');\
+           card.innerHTML = '{mark}<h1></h1><p></p><p class=\"sub\"></p>';\
+           card.querySelector('h1').textContent = title;\
+           card.querySelector('p').textContent = text;\
+           const sub = card.querySelector('.sub');\
+           if (again) {{ const a = document.createElement('a'); a.href = again.href; a.textContent = again.label; sub.append(a, ' or close this tab.'); }}\
+           else sub.textContent = 'You can close this tab.';\
+           document.title = title;\
+         }}</script>",
+        mark = Mark::Ok.html(),
+    )
+}
+
 impl Mark {
     pub(crate) fn html(self) -> &'static str {
         match self {

@@ -362,7 +362,7 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
                const r = await fetch('/account/devices/remove', {{method: 'POST', headers: {{'content-type': 'application/json'}},\
                  body: b.dataset.remove}});\
                const j = await r.json().catch(() => ({{}}));\
-               if (r.ok) {{ b.closest('li').remove(); }}\
+               if (r.ok) {{ b.closest('li').remove(); showMessage('success', 'Removed: your machines stop sealing summaries to that phone.'); }}\
                else if (r.status === 401) {{ location.href = '/login?return=%2Faccount%2Fdevices'; }}\
                else {{ b.disabled = false; showMessage('error', j.error || 'That didn\\'t work: try again.'); }}\
              }}));</script>"

@@ -293,6 +293,15 @@ a.crumb:hover { color: var(--color-ink); }
 .ask-first p { color: var(--color-ink-2); }
 .notice-actions { display: flex; flex-wrap: wrap; gap: var(--space-2xs); margin-top: var(--space-xs); }
 
+/* A button asking before it does something that can't be undone (pages.js armed()). */
+.btn.is-armed { background: var(--color-bad); border-color: var(--color-bad); color: var(--color-paper); }
+
+/* What a change did, said once at the top of the page it leads to (restored a version, saved an edit): sc-12723. */
+.pages-said {
+  margin: 0 0 var(--space-sm); padding: var(--space-2xs) var(--space-xs); border-radius: var(--radius-md);
+  background: var(--color-ok-soft); color: var(--color-ink); font-size: var(--text-sm);
+}
+
 /* ---------------------------------------------------------------- a page */
 
 .doc { padding: var(--space-xl) 0 var(--space-2xl); }

@@ -867,6 +867,15 @@ async fn answered_of(app: &App, v: &Viewer, now: i64) -> Vec<crate::questions::A
 /// Above every page of the public demo.
 const DEMO_BANNER: &str = r#"<div class="demo-banner" role="note"><p><strong>This is a demo:</strong> a made-up fleet, live and moving. Click anything: what you do changes only your own view, and nobody else sees it.</p><a class="btn btn-sm" href="https://fleetlayer.ai/">About Fleetlayer</a></div>"#;
 
+/// A form sent with an old or missing CSRF token: nothing changed, and a way back, never a dead end (sc-12723).
+pub(crate) fn expired() -> Response {
+    simple(
+        StatusCode::FORBIDDEN,
+        "Try again",
+        r#"<p>That form had expired, so nothing was changed. Open the page again and it has a fresh one.</p><a class="btn btn-block" href="/">Back to the dashboard</a>"#,
+    )
+}
+
 pub(crate) fn simple(status: StatusCode, title: &str, body: &str) -> Response {
     // The sign-in page and the few full-page messages share the hub's login layout.
     let heading = if title == "Fleetlayer" { String::new() } else { format!("<h2>{}</h2>", esc(title)) };
@@ -1301,11 +1310,7 @@ async fn search(State(app): St, headers: HeaderMap, Form(f): Form<SearchForm>) -
         Err(r) => return r,
     };
     if !auth_eq(&v.csrf, &f.csrf) {
-        return simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        );
+        return expired();
     }
     let q = f.q.trim().to_string();
     let through_node = match (&app.source, &app.node, &v.person) {
@@ -1397,11 +1402,7 @@ async fn start_session(State(app): St, headers: HeaderMap, Form(f): Form<crate::
         Err(r) => return r,
     };
     if !auth_eq(&v.csrf, &f.csrf) {
-        return simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        );
+        return expired();
     }
     let done = match (crate::new_session::body(&f), starter(&app, &v)) {
         (Err(e), _) | (_, Err(e)) => Err(e),
@@ -1886,11 +1887,7 @@ async fn sharer(
     let here = format!("/sessions/{}/{}", enc(node), enc(id));
     let v = viewer(app, headers, &here).await?;
     if !auth_eq(&v.csrf, csrf) {
-        return Err(simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        ));
+        return Err(expired());
     }
     let snap = app.snapshot(&v).await;
     if !snap.sessions.iter().any(|s| s.node == node && s.session_id == id) {
@@ -2035,7 +2032,7 @@ async fn link_add(State(app): St, headers: HeaderMap, Form(f): Form<LinkForm>) -
             tracing::info!(who = %v.label(), name = %f.name, "added a link from the dashboard");
             back(&headers, Some("/services"), &format!("Added {}.", f.name.trim()))
         }
-        Err(e) => back(&headers, Some("/services"), &failed_words(&e)),
+        Err(e) => back_bad(&headers, Some("/services"), &failed_words(&e)),
     }
 }
 
@@ -2058,7 +2055,7 @@ async fn approver_key_remove(
     app.cache.forget().await;
     match done {
         Ok(_) => back(&headers, Some("/access"), "Removed that device: it approves nothing from now on."),
-        Err(e) => back(&headers, Some("/access"), &failed_words(&e)),
+        Err(e) => back_bad(&headers, Some("/access"), &failed_words(&e)),
     }
 }
 
@@ -2117,11 +2114,7 @@ async fn notifications_save(State(app): St, headers: HeaderMap, Form(f): Form<No
         Err(r) => return r,
     };
     if !auth_eq(&v.csrf, &f.csrf) {
-        return simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        );
+        return expired();
     }
     let body = notify_body(&f);
     let done = match (&app.source, app.acting_as(&v)) {
@@ -2141,7 +2134,7 @@ async fn notifications_save(State(app): St, headers: HeaderMap, Form(f): Form<No
             tracing::info!(who = %v.label(), "saved their notification settings from the dashboard");
             back(&headers, Some("/access"), "Saved your notification settings.")
         }
-        Err(e) => back(&headers, Some("/access"), &failed_words(&e)),
+        Err(e) => back_bad(&headers, Some("/access"), &failed_words(&e)),
     }
 }
 
@@ -2164,7 +2157,7 @@ async fn link_remove(
     app.cache.forget().await;
     match done {
         Ok(_) => back(&headers, Some("/services"), &format!("Removed {name}.")),
-        Err(e) => back(&headers, Some("/services"), &failed_words(&e)),
+        Err(e) => back_bad(&headers, Some("/services"), &failed_words(&e)),
     }
 }
 
@@ -2285,8 +2278,10 @@ async fn people_change(
         return back(&headers, to, "Demo: an invite code would be made, shown once here for you to send.");
     }
     if action == "invite" && !app.invite_allowed(&v).await {
-        return back(&headers, to, "That's 20 invites in the last hour, the limit. Try again later.");
+        return back_bad(&headers, to, "That's 20 invites in the last hour, the limit. Try again later.");
     }
+    // Said before the form's fields go into the change.
+    let words = people_done(&action, &f);
     let change = serde_json::json!({"handle": f.handle, "role": f.role, "team": f.team,
         "parent": f.parent.filter(|p| !p.is_empty()), "add": add});
     let done = match &app.source {
@@ -2304,9 +2299,9 @@ async fn people_change(
         }
         Ok(_) => {
             tracing::info!(who = %v.label(), action, handle = ?f.handle, team = ?f.team, "changed people from the dashboard");
-            back(&headers, to, "Done.")
+            back(&headers, to, &words)
         }
-        Err(e) => back(&headers, to, &failed_words(&e)),
+        Err(e) => back_bad(&headers, to, &failed_words(&e)),
     }
 }
 
@@ -2347,7 +2342,7 @@ async fn guest_decline(
                 &format!("{name} is declined: it's told, and its interview ends within a few seconds."),
             )
         }
-        Err(e) => back(&headers, Some("/guests"), &failed_words(&e)),
+        Err(e) => back_bad(&headers, Some("/guests"), &failed_words(&e)),
     }
 }
 
@@ -2372,23 +2367,23 @@ async fn guest_promote(
             c.post_for(&path, &serde_json::json!({}), app.acting_as(&v)).await
         }
     };
-    let words = match done {
-        Ok(r) if r.get("filed").is_some() || r.get("waiting").is_some() => {
+    let done = match done {
+        Ok(r) if r.get("filed").is_some() || r.get("waiting").is_some() => Ok({
             tracing::info!(who = %v.label(), guest = %name, "asked to promote a guest from the dashboard");
             format!(
                 "Approve {name}'s promotion on your approver device. It shows the control plane's own words about the \
                  guest: check its read-back code with the guest's operator first."
             )
-        }
-        Ok(r) => format!(
+        }),
+        Ok(r) => Err(format!(
             "The control plane won't take it from a device: {}. On the machine that signs for it, as the signer's Unix \
                 user, run: {}",
             r["refused"].as_str().unwrap_or("no reason given"),
             r["command"].as_str().unwrap_or("fleetlayer-plane-signer promote")
-        ),
-        Err(e) => failed_words(&e),
+        )),
+        Err(e) => Err(failed_words(&e)),
     };
-    back(&headers, Some("/guests"), &words)
+    back_done(&headers, Some("/guests"), done)
 }
 
 // ------------------------------------------------------------------ actions
@@ -2409,8 +2404,26 @@ struct CsrfForm {
     back: Option<String>,
 }
 
-/// Where to go back to after an action: the page the form was on, when that's a page here, else Approvals.
+/// Where to go back to after an action that went through: the page the form was on, when that's a page here, else
+/// Needs you, with `msg` as a green notice.
 fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
+    back_with(headers, from, "msg", msg)
+}
+
+/// The same, for an action that didn't go through: `msg` as a red notice, never a green tick (sc-12723).
+fn back_bad(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
+    back_with(headers, from, "err", msg)
+}
+
+/// `back` or `back_bad`, as `done` says.
+fn back_done(headers: &HeaderMap, from: Option<&str>, done: Result<impl AsRef<str>, impl AsRef<str>>) -> Response {
+    match done {
+        Ok(m) => back(headers, from, m.as_ref()),
+        Err(m) => back_bad(headers, from, m.as_ref()),
+    }
+}
+
+fn back_with(headers: &HeaderMap, from: Option<&str>, key: &str, msg: &str) -> Response {
     // Needs you comes back on the item it names (`?item=`: the next one, after deciding one), any other page bare.
     let (path, item) = match from.and_then(|f| f.split_once('?')) {
         Some((p, q)) => (Some(p), form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "item").map(|(_, v)| v)),
@@ -2420,7 +2433,7 @@ fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
     let item =
         item.filter(|_| named == Some("/needs-you")).map(|i| format!("item={}&", views::enc(&i))).unwrap_or_default();
     let path = named.unwrap_or("/needs-you");
-    Redirect::to(&format!("{path}?{item}{}", flash_qs(headers, "msg", msg))).into_response()
+    Redirect::to(&format!("{path}?{item}{}", flash_qs(headers, key, msg))).into_response()
 }
 
 // ------------------------------------------------------------------ notices after an action
@@ -2489,11 +2502,7 @@ fn notice_ok(headers: &HeaderMap, msg: &str, t: Option<&str>) -> bool {
 async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
     let v = viewer(app, headers, "/needs-you").await?;
     if !auth_eq(&v.csrf, csrf) {
-        return Err(simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        ));
+        return Err(expired());
     }
     if v.person.is_some() {
         match app.auth.may_act(&v).await {
@@ -2527,6 +2536,22 @@ async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Res
 
 pub(crate) fn auth_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// What a change on People did, in words: never a bare "Done." (sc-12723).
+fn people_done(action: &str, f: &PeopleForm) -> String {
+    let who = f.handle.as_deref().filter(|h| !h.is_empty());
+    let team = f.team.as_deref().filter(|t| !t.is_empty());
+    let added = f.add.as_deref() != Some("false");
+    match (action, who, team) {
+        ("invite_revoke", ..) => "Invite withdrawn: its link no longer works.".into(),
+        ("member_remove", Some(h), _) => format!("Removed {h}."),
+        ("team_add", _, Some(t)) => format!("Made the team {t}."),
+        ("team_remove", _, Some(t)) => format!("Removed the team {t}."),
+        ("team_member", Some(h), Some(t)) if added => format!("Added {h} to {t}."),
+        ("team_member", Some(h), Some(t)) => format!("Took {h} off {t}."),
+        _ => "Saved the change.".into(),
+    }
 }
 
 fn failed_words(e: &Failed) -> String {
@@ -2613,9 +2638,7 @@ fn decided(headers: &HeaderMap, to: Option<&str>, done: Result<String, String>) 
         };
         return no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response());
     }
-    match done {
-        Ok(w) | Err(w) => back(headers, to, &w),
-    }
+    back_done(headers, to, done)
 }
 
 /// Revoke on the Access page: take back an approval before it runs out (sc-10504). The control plane checks the person
@@ -2625,18 +2648,18 @@ async fn revoke(State(app): St, headers: HeaderMap, UrlPath(id): UrlPath<String>
         Ok(v) => v,
         Err(r) => return r,
     };
-    let msg = match &app.source {
-        Source::Demo(_) => "Demo: the approval would be revoked.".to_string(),
+    let done = match &app.source {
+        Source::Demo(_) => Ok("Demo: the approval would be revoked.".to_string()),
         Source::Control(c) => match c.revoke(&id, app.acting_as(&v)).await {
             Ok(r) => {
                 tracing::info!(who = %v.label(), id, "revoked an approval from the dashboard");
-                r["line"].as_str().map(str::to_string).unwrap_or_else(|| "Revoked it.".into())
+                Ok(r["line"].as_str().map(str::to_string).unwrap_or_else(|| "Revoked it.".into()))
             }
-            Err(e) => failed_words(&e),
+            Err(e) => Err(failed_words(&e)),
         },
     };
     app.cache.forget().await;
-    back(&headers, f.back.as_deref(), &msg)
+    back_done(&headers, f.back.as_deref(), done)
 }
 
 async fn close_window(
@@ -2649,19 +2672,19 @@ async fn close_window(
         Ok(v) => v,
         Err(r) => return r,
     };
-    let msg = match &app.source {
-        Source::Demo(_) => format!("Demo: the {role} window would close."),
+    let done = match &app.source {
+        Source::Demo(_) => Ok(format!("Demo: the {role} window would close.")),
         Source::Control(c) => match c.close_window(&role, app.acting_as(&v)).await {
-            Ok(r) if r["closed"].as_bool() == Some(false) => format!("The {role} window was already closed."),
+            Ok(r) if r["closed"].as_bool() == Some(false) => Ok(format!("The {role} window was already closed.")),
             Ok(_) => {
                 tracing::info!(who = %v.label(), role, "closed a window from the dashboard");
-                format!("Closed the {role} window.")
+                Ok(format!("Closed the {role} window."))
             }
-            Err(e) => failed_words(&e),
+            Err(e) => Err(failed_words(&e)),
         },
     };
     app.cache.forget().await;
-    back(&headers, f.back.as_deref(), &msg)
+    back_done(&headers, f.back.as_deref(), done)
 }
 
 #[cfg(test)]
@@ -3525,6 +3548,50 @@ mod tests {
         assert!(to("/needs-you").starts_with("/needs-you?msg="), "{}", to("/needs-you"));
         assert!(to("/access?item=x").starts_with("/access?msg="), "only Needs you keeps an item");
         assert!(to("https://elsewhere.example/?item=x").starts_with("/needs-you?msg="), "never off the dashboard");
+    }
+
+    /// An action that didn't go through comes back as a red notice, never a green tick under the form (sc-12723: a
+    /// refusal read "The control plane refused: …" beside a check mark).
+    #[test]
+    fn a_refusal_comes_back_as_an_error() {
+        let at = |done: Result<&str, &str>| {
+            let r = back_done(&HeaderMap::new(), Some("/access"), done);
+            r.headers()[header::LOCATION].to_str().unwrap().to_string()
+        };
+        assert!(at(Ok("Revoked it.")).starts_with("/access?msg=Revoked"), "{}", at(Ok("Revoked it.")));
+        let bad = at(Err("The control plane refused: no."));
+        assert!(bad.starts_with("/access?err=The+control+plane+refused"), "{bad}");
+        assert!(!bad.contains("msg="), "{bad}");
+    }
+
+    /// A change on People says what it changed, never a bare "Done." (sc-12723).
+    #[test]
+    fn a_people_change_says_what_it_did() {
+        let form = |handle: &str, team: &str, add: Option<&str>| PeopleForm {
+            csrf: String::new(),
+            back: None,
+            handle: Some(handle.into()),
+            role: None,
+            team: Some(team.into()),
+            parent: None,
+            add: add.map(str::to_string),
+        };
+        assert_eq!(people_done("team_member", &form("kim", "design", None)), "Added kim to design.");
+        assert_eq!(people_done("team_member", &form("kim", "design", Some("false"))), "Took kim off design.");
+        assert_eq!(people_done("member_remove", &form("kim", "", None)), "Removed kim.");
+        assert_eq!(people_done("team_add", &form("", "design", None)), "Made the team design.");
+        assert_eq!(people_done("team_remove", &form("", "design", None)), "Removed the team design.");
+        assert!(people_done("invite_revoke", &form("", "", None)).starts_with("Invite withdrawn"));
+        assert_ne!(people_done("unknown", &form("", "", None)), "Done.");
+    }
+
+    /// An expired form's page says nothing changed and leads back, never a dead end (sc-12723).
+    #[tokio::test]
+    async fn an_expired_form_leads_back() {
+        let r = expired();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let body = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
+        assert!(body.contains("nothing was changed") && body.contains(r#"href="/""#), "{body}");
     }
 
     /// Needs you's live view asks for the item that's open, so a refresh (focus, a tab switch, a live update) never
@@ -4483,8 +4550,8 @@ mod tests {
         let r = post_form(&app, "/_/approvals/ap_win", &cookie, format!("csrf={csrf}&decision=approve&back=/")).await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
         assert!(
-            r.headers()[header::LOCATION].to_str().unwrap().starts_with("/?msg=Opening"),
-            "back to the form's page"
+            r.headers()[header::LOCATION].to_str().unwrap().starts_with("/?err=Opening"),
+            "back to the form's page, as a refusal (sc-12723)"
         );
         assert!(seen.lock().unwrap().is_empty(), "nothing reached the control plane");
         // An ordinary request goes ahead with the admin token; denying a window does too.
@@ -4552,7 +4619,7 @@ mod tests {
         let csrf = app.auth.viewer(&h).await.unwrap().csrf;
         let r =
             post_form(&app, "/_/people/member_remove", &fresh, format!("csrf={csrf}&handle=lee&back=/people")).await;
-        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/people?msg=Done.&t="));
+        assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("/people?msg=Removed+lee.&t="));
         let r = post_form(&app, "/_/people/invite", &fresh, format!("csrf={csrf}&handle=kim&role=member")).await;
         assert_eq!(r.headers()[header::LOCATION], "/people", "no code in the address");
         let changes: Vec<_> =

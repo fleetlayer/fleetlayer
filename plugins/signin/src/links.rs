@@ -130,13 +130,14 @@ document.querySelectorAll('[data-link]').forEach(b => b.onclick = async () => {
   } catch (e) { busy(b, false); oops(e); }
 });
 document.querySelectorAll('[data-unlink]').forEach(b => b.onclick = async () => {
-  if (!confirm('Unlink this account? It won\'t sign you in any more, and the browsers it signed in are signed out.')) return;
+  // The passkey is the confirmation: no browser dialog first (sc-12723).
+  msg('info', 'Confirm with a passkey to unlink it. It won\'t sign you in any more, and the browsers it signed in are signed out.');
   busy(b, true);
   try {
     const c = await post('/account/links/confirm', {action: 'unlink', link: b.dataset.unlink});
     const credential = await assertion(c.options);
     const done = await post('/account/links/unlink', {id: c.id, credential});
-    location.href = done.redirect;
+    showMessageAfter('success', 'Unlinked: that account no longer signs you in.', done.redirect);
   } catch (e) { busy(b, false); oops(e); }
 });
 "#;

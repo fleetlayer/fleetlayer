@@ -288,8 +288,13 @@ pub fn notice(kind: Kind, body_html: &str) -> String {
 /// The line a page's script fills in after a request (`#msg`), and `showMessage(kind, text)`, the only way to fill
 /// it: `kind` is `'success'`, `'info'`, `'warning'` or `'error'`, and anything else throws, so a script can't leave a
 /// message without a kind. An empty `text` hides the line. Put it where the message goes, before the script that
-/// uses it.
+/// uses it. `showMessageAfter(kind, text, go)` says it on the page `go` leads to (a reload, by default), for a change
+/// a page shows by loading again: the list changes and a line says what changed, never a silent reload (sc-12723).
 pub const MESSAGE_SLOT: &str = "<p id=\"msg\" data-message aria-live=\"polite\" hidden></p><script>\
+function showMessageAfter(kind, text, go) {\
+  try { sessionStorage.setItem('fleetlayer-message', JSON.stringify([kind, text])); } catch (e) {}\
+  if (go) location.href = go; else location.reload();\
+}\
 function showMessage(kind, text) {\
   const c = {success: 'is-ok', info: 'is-info', warning: 'is-warn', error: 'is-bad'}[kind];\
   if (!c) throw new Error('showMessage: the kind is success, info, warning or error, not ' + kind);\
@@ -298,7 +303,11 @@ function showMessage(kind, text) {\
   m.setAttribute('role', kind === 'success' || kind === 'info' ? 'status' : 'alert');\
   m.textContent = text;\
   m.hidden = !text;\
-}</script>";
+}\
+try {\
+  const left = sessionStorage.getItem('fleetlayer-message');\
+  if (left) { sessionStorage.removeItem('fleetlayer-message'); const [k, t] = JSON.parse(left); showMessage(k, t); }\
+} catch (e) {}</script>";
 
 /// Why `html` has a message with no kind: a notice without one of [`KIND_CLASSES`], an `alert` that's good news, a
 /// `#msg` not made with [`MESSAGE_SLOT`], or a script writing `#msg`'s text itself.
@@ -843,5 +852,14 @@ mod tests {
         assert!(bare_select(&bare(r#" id="b"></select>"#)).is_some());
         assert_eq!(bare_select(&format!("<style>{CSS}</style><p>`{}`</p>", bare(">"))), None, "prose");
         assert_eq!(bare_select("<selected>x</selected>"), None);
+    }
+
+    /// A page that loads again after a change says what changed there: the message is kept for the next page and
+    /// shown once (sc-12723).
+    #[test]
+    fn a_message_can_outlive_a_reload() {
+        assert!(MESSAGE_SLOT.contains("function showMessageAfter(kind, text, go)"));
+        assert!(MESSAGE_SLOT.contains("sessionStorage.removeItem('fleetlayer-message')"), "shown once");
+        check_page(&pane_page("T", None, "H", MESSAGE_SLOT), None).unwrap();
     }
 }

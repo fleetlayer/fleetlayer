@@ -295,12 +295,13 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap, Query(q):
              <p class=\"muted\">It's sealed here in your browser to that machine's own keys: the control plane passes it on \
              without being able to read it. Your passkey's prompt names only this site, so check the machine and the name \
              above before you use it.</p>\
-             {MESSAGE_SLOT}\
+             {MESSAGE_SLOT}{done}\
              <script type=\"application/json\" id=\"put-config\">{config}</script>\
              <script src=\"/account/secrets/age.js\" integrity=\"{integrity}\"></script>\
              <script>{PUT_JS}</script>",
             config = crate::workload::devices::script_json(&config),
             integrity = age_integrity(),
+            done = crate::web::done_script(),
         ),
     )
 }
@@ -358,14 +359,19 @@ const PUT_JS: &str = r#"
       // Done only when the machine's receipt (a hash of the nonce sealed inside, which only it could read) says so:
       // never on the control plane's word alone.
       const want = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('fleetlayer-secret-put-receipt/1\0' + plain.nonce)));
-      if (j.ok && j.receipt === want) say('success', `${plain.name} is on ${t.node} now.`);
+      if (j.ok && j.receipt === want) {
+        // Done: the form goes (sc-12723), and the value with it.
+        showDone('Secret put', `${plain.name} is on ${t.node} now. It reached the machine, which confirmed it.`,
+          {href: location.pathname + location.search, label: 'Put another'});
+        return;
+      }
       else if (j.ok) say('warning', `${t.node} didn't confirm it: it may not have arrived. Put it again.`);
       else say('error', j.error || "That didn't work: try again.");
     } catch (err) {
       say('error', err && err.name === 'NotAllowedError' ? 'The passkey was cancelled, so nothing was sent.' : "That didn't work: try again.");
     } finally {
       body = '';
-      $('value').value = '';
+      if ($('value')) $('value').value = '';
       go.disabled = false;
     }
   });

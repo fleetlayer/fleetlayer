@@ -4,6 +4,50 @@
 (() => {
   const content = () => document.getElementById("content");
 
+  // ---------------------------------------------------------------- what a change did
+
+  // A finished change says what it did at the top of the page, never a silent reload or redirect (sc-12723).
+  // `saidAfter` keeps the words for the page a redirect lands on.
+  function said(text) {
+    const main = document.querySelector("main.wrap");
+    if (!main) return;
+    main.querySelector(".pages-said")?.remove();
+    const d = document.createElement("p");
+    d.className = "pages-said";
+    d.setAttribute("role", "status");
+    d.textContent = text;
+    main.prepend(d);
+  }
+  // A button that asks before it does something that can't be undone: the first press turns it into the question
+  // ("Discard changes?"), a second press within a few seconds does it. The page's own control, never the browser's
+  // confirm() (sc-12723). Returns whether to go ahead now.
+  function armed(button, question) {
+    if (button.dataset.armed) {
+      clearTimeout(Number(button.dataset.armed));
+      delete button.dataset.armed;
+      button.textContent = button.dataset.label;
+      button.classList.remove("is-armed");
+      return true;
+    }
+    button.dataset.label = button.textContent;
+    button.textContent = question;
+    button.classList.add("is-armed");
+    button.dataset.armed = String(setTimeout(() => {
+      delete button.dataset.armed;
+      button.textContent = button.dataset.label;
+      button.classList.remove("is-armed");
+    }, 4000));
+    return false;
+  }
+  function saidAfter(text, href) {
+    try { sessionStorage.setItem("pages-said", text); } catch {}
+    location.href = href;
+  }
+  try {
+    const left = sessionStorage.getItem("pages-said");
+    if (left) { sessionStorage.removeItem("pages-said"); said(left); }
+  } catch {}
+
   // ---------------------------------------------------------------- galleries of phone screenshots
 
   // A figure's spinner shows until its image has loaded (or failed): pages.css.
@@ -1256,8 +1300,8 @@
       if (sw.checked) call("", picked(days) ? { days: Number(picked(days)) } : {});
       else call("/unshare");
     });
-    q(".share-new").addEventListener("click", () => {
-      if (!confirm("Make a new link? The current one stops working.")) return;
+    q(".share-new").addEventListener("click", (e) => {
+      if (!armed(e.currentTarget, "Make a new one? The current link stops working")) return;
       // The same length of time as the link it replaces.
       const d = state.expires && state.at ? Math.ceil((Date.parse(state.expires) - Date.parse(state.at)) / 86400000) : 0;
       call("", d > 0 ? { days: Math.min(d, state.maxDays || 365) } : {});
@@ -1326,7 +1370,7 @@
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `The service answered ${res.status}.`);
-        location.href = location.pathname.replace(/[^/]+\/$/, "");
+        saidAfter("Restored that version: it's the page's latest now, and the one it replaced is kept in its history.", location.pathname.replace(/[^/]+\/$/, ""));
       } catch (e) {
         note.textContent = e.message;
         note.classList.add("is-error");
@@ -1599,10 +1643,11 @@
       if (!r.ok) { say(r.data.error || "It couldn't be saved.", "bad"); return; }
       saved = text;
       close();
+      said("Saved. The page shows your change now.");
     }
 
-    async function cancel() {
-      if (dirty() && !window.confirm("Discard your changes?")) return;
+    async function cancel(e) {
+      if (dirty() && !armed(e.currentTarget, "Discard your changes?")) return;
       await call("/cancel").catch(() => null);
       close();
     }
