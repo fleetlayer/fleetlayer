@@ -98,6 +98,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             },
             "notifications" to Screen(listOf("-demoPage", "notifications"), "Should the release ship as 2.0.0?"),
             "newsession" to Screen(listOf("-demoPage", "new"), "Usage tier"),
+            // A fresh computer's first session (sc-12517): nothing to type, the name and folder the computer will make.
+            "newsession-first" to Screen(listOf("-demoFleet", "one", "-demoPage", "new"), "New folder: ~/fleetlayer/claude-1"),
             // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
             // Then a start still waiting for its answer: Start's spinner.
             "new-session-setup" to Screen(listOf("-demoPage", "new.setup"), "finish setup there"),
