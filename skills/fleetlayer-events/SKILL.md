@@ -32,6 +32,8 @@ fleetlayer subscribe ci --branch                             # the checked-out b
                                                              # (those two need gh signed in on your machine),
                                                              # even with --failures
 fleetlayer subscribe ci --pr 123                             # one PR's reviews and comments (ends when it closes)
+                                                             # (the repository is this folder's push remote's:
+                                                             # run it from the PR's checkout, or --remote)
 fleetlayer subscribe ci --subject your-org/your-repo --failures --skip-bots \
   --kind github.issues,github.issue_comment,github.pull_request,github.pull_request_review,github.workflow_run \
   --actions opened,closed,reopened,created,submitted
