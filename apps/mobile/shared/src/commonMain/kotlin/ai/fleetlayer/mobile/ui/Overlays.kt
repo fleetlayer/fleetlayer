@@ -34,6 +34,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
@@ -200,8 +202,8 @@ class SheetButton(
     /** The confirming one, in the accent. */
     val prominent: Boolean = false,
     val enabled: Boolean = true,
-    /** Its action is under way: a spinner in its place until it's done. */
-    val busy: Boolean = false,
+    /** Its action is under way: a spinner in its place until it's done, which a screen reader reads as these words. */
+    val busy: String? = null,
     val go: () -> Unit,
 )
 
@@ -305,8 +307,8 @@ val SHEET_BAR = 75.dp
 
 @Composable
 private fun SheetBarButton(button: SheetButton) {
-    if (button.busy) {
-        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Spinner() }
+    if (button.busy != null) {
+        Box(Modifier.size(44.dp).semantics { contentDescription = button.busy }, contentAlignment = Alignment.Center) { Spinner() }
     } else if (button.symbol != null) {
         BarSymbol(button.symbol, prominent = button.prominent, enabled = button.enabled, go = button.go)
     } else {

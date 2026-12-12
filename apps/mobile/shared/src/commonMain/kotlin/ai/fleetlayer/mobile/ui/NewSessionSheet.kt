@@ -2,6 +2,10 @@ package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.NewSessionForm
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
@@ -22,7 +26,12 @@ import kotlinx.coroutines.launch
  * and the fleet lists it, its conversation opens.
  */
 @Composable
-fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
+fun NewSessionSheet(
+    dismiss: () -> Unit,
+    open: (String) -> Unit,
+    /** For the pictures (`-demoPage new.setup`, `new.starting`): a name typed and Start tapped once the form is filled. */
+    picture: String? = null,
+) {
     val model = LocalModel.current
     val client = model.client ?: return
     val form = remember(client) { NewSessionForm(client, listed = { model.fleet.sessions }) }
@@ -46,12 +55,24 @@ fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
             dismiss()
         }
     }
+    LaunchedEffect(form.options) {
+        if (picture != null && form.options != null && form.name.isEmpty()) {
+            form.name = "review"
+            start()
+        }
+    }
     Sheet(
         "New Session",
         fraction = 0.92f,
         dismiss = dismiss,
         leading = SheetButton("Cancel", go = dismiss),
-        trailing = SheetButton("Start", prominent = true, enabled = form.canStart, busy = form.starting, go = start),
+        // A start that opened at a setup screen is done here: its session is in the list, and Start again would only
+        // ask for a name that's taken.
+        trailing = if (form.opened != null) {
+            SheetButton("Done", prominent = true, go = dismiss)
+        } else {
+            SheetButton("Start", prominent = true, enabled = form.canStart, busy = "Starting".takeIf { form.starting }, go = start)
+        },
     ) {
         val options = form.options
         if (options != null && options.nodes.isNotEmpty()) {
@@ -149,8 +170,16 @@ private fun Form(form: NewSessionForm) {
                 }
             }
         }
+        // What the start said sits under the last section: scrolled into view once it's laid out, wherever the person was.
+        val end = remember { BringIntoViewRequester() }
+        LaunchedEffect(form.failed) {
+            if (form.failed != null) {
+                withFrameNanos {}
+                end.bringIntoView()
+            }
+        }
         // A start that opened at a setup screen did start: a warning, not a failure.
-        FormSection(footer = form.failed, footerColour = if (form.opened != null) colours.orange else colours.red) {
+        Column(Modifier.bringIntoViewRequester(end)) { FormSection(footer = form.failed, footerColour = if (form.opened != null) colours.orange else colours.red) {
             row { FieldRow(it, "First message", form.prompt, { form.prompt = it }, FieldKind.MESSAGE) }
             row {
                 MenuRow(
@@ -159,7 +188,7 @@ private fun Form(form: NewSessionForm) {
                         (1..9).map { t -> MenuItem("$t", chosen = form.tier == t) { form.tier = t } },
                 )
             }
-        }
+        } }
     }
 }
 

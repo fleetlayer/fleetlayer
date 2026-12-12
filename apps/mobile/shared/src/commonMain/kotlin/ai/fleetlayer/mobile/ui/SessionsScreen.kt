@@ -141,7 +141,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
     var searchOn by remember { mutableStateOf(startSearch != null) }
     var found by remember { mutableStateOf<Found?>(null) }
     var choosingView by remember { mutableStateOf(startPage == "view" || startPage == "view.custom" || startPage == "groups") }
-    var startingNew by remember { mutableStateOf(startPage == "new") }
+    var startingNew by remember { mutableStateOf(startPage == "new" || startPage?.startsWith("new.") == true) }
     var iconFor by remember { mutableStateOf<Session?>(null) }
     // The planning session's icon (`-demoPage icon`), once the list has it.
     if (startPage == "icon") {
@@ -277,7 +277,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
             }
         }
     }
-    if (startingNew) NewSessionSheet(dismiss = { startingNew = false }, open = open)
+    if (startingNew) NewSessionSheet(dismiss = { startingNew = false }, open = open, picture = startPage?.takeIf { it.startsWith("new.") })
     if (choosingView) ViewSheet(dismiss = { choosingView = false }, start = if (startPage == "groups") Route.Groups else null)
     iconFor?.let { session ->
         val address = session.address
