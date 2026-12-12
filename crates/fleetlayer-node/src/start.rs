@@ -998,8 +998,22 @@ async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option
     }
     if host_of(node, &plan.harness).await.is_none() {
         plan.args = build_args(node, &plan.harness, &plan.tab, Some(&created.session_id), spec, false)?;
+        plan.args.extend(attach_args(&plan.harness));
     }
     Ok(Some((created.session_id, name)))
+}
+
+/// How the tab's agent joins the session its plugin made, past the arguments that resume it. Codex: the TUI is pointed
+/// at the daemon itself (`--remote unix://`, the daemon's default socket). Left to find the daemon on its own, the TUI
+/// probes the socket briefly and, when the daemon is slow to answer (busy starting other threads) or speaks another
+/// version, quietly runs an embedded server instead. That server can't write a thread the daemon holds ("thread-store
+/// conflict ... already has an active writer"), so the tab showed "This conversation is open in another app" and took
+/// no input while the plugin's messages still worked. Pointed at the daemon, the TUI joins it or says why it can't.
+fn attach_args(harness: &str) -> Vec<String> {
+    match harness {
+        "codex" => vec!["--remote".into(), "unix://".into()],
+        _ => vec![],
+    }
 }
 
 /// The `fleetlayer` CLI beside this node's binary (a release installs them together), else the one on `PATH`.
@@ -1904,6 +1918,9 @@ mod tests {
         assert_eq!(agent_args("claude", &[], "t", Some("s1")).unwrap().join(" "), "--name t --resume s1");
         assert_eq!(agent_args("codex", &["--x".into()], "t", Some("s1")).unwrap().join(" "), "--x resume s1");
         assert!(agent_args("codex", &[], "t", None).unwrap().is_empty());
+        // A Codex TUI that joins its plugin's thread names the daemon: never an embedded server of its own.
+        assert_eq!(attach_args("codex").join(" "), "--remote unix://");
+        assert!(attach_args("claude").is_empty());
         assert!(agent_args("other", &[], "t", Some("s1")).is_err());
         assert_eq!(agent_args("pi", &[], "t", None).unwrap().join(" "), "--name t");
         assert_eq!(agent_args("pi", &[], "t", Some("s1")).unwrap().join(" "), "--name t --session s1");
