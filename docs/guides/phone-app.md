@@ -730,7 +730,20 @@ Everything up to App Review works from a terminal: `xcodebuild archive`, then `x
 export options file whose `destination` is `upload`. `apps/mobile/iosApp/scripts/publish <build number>` does both for
 the shared Kotlin app, the App Store's from 0.2.0, with `DEVELOPMENT_TEAM` set to the publishing team; it builds under
 the App Store's identity (`ai.fleetlayer.app`, named Fleetlayer) in place of the project's side-by-side one.
-`apps/mobile/ios/scripts/publish` did the same for the SwiftUI app. The shared app's project carries what App Review
+`apps/mobile/ios/scripts/publish` did the same for the SwiftUI app.
+
+**Signing without Xcode's sign-in.** The script signs with the team's own Apple Distribution certificate and an App
+Store profile for each target (the app, its share extension and its notification service), and uploads with an App
+Store Connect API key. It reads all of them from 1Password for the run (`FLEETLAYER_IOS_DISTRIBUTION`,
+`FLEETLAYER_ASC_KEY`), puts the certificate in a keychain of its own and deletes both afterwards. Xcode's signed-in
+account lapses every few days and then fails an unattended upload with "Failed to Use Accounts"; an API key doesn't
+lapse. The key can have the Developer role, since it only uploads: Apple lets a Developer key neither create
+certificates or profiles nor use Apple's cloud signing ("Cloud signing permission error"). So the certificate and the
+profiles are made once a year by a person on developer.apple.com, from a signing request whose private key never leaves
+the machine that made it, and go into 1Password. `scripts/publish --xcode-account <build>` signs and uploads as
+Xcode's account instead, with Apple's cloud signing, for anyone without the certificate.
+
+The shared app's project carries what App Review
 looks for: a privacy manifest (`PrivacyInfo.xcprivacy`, crash data and the reasons for reading file times and
 `UserDefaults`), `ITSAppUsesNonExemptEncryption` set to NO, and iPhone only, since a build that runs on iPad needs
 iPad screenshots in the listing.
