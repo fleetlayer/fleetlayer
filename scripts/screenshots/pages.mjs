@@ -106,7 +106,9 @@ async function chatShots(p, theme, width) {
 // comes once the shot freezes animations. So a shot loads the whole (tiny) clip, seeks to a frame with the square in
 // it, and lets a spin finish before it's taken. canplaythrough can come before the whole clip is in, and the player's
 // bar draws the buffered part lighter, so it waits until all of it is buffered (pages-media changed between runs on
-// that alone).
+// that alone). Even then the bar and the frame are drawn when the player gets round to them: the shots still changed
+// between runs on the bar's buffered part and on which frame showed at 0:01. So once it's all in, the frame is sought
+// again and waited for until it's on screen, and the player's controls are drawn afresh.
 async function settleVideos(p) {
   await p.evaluate(() => Promise.all([...document.querySelectorAll("video")].map((v) => new Promise((ok) => {
     v.preload = "auto";
@@ -115,6 +117,15 @@ async function settleVideos(p) {
   }))));
   await p.waitForFunction(() => [...document.querySelectorAll("video")].every((v) =>
     v.buffered.length === 1 && v.buffered.start(0) === 0 && v.buffered.end(0) >= v.duration - 0.05));
+  await p.evaluate(() => Promise.all([...document.querySelectorAll("video")].map((v) => new Promise((ok) => {
+    const done = setTimeout(ok, 3000);
+    v.controls = false;
+    v.requestVideoFrameCallback(() => {
+      v.controls = true;
+      requestAnimationFrame(() => requestAnimationFrame(() => { clearTimeout(done); ok(); }));
+    });
+    v.currentTime = 1.5;
+  }))));
   await p.waitForTimeout(1500);
 }
 
