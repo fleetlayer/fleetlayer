@@ -1149,6 +1149,10 @@ other token is refused (401), and a delegate token naming nobody too:
   the same start with another tier, or none, is asked again; `tierError` in the answer when it started but its tier
   couldn't be set). Nobody is told when it's done and the person
   isn't recorded as its parent. Answers like `link/session_start`; a full node's refusal names the nodes with room.
+  A start whose agent opened but stopped at a screen only a person can answer (Claude Code's first-run setup, its
+  login, the folder trust question) is refused within seconds with what to do, its tab left open, and
+  `data: {mayHaveArrived: true, node, tab}` (`address` too under tmux), so the caller can open that tab's terminal
+  (sc-12519). A node that seals its names leaves `tab` out.
 
 The model, harness and session manager are what the node takes for `fleetlayer session start`; its permission mode is
 the node's own (`harnesses:` in node.yaml), never the caller's.

@@ -22,11 +22,13 @@ reg() {
 NAME=""
 BLOCKED=""
 PASTE=""
+FIRST_RUN=""
 while [ $# -gt 0 ]; do
   case $1 in
     --name) NAME=$2; shift ;;
     --blocked) BLOCKED=1 ;;
     --paste) PASTE=1 ;;
+    --first-run) FIRST_RUN=1 ;;
   esac
   shift
 done
@@ -36,6 +38,11 @@ if [ -n "$BLOCKED" ]; then
   IFS= read -r line
   echo "picked: $line"
   reg idle
+fi
+# Never run before: Claude Code shows its theme picker and registers nothing until a person gets past it.
+if [ -n "$FIRST_RUN" ]; then
+  printf ' Welcome to Claude Code\n\n Let'"'"'s get started.\n\n Choose the text style that looks best with your terminal\n ❯ 1. Dark mode\n'
+  IFS= read -r line
 fi
 reg idle
 # Asks for bracketed pastes, as an agent's input box does. The terminal's echo shows the markers as ^[[200~.
@@ -312,6 +319,22 @@ fn the_plugin_lists_reaches_and_streams_agents_in_a_real_tmux() {
     let worker = d.session("worker");
     assert_eq!(meta(&worker)["workspace"], "agents");
     assert_eq!(worker["cwd"].as_str().map(Path::new), Some(sb.dir.join("work").as_path()));
+
+    // A Claude Code that has never run stops at its first-run setup: the open says so at once, not after its minute,
+    // and leaves the window for the person (sc-12519).
+    let asked = Instant::now();
+    let e = d
+        .call(
+            "_fleetlayer.dev/session/open",
+            json!({"label": "newcomer", "cwd": sb.dir.join("work"), "harness": "claude", "args": ["--first-run"]}),
+        )
+        .unwrap_err();
+    assert!(asked.elapsed() < Duration::from_secs(15), "took {:?}", asked.elapsed());
+    let message = e["message"].as_str().unwrap_or_default();
+    assert!(message.contains("first-run setup") && message.contains("window stays open"), "{e}");
+    assert_eq!(e["data"]["mayHaveArrived"], true, "{e}");
+    assert!(e["data"]["address"].as_str().is_some_and(|a| !a.is_empty()), "{e}");
+    assert!(sb.tmux(&["list-windows", "-t", "agents", "-F", "#{window_name}"]).contains("newcomer"));
 
     // Closing it closes its window; the session ends as a closed tab.
     d.call("session/close", json!({"sessionId": w})).unwrap();
