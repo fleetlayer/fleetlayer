@@ -23,13 +23,13 @@ use crate::store::{Store, loose, read_private, refuse_unsafe, write_private};
 const MAX_SLEEP: Duration = Duration::from_secs(6 * 3600);
 /// The first retry after a failure, doubled each time up to [`MAX_SLEEP`].
 const FIRST_RETRY: Duration = Duration::from_secs(60);
-/// How long the CA has to check the names and to issue.
 /// How far back `/healthz` counts the certificates issued for the same names, and how many it allows there: renewals
 /// come about every 60 days, so more than two in 30 days means something orders a new one when none is due (a restart
 /// that lost the key or the stored chain, as fleetlayer.link's relay did at every restart for days before 10 Dec
 /// 2026). Each counts against the CA's weekly limit for the domain.
 const ISSUED_WINDOW: u64 = 30 * 86_400;
 const ISSUED_MAX: usize = 2;
+/// How long the CA has to check the names and to issue.
 const ORDER_TIMEOUT: Duration = Duration::from_secs(180);
 
 pub struct Settings {
