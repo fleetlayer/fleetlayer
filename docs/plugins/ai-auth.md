@@ -207,7 +207,7 @@ The settings refuse unknown keys. Besides the ones above:
 | `codex` | `false` | Node: let the hub sign this machine's Codex in ([Codex sign-ins](#codex-sign-ins)) |
 | `codex_accounts` | none | Hub: which Codex accounts each target may have, by node (`server: [1, 2]`); a target not named gets none |
 | `codex_account` | `1` | Node: the hub's Codex account this machine uses |
-| `codex_bin` | `codex` on the `PATH`, then the usual install places | Node: the Codex binary |
+| `codex_bin` | `codex` on the `PATH`, then the usual install places | Node, and a hub with ChatGPT sign-ins: the Codex binary |
 | `tokens_file` | `tokens.json` in `hub.dir` | Hub: the tokens bundle it publishes |
 | `hub.service` | `ai-auth-hub` | The name it gives the node's gateway (`ai-auth-hub.localhost`) |
 | `hub.signin.client` | `hub` | The hub's client ID at the sign-in service |
@@ -279,22 +279,35 @@ off it (the hub remembers which targets it sent one, in `codex-targets.json`); a
 tried again an hour later, not every round, and a leaving target refused for a day is given up on, said in the hub's
 heartbeat for a week (sign it out there by hand). A target dropped before this hub kept `codex-targets.json` isn't
 sent the empty bundle: run `codex logout` on it. The Codex sign-in is judged from `auth.json` only when Codex keeps
-sign-ins there (its default, `file`); with `keyring` or `auto` it can't be told. Only two kinds can go to many
-machines at once, since neither refreshes:
+sign-ins there (its default, `file`); with `keyring` or `auto` it can't be told. Three kinds of account can go to
+many machines at once:
 
+- **A ChatGPT sign-in** (Plus or Pro), which runs on your ChatGPT plan. The hub signs in itself, and only the hub
+  ever refreshes it (below).
 - **An OpenAI API key** (`sk-…`, from platform.openai.com), billed per token. It doesn't expire.
 - **A Codex access token**, for ChatGPT Business and Enterprise workspaces, made at chatgpt.com/admin/access-tokens
   with the number of days it lasts. Runs act as the person who made it.
 
-A ChatGPT sign-in (Plus or Pro) can't be shared: its refresh token works once, so whichever machine refreshes first
-signs the others out. Sign each machine in to that by hand (`codex login`). Having the hub refresh one sign-in for
-every machine is being tested.
+A ChatGPT sign-in's refresh token works once, so if two machines held it, whichever refreshed first would sign the
+other out. So the refresh token never leaves the hub. The hub signs in through Codex's own app-server, in a folder of
+its own (`codex-chatgpt/<name>` in its state, with Codex set to keep the sign-in in a file there). The page shows
+OpenAI's address and a one-time code: you open the address, sign in with the ChatGPT account the machines should
+use, and enter the code. The machines get only the access token, which lasts about ten days, with no refresh token.
+Codex runs on that and never tries to refresh it (checked on Codex 0.172 and 0.177, through `codex exec` and the
+app-server). The hub renews the sign-in through Codex once its token has fewer than seven days left, and sooner
+when a machine's check fails with it, at most once an hour. The machines get the new token with their next bundle.
+Renewing doesn't cancel the tokens handed out before, so nothing stops while the new one travels. A sign-in the hub
+couldn't renew fails its heartbeat once its token has fewer than five days left.
 
-- **On the hub's page**, "Add Codex account" takes the kind, the pasted secret (checked: an API key starts `sk-`, a
-  token doesn't), an optional name for it, and for a token the days it was made for. The page shows each account by
-  its last four characters, when it expires (warning from 14 days ahead), and the machines signed in with it, from
-  their `codex.account` readings; the machines that haven't opted in are listed too. Delete takes it out of the
-  bundle, and every machine signed in with it signs out (revoke the key or token itself where you made it).
+- **On the hub's page**, "Add Codex account" takes the kind and an optional name for it. A ChatGPT sign-in then
+  shows the code to enter at OpenAI, and the account appears once you've signed in (within 15 minutes), named after
+  its email unless you gave a name. An API key or token is pasted instead (checked: an API key starts `sk-`, a token
+  doesn't), and for a token you give the days it was made for. The page shows each account by its last four
+  characters (a ChatGPT sign-in by its plan), when it expires (warning from 14 days ahead; for a ChatGPT sign-in,
+  only a renewal that failed), and the machines signed in with it, from their `codex.account` readings. The machines
+  that haven't opted in are listed too. Delete takes it out of the bundle, and every machine signed in with it signs
+  out. Revoke a key or token yourself where you made it. A ChatGPT sign-in is signed out at OpenAI by the hub
+  (`codex logout` in its folder), which ends the tokens the machines held too.
 - **On each node, only with `codex: true`** in its ai-auth config, so a hub never takes over a machine's
   own Codex sign-in unless the machine says so. Without it, a delivered bundle isn't looked at, no source is pinned
   for it, and it's answered as applied (nothing to do), so the hub's node doesn't keep sending it. With it, the bundle
@@ -304,28 +317,34 @@ every machine is being tested.
   `codex_bin` the Codex binary (default: `codex` on PATH, then `~/.local/bin`, `/opt/homebrew/bin`,
   `/usr/local/bin`). The node signs in through Codex's own command (`codex login --with-api-key` or
   `--with-access-token`, the secret on stdin, never in a process list), so it lands wherever Codex keeps it (its
-  `auth.json` or the keyring), and remembers what it signed in with in `codex-managed.json` beside its other state
+  `auth.json` or the keyring). Codex has no such command for a ChatGPT sign-in, so the node writes `auth.json`
+  itself (0600, with an empty refresh token). That needs Codex to keep its sign-in in that file, its default; with
+  `cli_auth_credentials_store` set to `keyring` or `auto`, the node refuses and says so. The node remembers what it signed in with in `codex-managed.json` beside its other state
   (a digest of the secret, never the secret). The same credential again changes nothing. When the account leaves
   the bundle, the node's secrets window ends (`sync/forget`), or `codex: true` is turned off, it signs out with
   `codex logout`, but only while Codex is still signed in with what the hub gave it: the hub's credential (by its
-  digest) in the field `auth.json`'s `auth_mode` says Codex uses (`OPENAI_API_KEY` for an API key). Another API key,
-  a ChatGPT sign-in, or no sign-in at all is the person's: left alone, and the hub's claim dropped. When it can't be
+  digest) in the field `auth.json`'s `auth_mode` says Codex uses (`OPENAI_API_KEY` for an API key, the access token
+  for a ChatGPT sign-in). A ChatGPT sign-in is signed out by removing `auth.json`, never with `codex logout`: that
+  revokes the access token, which every machine shares. Another API key or ChatGPT sign-in, or no sign-in at all, is
+  the person's: left alone, and the hub's claim dropped. When it can't be
   told (Codex set to keep sign-ins in the keyring, where a left-over `auth.json` says nothing), nothing is signed out
   and the claim stays, with `undecided` in the `codex.account` reading saying so; sign out by hand. The credential is
   listed in the node's secrets registry as `codex://account/<n>`, so it's redacted, for as long as the claim lasts;
   while a new one signs in, both are, and a refused new one leaves only the live one.
-- **Codex's daemon reads its sign-in only when it starts**, so after a change the node touches
+- **Codex's daemon reads its sign-in only when it starts**, so after a new sign-in the node touches
   `~/.local/state/fleetlayer/codex-signin-changed`, and Codex's harness plugin restarts the daemon: at once when no
   thread is working or waiting on the person, else once none is, with "its daemon restarts once no thread is working"
-  in its status meanwhile. An open Codex TUI shows "Reconnecting to server…" and carries on. A sign-in through the
+  in its status meanwhile. An open Codex TUI shows "Reconnecting to server…" and carries on. A renewed token for the
+  same ChatGPT sign-in needs no restart: the daemon keeps using the token it has, which still works, and reads
+  `auth.json` again if OpenAI ever refuses it. A sign-in through the
   daemon itself (`account/login/start`) would take effect without a restart, but would hand the secret to a second
   process.
 - **Readings** (never a secret): `codex.account`, keyed by node, `{optedIn, account, managed, number, credential,
   last4, expiresAt, undecided, status}` (`account` is the number it asks for) (`status` is `codex login status`'s first line), after each bundle and every half hour; and
   `codex.token_health`, keyed by node, `{ok, error?, number, credential, codexVersion}`, from one tiny `codex exec`
   in a fresh private folder when the sign-in is new, then daily, and hourly after a failure. The hub subscribes to both
-  and takes them only from its targets; an expired account, or a machine it signed in whose check from the last
-  three days fails, fails its heartbeat (a machine's text cut to one line of 200 characters).
+  and takes them only from its targets; an expired account, a ChatGPT sign-in it couldn't renew in time, or a
+  machine it signed in whose check from the last three days fails, fails its heartbeat (a machine's text cut to one line of 200 characters).
 
 ```yaml
 plugins:

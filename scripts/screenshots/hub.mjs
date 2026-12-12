@@ -59,6 +59,18 @@ try {
       await p.click('[data-act="resume"][data-slot="4"]');
       await p.waitForSelector('#flow[open] [data-v="open"]');
       await shot(p, "signin", theme, width, false);
+      // Adding a Codex account: the ChatGPT sign-in is the first choice, then its code waits to be entered. The demo
+      // runs no Codex, so the hub's answers are made up here.
+      await p.goto(`${base}/`, { waitUntil: "load" });
+      await p.waitForSelector("#codex-machines li");
+      await p.click('[data-act="codex_add"]');
+      await p.waitForSelector("#codex-dlg[open]");
+      await shot(p, "codex-add", theme, width, false);
+      await p.route("**/api/codex/chatgpt", (r) => r.fulfill({ json: { id: "demo", url: "https://auth.openai.com/codex/device", code: "K7QF-29XM" } }));
+      await p.route("**/api/codex/chatgpt/demo", (r) => r.fulfill({ json: { state: "waiting" } }));
+      await p.click("#codex-save");
+      await p.waitForSelector("#codex-wait:not([hidden]) #codex-wait-code");
+      await shot(p, "codex-code", theme, width, false);
       await context.close();
     }
   }

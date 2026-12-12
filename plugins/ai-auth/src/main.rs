@@ -13,6 +13,7 @@
 //!   expire; a setup token lasts a year). `default_slot: false` leaves `~/.claude` alone. On macOS the tokens go into the login keychain, where Claude Code keeps them there (`store.rs`).
 //!   It also checks that each managed slot's token works (`health.rs`), as the `claude.token_health` reading.
 
+mod chatgpt;
 mod claude;
 mod codex;
 mod coordinator;
@@ -91,7 +92,8 @@ struct Config {
     codex: bool,
     /// Node: the hub's Codex account number this machine uses. Default 1.
     codex_account: Option<u32>,
-    /// Node: the Codex binary. Default: `codex` on PATH, then the usual install places.
+    /// Node, and a hub with ChatGPT sign-ins: the Codex binary. Default: `codex` on PATH, then the usual install
+    /// places.
     codex_bin: Option<String>,
 }
 
@@ -412,6 +414,7 @@ impl Handler for Shared {
                         login_hint: h.login_hint.clone(),
                         targets: config.targets.clone(),
                         codex_accounts: config.codex_accounts.clone(),
+                        codex: codex::find_codex(&home, config.codex_bin.as_deref()),
                     })
                     .map_err(|e| RpcError::refused(format!("the hub: {e}")))?;
                     tokens_file.get_or_insert_with(|| hub.tokens_file());
@@ -489,6 +492,7 @@ impl Handler for Shared {
                         // trusts for the tokens.
                         let codex_key = fleetlayer_secrets::sign::BundleKey::load_or_create(&key_path)
                             .map_err(|e| RpcError::refused(format!("the hub's bundle signing key: {e}")))?;
+                        tokio::spawn(chatgpt_loop(peer.clone(), hub.clone()));
                         tokio::spawn(codex_publish_loop(peer.clone(), hub, codex_key));
                     }
                     tokio::spawn(publish_loop(peer.clone(), Bundle::Tokens, file, config.targets.clone(), key));
@@ -915,6 +919,16 @@ async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secr
             tracing::warn!("remembering the Codex bundle's targets: {e}");
         }
         tokio::time::sleep(Duration::from_secs(30)).await;
+    }
+}
+
+/// The hub's ChatGPT sign-ins renewed when due (`chatgpt::due`), looked at every ten minutes. A renewal that fails or
+/// doesn't run shows in the heartbeat once the token is near its end (`codex::problems`).
+async fn chatgpt_loop(peer: Peer, hub: Arc<hub::Hub>) {
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    while !peer.is_closed() {
+        hub.renew_chatgpt().await;
+        tokio::time::sleep(Duration::from_secs(600)).await;
     }
 }
 
@@ -1392,6 +1406,7 @@ mod signing_tests {
             secret: secret.into(),
             label: None,
             expires_at: None,
+            tokens: None,
         };
         claim(old);
         register_incoming_codex(home, &delivered(old));

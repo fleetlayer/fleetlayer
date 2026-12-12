@@ -22,6 +22,8 @@ jiff.workspace = true
 async-trait = "0.1.92"
 sha2 = "0.11"
 hex = "0.4"
+# Reading a ChatGPT access token's expiry.
+base64 = "0.23.1"
 unicode-normalization = "0.1.26"
 futures = "0.3.34"
 axum = "0.8.9"

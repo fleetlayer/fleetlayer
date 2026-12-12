@@ -101,6 +101,8 @@ pub struct HubConfig {
     pub targets: Vec<String>,
     /// Which Codex accounts each target may have (`codex_accounts`); a target not named may have none.
     pub codex_accounts: BTreeMap<String, Vec<u32>>,
+    /// The Codex binary, for the hub's own ChatGPT sign-ins (`chatgpt.rs`).
+    pub codex: String,
 }
 
 /// The hub as a client of Fleetlayer's sign-in service (`docs/plugins/signin.md`). Who may open the hub is the
@@ -239,6 +241,8 @@ pub struct Hub {
     codex_health: Mutex<BTreeMap<String, Value>>,
     /// Targets that left whose empty Codex bundle access control refused for a day, and when the hub gave up.
     codex_given_up: Mutex<BTreeMap<String, Timestamp>>,
+    /// ChatGPT sign-ins started on the page, by their ID (`hub/chatgpt.rs`).
+    chatgpt_logins: Mutex<HashMap<String, chatgpt::Signin>>,
 }
 
 fn new_id() -> String {
@@ -537,6 +541,7 @@ impl Hub {
             codex_seen: Mutex::default(),
             codex_health: Mutex::default(),
             codex_given_up: Mutex::default(),
+            chatgpt_logins: Mutex::default(),
         }))
     }
 
@@ -590,7 +595,9 @@ impl Hub {
         }
         let number = (1..).find(|n| !store.codex.contains_key(n)).unwrap_or(1);
         let expires_at = days.map(|d| now + SignedDuration::from_hours(24 * d));
-        store.codex.insert(number, crate::codex::Account { kind, secret, label, added_at: now, expires_at });
+        store
+            .codex
+            .insert(number, crate::codex::Account { kind, secret, label, added_at: now, expires_at, chatgpt: None });
         let snapshot = store.clone();
         drop(store);
         self.save(&snapshot).await.map_err(|e| e.to_string())?;
@@ -599,16 +606,20 @@ impl Hub {
     }
 
     /// Removes a Codex account: every machine that used it signs it out on the next publish (an access token itself is
-    /// revoked at chatgpt.com, an API key at platform.openai.com). False when there was none.
+    /// revoked at chatgpt.com, an API key at platform.openai.com; a ChatGPT sign-in here). False when there was none.
     pub async fn delete_codex(&self, number: u32) -> anyhow::Result<bool> {
         let mut store = self.store.lock().await;
-        if store.codex.remove(&number).is_none() {
+        let Some(gone) = store.codex.remove(&number) else {
             return Ok(false);
-        }
+        };
         let snapshot = store.clone();
         drop(store);
         self.save(&snapshot).await?;
         tracing::info!(number, "Codex account removed");
+        // A ChatGPT sign-in is signed out at OpenAI too, which ends the tokens the machines hold.
+        if let Some(held) = gone.chatgpt {
+            crate::chatgpt::forget(&self.cfg.codex, &self.cfg.dir, &held.home).await;
+        }
         Ok(true)
     }
 
@@ -1419,6 +1430,8 @@ pub fn router(hub: Arc<Hub>) -> Router {
         .route("/api/accounts/{slot}/overflow", post(api_overflow))
         .route("/api/codex", post(api_codex_add))
         .route("/api/codex/{number}", axum::routing::delete(api_codex_delete))
+        .route("/api/codex/chatgpt", post(chatgpt::api_start))
+        .route("/api/codex/chatgpt/{id}", get(chatgpt::api_status))
         .route("/api/flows/{id}", get(api_flow).delete(api_cancel))
         .route("/api/flows/{id}/code", post(api_code))
         .route("/assets/{name}", get(asset))
@@ -1862,6 +1875,9 @@ async fn api_code(
 
 const PAGE_HTML: &str = include_str!("../web/app.html");
 
+/// ChatGPT sign-ins for Codex: signing in from the page, renewing, and what the page and heartbeat say of them.
+mod chatgpt;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1955,6 +1971,7 @@ mod tests {
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
             codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
+            codex: "codex".into(),
         })
         .unwrap();
         assert!(hub.check_login(&"x".repeat(40)));
@@ -1974,20 +1991,7 @@ mod tests {
     #[tokio::test]
     async fn the_tokens_file_lists_accounts_with_a_token_and_never_the_page() {
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("login"), "y".repeat(40)).unwrap();
-        let hub = Hub::open(HubConfig {
-            dir: d.path().join("hub"),
-            claude: "claude".into(),
-            listen: "127.0.0.1:0".parse().unwrap(),
-            login_file: Some(d.path().join("login")),
-            signin: None,
-            trusted_proxies: vec![],
-            heartbeat: None,
-            login_hint: None,
-            targets: vec!["server".into(), "laptop".into()],
-            codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
-        })
-        .unwrap();
+        let hub = test_hub(d.path(), "claude".into());
         let mut s = Store::default();
         s.accounts.insert(
             2,
@@ -2052,20 +2056,7 @@ mod tests {
     async fn codex_accounts_go_in_their_own_bundle_and_the_page_shows_which_machine_uses_each() {
         use crate::codex::Kind;
         let d = tempfile::tempdir().unwrap();
-        std::fs::write(d.path().join("login"), "y".repeat(40)).unwrap();
-        let hub = Hub::open(HubConfig {
-            dir: d.path().join("hub"),
-            claude: "claude".into(),
-            listen: "127.0.0.1:0".parse().unwrap(),
-            login_file: Some(d.path().join("login")),
-            signin: None,
-            trusted_proxies: vec![],
-            heartbeat: None,
-            login_hint: None,
-            targets: vec!["server".into(), "laptop".into()],
-            codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
-        })
-        .unwrap();
+        let hub = test_hub(d.path(), "claude".into());
         let key = "sk-proj-abcdefghijklmnopqrstuvwxyz1234";
         assert_eq!(hub.add_codex(Kind::ApiKey, key, Some(" Work ".into()), None).await.unwrap(), 1);
         assert!(hub.add_codex(Kind::ApiKey, key, None, None).await.unwrap_err().contains("already"));
@@ -2179,6 +2170,7 @@ mod tests {
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
             codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
+            codex: "codex".into(),
         })
         .unwrap();
         let (_, _, _, page) = get(&hub, "/login", None).await;
@@ -2281,7 +2273,8 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
     }
 
-    fn test_hub(d: &Path, claude: PathBuf) -> Arc<Hub> {
+    /// A hub with a login key, two targets, and Codex accounts 1 and 2 allowed on `server`.
+    pub(super) fn test_hub(d: &Path, claude: PathBuf) -> Arc<Hub> {
         std::fs::write(d.join("login"), "z".repeat(40)).unwrap();
         Hub::open(HubConfig {
             dir: d.join("hub"),
@@ -2294,6 +2287,7 @@ mod tests {
             login_hint: None,
             targets: vec!["server".into(), "laptop".into()],
             codex_accounts: BTreeMap::from([("server".into(), vec![1, 2])]),
+            codex: "codex".into(),
         })
         .unwrap()
     }
