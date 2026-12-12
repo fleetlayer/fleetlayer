@@ -16,6 +16,7 @@
 //! again; `program`, the `opencode` command for transcripts (default `opencode`).
 
 mod codex;
+mod codex_local;
 mod elicit;
 mod files;
 mod hooks;
@@ -213,6 +214,8 @@ struct Plugin {
     problem: Mutex<Option<String>>,
     /// Codex: its sign-in changed while threads work, so its daemon restarts once none does.
     codex_restart: Mutex<Option<String>>,
+    /// Codex: the sessions that run their agent in-process, outside the daemon (`codex_local`).
+    codex_local: Mutex<Vec<codex_local::Local>>,
 }
 
 impl Plugin {
@@ -240,6 +243,24 @@ impl Plugin {
                     session_id: id,
                     cwd: t.cwd,
                     title: t.name,
+                    updated_at: None,
+                    meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
+                });
+            }
+            // A TUI that runs its agent itself: read from its rollout; messages are typed into its pane.
+            for l in self.codex_local.lock().expect("codex_local").iter() {
+                let meta = SessionMeta {
+                    harness: harness.clone(),
+                    address: l.address.clone(),
+                    deliverable: Some(false),
+                    status: Some(l.status),
+                    model: l.model.as_deref().map(codex_model),
+                    ..Default::default()
+                };
+                out.push(SessionInfo {
+                    session_id: l.id.clone(),
+                    cwd: l.cwd.clone(),
+                    title: None,
                     updated_at: None,
                     meta: Some(ext::meta_with(meta_key::SESSION, &meta)),
                 });
@@ -1442,6 +1463,30 @@ async fn follow_codex(plugin: Arc<Plugin>, peer: Peer) {
     }
 }
 
+/// Look for Codex TUIs that run their agent in-process every few seconds (`codex_local`), and say when they start,
+/// end, or start or finish a turn.
+async fn follow_codex_local(plugin: Arc<Plugin>, peer: Peer) {
+    let Ok(s) = plugin.s() else { return };
+    let dir = s.dir.clone();
+    while !peer.is_closed() {
+        // The threads the daemon lists: one it has loaded but left quiet, which a TUI resumed in-process, is listed
+        // from its rollout instead.
+        let served: HashSet<String> = plugin.codex.listed().into_iter().map(|(id, _)| id).collect();
+        let d = dir.clone();
+        let found = tokio::task::spawn_blocking(move || codex_local::sessions(&d, &served)).await.unwrap_or_default();
+        let changed = {
+            let mut held = plugin.codex_local.lock().expect("codex_local");
+            let changed = *held != found;
+            *held = found;
+            changed
+        };
+        if changed {
+            peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
 /// Listen for the hooks, and say when sessions start, end or change what they wait on.
 async fn follow_hooks(plugin: Arc<Plugin>, peer: Peer) {
     let Ok(s) = plugin.s() else { return };
@@ -1543,6 +1588,7 @@ impl Handler for Shared {
                     if kind == Kind::Codex {
                         let _ = files::make_private_dir(&plugin.s()?.state);
                         tokio::spawn(follow_codex(plugin.clone(), peer.clone()));
+                        tokio::spawn(follow_codex_local(plugin.clone(), peer.clone()));
                         tokio::spawn(watch_codex_signin(plugin.clone(), peer.clone()));
                     } else if kind == Kind::Cursor || kind == Kind::Gemini {
                         let s = plugin.s()?;
@@ -1778,6 +1824,7 @@ async fn main() {
                 tracker: Mutex::default(),
                 problem: Mutex::default(),
                 codex_restart: Mutex::default(),
+                codex_local: Mutex::default(),
             };
             fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(plugin)))).await;
         }
@@ -1881,6 +1928,7 @@ mod tests {
             tracker: Mutex::default(),
             problem: Mutex::default(),
             codex_restart: Mutex::default(),
+            codex_local: Mutex::default(),
         };
         let _ = p.settings.set(Settings {
             home: home.into(),

@@ -54,6 +54,14 @@ too: the parent's `CollabAgentToolCall` spawns give each one's task and nickname
 session of its own, and an approval it asks for shows on its parent's session. The daemon's short-lived threads (a
 title's, `ephemeral`) are left alone.
 
+**A Codex started by hand without the daemon** (`codex`, or `codex resume <id>` in a terminal with no daemon running)
+runs its agent inside the TUI, where the daemon never sees it. The plugin still lists it. Such a TUI keeps its rollout
+file open while it runs, so every few seconds the plugin looks for rollouts under `$CODEX_HOME/sessions` that one of
+the same user's Codex processes holds open (on Linux from `/proc`, on macOS with `lsof`), leaving out the daemon's own.
+Each one becomes a session read from its rollout: its folder, its model, and whether a turn is running. The node joins
+it to its terminal tab by folder, so the tab gets its transcript, summary and done notice. Messages to it are typed
+into its tab, since nothing outside the TUI can reach its agent. The session goes when the TUI exits.
+
 Its accounts' usage is published as `codex.usage` and `codex.tokens` readings
 ([protocol, readings](../protocol.md#9-readings)), which needs `grants: [reading.publish]` on its entry. Without the
 grant the node drops them and the plugin's status says why.
