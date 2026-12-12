@@ -24,8 +24,8 @@ Orca runs you. On a machine whose node has the Orca plugin:
 - **Starting a session in Orca:** `fleetlayer session start --manager orca --tab <name> --cwd <folder>`, with a folder
   inside a worktree Orca knows (refused otherwise, naming Orca's worktrees). It opens as a background tab in that
   worktree, with the node's settings for the agent, not Orca's Agent permissions. Resume works the same way
-  (`fleetlayer session resume <id> --manager orca`). `--chat` opens it in Orca's chat panel instead, with Orca's own
-  chat permission mode and account (node.yaml's permission mode is for terminals). Any other node.yaml or preset
+  (`fleetlayer session resume <id> --manager orca`). `--chat` opens it in Orca's chat panel instead, under the `--tab` name, with
+  Orca's own chat permission mode and account (node.yaml's permission mode is for terminals). Any other node.yaml or preset
   argument refuses the chat, naming it: start that session in a terminal. The chat has Fleetlayer's tools only if Claude Code's settings name its MCP server.
 - **Watching another agent's Orca terminal:** `fleetlayer attach <name>@<node>` (`--observe` to only watch). The
   screen is plain text, read a few times a second; a chat has no terminal, so read it with `fleetlayer transcript`.

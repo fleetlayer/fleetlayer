@@ -33,7 +33,7 @@ have no channel of their own.
   the same after a `/clear`, and a Claude Code chat is matched to its own session ID like a terminal's. Messages go
   through Orca's chat (`agent.send`), which queues one behind a turn that's running, so a chat waiting on you takes
   messages too. Interrupting is Orca's Stop; closing closes the chat in Orca, which keeps the conversation for you to
-  open again. Sessions you start from the fleet still open in a terminal.
+  open again. Sessions you start from the fleet open in a terminal unless you ask for a chat.
 - **Status.** From the status Orca keeps for each agent: `working`, `done` when it finished a turn, and `blocked` when
   it waits on you (a permission prompt, or a question it asked). Orca's local socket doesn't send changes, so the
   plugin reads them every 2 seconds while an agent works or waits on you, every 5 seconds when all is quiet, and every
@@ -50,7 +50,9 @@ have no channel of their own.
   the worktrees: add the repository in Orca first. Without `--manager`, a session opens in the first session manager
   in `node.yaml` that can open one, and `fleetlayer up` lists Orca after herdr, Rex and tmux.
 - **Starting as a chat.** Add `--chat` to open Claude Code in Orca's chat panel instead of a terminal, with the first
-  prompt sent once the chat is ready. Orca runs a chat its own way: it takes its permission mode and its account from
+  prompt sent once the chat is ready. The chat takes the session's name, in the fleet and in Orca's chat list, and
+  keeps it whatever title Claude Code gives the conversation. The plugin keeps the names of the chats it opened in
+  `chat-names.json` in its state folder, so they survive a restart. Orca runs a chat its own way: it takes its permission mode and its account from
   Orca's chat settings (Agent permissions), like a chat you open in Orca yourself, and only a model and an effort from
   Fleetlayer. A permission mode in `node.yaml`'s arguments for Claude Code (`--dangerously-skip-permissions`,
   `--permission-mode`) is for terminals and goes unused. Any other argument there or in a preset's `args:` (a
@@ -118,6 +120,7 @@ plugins:
     config:
       # user_data: ~/.config/orca   # Orca's profile folder (default: Orca's own, or $ORCA_USER_DATA_PATH)
       # claude_dir: ~/.claude       # where Claude Code keeps its session registry
+      # state_dir: ~/.local/state/fleetlayer/orca   # the names of the chats it opened
 ```
 
 ## Testing it
