@@ -377,6 +377,10 @@ dialog[open]::backdrop { animation: fade-in var(--dur-med) var(--ease-out); }
 .step.is-failed h3 { color: var(--color-ink); }
 .step.is-failed .step-content { display: none; }
 
+/* Steps shown all at once (a ChatGPT sign-in's code): each one's text stays open. */
+.steps.is-all .step-content { display: block; }
+.steps.is-all .step h3 { color: var(--color-ink); }
+.device-code { font-size: var(--text-xl); letter-spacing: 0.08em; }
 .code-row { display: flex; gap: var(--space-2xs); }
 .code-row .input { flex: 1; font-family: var(--font-mono); font-size: var(--text-sm); }
 .waiting { display: flex; align-items: center; gap: var(--space-2xs); font-size: var(--text-sm); color: var(--color-ink-2); }

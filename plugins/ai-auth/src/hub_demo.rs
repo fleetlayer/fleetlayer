@@ -1,6 +1,6 @@
 //! `fleetlayer-ai-auth demo [--listen <addr>]`: the hub's page with made-up accounts, for screenshots and for trying
 //! the page out. Four Claude accounts in different states (one about to need signing in again, one whose sign-in
-//! stopped working with a sign-in waiting for its code, an overflow account), two Codex accounts and the machines that
+//! stopped working with a sign-in waiting for its code, an overflow account), three Codex accounts and the machines that
 //! use them, on a clock pinned to 1 December 2026, so two runs show the same page pixel for pixel.
 //!
 //! Nothing real: the people are at example.com, the tokens are made up and never sent anywhere, the hub's folder and
@@ -58,7 +58,12 @@ pub async fn run(args: &[String]) -> anyhow::Result<()> {
         login_hint: Some("The login key is in your password manager, under \u{201c}AI auth hub\u{201d}.".into()),
         heartbeat: None,
         targets: ["build-1", "build-2", "laptop"].map(String::from).to_vec(),
-        codex_accounts: BTreeMap::from([("build-1".into(), vec![1]), ("build-2".into(), vec![2])]),
+        codex_accounts: BTreeMap::from([
+            ("build-1".into(), vec![1]),
+            ("build-2".into(), vec![2]),
+            ("laptop".into(), vec![3]),
+        ]),
+        codex: "codex".into(),
     };
     let hub = Hub::open(cfg)?;
     seed(&hub, at).await?;
@@ -105,6 +110,7 @@ async fn seed(hub: &Arc<Hub>, at: Timestamp) -> anyhow::Result<()> {
             label: Some("Team API key".into()),
             added_at: at - days(20),
             expires_at: None,
+            chatgpt: None,
         },
     );
     store.codex.insert(
@@ -115,6 +121,27 @@ async fn seed(hub: &Arc<Hub>, at: Timestamp) -> anyhow::Result<()> {
             label: Some("robin@example.com".into()),
             added_at: at - days(80),
             expires_at: Some(at + days(10)),
+            chatgpt: None,
+        },
+    );
+    // A ChatGPT Pro sign-in the hub made, renewed yesterday.
+    store.codex.insert(
+        3,
+        CodexAccount {
+            kind: Kind::Chatgpt,
+            secret: format!("demo-chatgpt-access-{}5b2d", "x".repeat(40)),
+            label: Some("sam@example.com".into()),
+            added_at: at - days(12),
+            expires_at: Some(at + days(9)),
+            chatgpt: Some(crate::chatgpt::Held {
+                tokens: json!({"account_id": "demo"}),
+                home: "demo".into(),
+                plan: Some("pro".into()),
+                email: Some("sam@example.com".into()),
+                refreshed_at: Some(at - days(1)),
+                refresh_error: None,
+                tried_at: Some(at - days(1)),
+            }),
         },
     );
     *hub.store.lock().await = store.clone();
@@ -136,14 +163,13 @@ async fn seed(hub: &Arc<Hub>, at: Timestamp) -> anyhow::Result<()> {
     let reading_at = (at - SignedDuration::from_mins(4)).to_string();
     let mut seen = hub.codex_seen.lock().await;
     let mut health = hub.codex_health.lock().await;
-    for (node, number) in [("build-1", 1), ("build-2", 2)] {
+    for (node, number) in [("build-1", 1), ("build-2", 2), ("laptop", 3)] {
         seen.insert(
             node.into(),
             json!({"optedIn": true, "managed": true, "number": number, "account": number, "at": reading_at}),
         );
         health.insert(node.into(), json!({"ok": true, "at": reading_at}));
     }
-    seen.insert("laptop".into(), json!({"optedIn": false, "managed": false, "at": reading_at}));
     drop((seen, health));
 
     // Account 4's sign-in, started and waiting for the code from its link.
@@ -171,7 +197,7 @@ async fn seed(hub: &Arc<Hub>, at: Timestamp) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    /// The demo's page shows four accounts in their states, two Codex accounts and three machines, with days counted
+    /// The demo's page shows four accounts in their states, three Codex accounts and three machines, with days counted
     /// from the pinned moment, and its flow waits for a code.
     #[tokio::test]
     async fn the_demo_shows_made_up_accounts_on_a_pinned_clock() {
@@ -191,6 +217,7 @@ mod tests {
             heartbeat: None,
             targets: vec![],
             codex_accounts: BTreeMap::new(),
+            codex: "codex".into(),
         })
         .unwrap();
         seed(&hub, at).await.unwrap();
@@ -201,8 +228,9 @@ mod tests {
         assert_eq!(accounts[1]["signInWarn"], true);
         assert_eq!(accounts[3]["tokenDaysLeft"], 14);
         assert!(accounts.iter().all(|a| a["tokenWrongAccount"] == false));
-        assert_eq!(st["codex"].as_array().unwrap().len(), 2);
+        assert_eq!(st["codex"].as_array().unwrap().len(), 3);
         assert_eq!(st["codex"][1]["daysLeft"], 10);
+        assert_eq!((st["codex"][2]["plan"].as_str(), st["codex"][2]["warn"].as_bool()), (Some("pro"), Some(false)));
         assert_eq!(st["codexMachines"].as_array().unwrap().len(), 3);
         assert_eq!(st["flows"][0]["slot"], 4);
         assert_eq!(hub.flow_json("demo-flow").await.unwrap()["stage"], "link");

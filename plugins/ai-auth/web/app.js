@@ -197,10 +197,16 @@ function render() {
 
 // ------------------------------------------------------------------ Codex
 
-const KIND_LABEL = { apiKey: 'API key', accessToken: 'Access token' };
+const KIND_LABEL = { apiKey: 'API key', accessToken: 'Access token', chatgpt: 'ChatGPT' };
+const PLAN_LABEL = { plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu', go: 'Go', free: 'Free' };
 
 function codexExpiry(c) {
   if (c.expired) return { tone: 'bad', text: 'Expired', sub: `on ${fmtDate(c.expiresAt)}` };
+  // The hub renews a ChatGPT sign-in itself: only a renewal that failed is news.
+  if (c.kind === 'chatgpt') {
+    if (c.refreshError) return { tone: c.daysLeft != null && c.daysLeft < 5 ? 'bad' : 'warn', text: "Couldn't renew", sub: c.refreshError };
+    return { tone: 'ok', text: 'Renewed by the hub', sub: c.refreshedAt ? `last on ${fmtDate(c.refreshedAt)}` : '' };
+  }
   if (c.daysLeft == null) return { tone: 'ok', text: c.kind === 'apiKey' ? "Doesn't expire" : 'Expiry not given' };
   return { tone: c.warn ? 'warn' : 'ok', text: `${days(c.daysLeft)} left`, sub: fmtDate(c.expiresAt) };
 }
@@ -214,11 +220,17 @@ function codexMachinesStat(c) {
   return { tone: 'ok', text: on.length === 1 ? names : `${on.length} machines`, sub: on.length === 1 ? '' : names };
 }
 
+function codexMeta(c) {
+  const kind = `<span class="tier">${KIND_LABEL[c.kind] || esc(c.kind)}</span>`;
+  if (c.kind === 'chatgpt') return c.plan ? `${kind} ${esc(PLAN_LABEL[c.plan] || c.plan)}` : kind;
+  return `${kind} ending ${esc(c.last4)}`;
+}
+
 function codexRow(c) {
   const name = c.label || `Codex account ${c.number}`;
   return `<article class="acct" data-codex="${c.number}">
     <div class="acct-id"><span class="num" aria-label="Codex account ${c.number}">${c.number}</span>
-      <div class="who"><div class="email" title="${esc(name)}">${esc(name)}</div><div class="meta"><span class="tier">${KIND_LABEL[c.kind] || esc(c.kind)}</span> ending ${esc(c.last4)}</div></div></div>
+      <div class="who"><div class="email" title="${esc(name)}">${esc(name)}</div><div class="meta">${codexMeta(c)}</div></div></div>
     <dl class="acct-stats">${stat('Expires', codexExpiry(c))}${stat('Used on', codexMachinesStat(c))}</dl>
     <div class="acct-actions"><button class="icon-btn" type="button" data-act="codex_delete" data-number="${c.number}" aria-label="Delete Codex account ${c.number}">${icon('trash')}</button></div>
   </article>`;
@@ -242,7 +254,8 @@ function renderCodex() {
 }
 
 const codexDlg = $('#codex-dlg');
-const codexKind = () => (codexDlg.querySelector('input[name="kind"]:checked') || {}).value || 'apiKey';
+const codexKind = () => (codexDlg.querySelector('input[name="kind"]:checked') || {}).value || 'chatgpt';
+let codexWaiting = null;
 
 function codexError(msg) {
   const e = $('#codex-error');
@@ -251,22 +264,91 @@ function codexError(msg) {
   $('#codex-secret').setAttribute('aria-invalid', msg ? 'true' : 'false');
 }
 
+// The fields for the kind chosen: a ChatGPT sign-in has nothing to paste, only a code to get.
+function codexShowKind() {
+  const k = codexKind();
+  $('#codex-secret-row').hidden = k === 'chatgpt';
+  $('#codex-days-row').hidden = k !== 'accessToken';
+  $('#codex-save').textContent = k === 'chatgpt' ? 'Get a code' : 'Add';
+}
+
+// Between asking for a code and Codex saying the sign-in completed: the form gives way to the code.
+function codexShowWait(w) {
+  $('.codex-fields', codexDlg).hidden = !!w;
+  $('#codex-wait').hidden = !w;
+  $('#codex-save').hidden = !!w;
+  $('.dlg-sub', codexDlg).textContent = w ? 'The hub keeps this sign-in and renews it for the machines.' : 'It goes, sealed, to the machines that opted in.';
+  if (!w) return;
+  const safe = /^https:\/\/[^\s"'<>]+$/.test(w.url);
+  $('#codex-wait-link').innerHTML = safe
+    ? `<a class="btn btn-primary" href="${esc(w.url)}" target="_blank" rel="noopener noreferrer">${icon('external')}Open ${esc(w.url.replace(/^https:\/\//, ''))}</a>`
+    : esc(w.url);
+  $('#codex-wait-code').innerHTML = `${esc(w.code)}<button class="icon-btn copy-btn" type="button" data-copy="${esc(w.code)}" aria-label="Copy the code" title="Copy">${icon('copy')}</button>`;
+}
+
 function openCodexAdd() {
   $('#codex-form').reset();
   codexError('');
-  $('#codex-days-row').hidden = true;
+  codexWaiting = null;
+  codexShowWait(null);
+  codexShowKind();
   codexDlg.showModal();
-  $('#codex-secret').focus();
+}
+
+async function codexPoll(id) {
+  while (codexWaiting === id) {
+    await new Promise((r) => setTimeout(r, 2000));
+    if (codexWaiting !== id) return;
+    let st;
+    try { st = await api(`/api/codex/chatgpt/${id}`); } catch (err) { if (err.status === 401) return; continue; }
+    if (st.state === 'waiting') continue;
+    codexWaiting = null;
+    if (st.state === 'done') {
+      $('#codex-form').reset();
+      codexDlg.close();
+      toast(`Signed in as Codex account ${st.number}. The machines set to use that account switch over within a minute.`);
+      await load();
+    } else {
+      codexShowWait(null);
+      codexError(st.error || "The sign-in didn't complete.");
+    }
+    return;
+  }
 }
 
 codexDlg.addEventListener('change', (e) => {
-  if (e.target.name === 'kind') $('#codex-days-row').hidden = codexKind() !== 'accessToken';
+  if (e.target.name === 'kind') codexShowKind();
+});
+codexDlg.addEventListener('click', (e) => {
+  const el = e.target.closest('.copy-btn[data-copy]');
+  if (!el) return;
+  // The dialog sits in the top layer, above the page's toast: say so on the button itself.
+  navigator.clipboard.writeText(el.dataset.copy).then(() => {
+    el.innerHTML = icon('check');
+    el.title = 'Copied';
+    setTimeout(() => { el.innerHTML = icon('copy'); el.title = 'Copy'; }, 1500);
+  }, () => { el.title = "Couldn't copy: select the code instead"; });
 });
 $('#codex-cancel').addEventListener('click', () => { $('#codex-form').reset(); codexDlg.close(); });
-codexDlg.addEventListener('close', () => { $('#codex-secret').value = ''; });
+codexDlg.addEventListener('close', () => { $('#codex-secret').value = ''; codexWaiting = null; });
 $('#codex-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = $('#codex-save');
+  if (codexKind() === 'chatgpt') {
+    btn.classList.add('is-loading');
+    codexError('');
+    try {
+      const w = await api('/api/codex/chatgpt', { method: 'POST', body: { label: $('#codex-label').value || null } });
+      codexWaiting = w.id;
+      codexShowWait(w);
+      codexPoll(w.id);
+    } catch (err) {
+      if (err.status !== 401) codexError(err.message);
+    } finally {
+      btn.classList.remove('is-loading');
+    }
+    return;
+  }
   const daysText = $('#codex-days').value.trim();
   const body = {
     kind: codexKind(),
@@ -402,9 +484,11 @@ function askDeleteCodex(number) {
   $('#confirm-title').textContent = `Delete Codex account ${number}?`;
   $('#confirm-sub').textContent = c.label || '';
   $('#confirm-text').textContent = `Every machine signed in with it signs Codex out.`;
-  $('#confirm-note').textContent = c.kind === 'apiKey'
-    ? 'The key stays valid until you revoke it at platform.openai.com.'
-    : 'The token stays valid until you revoke it at chatgpt.com/admin/access-tokens.';
+  $('#confirm-note').textContent = c.kind === 'chatgpt'
+    ? 'The hub signs out of this ChatGPT account at OpenAI too, so the tokens the machines held stop working.'
+    : c.kind === 'apiKey'
+      ? 'The key stays valid until you revoke it at platform.openai.com.'
+      : 'The token stays valid until you revoke it at chatgpt.com/admin/access-tokens.';
   confirmDlg.showModal();
   $('#confirm-no').focus();
 }

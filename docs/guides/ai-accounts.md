@@ -9,9 +9,10 @@ This guide explains why that happens and sets up what the author runs instead: o
 that holds the sign-ins for your own accounts, a year-long setup token per account sent to each of your machines, and
 each account's usage visible everywhere, so an account rotator moves sessions before an account runs out.
 
-The hub handles Claude accounts, and the author's fleet runs on it. It also sends Codex an OpenAI API key or a Codex
-access token on the machines that opt in ([Codex sign-ins](../plugins/ai-auth.md#codex-sign-ins)); a
-ChatGPT sign-in for Codex can't be shared yet.
+The hub handles Claude accounts, and the author's fleet runs on it. It also signs Codex in on the machines that opt
+in, with your ChatGPT Plus or Pro plan, an OpenAI API key or a Codex access token ([Codex
+sign-ins](../plugins/ai-auth.md#codex-sign-ins)). For a ChatGPT plan, the hub signs in once and is the only thing that
+renews the sign-in, so your machines never sign each other out.
 
 ## Why sign-ins break when they're shared
 
@@ -223,6 +224,12 @@ with the account's. A token made for the wrong account is refused ("That token i
 
 The hub warns before anything expires: from day 25 for a normal sign-in (which only the hub uses, for usage), and a
 month ahead for a setup token. The page then offers **Sign in** or **Make token** for that account.
+
+For Codex on your ChatGPT plan, press **Add Codex account** and keep **ChatGPT sign-in** chosen, then **Get a code**.
+Open the OpenAI page it links to, sign in with your ChatGPT account and enter the code. The account appears on the hub's
+page once you're done. Each machine that should use it sets `codex: true` in its ai-auth `config:`, and the hub's
+config allows it the account (`codex_accounts`, on [the plugin's page](../plugins/ai-auth.md#codex-sign-ins)). The hub
+needs Codex installed for this, since it signs in and renews through Codex itself.
 
 ## 6. Use the accounts
 

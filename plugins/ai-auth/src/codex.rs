@@ -1,20 +1,23 @@
 //! Codex sign-ins, beside Claude's: the hub keeps each Codex account's credential and sends it, sealed, to the nodes
 //! that opted in; each of those signs Codex in with it.
 //!
-//! Two kinds of credential, both long-lived and safe to use on many machines at once, with nothing to refresh:
+//! Three kinds of credential:
 //! - an OpenAI Platform **API key** (`sk-…`), billed per token;
 //! - a **Codex access token** (ChatGPT Business and Enterprise workspaces, made at chatgpt.com/admin/access-tokens,
-//!   valid for the days its maker chose), which runs as its maker.
-//!
-//! A ChatGPT sign-in (Plus or Pro) isn't one of them: its refresh token works once, so whichever machine refreshes it
-//! first signs the others out. Each machine signs in to that by hand.
+//!   valid for the days its maker chose), which runs as its maker;
+//! - a **ChatGPT sign-in** (Plus or Pro), which the hub makes itself with Codex's device code (`chatgpt.rs`). Its
+//!   refresh token works once, so whichever machine refreshes it first signs the others out: it never leaves the
+//!   hub's own Codex folder, and only the hub refreshes. Machines get its access token (about ten days) with no
+//!   refresh token, and a fresh one each time the hub refreshes. Codex runs on that and never tries to refresh it.
 //!
 //! A node applies a sign-in only with `codex: true` in its own config, so a hub can never take over a machine's own
 //! sign-in without that machine saying so. It signs in through Codex's own command (`codex login --with-api-key` or
 //! `--with-access-token`, the secret on stdin), so the credential lands wherever Codex keeps it (its `auth.json` or the
-//! keyring), and remembers in `codex-managed.json` (no secret: a digest of it) which sign-in it made, so it signs out
-//! only that one. Codex's daemon reads its sign-in once, when it starts, so the node then touches
-//! [`signal_file`]: the harness plugin restarts the daemon once no thread is working.
+//! keyring). A ChatGPT sign-in has no such command, so the node writes Codex's `auth.json` itself, and needs Codex to
+//! keep its sign-in in that file (Codex's default). It remembers in `codex-managed.json` (no secret: a digest of it)
+//! which sign-in it made, so it signs out only that one. Codex's daemon reads its sign-in once, when it starts, so the
+//! node then touches [`signal_file`]: the harness plugin restarts the daemon once no thread is working. (A fresh token
+//! for the same ChatGPT sign-in needs no restart: the old one still works, and Codex reads the file again on a 401.)
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -43,14 +46,18 @@ const TIMEOUT: Duration = Duration::from_secs(120);
 pub enum Kind {
     ApiKey,
     AccessToken,
+    /// A ChatGPT sign-in the hub made itself (`chatgpt.rs`): never pasted.
+    Chatgpt,
 }
 
 impl Kind {
-    /// `codex login`'s flag that reads this kind from stdin.
-    fn login_flag(self) -> &'static str {
+    /// `codex login`'s flag that reads this kind from stdin; None for a ChatGPT sign-in, which is written to
+    /// `auth.json`.
+    fn login_flag(self) -> Option<&'static str> {
         match self {
-            Kind::ApiKey => "--with-api-key",
-            Kind::AccessToken => "--with-access-token",
+            Kind::ApiKey => Some("--with-api-key"),
+            Kind::AccessToken => Some("--with-access-token"),
+            Kind::Chatgpt => None,
         }
     }
 
@@ -58,6 +65,7 @@ impl Kind {
         match self {
             Kind::ApiKey => "API key",
             Kind::AccessToken => "access token",
+            Kind::Chatgpt => "ChatGPT sign-in",
         }
     }
 }
@@ -72,9 +80,13 @@ pub struct Account {
     #[serde(default)]
     pub label: Option<String>,
     pub added_at: Timestamp,
-    /// When an access token stops working, as its maker chose; None when not given (API keys don't expire).
+    /// When an access token stops working, as its maker chose; None when not given (API keys don't expire). For a
+    /// ChatGPT sign-in, when its current access token does.
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
+    /// A ChatGPT sign-in only: what the hub knows of it, beside the access token in `secret`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chatgpt: Option<crate::chatgpt::Held>,
 }
 
 /// One account in the bundle.
@@ -88,11 +100,18 @@ pub struct Delivered {
     pub label: Option<String>,
     #[serde(default)]
     pub expires_at: Option<Timestamp>,
+    /// A ChatGPT sign-in only: Codex's `tokens` for `auth.json`, with the access token in `secret` and no refresh
+    /// token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<Value>,
 }
 
 /// The secret as pasted, checked: one line of printable characters, of a plausible length, and an API key that looks
 /// like one (Platform keys start `sk-`). Never echoes the secret in its errors.
 pub fn check_secret(kind: Kind, pasted: &str) -> Result<String, String> {
+    if kind == Kind::Chatgpt {
+        return Err("A ChatGPT sign-in isn't pasted: the hub signs in itself, with a code you enter at OpenAI.".into());
+    }
     let s = pasted.trim();
     if s.is_empty() {
         return Err(format!("Paste the {}.", kind.title()));
@@ -161,6 +180,7 @@ pub fn for_node(
                 secret: a.secret.clone(),
                 label: a.label.clone(),
                 expires_at: a.expires_at,
+                tokens: a.chatgpt.as_ref().map(|c| c.tokens.clone()),
             })
             .into_iter()
             .collect(),
@@ -178,9 +198,14 @@ pub fn clean(text: &str) -> String {
 /// An account as the page shows it: never its secret, only its last four characters.
 pub fn shown(number: u32, a: &Account, now: Timestamp, machines: &[Value]) -> Value {
     let left = days_left(a.expires_at, now);
+    // A ChatGPT sign-in's token is renewed by the hub every few days: only a failed renewal is warned about.
+    let renewed = a.chatgpt.is_some();
     json!({"number": number, "kind": a.kind, "label": a.label, "last4": last4(&a.secret), "addedAt": a.added_at,
         "expiresAt": a.expires_at, "daysLeft": left, "expired": left.is_some_and(|d| d < 0),
-        "warn": left.is_some_and(|d| d < WARN_DAYS), "machines": machines})
+        "warn": !renewed && left.is_some_and(|d| d < WARN_DAYS), "machines": machines,
+        "plan": a.chatgpt.as_ref().and_then(|c| c.plan.clone()),
+        "refreshedAt": a.chatgpt.as_ref().and_then(|c| c.refreshed_at),
+        "refreshError": a.chatgpt.as_ref().and_then(|c| c.refresh_error.clone())})
 }
 
 /// What's wrong with the hub's Codex accounts and the machines' sign-ins, for its heartbeat: an expired account, and
@@ -196,6 +221,12 @@ pub fn problems(
     for (n, a) in accounts {
         if a.expires_at.is_some_and(|e| e <= now) {
             out.push(format!("Codex account {n}'s {} has expired", a.kind.title()));
+        } else if let Some(c) = &a.chatgpt
+            && days_left(a.expires_at, now).is_some_and(|d| d < crate::chatgpt::ALERT_DAYS)
+        {
+            // Renewed a week ahead, so fewer days left means renewals fail or don't run.
+            let why = c.refresh_error.as_deref().map_or_else(|| "the hub hasn't tried".to_string(), clean);
+            out.push(format!("Codex account {n}'s ChatGPT sign-in hasn't been renewed: {why}"));
         }
     }
     for (node, h) in health {
@@ -358,34 +389,39 @@ async fn login_status(bin: &str) -> String {
     }
 }
 
-/// Whose sign-in Codex has now, by what's known for sure: the hub's credential found in `auth.json` (any value whose
-/// digest matches) is ours; another API key there, or a ChatGPT sign-in's tokens (which the hub never makes), or no
-/// sign-in at all is not; anything else (a credential in the keyring, a form not recognised) is unknown. Never guessed
-/// from `codex login status`'s wording, which changes between versions.
-async fn whose(cfg: &NodeCfg, m: &Managed) -> Whose {
-    // Codex set to keep sign-ins in the keyring, or to choose for itself (`auto`): an `auth.json` beside it may be
-    // left over, and says nothing. (Its default is `file`.)
+/// Whether Codex is set to keep sign-ins in the keyring, or to choose for itself (`auto`): then an `auth.json` beside
+/// it may be left over, and says nothing, and one written there isn't what Codex uses. (Its default is `file`.)
+fn keyring(cfg: &NodeCfg) -> bool {
     let config = std::fs::read_to_string(cfg.codex_home.join("config.toml")).unwrap_or_default();
-    let keyring = config.lines().any(|l| {
+    config.lines().any(|l| {
         let l = l.split('#').next().unwrap_or_default().replace(' ', "");
         l == "cli_auth_credentials_store=\"keyring\"" || l == "cli_auth_credentials_store=\"auto\""
-    });
-    let auth: Option<Value> = if keyring {
+    })
+}
+
+/// Whose sign-in Codex has now, by what's known for sure: the hub's credential found in `auth.json` (any value whose
+/// digest matches) is ours, as is a ChatGPT sign-in whose access token is the hub's; another API key or ChatGPT
+/// sign-in there, or no sign-in at all, is not; anything else (a credential in the keyring, a form not recognised) is unknown. Never guessed
+/// from `codex login status`'s wording, which changes between versions.
+async fn whose(cfg: &NodeCfg, m: &Managed) -> Whose {
+    let auth: Option<Value> = if keyring(cfg) {
         None
     } else {
         std::fs::read(cfg.codex_home.join("auth.json")).ok().and_then(|b| serde_json::from_slice(&b).ok())
     };
     if let Some(a) = &auth {
         let key = a["OPENAI_API_KEY"].as_str().filter(|k| !k.is_empty());
-        let chatgpt = a["tokens"]["access_token"].as_str().is_some_and(|t| !t.is_empty());
+        let access = a["tokens"]["access_token"].as_str().filter(|t| !t.is_empty());
+        let chatgpt =
+            if access.is_some_and(|t| fingerprint(t) == m.fingerprint) { Whose::Ours } else { Whose::NotOurs };
         // The field Codex signs in with, by its mode: never a stale value elsewhere in the file.
         match a["auth_mode"].as_str() {
             Some("apikey") => {
                 return if key.is_some_and(|k| fingerprint(k) == m.fingerprint) { Whose::Ours } else { Whose::NotOurs };
             }
-            // A ChatGPT sign-in, which the hub never makes.
-            Some(mode) if mode.starts_with("chatgpt") => return Whose::NotOurs,
-            _ if chatgpt => return Whose::NotOurs,
+            // A ChatGPT sign-in: the hub's when its access token is.
+            Some(mode) if mode.starts_with("chatgpt") => return chatgpt,
+            _ if access.is_some() => return chatgpt,
             None if key.is_some() => {
                 return if key.is_some_and(|k| fingerprint(k) == m.fingerprint) { Whose::Ours } else { Whose::NotOurs };
             }
@@ -411,6 +447,11 @@ async fn whose(cfg: &NodeCfg, m: &Managed) -> Whose {
 async fn release(cfg: &NodeCfg) -> Result<Left, String> {
     let Some(mut m) = managed(cfg) else { return Ok(Left::Nothing) };
     let left = match whose(cfg, &m).await {
+        // Never `codex logout` for a ChatGPT sign-in: it revokes the access token, which every machine shares.
+        Whose::Ours if m.kind == Kind::Chatgpt => {
+            remove_auth_file(cfg)?;
+            Left::SignedOut
+        }
         Whose::Ours => {
             run(&cfg.bin, &["logout"], None, None).await?;
             Left::SignedOut
@@ -453,7 +494,16 @@ pub async fn apply(cfg: &NodeCfg, delivered: &[Delivered]) -> Result<Applied, St
     if had.as_ref().is_some_and(|m| m.fingerprint == fp && m.number == item.number) {
         return Ok(Applied::Unchanged(item.number));
     }
-    run(&cfg.bin, &["login", item.kind.login_flag()], Some(&format!("{}\n", item.secret)), None).await?;
+    match item.kind.login_flag() {
+        Some(flag) => {
+            run(&cfg.bin, &["login", flag], Some(&format!("{}\n", item.secret)), None).await?;
+        }
+        None => write_chatgpt(cfg, item)?,
+    }
+    // The same ChatGPT sign-in with a fresh token: the daemon carries on with the old one, still good, and reads the
+    // file again on a 401. Anything else is a new sign-in, which it reads only when it starts.
+    let renewed =
+        item.kind == Kind::Chatgpt && had.as_ref().is_some_and(|m| m.kind == Kind::Chatgpt && m.number == item.number);
     let m = Managed {
         number: item.number,
         kind: item.kind,
@@ -465,8 +515,51 @@ pub async fn apply(cfg: &NodeCfg, delivered: &[Delivered]) -> Result<Applied, St
     };
     std::fs::create_dir_all(&cfg.state).map_err(|e| e.to_string())?;
     std::fs::write(managed_path(cfg), serde_json::to_vec_pretty(&m).unwrap_or_default()).map_err(|e| e.to_string())?;
-    touch_signal(cfg);
+    if !renewed {
+        touch_signal(cfg);
+    }
     Ok(Applied::SignedIn(item.number))
+}
+
+/// Sign Codex in with a ChatGPT sign-in from the hub: its tokens in `auth.json` (0600), with no refresh token, so Codex
+/// never refreshes it and nothing here can sign the other machines out.
+fn write_chatgpt(cfg: &NodeCfg, item: &Delivered) -> Result<(), String> {
+    if keyring(cfg) {
+        return Err(
+            "Codex keeps its sign-in in the keyring here (cli_auth_credentials_store in its config.toml), and \
+                    a ChatGPT sign-in from the hub goes in its auth.json: set it to \"file\""
+                .into(),
+        );
+    }
+    let mut tokens =
+        item.tokens.clone().filter(Value::is_object).ok_or("the bundle's ChatGPT sign-in has no tokens")?;
+    tokens["access_token"] = json!(item.secret);
+    tokens["refresh_token"] = json!("");
+    let auth = json!({"auth_mode": "chatgpt", "OPENAI_API_KEY": null, "tokens": tokens,
+        "last_refresh": Timestamp::now().to_string()});
+    std::fs::create_dir_all(&cfg.codex_home).map_err(|e| format!("making Codex's folder: {e}"))?;
+    let path = cfg.codex_home.join("auth.json");
+    let tmp = cfg.codex_home.join(format!(".auth.json.fleetlayer-{}", std::process::id()));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let written = opts.open(&tmp).and_then(|mut f| {
+        std::io::Write::write_all(&mut f, serde_json::to_string_pretty(&auth).unwrap_or_default().as_bytes())?;
+        f.sync_all()
+    });
+    written.and_then(|()| std::fs::rename(&tmp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("writing Codex's auth.json: {e}")
+    })
+}
+
+/// Sign out a ChatGPT sign-in the hub made: its `auth.json` goes, and nothing is revoked.
+fn remove_auth_file(cfg: &NodeCfg) -> Result<(), String> {
+    match std::fs::remove_file(cfg.codex_home.join("auth.json")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("removing Codex's auth.json: {e}")),
+        _ => Ok(()),
+    }
 }
 
 /// The node's window for these secrets ended (`sync/forget`): sign out the sign-in the hub made, and only that one.
@@ -584,6 +677,7 @@ mod tests {
             label: Some("Work".into()),
             added_at: now,
             expires_at: days.map(|d| now + SignedDuration::from_hours(24 * d)),
+            chatgpt: None,
         };
         accounts.insert(1, a(Kind::ApiKey, KEY, None));
         accounts.insert(2, a(Kind::AccessToken, TOKEN, Some(10)));
@@ -651,7 +745,7 @@ mod tests {
     }
 
     fn delivered(number: u32, kind: Kind, secret: &str) -> Delivered {
-        Delivered { number, kind, secret: secret.into(), label: None, expires_at: None }
+        Delivered { number, kind, secret: secret.into(), label: None, expires_at: None, tokens: None }
     }
 
     fn node(d: &Path, enabled: bool, account: u32) -> NodeCfg {
@@ -699,6 +793,55 @@ mod tests {
         assert_eq!(apply(&cfg, &[]).await.unwrap(), Applied::Missing);
         assert_eq!(forget(&cfg).await.unwrap(), Left::Nothing);
         assert_eq!(runs(d.path()), "logout\n", "a sign-in the hub didn't make is never signed out");
+    }
+
+    /// A ChatGPT sign-in is written to Codex's auth.json with no refresh token; a fresh token for it changes the file
+    /// without restarting the daemon; and it's signed out by removing the file, never with `codex logout`, which
+    /// would revoke the token every machine shares.
+    #[tokio::test]
+    async fn a_chatgpt_sign_in_is_written_with_no_refresh_token_and_never_signed_out_with_codex_logout() {
+        let d = tempfile::tempdir().unwrap();
+        let on = node(d.path(), true, 3);
+        let chatgpt = |access: &str| Delivered {
+            tokens: Some(json!({"id_token": "id.jwt.x", "access_token": "stale", "account_id": "acct-1"})),
+            ..delivered(3, Kind::Chatgpt, access)
+        };
+        assert_eq!(apply(&on, &[chatgpt("eyJa.eyJb.first")]).await, Ok(Applied::SignedIn(3)));
+        let file = d.path().join("codex-home/auth.json");
+        let written: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(written["auth_mode"], "chatgpt");
+        assert_eq!(written["tokens"]["access_token"], "eyJa.eyJb.first");
+        assert_eq!(
+            (written["tokens"]["refresh_token"].as_str(), written["tokens"]["account_id"].as_str()),
+            (Some(""), Some("acct-1"))
+        );
+        assert!(written["last_refresh"].as_str().is_some_and(|t| t.parse::<Timestamp>().is_ok()), "{written}");
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&file).unwrap().permissions()) & 0o777,
+            0o600
+        );
+        assert!(d.path().join("signal").exists(), "a new sign-in restarts the daemon");
+        std::fs::remove_file(d.path().join("signal")).unwrap();
+        assert_eq!(account_reading(&on, "n").await["data"]["credential"], "chatgpt");
+        // The hub renewed it: the new token is written, and the daemon carries on.
+        assert_eq!(apply(&on, &[chatgpt("eyJa.eyJb.second")]).await, Ok(Applied::SignedIn(3)));
+        assert!(std::fs::read_to_string(&file).unwrap().contains("eyJa.eyJb.second"));
+        assert!(!d.path().join("signal").exists());
+        // Gone from the bundle: the file goes, and Codex never ran at all.
+        assert_eq!(apply(&on, &[]).await, Ok(Applied::Released(Left::SignedOut)));
+        assert!(!file.exists());
+        assert!(!runs(d.path()).contains("logout") && !runs(d.path()).contains("login --"), "{}", runs(d.path()));
+        // A ChatGPT sign-in of the person's own is never the hub's to remove.
+        assert_eq!(apply(&on, &[chatgpt("eyJa.eyJb.third")]).await, Ok(Applied::SignedIn(3)));
+        auth(d.path(), json!({"auth_mode": "chatgpt", "tokens": {"access_token": "theirs", "refresh_token": "r"}}));
+        assert_eq!(apply(&on, &[]).await, Ok(Applied::Released(Left::Theirs)));
+        assert!(file.exists());
+        // Codex set to keep its sign-in in the keyring: refused, saying how to fix it.
+        std::fs::write(d.path().join("codex-home/config.toml"), "cli_auth_credentials_store = \"keyring\"\n").unwrap();
+        let refused = apply(&on, &[chatgpt("eyJa.eyJb.fourth")]).await.unwrap_err();
+        assert!(refused.contains("keyring") && refused.contains("file"), "{refused}");
+        assert!(check_secret(Kind::Chatgpt, "anything-at-all-long-enough").is_err(), "never pasted");
     }
 
     #[tokio::test]

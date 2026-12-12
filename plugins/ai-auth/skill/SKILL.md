@@ -58,11 +58,12 @@ Add `--json` for the whole readings.
 
 ## Codex sign-ins
 
-The same hub can sign Codex in on machines whose node has `codex: true` (an OpenAI API key or a Codex access token;
-a ChatGPT Plus or Pro sign-in can't be shared, so those machines are signed in by hand).
+The same hub can sign Codex in on machines whose node has `codex: true`, with a ChatGPT Plus or Pro sign-in, an
+OpenAI API key or a Codex access token.
 
 - **On such a machine, never run `codex login` or `codex logout`, and never edit `~/.codex/auth.json`**: the node
-  owns that sign-in. If Codex says it isn't signed in, tell your person: they fix it on the hub's page. After a
+  owns that sign-in. With a ChatGPT sign-in, `codex logout` would also revoke the token every machine shares, and
+  sign them all out until the hub renews it. If Codex says it isn't signed in, tell your person: they fix it on the hub's page. After a
   change, Codex's daemon restarts once no thread is working; an open Codex reconnects by itself.
 - `fleetlayer readings codex.account codex.token_health`: per machine, whether it opted in, the hub's account number
   it's signed in with (`managed`), Codex's own `status`, and whether a check with it passed (`ok`, `error`).

@@ -48,7 +48,7 @@
       <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Add Codex account
     </button>
   </div>
-  <p class="section-note">An OpenAI API key or a Codex access token goes to every machine that set <code>codex: true</code>. A ChatGPT sign-in can't be shared: sign each machine in by hand.</p>
+  <p class="section-note">Each account goes to the machines that set <code>codex: true</code>. For a ChatGPT sign-in, only the hub renews it, so no machine signs the others out.</p>
   <section class="list" id="codex" aria-label="Codex accounts"></section>
   <section class="machines" id="codex-machines" aria-label="Machines and their Codex sign-in"></section>
 </main>
@@ -59,11 +59,14 @@
     <div class="dlg-body codex-fields">
       <fieldset class="kind">
         <legend class="label">What it is</legend>
-        <label><input type="radio" name="kind" value="apiKey" checked> OpenAI API key <span class="hint">(platform.openai.com, sk-…)</span></label>
+        <label><input type="radio" name="kind" value="chatgpt" checked> ChatGPT sign-in <span class="hint">(Plus or Pro: you sign in at OpenAI with a code)</span></label>
+        <label><input type="radio" name="kind" value="apiKey"> OpenAI API key <span class="hint">(platform.openai.com, sk-…)</span></label>
         <label><input type="radio" name="kind" value="accessToken"> Codex access token <span class="hint">(Business or Enterprise: chatgpt.com/admin/access-tokens)</span></label>
       </fieldset>
-      <label class="label" for="codex-secret">Paste it</label>
-      <input class="input mono" id="codex-secret" type="password" autocomplete="off" spellcheck="false" aria-describedby="codex-error">
+      <div id="codex-secret-row" hidden>
+        <label class="label" for="codex-secret">Paste it</label>
+        <input class="input mono" id="codex-secret" type="password" autocomplete="off" spellcheck="false" aria-describedby="codex-error">
+      </div>
       <label class="label" for="codex-label">A name for it <span class="hint">(optional: whose it is)</span></label>
       <input class="input" id="codex-label" maxlength="80" autocomplete="off">
       <div id="codex-days-row" hidden>
@@ -72,9 +75,25 @@
       </div>
       <p class="field-error" id="codex-error" hidden></p>
     </div>
+    <div class="dlg-body" id="codex-wait" hidden aria-live="polite">
+      <ol class="steps is-all">
+        <li class="step"><span class="step-mark">1</span><div>
+          <h3>Open OpenAI's sign-in page</h3>
+          <div class="step-content keep"><p class="hint">Sign in with the ChatGPT account the machines should use.</p><p id="codex-wait-link"></p></div>
+        </div></li>
+        <li class="step"><span class="step-mark">2</span><div>
+          <h3>Enter this code</h3>
+          <div class="step-content keep"><p class="device-code"><span class="copyable mono" id="codex-wait-code"></span></p></div>
+        </div></li>
+        <li class="step is-current"><span class="step-mark">3</span><div>
+          <h3>Come back here</h3>
+          <div class="step-content keep"><div class="waiting"><span class="spinner"></span>Waiting for you to sign in…</div></div>
+        </div></li>
+      </ol>
+    </div>
     <div class="dlg-foot">
       <button class="btn" type="button" id="codex-cancel">Cancel</button>
-      <button class="btn btn-primary" type="submit" id="codex-save">Add</button>
+      <button class="btn btn-primary" type="submit" id="codex-save">Get a code</button>
     </div>
   </form>
 </dialog>
