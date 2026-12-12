@@ -488,3 +488,16 @@ fn sources_that_disagree_add_no_use_to_the_pace() {
     }
     assert!(f["outlook"].is_null(), "{f}");
 }
+
+#[test]
+fn a_reset_too_far_off_to_be_real_doesnt_freeze_the_pace() {
+    // 2 points an hour for a day, with one reading half way whose reset is a month away (a clock slip). The readings
+    // after it still count.
+    let now = T0 + DAY;
+    let resets = now + 3 * DAY;
+    let mut rows = steady("a", T0, now, 10.0, 2.0, resets);
+    rows.push(Past { key: "a".into(), ..reading("hub", T0 + 12 * HOUR + MIN, "poll", 34.0, now + 30 * DAY) });
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
+    let pace = t["fleets"]["claude"]["pacePerHour"].as_f64().unwrap();
+    assert!((pace - 2.0).abs() < 0.2, "{pace}");
+}
