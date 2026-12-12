@@ -24,6 +24,8 @@ pub const CODE_SECS: i64 = 10 * 60;
 pub const PREFIX: &str = "flp_";
 /// The largest body `POST /v1/devices/pair` reads.
 pub const MAX_BODY: usize = 1024;
+/// How long a code is kept after it stops working, so a late try can be told it expired or was used.
+const KEEP_SECS: i64 = 24 * 60 * 60;
 
 type Refusal = (StatusCode, String);
 
@@ -35,7 +37,10 @@ pub async fn new_code(db: &Db, tenant: &str, person: &str, by: &str) -> anyhow::
     let now = now_ms();
     let expires = now + CODE_SECS * 1000;
     let mut tx = db.begin().await?;
-    sqlx::query("DELETE FROM device_pairing WHERE expires_at <= ?").bind(now).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM device_pairing WHERE expires_at <= ?")
+        .bind(now - KEEP_SECS * 1000)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
         "INSERT INTO device_pairing (code_hash, tenant, person, expires_at, created_by, created_at)
          VALUES (?, ?, ?, ?, ?, ?)",
@@ -116,28 +121,99 @@ pub struct PairRequest {
     label: Option<String>,
 }
 
-/// Use a code up and add its device: `{token, device, person, handle}`. A wrong, used or expired code is refused the
-/// same way, so nothing tells them apart.
-pub async fn pair(db: &Db, code: &str, label: &str) -> Result<Value, Refusal> {
-    let no =
-        || (StatusCode::FORBIDDEN, "that code is wrong, used or expired: make a new one on your computer".to_string());
+/// Why a code was refused: the `reason` in the refusal, which the app turns into its own words.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Refused {
+    /// Never made here, or so long expired it's gone.
+    Wrong,
+    /// Used already, by this phone or another.
+    Used,
+    /// Made here, but its ten minutes are up.
+    Expired,
+}
+
+impl Refused {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Refused::Wrong => "wrong",
+            Refused::Used => "used",
+            Refused::Expired => "expired",
+        }
+    }
+
+    fn says(self) -> &'static str {
+        match self {
+            Refused::Wrong => "this computer didn't make that code: run fleetlayer phone on the computer you mean",
+            Refused::Used => "that code was used already: run fleetlayer phone on your computer for a new one",
+            Refused::Expired => "that code expired: run fleetlayer phone on your computer for a new one",
+        }
+    }
+}
+
+/// A refused code: logged, and the first refused try of a code the tenant made goes in its audit log (a wrong code has
+/// no tenant), then answered with its reason. Later tries of the same code are only logged, so a code someone has seen
+/// once (in a screenshot) can't fill the audit log. The code itself is never logged.
+async fn refuse(db: &Db, code: &str, why: Refused) -> PairRefusal {
+    let first: Option<(String, String)> = sqlx::query_as(
+        "UPDATE device_pairing SET refused_at = ? WHERE code_hash = ? AND refused_at IS NULL RETURNING tenant, person",
+    )
+    .bind(now_ms())
+    .bind(crate::db::hash(code))
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
+    tracing::warn!(
+        reason = why.reason(),
+        tenant = first.as_ref().map(|k| k.0.as_str()),
+        audited = first.is_some(),
+        "a phone's pairing code was refused"
+    );
+    if let Some((tenant, person)) = first {
+        let what = match why {
+            Refused::Used => "a pairing code was tried again after it was used",
+            _ => "a pairing code was tried after it expired",
+        };
+        crate::peers::log(db, &tenant, "pair", "denied", "device.pair", &format!("person:{person}"), what).await;
+    }
+    PairRefusal(why)
+}
+
+/// Use a code up and add its device: `{token, device, person, handle}`. A refused code says why
+/// ([`Refused`]): telling them apart gives nothing away, since only the code's holder can learn anything from it.
+pub async fn pair(db: &Db, code: &str, label: &str) -> Result<Value, PairError> {
     if !code.starts_with(PREFIX) || code.len() > 64 {
-        return Err(no());
+        tracing::warn!(reason = "wrong", "a phone's pairing code was refused");
+        return Err(PairRefusal(Refused::Wrong).into());
     }
     if !crate::devices::valid_label(label) {
-        return Err((StatusCode::BAD_REQUEST, "a device's label is one line of 1 to 60 characters".into()));
+        return Err((StatusCode::BAD_REQUEST, "a device's label is one line of 1 to 60 characters".into()).into());
     }
     let internal = |e: sqlx::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    let now = now_ms();
     // Used up by the statement that reads it, so two trades of one code can't both get a device.
     let row: Option<(String, String, String)> = sqlx::query_as(
-        "DELETE FROM device_pairing WHERE code_hash = ? AND expires_at > ? RETURNING tenant, person, created_by",
+        "UPDATE device_pairing SET used_at = ?1 WHERE code_hash = ?2 AND used_at IS NULL AND expires_at > ?1
+         RETURNING tenant, person, created_by",
     )
+    .bind(now)
     .bind(crate::db::hash(code))
-    .bind(now_ms())
     .fetch_optional(db)
     .await
     .map_err(internal)?;
-    let (tenant, person, by) = row.ok_or_else(no)?;
+    let Some((tenant, person, by)) = row else {
+        let seen: Option<(Option<i64>,)> = sqlx::query_as("SELECT used_at FROM device_pairing WHERE code_hash = ?")
+            .bind(crate::db::hash(code))
+            .fetch_optional(db)
+            .await
+            .map_err(internal)?;
+        let why = match seen {
+            None => Refused::Wrong,
+            Some((Some(_),)) => Refused::Used,
+            Some((None,)) => Refused::Expired,
+        };
+        return Err(refuse(db, code, why).await.into());
+    };
     let (id, token) = crate::devices::add(db, &tenant, &person, label, None, &format!("pair:{by}"))
         .await
         .map_err(|e| (StatusCode::CONFLICT, e.to_string()))?;
@@ -151,8 +227,52 @@ pub async fn pair(db: &Db, code: &str, label: &str) -> Result<Value, Refusal> {
     Ok(json!({"token": token, "device": id, "person": person, "handle": handle}))
 }
 
+/// A refused code, answered 403 with `{error, reason}` (`wrong`, `used` or `expired`).
+#[derive(Debug)]
+pub struct PairRefusal(pub Refused);
+
+/// Why `pair` failed: a refused code, or anything else (a bad label, the device limit, the database).
+#[derive(Debug)]
+pub enum PairError {
+    Code(PairRefusal),
+    Other(Refusal),
+}
+
+impl From<PairRefusal> for PairError {
+    fn from(r: PairRefusal) -> Self {
+        PairError::Code(r)
+    }
+}
+
+impl From<Refusal> for PairError {
+    fn from(r: Refusal) -> Self {
+        PairError::Other(r)
+    }
+}
+
+#[cfg(test)]
+impl PairError {
+    fn status(&self) -> StatusCode {
+        match self {
+            PairError::Code(_) => StatusCode::FORBIDDEN,
+            PairError::Other((s, _)) => *s,
+        }
+    }
+}
+
+impl axum::response::IntoResponse for PairError {
+    fn into_response(self) -> axum::response::Response {
+        match self {
+            PairError::Code(PairRefusal(why)) => {
+                (StatusCode::FORBIDDEN, Json(json!({"error": why.says(), "reason": why.reason()}))).into_response()
+            }
+            PairError::Other(r) => r.into_response(),
+        }
+    }
+}
+
 /// `POST /v1/devices/pair` `{code, label?}`: no token; the code is the permission.
-pub async fn post_pair(State(app): State<Arc<App>>, Json(r): Json<PairRequest>) -> Result<Json<Value>, Refusal> {
+pub async fn post_pair(State(app): State<Arc<App>>, Json(r): Json<PairRequest>) -> Result<Json<Value>, PairError> {
     pair(&app.db, r.code.trim(), r.label.as_deref().unwrap_or("Phone")).await.map(Json)
 }
 
@@ -180,22 +300,65 @@ mod tests {
         let listed = crate::devices::list(&db, DEFAULT_TENANT, &person).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["label"], "Sam's iPhone");
-        assert_eq!(pair(&db, &code, "Again").await.unwrap_err().0, StatusCode::FORBIDDEN, "works once");
+        assert_eq!(refused(pair(&db, &code, "Again").await), Some(Refused::Used), "works once");
+    }
+
+    fn refused(r: Result<Value, PairError>) -> Option<Refused> {
+        match r {
+            Err(PairError::Code(PairRefusal(why))) => Some(why),
+            _ => None,
+        }
+    }
+
+    async fn denied(db: &Db) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT reason FROM audit_outbox WHERE verb = 'device.pair' AND decision = 'denied' ORDER BY rowid",
+        )
+        .fetch_all(db)
+        .await
+        .unwrap()
     }
 
     #[tokio::test]
-    async fn wrong_and_expired_codes_are_refused_alike() {
+    async fn a_refused_code_says_why_and_leaves_a_trace_in_its_tenant() {
         let db = db().await;
         let (person, _) = owner(&db, DEFAULT_TENANT, "sam", "cli").await.unwrap();
         let (code, _) = new_code(&db, DEFAULT_TENANT, &person, "cli").await.unwrap();
         sqlx::query("UPDATE device_pairing SET expires_at = ?").bind(now_ms() - 1).execute(&db).await.unwrap();
-        let expired = pair(&db, &code, "Phone").await.unwrap_err();
-        let wrong = pair(&db, "flp_nottherightcode", "Phone").await.unwrap_err();
-        assert_eq!(expired, wrong, "nothing tells a wrong code from an expired one");
-        assert_eq!(pair(&db, "fld_sometoken", "Phone").await.unwrap_err().0, StatusCode::FORBIDDEN);
+        assert_eq!(refused(pair(&db, &code, "Phone").await), Some(Refused::Expired));
+        // An expired code stays a day, so a new code made meanwhile doesn't make it "wrong".
+        let (fresh, _) = new_code(&db, DEFAULT_TENANT, &person, "cli").await.unwrap();
+        assert_eq!(refused(pair(&db, &code, "Phone").await), Some(Refused::Expired));
+        assert!(pair(&db, &fresh, "Phone").await.is_ok());
+        // Tried again and again: each is refused, only the first is audited.
+        for _ in 0..3 {
+            assert_eq!(refused(pair(&db, &fresh, "Phone").await), Some(Refused::Used));
+        }
+        // A code nobody made belongs to no tenant: logged, never audited.
+        assert_eq!(refused(pair(&db, "flp_nottherightcode", "Phone").await), Some(Refused::Wrong));
+        assert_eq!(refused(pair(&db, "fld_sometoken", "Phone").await), Some(Refused::Wrong));
+        assert_eq!(
+            denied(&db).await,
+            ["a pairing code was tried after it expired", "a pairing code was tried again after it was used"]
+        );
         let (code, _) = new_code(&db, DEFAULT_TENANT, &person, "cli").await.unwrap();
-        assert_eq!(pair(&db, &code, "").await.unwrap_err().0, StatusCode::BAD_REQUEST, "a label is checked first");
+        assert_eq!(
+            pair(&db, &code, "").await.unwrap_err().status(),
+            StatusCode::BAD_REQUEST,
+            "a label is checked first"
+        );
         assert!(pair(&db, &code, "Phone").await.is_ok(), "a refused label doesn't use the code up");
+    }
+
+    #[tokio::test]
+    async fn the_phone_gets_the_reason_and_words_with_a_403() {
+        use axum::response::IntoResponse;
+        let r = PairError::from(PairRefusal(Refused::Expired)).into_response();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["reason"], "expired");
+        assert!(v["error"].as_str().unwrap().contains("fleetlayer phone"));
     }
 
     #[tokio::test]

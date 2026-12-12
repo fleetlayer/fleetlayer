@@ -441,7 +441,8 @@ pinned fleet keeps its pin; only pairing from a scanned link changes it.
 A link with a pairing code always stops at "Connect to <host>?", the host shown exactly as it will be used, with one
 Connect button and Cancel. Connect trades the code (`flp_`, ten minutes, works once) at `POST /v1/devices/pair` for an
 ordinary device token, kept as a signed-in device's would be: no sign-in sheet and no passkeys. A 403 or 409 is final
-and the code is dropped; no answer keeps it to try again. The code lives only in the form, never in logs, crash
+and the code is dropped; no answer keeps it to try again. A 403's `reason` picks the app's own words ("That code was
+used already", "That code expired", "That computer didn't make this code"); the fleet's text is never shown. The code lives only in the form, never in logs, crash
 reports or saved state.
 
 When the server answering at the host presents another key than the link's pin, nothing is sent and the code is kept:
