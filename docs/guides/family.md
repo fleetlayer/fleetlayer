@@ -80,7 +80,7 @@ fleetlayer admin --tenant home invite add --handle sam --role member --node sams
 3. **The app**: the address filled in. They tap **Sign in**, then **Add this device?** on the sign-in service's page, and use their passkey again.
    The app opens on their sessions.
 
-The app doesn't send notifications yet, so their agents' questions wait in it until they open it.
+On an iPhone with iOS 26, the app tells them when an agent needs them. The Android app doesn't send notifications yet, so on Android their agents' questions wait in the app until they open it.
 
 ### Confirm their machine is theirs
 

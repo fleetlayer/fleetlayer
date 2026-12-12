@@ -199,7 +199,9 @@ PR #123 merged on your-org/your-repo@fix-login "Fix the login form" by alice htt
 
 GitHub's event for a comment on a pull request doesn't name its branch; the control plane remembers each pull
 request's branch from its own events, so a comment reaches the branch's subscribers once it has seen the pull
-request opened, pushed to or reviewed since the webhook was added. `--pr` never depends on that. A release arrives
+request opened, pushed to or reviewed since the webhook was added. `--pr` never depends on that. It takes the
+repository from the folder you run it in (its push remote), and refuses a number that repository has no pull request
+for, so run it from the pull request's own checkout. A release arrives
 as `Release v1.2.0 published on your-org/your-repo …`.
 
 A pull request that stops on its way to merging fails no check, so these subscriptions also hear

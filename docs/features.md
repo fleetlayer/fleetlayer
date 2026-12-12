@@ -92,16 +92,16 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [The dashboard's tab shows how many questions and approvals wait for you, on its icon and in its title, even in the background](dashboard.md#the-pages)
 - [A public demo of the dashboard to click around, with a made-up fleet: demo.fleetlayer.ai](https://demo.fleetlayer.ai/)
 - [A page for each session on the dashboard: its conversation as a live chat, read as you, with the pictures its agent shows, a message box that writes as you with pictures and files if you like, its prompts answered in place, its handoffs, and while its agent works, what it's running now](dashboard.md#the-pages)
-- [New sessions started from the dashboard, on the machine with the most room or the one you choose, as you](dashboard.md#who-sees-what)
+- [New sessions started from the dashboard as you, on one of your own machines with room or the one you choose. A name and a folder are optional.](dashboard.md#who-sees-what)
 - [A view-only dashboard, for people who watch without acting: one setting, and nothing on it can change anything](dashboard.md#set-it-up)
 - [Sessions grouped under project headings, from their folders, on the dashboard and in herdr's sidebar](guides/project-groups.md)
 - [A Managers tab: which session managers (herdr, Rex, tmux) run on which machines, their versions and health, and the sessions each holds](dashboard.md#the-pages)
 - [A Leases page, from Capacity's "Waiting for room": every build slot and claim agents hold or wait for, a tab per kind, with each mail filter's query and whether it's really in place, and Release or Cancel on a lease for its holder's owner or an admin](dashboard.md#the-pages)
 - [A Capacity tab: CPU, memory, pressure and disk on every machine and inside its VMs and containers](plugins/capacity.md)
-- [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
+- [A Usage page: each Claude account's 5-hour, weekly and per-model use with its reset times, Codex's 5-hour and weekly use on each ChatGPT sign-in, other harnesses' usage, and the month's spend](dashboard.md#the-pages)
 - [What needs you first on the dashboard's overview, rented machines marked with a pill, and a Sync tab: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
 - [An Architecture tab: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in seven layouts (among them a matrix of who may use what, where every secret is kept and which nodes it reaches, and each machine's networks with the ports it opens on each), light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
-- [Fleetlayer's phone app](https://fleetlayer.ai/phone/), free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose, and Needs you: every approval, question, step and page waiting for you in one list, with what needs your desk folded away while you're out and each item snoozed as you choose (an answer written with no signal goes once there is one)
+- [Fleetlayer's phone app](https://fleetlayer.ai/phone/), free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose, and Needs you: every approval, question, step and page waiting for you in one list, with what needs your desk folded away while you're out and each item snoozed as you choose (an answer written with no signal goes once there is one). On the iPhone (iOS 26), it tells you when an agent needs you
 - [Your family on your fleet: their own private agents, a project you build together, and the app on their phone](guides/family.md)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
@@ -185,6 +185,8 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Codex's approvals answered from your phone and Needs You, MCP tools and servers' forms included, and its bypass flag honoured on sessions Fleetlayer starts](plugins/codex.md#answering-its-prompts)
+- [Codex sessions started, resumed and closed like Claude Code's, kept through a restart of the node, and listed even when you started Codex by hand in a terminal](plugins/codex.md#starting-and-resuming-sessions)
+- [A machine that runs an agent's sessions without that agent's plugin says so on the Machines page, with the command that adds it](harnesses.md#setting-them-up)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
 - [One command line, `fleetlayer`, whose help fits one screen, with the admin commands under `fleetlayer admin`](manual-setup.md#a-control-plane-for-several-machines)
 - [Any piece moved to another machine with one command](guides/moving.md)
@@ -201,7 +203,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 ### Coming soon
 
-- Notifications from the phone apps
+- Notifications from the Android app
 - Pairing the phone apps from the QR code that `fleetlayer up` prints (`up` prints it now; the scan doesn't open the apps yet)
 - Slack approval buttons
 - Paseo's agents in your fleet

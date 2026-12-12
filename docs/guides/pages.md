@@ -23,7 +23,10 @@ by Fleetlayer's pages plugin behind one sign-in.
   follows from its path (`/<space>/<folder>/`), so the agent that wrote it knows its link, and an open page reloads by
   itself when its files change.
 - **A page has a chat with the agent that made it** once pages runs with Fleetlayer's sign-in and a delegate token:
-  select text, ask for a change, and the answer comes back beside the page ([Chat](../plugins/pages.md#chat)).
+  select text, ask for a change, and the answer comes back beside the page ([Chat](../plugins/pages.md#chat)). A
+  page's audio and video have a **Review** button: comment at a moment or on a range, mark a paused video frame, and
+  send the comments to the agent as one message ([Reviewing audio and
+  video](../plugins/pages.md#reviewing-audio-and-video)).
 - **People sign in once and read the spaces they're allowed.** A login key lets whoever has it read every space.
   With `signin:` set, people sign in with Fleetlayer's sign-in instead, and each reads the spaces the access policy
   gives them ([Sign-in](sign-in.md)).

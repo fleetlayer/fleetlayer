@@ -245,6 +245,9 @@ The control plane keeps their history, so the dashboard and the phone show each 
 out, and a `usage.forecast` event warns before they all run dry ([Usage](../usage.md)). One account can be the
 overflow account, used only once every other is spent ([An overflow account](../usage.md#an-overflow-account)).
 
+The hub also reads each ChatGPT sign-in's usage through Codex every ten minutes, as `codex.usage` readings. The Usage
+page shows Codex's five-hour and weekly windows even when no Codex session is running.
+
 Every session Fleetlayer starts or resumes (`fleetlayer session start|resume`, the dashboard, the phone, a handoff)
 starts on the account with the most room by those readings, never on one that's spent: the node asks the plugin and
 gives the agent that account as it opens it (`CLAUDE_SECURESTORAGE_CONFIG_DIR`). A session that meets its account's

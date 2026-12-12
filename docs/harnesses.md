@@ -55,8 +55,8 @@ queue, Stop, its prompts and whether they can be answered, slash commands, subag
 tools. The node works it out from the harness plugin, the session manager and its own config, and the apps and the
 dashboard read it instead of assuming Claude Code. A person's message from the phone or a page reaches Claude Code
 (typed into its input box), pi and Codex (through their own API, as the person's message, with its pictures attached). The
-node reads only Claude Code's input box, so it can't check what it would type into another agent before pressing
-Enter: in the others, type in the terminal or with `fleetlayer attach`.
+node reads only the input boxes of Claude Code and Codex, so it can't check what it would type into another agent
+before pressing Enter: in the others, type in the terminal or with `fleetlayer attach`.
 
 ### Typing ahead, Stop and Send now
 
@@ -253,7 +253,8 @@ embedded server of its own, which can't write a thread the daemon holds: the tab
 another app" and took no input. Pointed at the daemon, a TUI that can't reach it says so and exits. Its first prompt (`--prompt`, on a start or a resume) goes in through the daemon too, once the
 session is listed, rather than typed into the pane, where a screen Codex shows first would swallow it. One you start yourself is tied to its tab only when nothing else could be meant (one Codex pane
 and one active thread in that folder); otherwise it shows as a session of its own, which you can still message and
-answer, beside the pane. herdr's own Codex integration can't tell which thread a pane shows since Codex moved to its
+answer, beside the pane. A Codex started by hand without the daemon is listed too, from the rollout file it holds
+open ([Codex](plugins/codex.md)). herdr's own Codex integration can't tell which thread a pane shows since Codex moved to its
 daemon, and it stops each new Codex TUI at a "hooks need review" screen until you trust its hook once. Codex keeps
 threads loaded after their TUI closes; the plugin lists only the ones with something in the last 12 hours or a
 prompt waiting. Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`. Before a start, the harness plugin trusts the folder in Codex's `config.toml`, as it
