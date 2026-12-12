@@ -23,7 +23,7 @@ class ShareInPageTests {
     private val closed = mutableListOf<Boolean>()
 
     private fun page(scope: CoroutineScope, vararg more: String, to: String = "planning@server") =
-        demoShareIn(listOf("-demo", "-frozen", "-place.sessions", to) + more, scope) { closed += it }
+        demoShareIn(listOf("-demo", "-place.sessions", to) + more, scope) { closed += it }
 
     private fun TestScope.settle() {
         Snapshot.sendApplyNotifications()
@@ -80,6 +80,9 @@ class ShareInPageTests {
     @Test
     fun aSentMessageClosesTheSheetAMomentLater() = runTest {
         val page = page(backgroundScope, "-demoTyped", "Here's the failing build.")
+        // Words only: shrinking a picture needs the platform's image code, which Android's host tests don't have
+        // (ShareInTests sends pictures).
+        page.items = emptyList()
         settle()
         page.tapTrailing()
         // The made-up fleet answers on its own dispatcher, outside the test's clock.
