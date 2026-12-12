@@ -519,6 +519,14 @@ The screen is shared Compose (`ShareInScreen`), hosted by `apps/mobile/iosApp/io
 which loads the pictures (a screenshot from the markup screen comes as an image, not a file) and the files. Code:
 `apps/mobile/shared/.../app/ShareIn.kt`, `Keychain.ios.kt` (`KeychainTokens`), `ShareSuggestions.ios.kt`.
 
+**Each share starts in a fresh process** (sc-12559). iOS keeps a share extension's process once it has answered its
+request, and suspends it at once. It then reuses that process for the next share, with the last sheet's Compose screen,
+drawing surfaces and Kotlin heap still in it. That reused process went over the extension's 120 MB as it opened, and iOS
+killed it, so every second share closed by itself. Now the extension answers, asks iOS for half a second with
+`ProcessInfo.performExpiringActivity`, and exits. A timer alone never fires there, because the process is suspended
+first. Each sheet has a number, so an exit meant for one sheet never ends the next. The extension also runs Kotlin's
+garbage collector on iOS's memory warnings (`ShareMemory`), which Kotlin doesn't hear by itself.
+
 Files of any kind take three things the pictures didn't:
 
 - **Know a file's size before reading it.** A share extension gets little memory (around 120 MB), and the person may

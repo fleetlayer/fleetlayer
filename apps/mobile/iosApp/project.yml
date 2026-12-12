@@ -134,7 +134,9 @@ targets:
   Share:
     type: app-extension
     platform: iOS
-    sources: [iosShare]
+    # Sealing what's shared (sc-12541) needs the app's CryptoKit sealing: AgeSeal, the age pieces it uses, and the key
+    # log's crypto (PlaneRootKeys) the sealer checks machines' keys with.
+    sources: [iosShare, iosApp/AgeSeal.swift, iosApp/PlaneRootKeys.swift, NotificationService/AgePq.swift]
     dependencies:
       - package: Sentry
         product: Sentry
