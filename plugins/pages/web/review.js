@@ -760,7 +760,7 @@
         if (earlier(r)) sum.append(el("span", "tag", "Earlier cut"));
         d.append(sum);
         if (earlier(r)) {
-          const play = button("btn btn-ghost btn-sm review-round-play", playingCut === r.cut ? "Playing this cut" : "Play this cut");
+          const play = button("btn btn-sm review-round-play", playingCut === r.cut ? "Playing this cut" : "Play this cut");
           play.disabled = playingCut === r.cut;
           play.addEventListener("click", () => playCut(r, 0));
           d.append(play);
@@ -803,8 +803,8 @@
       player.load();
       cutNote.hidden = !r;
       if (r) {
-        cutNote.replaceChildren(el("span", "", `Playing the earlier cut that round ${r.n} was about. New comments go on the cut the page has now.`));
-        const back = button("btn btn-ghost btn-sm", "Back to the current cut");
+        cutNote.replaceChildren(el("span", "", `Playing the earlier cut from round ${r.n}.`));
+        const back = button("btn btn-sm", "Back to the current cut");
         back.addEventListener("click", () => playCut(null, 0));
         cutNote.append(back);
       }

@@ -270,8 +270,8 @@ fn moment(ms: u64) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}.{t}") } else { format!("{m}:{s:02}.{t}") }
 }
 
-/// What a reply's done marks did, as `{file, round, comments}` came back: `Marked comments 1 and 3 of round 2 of
-/// cut.mp4 done.`
+/// What a reply's done marks did, as `{file, round, comments}` came back: `Marked comments 1 and 3 done in round 2
+/// of cut.mp4.`
 pub fn done_text(d: &Value) -> String {
     let n: Vec<String> = d["comments"].as_array().into_iter().flatten().map(|c| c.to_string()).collect();
     let list = match n.as_slice() {
@@ -279,7 +279,7 @@ pub fn done_text(d: &Value) -> String {
         [rest @ .., last] => format!("comments {} and {last}", rest.join(", ")),
         [] => "no comments".into(),
     };
-    format!("Marked {list} of round {} of {} done.", d["round"], d["file"].as_str().unwrap_or("the review"))
+    format!("Marked {list} done in round {} of {}.", d["round"], d["file"].as_str().unwrap_or("the review"))
 }
 
 // ---------------------------------------------------------------- sharing with people
@@ -455,9 +455,9 @@ mod tests {
         assert!(t.contains("  Review of cut.mp4, round 2:\n  │ 1. 0:01.5 (done): Slower.\n"), "{t}");
         assert!(t.contains("  │ 2. 0:20.0–0:24.5, box: Cut this.\n  │    All of it.\n"), "{t}");
         assert!(t.contains("  │ 3. the whole file: Music too loud.\n"), "{t}");
-        assert!(t.contains("  Marked comment 1 of round 2 of cut.mp4 done."), "{t}");
+        assert!(t.contains("  Marked comment 1 done in round 2 of cut.mp4."), "{t}");
         let three = serde_json::json!({"file": "a.mp3", "round": 1, "comments": [1, 2, 4]});
-        assert_eq!(done_text(&three), "Marked comments 1, 2 and 4 of round 1 of a.mp3 done.");
+        assert_eq!(done_text(&three), "Marked comments 1, 2 and 4 done in round 1 of a.mp3.");
     }
 
     #[test]

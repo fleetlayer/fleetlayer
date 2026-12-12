@@ -95,6 +95,8 @@
 .review-round-meta { color: var(--color-ink-2); }
 .review-round-play { margin-bottom: var(--space-2xs); }
 .review-round .review-list { margin-bottom: var(--space-xs); }
+/* The card's own border closes the list: no second rule under its last comment. */
+.review-round .review-item:last-child { border-bottom: 0; }
 .review-num { font-size: var(--text-sm); color: var(--color-ink-3); font-variant-numeric: tabular-nums; }
 .review-item.is-done .review-text { color: var(--color-ink-2); }
 .review-done-tag {

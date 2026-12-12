@@ -407,11 +407,11 @@
       return d;
     }
 
-    // What a reply marked done in a review: "Marked comments 1 and 3 of round 2 done".
+    // What a reply marked done in a review: "Marked comments 1 and 3 done in round 2 of cut.mp4".
     function doneEl(d) {
       const n = d.comments;
       const list = n.length === 1 ? `comment ${n[0]}` : `comments ${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}`;
-      return el("span", "msg-done", `Marked ${list} of round ${d.round} of ${d.file.split("/").pop()} done`);
+      return el("span", "msg-done", `Marked ${list} done in round ${d.round} of ${d.file.split("/").pop()}`);
     }
 
     function quoteEl(q) {
