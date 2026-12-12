@@ -231,7 +231,10 @@ fun demoShareIn(arguments: List<String>, scope: CoroutineScope, done: (Boolean) 
     if (options.frozen) DisplayClock.fixed = options.launched
     val server = DemoServer(options)
     val fleets = if (options.fresh) emptyList() else listOf(HandoffFleet(Account(id = "", address = DemoOptions.ADDRESS, handle = "sam"), emptyList(), last = options.session))
-    val share = ShareIn(Handoff(fleets), MemoryTokens.demo(fleets.map { it.account }), { DemoTransport(server, it.address) }, ::shrinkPicture, options.session)
+    // The pictures (`-frozen`) catch every square at the same point: a working one doesn't breathe, as in the app. The
+    // iPhone's SwiftUI square caught it at a different point in each run (main's builds 5479 to 5492).
+    val look = if (options.frozen) ViewSettings(still = true) else null
+    val share = ShareIn(Handoff(fleets, look), MemoryTokens.demo(fleets.map { it.account }), { DemoTransport(server, it.address) }, ::shrinkPicture, options.session)
     val words = if (options.typed == "over") "All of the build log, pasted. ".repeat(360) else options.typed.orEmpty()
     val screenshot = DemoPicture.png
     return ShareInPage(share, words, scope, done).also { page ->
