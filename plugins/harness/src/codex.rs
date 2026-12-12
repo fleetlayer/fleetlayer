@@ -197,6 +197,10 @@ use fleetlayer_protocol::ext::{
 
 /// How long a thread with nothing happening stays listed: the daemon keeps threads loaded after their TUI closes.
 const QUIET_FOR: Duration = Duration::from_secs(12 * 3600);
+/// How long a thread closed in Fleetlayer isn't followed again while it stays loaded. Codex unloads a thread nothing
+/// holds after `thread_unload_delay_secs` (60 by default); one still loaded after this has another holder (a TUI
+/// someone resumed by hand), so it's followed again.
+const RELEASED_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// The prefix of the message IDs this plugin gives the turns it starts, so their user message isn't taken for the
 /// person typing.
@@ -449,6 +453,8 @@ pub struct Follower {
     pub threads: Mutex<HashMap<String, Thread>>,
     /// Loaded threads that are no one's session: the daemon's own short-lived ones (a title's, `ephemeral`).
     ignored: Mutex<std::collections::HashSet<String>>,
+    /// Threads closed in Fleetlayer, and when: not followed again for [`RELEASED_FOR`], so the daemon can unload them.
+    released: Mutex<HashMap<String, std::time::Instant>>,
     client: Mutex<Option<Client>>,
     usage: Mutex<Usage>,
 }
@@ -560,12 +566,25 @@ impl Follower {
     /// created with the server has lost it after a restart, and one the person started never had it.
     pub async fn give_mcp(&self, thread: &str, mcp: Option<&ext::McpServer>) -> Result<(), String> {
         let client = self.client()?;
+        // Let go of when it closed: followed again
+        self.released.lock().expect("released").remove(thread);
         let mut params = json!({"threadId": thread, "excludeTurns": true});
         if let Some(m) = mcp {
             params["config"] = mcp_config(m);
         }
         client.call("thread/resume", params).await?;
         self.attach_new(&client).await;
+        Ok(())
+    }
+
+    /// Let go of `thread`, closed in Fleetlayer: unsubscribed, so the daemon unloads it once nothing else holds it (this
+    /// plugin's own subscription kept a thread whose TUI had quit loaded, and listed, sc-12601), and not followed again
+    /// while it stays loaded. A resume through Fleetlayer follows it again ([`Follower::give_mcp`]).
+    pub async fn release(&self, thread: &str) -> Result<(), String> {
+        self.released.lock().expect("released").insert(thread.to_string(), std::time::Instant::now());
+        self.threads.lock().expect("threads").remove(thread);
+        let client = self.client()?;
+        client.call("thread/unsubscribe", json!({"threadId": thread})).await?;
         Ok(())
     }
 
@@ -793,10 +812,12 @@ impl Follower {
             threads.retain(|id, _| loaded.contains(id));
             changed |= threads.len() != before;
             self.ignored.lock().expect("ignored").retain(|id| loaded.contains(id));
+            self.released.lock().expect("released").retain(|id, at| loaded.contains(id) && at.elapsed() < RELEASED_FOR);
         }
         for id in loaded {
             if self.threads.lock().expect("threads").contains_key(&id)
                 || self.ignored.lock().expect("ignored").contains(&id)
+                || self.released.lock().expect("released").contains_key(&id)
             {
                 continue;
             }
@@ -1211,6 +1232,12 @@ mod tests {
                         q.items = items;
                         Ok(json!({}))
                     }
+                    "thread/loaded/list" => Ok(json!({"data": ["t"]})),
+                    "thread/unsubscribe" => Ok(json!({"status": "unsubscribed"})),
+                    "thread/resume" => {
+                        Ok(json!({"thread": {"id": "t", "updatedAt": jiff::Timestamp::now().as_second(),
+                                                            "status": {"type": "idle"}}}))
+                    }
                     _ => continue,
                 };
                 let answer = match r {
@@ -1239,6 +1266,25 @@ mod tests {
         };
         f.threads.lock().unwrap().insert("t".into(), t);
         (f, seen)
+    }
+
+    /// A closed Codex session's thread is let go of: unsubscribed, no longer listed, and not followed again while the
+    /// daemon still has it loaded, until a resume through Fleetlayer follows it again (sc-12601).
+    #[tokio::test]
+    async fn a_closed_thread_is_let_go_of_until_it_is_resumed() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue { items: vec![], steer: Some(false), start: false, taken: None };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        assert_eq!(f.listed().len(), 1);
+        f.release("t").await.unwrap();
+        assert!(f.listed().is_empty(), "no longer listed");
+        assert!(!f.attach_new(&f.client().unwrap()).await, "still loaded, but not followed again");
+        assert!(f.listed().is_empty());
+        let c = calls(&mut seen);
+        assert!(c.contains(&"thread/unsubscribe".to_string()) && !c.contains(&"thread/resume".to_string()), "{c:?}");
+        // Resumed through Fleetlayer: followed again
+        f.give_mcp("t", None).await.unwrap();
+        assert_eq!(f.listed().len(), 1, "followed again");
     }
 
     fn item(id: &str, text: &str) -> Value {

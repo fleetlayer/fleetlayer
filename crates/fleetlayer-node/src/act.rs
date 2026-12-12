@@ -232,6 +232,12 @@ pub(crate) async fn here(
             _ => {}
         }
     }
+    // Listed by its harness plugin alone, with no terminal left (a Codex thread still loaded in its daemon after its
+    // TUI quit): closing it is letting go of it there (sc-12601).
+    if matches!(action, SessionAction::Close { .. }) && session.manager.is_none() && release(node, &session).await? {
+        tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, "closed a session in its harness");
+        return Ok(acted(node, &session, "closed"));
+    }
     // A say or an answer the agent's own API takes (pi's shim) goes there, not into the terminal.
     if let Some(done) = through_harness(node, &session, &action, caller).await? {
         return Ok(acted(node, &session, done));
@@ -285,6 +291,10 @@ pub(crate) async fn here(
             )
             .await?;
             tracing::info!(session = %session.session_id, tab = ?session.tab(), %caller, "closed a session");
+            // Its harness plugin lets go of it too, or it stays listed (sc-12601)
+            if let Err(e) = release(node, &session).await {
+                tracing::warn!(session = %session.session_id, "its harness plugin didn't let go of it: {}", e.message);
+            }
             "closed"
         }
         SessionAction::Answer { prompt, answers } => {
@@ -555,6 +565,22 @@ fn acted(node: &Node, session: &Session, done: &str) -> SessionActed {
         note: None,
         form: None,
         model: None,
+    }
+}
+
+/// Tell the session's harness plugin it's closed, so it lets go of it (Codex: the plugin unsubscribes from the thread,
+/// which the daemon then unloads, sc-12601). False when no harness plugin speaks for it or the plugin doesn't take a
+/// close: there's nothing to let go of.
+async fn release(node: &Node, session: &Session) -> Result<bool, RpcError> {
+    let Some((peer, _)) = harness_of(node, session).await else { return Ok(false) };
+    let r = json!({"sessionId": session.session_id});
+    match peer
+        .request_within::<_, Value>(fleetlayer_protocol::acp::method::SESSION_CLOSE, &r, Duration::from_secs(15))
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(e) if e.code == code::METHOD_NOT_FOUND => Ok(false),
+        Err(e) => Err(e),
     }
 }
 

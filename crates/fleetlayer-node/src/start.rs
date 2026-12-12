@@ -363,6 +363,14 @@ pub async fn here(
         return Err(RpcError::refused(format!("only Claude Code opens as a chat, not {}", plan.harness)));
     }
     let created = create(node, &spec, &mut plan).await?;
+    tracing::info!(
+        tab = %plan.tab,
+        harness = %plan.harness,
+        resume = ?spec.resume,
+        through_plugin = created.is_some(),
+        "{} a session",
+        if spec.resume.is_some() { "resuming" } else { "starting" }
+    );
     // A session its harness plugin runs itself (an ACP agent in its host) has no terminal: no tab opens.
     if let Some(plugin) = host_of(node, &plan.harness).await {
         let (id, name) = created.ok_or_else(|| RpcError::internal(format!("{plugin} made no session")))?;
@@ -438,9 +446,18 @@ pub async fn here(
     {
         node.registry.alias(name, id, &format!("start:{}", manager.name()));
     }
+    // A session not listed under its harness's ID yet (its plugin is still loading a long thread, or it runs outside
+    // the plugin) is still its pane, whose screen can be read: what's checked below covers it too (sc-12601).
+    if let Some((id, name)) = &created
+        && session_id.as_deref() != Some(id.as_str())
+    {
+        tracing::warn!(session = %id, tab = %plan.tab, "{}'s plugin hadn't listed the session yet: it joins once it does", plan.harness);
+        crate::start_screen::join_later(node, manager.name(), &opened.address, id, name);
+    }
+    let on_screen = crate::start_screen::on_screen(&node.registry, session_id.as_deref(), &opened.address).await;
     // Codex 0.177.1 opens its status panel at launch: closed before any prompt goes in (sc-12563).
-    crate::codex_panel::close_at_launch(node, &peer, &plan.harness, session_id.as_deref()).await;
-    if let Some(why) = at_startup_screen(node, &peer, &plan.harness, session_id.as_deref()).await {
+    crate::codex_panel::close_at_launch(node, &peer, &plan.harness, Some(&on_screen)).await;
+    if let Some(why) = at_startup_screen(node, &peer, &plan.harness, Some(&on_screen)).await {
         // The session has opened, so this isn't a start that didn't happen (sc-9944).
         let mut refused = RpcError::refused(format!("{why}. The tab {} is left open for it", plan.tab));
         refused.data = Some(serde_json::json!({"mayHaveArrived": true}));
@@ -933,15 +950,11 @@ async fn creator(node: &Node, harness: &str) -> Option<fleetlayer_plugin::Peer> 
 /// its daemon). Answers its ID, and the name its MCP server calls it by (`FLEETLAYER_SESSION_ID`), which becomes an
 /// alias of the ID once it's listed. `None` where no plugin creates sessions of the harness.
 ///
-/// For a resume the plugin gives the existing session Fleetlayer's MCP server the same way (Codex keeps a thread's
-/// config only while its daemon runs, so a resume adds it again); if that fails, the session still resumes, without
-/// Fleetlayer's tools.
+/// For a resume the plugin opens the existing session the same way, however it first started (Codex: thread/resume
+/// on its daemon, so the TUI that resumes it joins the plugin, sc-12601), giving it Fleetlayer's MCP server again
+/// (Codex keeps a thread's config only while its daemon runs); if that fails, the session still resumes, outside it.
 async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option<(String, String)>, RpcError> {
     let Some(peer) = creator(node, &plan.harness).await else { return Ok(None) };
-    // A resume of a session its plugin runs itself always goes through the plugin: there's no tab to resume it in.
-    if spec.resume.is_some() && !node.mcp_server && host_of(node, &plan.harness).await.is_none() {
-        return Ok(None);
-    }
     let name = format!("@start-{}-{}", std::process::id(), jiff::Timestamp::now().as_nanosecond());
     let mcp = node.mcp_server.then(|| {
         let mut env = std::collections::BTreeMap::new();
