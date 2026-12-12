@@ -74,6 +74,9 @@ async fn a_passkey_user_links_their_google_account_and_unlinks_it_with_a_fresh_p
     assert_eq!(events(&seen, "upstream_linked"), 1, "audited, and the security email");
     let page = call(&a, "GET", "/account/links", Some(&cookie), None, "").await;
     assert!(page.text.contains("sam@acme.example") && !page.text.contains("data-link="), "{}", page.text);
+    // Unlink asks in the row before the passkey prompt, as Remove does for a passkey (sc-12723).
+    assert!(page.text.contains("data-unlink-go=\"") && page.text.contains(">Keep it<"), "{}", page.text);
+    assert!(!page.text.contains("confirm("), "{}", page.text);
     // Linked once per provider.
     let r = post_as(&a, "/account/links/confirm", &cookie, json!({"action": "link", "upstream": "acme-google"})).await;
     assert_eq!(r.status, StatusCode::CONFLICT, "{}", r.text);
@@ -85,7 +88,7 @@ async fn a_passkey_user_links_their_google_account_and_unlinks_it_with_a_fresh_p
     // A session that came through the provider sees the list and can change nothing.
     let page = call(&a, "GET", "/account/links", Some(&via), None, "").await;
     assert!(page.text.contains("Sign in with a passkey to change these"), "{}", page.text);
-    assert!(!page.text.contains("data-unlink=\""), "{}", page.text);
+    assert!(!page.text.contains("data-unlink>") && !page.text.contains("data-unlink-go=\""), "{}", page.text);
     let lid = crate::links::link_id(&a.store.people.lock().await.people["p_a"].links[0]);
     let r = post_as(&a, "/account/links/confirm", &via, json!({"action": "unlink", "link": lid})).await;
     assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{}", r.text);

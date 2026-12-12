@@ -283,6 +283,26 @@ async function stepNote(page, theme, width) {
   if (busy.opacity !== "1") throw new Error(`step note, ${theme} ${width}px: a busy Done is faded (opacity ${busy.opacity})`);
 }
 
+// A prompt answered on the page (sc-12723): the form goes and the card says what was chosen, never a form left with
+// its buttons off. The chat's updates are held so the card isn't swapped mid-shot.
+async function promptAnswered(page, theme, width) {
+  await page.route((u) => u.search.includes("after="), () => {});
+  await page.goto(base + "/sessions/workers/33c7", { waitUntil: "load" });
+  await page.evaluate(() => document.fonts.ready);
+  const card = page.locator("#chat-prompt");
+  const option = card.locator("form button").first();
+  await option.waitFor();
+  const chose = (await option.textContent()).trim();
+  await option.click();
+  await page.waitForFunction(() => /^You answered/.test(document.querySelector("#chat-prompt .prompt-note")?.textContent ?? ""), null, { timeout: 10000 });
+  if (await card.locator("form").count()) throw new Error(`prompt answered, ${theme} ${width}px: the form is still on the card`);
+  const said = (await card.locator(".prompt-note").textContent()).trim();
+  if (said !== `You answered: ${chose}`) throw new Error(`prompt answered, ${theme} ${width}px: the card says "${said}"`);
+  await page.evaluate(() => document.activeElement?.blur());
+  await card.screenshot({ path: `${out}/session-prompt-answered-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
+  await page.unrouteAll({ behavior: "ignoreErrors" });
+}
+
 // The tab's icon with what waits on the person (crates/fleetlayer-tab-badge): the demo's page must draw it, and
 // tab-badge.png shows the icon for a few counts, four times its size and at a tab's 16 pixels.
 async function tabBadges(browser) {
@@ -453,6 +473,7 @@ try {
         if (width === 1440) await selectOpen(page, theme);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
+      if (!browserKeys && !firstRun) await promptAnswered(page, theme, width);
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);

@@ -527,7 +527,8 @@ an admin's invite.
   has an account at that provider linked already (one per provider), or when they aren't a member of the tenant the
   provider signs in for.
 - **Unlinking** takes a passkey given for unlinking that account, from a passkey that isn't held, and is refused if it
-  would leave the person no way to sign in. It signs out the browsers that came through that provider.
+  would leave the person no way to sign in. It signs out the browsers that came through that provider. Unlink first
+  asks in the account's row, as Remove does for a passkey, and the passkey prompt comes after "Unlink account".
 - Both are recorded as `upstream_linked` and `upstream_unlinked` in each of the person's tenants, with the browser's
   address and device, and reach the [`security` channel](../events.md#security-security) and the person's email.
 

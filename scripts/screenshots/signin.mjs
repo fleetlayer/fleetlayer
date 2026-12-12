@@ -65,6 +65,26 @@ try {
           console.log(`signin-${name}-${theme}-${width}`);
           await p.screenshot({ path: `${out}/signin-${name}-${theme}-${width}.png`, fullPage: true, animations: "disabled", caret: "hide" });
         }
+        // Removing a passkey (sc-12723): the question in its row, then the page's message once it's gone (the page
+        // shows it after reloading). Unlinking an account asks the same way.
+        if (signedIn) {
+          await p.goto(base + "/account/passkeys", { waitUntil: "load" });
+          await p.evaluate(() => document.fonts.ready);
+          await p.locator(".pk [data-remove]").first().click();
+          await p.locator(".pk-confirm:not([hidden])").waitFor();
+          await p.evaluate(() => document.activeElement?.blur());
+          console.log(`signin-passkeys-remove-${theme}-${width}`);
+          await p.screenshot({ path: `${out}/signin-passkeys-remove-${theme}-${width}.png`, fullPage: true, animations: "disabled", caret: "hide" });
+          await p.evaluate(() => sessionStorage.setItem("fleetlayer-message", JSON.stringify(["success",
+            "Passkey removed: it no longer signs you in, and the browsers it signed in are signed out."])));
+          await p.goto(base + "/account/passkeys", { waitUntil: "load" });
+          await p.evaluate(() => document.fonts.ready);
+          await p.locator("#msg.is-ok:not([hidden])").waitFor({ timeout: 5000 }).catch(() => {
+            throw new Error(`signin passkeys removed, ${theme} ${width}px: the message didn't show after the reload`);
+          });
+          console.log(`signin-passkeys-removed-${theme}-${width}`);
+          await p.screenshot({ path: `${out}/signin-passkeys-removed-${theme}-${width}.png`, fullPage: true, animations: "disabled", caret: "hide" });
+        }
         await context.close();
       }
     }
