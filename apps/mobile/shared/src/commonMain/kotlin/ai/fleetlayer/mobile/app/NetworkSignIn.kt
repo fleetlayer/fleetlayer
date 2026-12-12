@@ -155,11 +155,26 @@ class NetworkSignIn(
             } catch (_: Exception) {
                 throw PairProblem("That address didn't answer as a Fleetlayer fleet.", final = false)
             }
-            403 -> throw PairProblem("That code is wrong, used or expired. Run fleetlayer phone on your computer for a new one.", final = true)
+            // The reason picks the app's own words; a fleet that gives none gets the words that cover all three.
+            403 -> throw PairProblem(refusedWords(text), final = true)
             // Fixed words: the link chose this fleet, so it doesn't get to write the app's text.
             409 -> throw PairProblem("You have 20 devices on this computer's fleet already. Remove one, then scan again.", final = true)
             404, 405 -> throw PairProblem("This fleet doesn't pair phones with a code yet: update Fleetlayer on your computer.", final = true)
             else -> throw PairProblem("That address didn't answer as a Fleetlayer fleet.", final = false)
+        }
+    }
+
+    private fun refusedWords(body: String): String {
+        val reason = try {
+            readJson(body) { it.asObject().optional("reason") { r -> r.asString() } }
+        } catch (_: Exception) {
+            null
+        }
+        return when (reason) {
+            "used" -> "That code was used already. Run fleetlayer phone on your computer for a new one."
+            "expired" -> "That code expired: a code works for 10 minutes. Run fleetlayer phone on your computer for a new one."
+            "wrong" -> "That computer didn't make this code. Run fleetlayer phone on the computer you mean and scan its new code."
+            else -> "That code is wrong, used or expired. Run fleetlayer phone on your computer for a new one."
         }
     }
 
