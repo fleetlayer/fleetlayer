@@ -46,6 +46,12 @@ fn a_pool_is_read_from_the_trend() {
     assert!(c.line.contains("12% of the week left across 5 accounts, next reset 2026-12-05T09:00:00Z"), "{}", c.line);
 }
 
+/// The default tiers without pausing on the forecast, for tests of the thresholds alone: `usage_at` rewrites two
+/// hours of history each time, which the pool's pace would read as a burst of use.
+fn thresholds_only() -> Pausing {
+    Pausing { forecast: vec![], ..Pausing::default() }
+}
+
 /// A week's readings for one account at `pct`, the hub's polls every five minutes for the last two hours.
 async fn usage_at(app: &App, pct: f64, now: i64) {
     let mut t = now - 2 * HOUR;
@@ -87,13 +93,13 @@ async fn tiers_pause_in_order_and_carry_on_after_a_reset() {
     tier(&app, "w1", 2).await;
     // 80% used: 20% left, below tier 1's 30 but not tier 2's 15.
     usage_at(&app, 80.0, now).await;
-    check(&app, "default", now).await.unwrap();
+    check_with(&app, "default", now, &thresholds_only()).await.unwrap();
     assert_eq!(paused_ids(&app).await, vec!["w2"]);
     let why = &set_for(&app, "default", "server").await[0].why;
     assert!(why.contains("20% of the week left"), "{why}");
     // 90% used: tier 2 goes too; the untiered session never does.
     usage_at(&app, 90.0, now + MIN).await;
-    check(&app, "default", now + MIN).await.unwrap();
+    check_with(&app, "default", now + MIN, &thresholds_only()).await.unwrap();
     assert_eq!(paused_ids(&app).await, vec!["w1", "w2"]);
     // The fleet shows it.
     let mut sessions: Vec<Value> = crate::db::sessions(&app.db, "default")
@@ -112,7 +118,7 @@ async fn tiers_pause_in_order_and_carry_on_after_a_reset() {
     assert!(sessions.iter().find(|s| s["sessionId"] == "main").unwrap().get("pausedForUsage").is_none());
     // The reset: back to 0% used, and both carry on.
     usage_at(&app, 0.0, now + 2 * MIN).await;
-    check(&app, "default", now + 2 * MIN).await.unwrap();
+    check_with(&app, "default", now + 2 * MIN, &thresholds_only()).await.unwrap();
     assert!(paused_ids(&app).await.is_empty());
     let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM events WHERE channel = 'usage' ORDER BY id")
         .fetch_all(&app.db)
@@ -129,18 +135,18 @@ async fn a_session_carried_on_by_hand_stays_running_until_usage_crosses_again() 
     session(&app, "w", "worker", "idle").await;
     tier(&app, "w", 1).await;
     usage_at(&app, 80.0, now).await;
-    check(&app, "default", now).await.unwrap();
+    check_with(&app, "default", now, &thresholds_only()).await.unwrap();
     assert_eq!(paused_ids(&app).await, vec!["w"]);
     sqlx::query("UPDATE session_tiers SET unpaused = 1").execute(&app.db).await.unwrap();
-    check(&app, "default", now + MIN).await.unwrap();
+    check_with(&app, "default", now + MIN, &thresholds_only()).await.unwrap();
     assert!(paused_ids(&app).await.is_empty(), "carried on");
-    check(&app, "default", now + 2 * MIN).await.unwrap();
+    check_with(&app, "default", now + 2 * MIN, &thresholds_only()).await.unwrap();
     assert!(paused_ids(&app).await.is_empty(), "and stays running while usage is still low");
     // Usage recovers, then drops again: this crossing pauses it.
     usage_at(&app, 10.0, now + 3 * MIN).await;
-    check(&app, "default", now + 3 * MIN).await.unwrap();
+    check_with(&app, "default", now + 3 * MIN, &thresholds_only()).await.unwrap();
     usage_at(&app, 85.0, now + 4 * MIN).await;
-    check(&app, "default", now + 4 * MIN).await.unwrap();
+    check_with(&app, "default", now + 4 * MIN, &thresholds_only()).await.unwrap();
     assert_eq!(paused_ids(&app).await, vec!["w"]);
 }
 
