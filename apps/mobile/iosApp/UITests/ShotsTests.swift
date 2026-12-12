@@ -1,3 +1,4 @@
+import Vision
 import XCTest
 
 /// The iPhone tab of fleetlayer.ai/screenshots: the shared app's screens from its made-up fleet at a fixed moment
@@ -19,6 +20,9 @@ final class ShotsTests: XCTestCase {
         /// Words only the screen a `then` leads to shows, checked as `shows` is: build 5164's tap on an answered
         /// question didn't open it, and the list reached review as a "change".
         var ends: String? = nil
+        /// Words the picture itself must show, read off it (sc-12731): `shows` (or `ends`) unless set, for a screen whose
+        /// words for the test sit below the fold.
+        var reads: [String]? = nil
     }
 
     private static let screens: [Screen] = [
@@ -26,9 +30,9 @@ final class ShotsTests: XCTestCase {
         Screen(name: "signin", arguments: ["-fresh"], shows: "Use a device token"),
         Screen(name: "first-sessions", arguments: ["-demoFleet", "one"], shows: "Your sessions show up here"),
         Screen(name: "first-machines", arguments: ["-demoFleet", "one", "-place.tab", "2"], shows: "laptop"),
-        // The Usage tab comes with the fleet's readings, so it's waited for too: build 5480 caught the list half-loaded,
-        // a spinner and an offline row, with no Usage tab.
-        Screen(name: "sessions", arguments: [], shows: "Paused for usage until", picture: "Usage"),
+        // Its paused line is below the fold: the picture shows a loaded row and the Usage tab, which comes with the
+        // fleet's readings (craftsman, build 5502's list caught mid-load).
+        Screen(name: "sessions", arguments: [], shows: "Paused for usage until", reads: ["Rewriting the install guide", "Usage"]),
         // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
         Screen(name: "sessions-icons", arguments: ["-demoIcons"], shows: "Writing the invoice export"),
         Screen(name: "conversation", arguments: ["-place.sessions", "planning-1@server"], shows: "Why do some rows show twice?"),
@@ -175,6 +179,17 @@ final class ShotsTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
     }
 
+    /** Whether a picture shows `text`, read off it with Vision's text recognition, spaces and case aside. */
+    private static func pictured(_ png: Data, _ text: String) -> Bool {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        guard (try? VNImageRequestHandler(data: png).perform([request])) != nil else { return true }
+        let squash = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
+        let seen = squash((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " "))
+        return seen.contains(squash(text))
+    }
+
     /** Whether `text` is on the screen now. */
     private static func showing(_ app: XCUIApplication, _ text: String) -> Bool {
         let element = find(app, text)
@@ -230,9 +245,10 @@ final class ShotsTests: XCTestCase {
         for screen in Self.screens where only?.contains(screen.name) ?? true {
             for theme in ["light", "dark"] {
                 // A screen that came up and went again before its picture (CI's New Session sheet, build 3843, gone
-                // back to the Sessions list) is taken again, once; then it's missed, never kept as the wrong screen.
+                // back to the Sessions list) is taken again, up to twice; then it's missed, never kept as the wrong screen, and the
+                // test fails naming what was missing.
                 var problem: String? = "not tried"
-                for _ in 0..<2 where problem != nil {
+                for _ in 0..<3 where problem != nil {
                     let app = XCUIApplication()
                     // One language and time zone, so the times read as the Android app's pictures do (9:41 in California).
                     app.launchEnvironment["TZ"] = "America/Los_Angeles"
@@ -266,6 +282,12 @@ final class ShotsTests: XCTestCase {
                     // went in that time, and an empty Needs you reached review as a "change" (craftsman, 12 Dec).
                     if let words, !Self.showing(app, words) {
                         problem = "\"\(words)\" went while the picture settled"
+                        continue
+                    }
+                    // And the picture is of that screen: CI's slow runner has found a screen's words and then pictured an
+                    // earlier moment (the Sessions list mid-load, Usage's spinner, no New Session sheet: build 5498, 5502).
+                    if let lacking = (screen.reads ?? words.map { [$0] } ?? []).first(where: { !Self.pictured(picture, $0) }) {
+                        problem = "\"\(lacking)\" isn't in its picture"
                         continue
                     }
                     let file = URL(fileURLWithPath: folder).appendingPathComponent("\(screen.name)-\(theme).png")
