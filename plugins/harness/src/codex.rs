@@ -545,9 +545,16 @@ impl Follower {
     /// A new thread in `cwd` for a start, named after the tab, with Fleetlayer's MCP server in its config. Codex then
     /// opens it with `codex resume <id>`. A thread with no turn yet has no rollout to resume from; naming it writes
     /// one.
-    pub async fn create(&self, cwd: &str, name: Option<&str>, mcp: Option<&ext::McpServer>) -> Result<String, String> {
+    pub async fn create(
+        &self,
+        cwd: &str,
+        name: Option<&str>,
+        mcp: Option<&ext::McpServer>,
+        args: &[String],
+    ) -> Result<String, String> {
         let client = self.client()?;
         let mut params = json!({"cwd": cwd});
+        modes(&mut params, args);
         if let Some(m) = mcp {
             params["config"] = mcp_config(m);
         }
@@ -564,11 +571,15 @@ impl Follower {
     /// Fleetlayer's MCP server for an existing thread, before the TUI resumes it (`codex resume <id>`): resumed through
     /// the daemon with the server in its config. The daemon keeps a thread's config only while it runs, so a thread
     /// created with the server has lost it after a restart, and one the person started never had it.
-    pub async fn give_mcp(&self, thread: &str, mcp: Option<&ext::McpServer>) -> Result<(), String> {
+    ///
+    /// Both take the approval policy and sandbox that the harness's arguments in node.yaml (`args`) give: the TUI
+    /// attaches to a thread the daemon already holds, so its own flags change nothing there.
+    pub async fn give_mcp(&self, thread: &str, mcp: Option<&ext::McpServer>, args: &[String]) -> Result<(), String> {
         let client = self.client()?;
         // Let go of when it closed: followed again
         self.released.lock().expect("released").remove(thread);
         let mut params = json!({"threadId": thread, "excludeTurns": true});
+        modes(&mut params, args);
         if let Some(m) = mcp {
             params["config"] = mcp_config(m);
         }
@@ -939,6 +950,37 @@ impl Follower {
 }
 
 /// A thread's config naming Fleetlayer's MCP server.
+/// The approval policy and sandbox Codex's command-line flags in `args` ask for, put into a `thread/start` or
+/// `thread/resume`. Bypass (`--dangerously-bypass-approvals-and-sandbox`, `--yolo`) is approval `never` with no
+/// sandbox, which is also what makes Codex skip MCP tool approvals. Flags that aren't given leave Codex's own config to
+/// decide.
+pub fn modes(params: &mut Value, args: &[String]) {
+    let mut it = args.iter().map(String::as_str);
+    while let Some(a) = it.next() {
+        let (flag, inline) = match a.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v)),
+            _ => (a, None),
+        };
+        match flag {
+            "--dangerously-bypass-approvals-and-sandbox" | "--yolo" => {
+                params["approvalPolicy"] = json!("never");
+                params["sandbox"] = json!("danger-full-access");
+            }
+            "-a" | "--ask-for-approval" => {
+                if let Some(v) = inline.or_else(|| it.next()) {
+                    params["approvalPolicy"] = json!(v);
+                }
+            }
+            "-s" | "--sandbox" => {
+                if let Some(v) = inline.or_else(|| it.next()) {
+                    params["sandbox"] = json!(v);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn mcp_config(m: &ext::McpServer) -> Value {
     json!({"mcp_servers": {"fleetlayer": {"command": m.command, "args": m.args, "env": m.env}}})
 }
@@ -1055,16 +1097,10 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
                 .collect();
             Some(base(PromptKind::Question, None, questions, vec![]))
         }
+        // An MCP tool's approval, a server's form or a link (crate::elicit).
         "mcpServer/elicitation/request" => {
-            let server = params["serverName"].as_str().unwrap_or("an MCP server");
-            let q = PromptQuestion {
-                header: String::new(),
-                question: format!("{server} asks for input: answer it in Codex"),
-                multi_select: false,
-                options: vec![],
-                other: None,
-            };
-            Some(base(PromptKind::Question, None, vec![q], vec![]))
+            let e = crate::elicit::shown(params);
+            Some(base(e.kind, e.tool, e.questions, e.options))
         }
         // Not for the person (a token refresh, a dynamic tool call): never shown, never answered.
         _ => None,
@@ -1105,6 +1141,7 @@ fn decision(w: &Waiting, answers: &[ext::PromptAnswer]) -> Result<Value, String>
             }
             Ok(json!({"answers": out}))
         }
+        "mcpServer/elicitation/request" => crate::elicit::response(&w.params, answers),
         _ => Err("this one is answered in Codex".into()),
     }
 }
@@ -1283,7 +1320,7 @@ mod tests {
         let c = calls(&mut seen);
         assert!(c.contains(&"thread/unsubscribe".to_string()) && !c.contains(&"thread/resume".to_string()), "{c:?}");
         // Resumed through Fleetlayer: followed again
-        f.give_mcp("t", None).await.unwrap();
+        f.give_mcp("t", None, &[]).await.unwrap();
         assert_eq!(f.listed().len(), 1, "followed again");
     }
 
@@ -1592,6 +1629,22 @@ mod tests {
         );
         assert!(decision(&w, &[text.clone(), text]).is_err(), "no text where it isn't offered");
         assert!(decision(&w, &[pick(2)]).is_err(), "one answer per question");
+    }
+
+    #[test]
+    fn node_yamls_flags_set_the_threads_approvals_and_sandbox() {
+        let modes_of = |args: &[&str]| {
+            let mut p = json!({"cwd": "/w"});
+            modes(&mut p, &args.iter().map(|a| a.to_string()).collect::<Vec<_>>());
+            p
+        };
+        let bypass = modes_of(&["--dangerously-bypass-approvals-and-sandbox"]);
+        assert_eq!((&bypass["approvalPolicy"], &bypass["sandbox"]), (&json!("never"), &json!("danger-full-access")));
+        assert_eq!(modes_of(&["--yolo"])["approvalPolicy"], "never");
+        let set = modes_of(&["-a", "on-request", "--sandbox=workspace-write", "--search"]);
+        assert_eq!((&set["approvalPolicy"], &set["sandbox"]), (&json!("on-request"), &json!("workspace-write")));
+        let none = modes_of(&["--search"]);
+        assert!(none.get("approvalPolicy").is_none() && none.get("sandbox").is_none(), "Codex's config decides");
     }
 
     #[test]

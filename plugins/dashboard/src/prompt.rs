@@ -21,6 +21,16 @@ pub fn of(x: &Session) -> Option<&Value> {
     x.meta.prompt.as_ref().filter(|p| p.is_object())
 }
 
+/// A question with nothing to pick or type (Codex's "answer it in Codex", sc-12611): answered only where it runs.
+fn only_in_terminal(p: &Value) -> bool {
+    kind(p) == "question" && questions(p).iter().all(|q| options(q).is_empty() && q["other"].as_u64().is_none())
+}
+
+/// Whether the session's prompt can be answered only in its terminal, so nothing sent from here would reach it.
+pub fn in_terminal_only(x: &Session) -> bool {
+    of(x).is_some_and(only_in_terminal)
+}
+
 fn kind(p: &Value) -> &str {
     p["kind"].as_str().unwrap_or_default()
 }
@@ -85,7 +95,8 @@ impl Can<'_> {
             return false;
         }
         let qs = questions(p);
-        (qs.len() <= 1 || self.flag("multiQuestion", true))
+        !only_in_terminal(p)
+            && (qs.len() <= 1 || self.flag("multiQuestion", true))
             && (!qs.iter().any(|q| q["multiSelect"] == true) || self.flag("multiSelect", true))
     }
 
@@ -499,6 +510,21 @@ mod tests {
             card(&session(Value::Null, None), "/b", "c", Ok(())),
             r#"<div class="chat-prompt" id="chat-prompt" data-prompt=""></div>"#
         );
+    }
+
+    /// A question with nothing to pick or type (a Codex prompt that's answered only in Codex) shows no form or Send,
+    /// says where to answer it, and Needs You gives it no box to write in, since the session would refuse the words.
+    #[test]
+    fn a_question_with_nothing_to_pick_is_answered_where_it_runs() {
+        let x = session(
+            json!({"id": "codex-4", "kind": "question", "questions": [{"question": "bank asks for input: answer it in Codex", "options": []}]}),
+            None,
+        );
+        let h = card(&x, "/b", "c", Ok(()));
+        assert!(!h.contains("<form") && !h.contains(">Send<") && h.contains("in its terminal"), "{h}");
+        assert!(answer(&x, &f(&[("prompt", "codex-4")])).is_err());
+        assert!(in_terminal_only(&x));
+        assert!(!in_terminal_only(&session(form(), None)), "one with options is answered here");
     }
 
     /// A permission prompt shows what it would run; its refusal with words picks the option and says the words

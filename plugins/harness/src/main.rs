@@ -16,6 +16,7 @@
 //! again; `program`, the `opencode` command for transcripts (default `opencode`).
 
 mod codex;
+mod elicit;
 mod files;
 mod hooks;
 mod shim;
@@ -1629,12 +1630,15 @@ impl Handler for Shared {
                     if check_id(id).is_err() {
                         return Err(RpcError::invalid_params("resume"));
                     }
-                    plugin.codex.give_mcp(id, r.mcp.as_ref()).await.map_err(RpcError::refused)?;
+                    plugin.codex.give_mcp(id, r.mcp.as_ref(), &r.args).await.map_err(RpcError::refused)?;
                     tracing::info!(thread = %id, mcp = r.mcp.is_some(), "gave a resumed Codex thread Fleetlayer's tools");
                     return answer(&ext::HarnessCreated { session_id: id.clone() });
                 }
-                let id =
-                    plugin.codex.create(&r.cwd, r.name.as_deref(), r.mcp.as_ref()).await.map_err(RpcError::refused)?;
+                let id = plugin
+                    .codex
+                    .create(&r.cwd, r.name.as_deref(), r.mcp.as_ref(), &r.args)
+                    .await
+                    .map_err(RpcError::refused)?;
                 tracing::info!(thread = %id, cwd = %r.cwd, mcp = r.mcp.is_some(), "created a Codex thread for a start");
                 answer(&ext::HarnessCreated { session_id: id })
             }
