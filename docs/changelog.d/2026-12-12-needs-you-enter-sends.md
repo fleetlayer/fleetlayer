@@ -1,0 +1,1 @@
+- **Enter sends in Needs you.** In an answer box, Enter sends and Shift+Enter starts a new line, as in a session's message box. Cmd+Enter and Ctrl+Enter still send.

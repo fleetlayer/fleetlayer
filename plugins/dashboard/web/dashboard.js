@@ -1472,9 +1472,10 @@ document.addEventListener("submit", (e) => {
   };
   document.addEventListener("input", touched);
   document.addEventListener("change", touched);
-  // Cmd+Enter (Ctrl+Enter off a Mac) sends the answer being typed (Nathan, 7 Dec); plain Enter stays a new line.
+  // Enter sends the answer being typed and Shift+Enter starts a new line, as in the session's message box (Nathan,
+  // 12 Dec; it was Cmd+Enter before). Cmd+Enter and Ctrl+Enter still send.
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Enter" || !(e.metaKey || e.ctrlKey) || e.isComposing) return;
+    if (e.defaultPrevented || e.key !== "Enter" || e.shiftKey || e.altKey || e.isComposing || !e.target.matches?.("textarea")) return;
     const f = e.target.closest?.("form.q-answer, .todo-item .chat-prompt form, form.todo-say");
     if (!f) return;
     e.preventDefault();
