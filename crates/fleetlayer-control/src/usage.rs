@@ -186,7 +186,7 @@ impl Track {
     /// still counts. Each period between resets counts from its first figure (from 0 when it starts at a reset in the
     /// window) up to the highest it reached, so figures from several sources that flip between each other add
     /// nothing, and a figure that drops without a reset is ignored. A reading with an older reset than the period's is
-    /// a stale source, and is left out. Figures from before a plan change measure another allowance, so the pace
+    /// a stale source, and is left out, as is one whose reset is further off than a window can be. Figures from before a plan change measure another allowance, so the pace
     /// starts at the newest one. None without `span` of figures to tell.
     fn pace(&self, t: i64, window: i64, span: i64) -> Option<f64> {
         let mut pts: Vec<_> = self.points.iter().filter(|p| p.0 <= t && p.0 >= t - window).collect();
@@ -201,6 +201,11 @@ impl Track {
         // Within half an hour, two resets are the same one: sources round it differently.
         let (mut reset, mut base, mut high, mut used) = (first.2, first.1, first.1, 0.0);
         for p in &pts[1..] {
+            // A reset more than one window after its own reading can't be real (a clock or parsing slip): it would
+            // make every right reading after it look stale.
+            if p.2.is_some_and(|n| n > p.0 + self.period + 30 * MIN) {
+                continue;
+            }
             match (reset, p.2) {
                 (Some(r), Some(n)) if n < r - 30 * MIN => continue,
                 (Some(r), Some(n)) if n > r + 30 * MIN => {
