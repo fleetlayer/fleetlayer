@@ -106,7 +106,8 @@ enum Command {
         all: bool,
         command: Vec<String>,
     },
-    /// A new QR code for your phone: scan it with the camera to answer your agents from there.
+    /// A new QR code for your phone: scan it with the camera to answer your agents from there. With --json, the QR
+    /// code's link instead, to open on the phone (from an SSH app there, say).
     Phone {
         /// Print an address and token to paste in instead. They go into the app (today's App Store app, until its next
         /// update pairs by code). The token is shown once.
@@ -2452,7 +2453,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Down => return up::down(),
         Command::Admin { args } => return admin::run(args),
         Command::Help { all, command } => return help::help(*all, command),
-        Command::Phone { token, control_port } => return phone::phone(*token, *control_port).await,
+        Command::Phone { token, control_port } => return phone::phone(*token, *control_port, cli.json).await,
         Command::Contracts => return contracts(cli.json),
         Command::Plane { .. } => {
             let Command::Plane { command } = cli.command else { unreachable!() };
