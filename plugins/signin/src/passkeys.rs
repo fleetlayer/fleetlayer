@@ -274,7 +274,7 @@ if (add) add.onclick = async () => {
       attestationObject: b2u(n.response.attestationObject), clientDataJSON: b2u(n.response.clientDataJSON),
       transports: n.response.getTransports ? n.response.getTransports() : []}};
     await post('/account/passkeys/add/finish', {id, credential: made});
-    location.reload();
+    showMessageAfter('success', 'Passkey added: it signs you in from now on.');
   } catch (e) { busy(add, false); oops(e); }
 };
 // One row open at a time: Rename shows the name as a field, Remove shows a confirmation, Cancel puts it back.
@@ -304,7 +304,7 @@ document.querySelectorAll('.pk').forEach(row => {
       const save = form.querySelector('.btn-primary'), name = form.elements.name.value.trim();
       if (!name) { form.elements.name.setAttribute('aria-invalid', 'true'); return; }
       busy(save, true);
-      try { await post('/account/passkeys/rename', {passkey, name}); location.reload(); }
+      try { await post('/account/passkeys/rename', {passkey, name}); showMessageAfter('success', `Renamed it ${name}.`); }
       catch (err) { busy(save, false); oops(err); }
     };
   }
@@ -315,7 +315,7 @@ document.querySelectorAll('.pk').forEach(row => {
       const c = await post('/account/passkeys/confirm', {action: 'remove', passkey});
       const credential = await assertion(c.options);
       const done = await post('/account/passkeys/remove', {id: c.id, credential});
-      location.href = done.redirect;
+      showMessageAfter('success', 'Passkey removed: it no longer signs you in, and the browsers it signed in are signed out.', done.redirect);
     } catch (e) { busy(go, false); oops(e); }
   };
   const confirm = row.querySelector('.pk-confirm');

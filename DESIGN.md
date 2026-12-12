@@ -146,6 +146,11 @@ One of each. A new variant needs a reason in its commit, and an entry here.
   green line underneath: that reads as "something's left to do" (Nathan, 11 Dec 2026, the third time). A partial
   result keeps only what's still to do, says what went through, and why the rest didn't. Each such screen has a test
   that the done state leaves no form, button or input (`no_action_left` in the sign-in service's tests).
+- **A change to a list says what changed.** Where the screen is a list the person manages (passkeys, shares, links,
+  accounts), the list changes and a line says what happened ("Passkey added", "Deleted account 2"), never a silent
+  reload or redirect (`showMessageAfter` keeps the line across a reload). A refusal is a red line with the reason,
+  never a green notice with a check mark. Confirmations use the page's own dialog, never the browser's `confirm()`;
+  where a passkey touch follows, the touch is the confirmation (sc-12723).
 - **Missing data shows how to get it.** A blank or "—" alone is a dead end: name the one action or command that fills
   it ("No readings yet: they arrive once a session has run").
 - **One place for what needs you.** Questions, steps and approvals collect in one list per surface (the dashboard's

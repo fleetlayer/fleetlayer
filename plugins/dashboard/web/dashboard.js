@@ -1290,10 +1290,13 @@ document.querySelectorAll("select[data-autosubmit]").forEach((s) => s.addEventLi
       show(false, "That didn't go through: check your connection and try again.");
     } finally {
       if (ok) {
-        // Answered: the card stays as it is, without its buttons, until the session shows another prompt or none.
+        // Answered: the form goes, and the card says what was chosen until the session shows another prompt or none.
+        // Never the form left with its buttons switched off (sc-12723).
         answered = card.dataset.prompt;
         f.classList.remove("is-sending");
-        [...f.elements].forEach((el) => { el.disabled = true; });
+        const chose = (e.submitter && e.submitter.textContent.trim()) || "";
+        f.remove();
+        show(true, chose ? `You answered: ${chose}` : "You answered.");
         clearTimeout(timer); timer = null; tick();
       } else {
         f.classList.remove("is-sending");

@@ -106,11 +106,7 @@ pub(crate) fn to_machines(headers: &HeaderMap, ok: bool, words: &str) -> Respons
 pub(crate) async fn machines_viewer(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
     let v = viewer(app, headers, "/machines").await?;
     if !auth_eq(&v.csrf, csrf) {
-        return Err(simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        ));
+        return Err(expired());
     }
     Ok(v)
 }
