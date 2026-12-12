@@ -123,8 +123,12 @@ pub async fn tell_green_at_hold(app: &App, tenant: &str, channel: &str, repo: &s
         }
         let words = text(channel, repo, sha, &st);
         let mut untold = vec![];
+        // Its own delivery ID, new each time: the summary after the approval (or a later approval's hold) comes within
+        // the node's ten minutes of remembering IDs, and must not be taken for this one (sc-12581).
+        let id = format!("commit-hold-{channel}-{commit}-{}", db::now_ms());
         for target in &targets {
-            if !crate::commit_summary::tell(app, tenant, channel, &commit, target, &words).await {
+            let id = format!("{id}-{target}");
+            if !crate::commit_summary::tell_as(app, tenant, &id, channel, &commit, target, &words).await {
                 untold.push(target.clone());
             }
         }
@@ -281,5 +285,51 @@ mod tests {
         status(&app, &ep, 2, "test_build_deploy/approve_deploy_staging", "pending", HOLD).await;
         assert!(taken(&inbox).await.iter().all(|(_, t)| !t.contains("green")));
         assert_eq!(db::subscriptions(&app.db, "default").await.unwrap().len(), 1, "still waiting");
+    }
+
+    /// Told it's green at the approval, the session subscribes again; someone approves and the workflow ends within the
+    /// node's ten minutes of remembering delivery IDs. The summary still arrives (sc-12581).
+    #[tokio::test]
+    async fn the_summary_after_a_hold_reaches_the_session_that_subscribed_again() {
+        use super::super::tests::commits::{fleet, taken};
+        let (app, inbox, ep) = fleet().await;
+        let sub = db::Subscription {
+            channel: "ci".into(),
+            subject: Some(format!("org/app@{SHA}")),
+            target: "pusher@laptop".into(),
+            ..Default::default()
+        };
+        super::super::subscribe(&app, "default", &sub, None).await.unwrap();
+        status(&app, &ep, 1, "rspec", "success", "Job succeeded on CircleCI").await;
+        status(&app, &ep, 2, "test_build_deploy/approve_deploy_staging", "pending", HOLD).await;
+        assert_eq!(taken(&inbox).await.len(), 1, "green at the approval");
+
+        super::super::subscribe(&app, "default", &sub, None).await.unwrap();
+        status(
+            &app,
+            &ep,
+            3,
+            "test_build_deploy/approve_deploy_staging",
+            "success",
+            "Your job was approved on CircleCI!",
+        )
+        .await;
+        let done = serde_json::json!({"workflow": {"id": "6a7b8c9d-0e1f-4a2b-8c3d-4e5f60718293", "name": "test_build_deploy",
+            "status": "success", "url": "https://app.circleci.com/pipelines/github/org/app/1/workflows/6a7b8c9d"},
+            "pipeline": {"id": "3f0c2f6e-91c4-4a8e-a5d1-7d5b0e9a6c21", "number": 1,
+                "vcs": {"revision": SHA, "branch": "feature", "commit": {"subject": "a change"}}},
+            "project": {"slug": "github/org/app", "name": "app"}, "type": "workflow-completed", "id": "w-done"});
+        let mut h = axum::http::HeaderMap::new();
+        h.insert("circleci-event-type", "workflow-completed".parse().unwrap());
+        let mut cci = ep.clone();
+        cci.config.reader = Some(crate::readers::Reader::Circleci);
+        for e in crate::readers::circleci_events("ci", &h, &Default::default(), done.to_string().as_bytes()).unwrap() {
+            super::super::handle(app.clone(), "default".into(), cci.clone(), e, "circleci webhook".into()).await;
+        }
+        let later = db::now_ms() + super::super::CIRCLECI_SETTLE_SECS * 1000 + 1000;
+        super::super::expire_commit_subscriptions(&app, later).await.unwrap();
+        let got = taken(&inbox).await;
+        assert_eq!(got.len(), 1, "the summary: {got:?}");
+        assert!(got[0].1.contains("is done: passed: test_build_deploy."), "{}", got[0].1);
     }
 }

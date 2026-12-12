@@ -2202,10 +2202,12 @@ mod tests {
         use super::*;
         use crate::link::NodeConn;
 
-        /// A linked node that accepts every delivery, keeping (target name, text).
+        /// A linked node that accepts every delivery, keeping (target name, text). Like a real node, it takes a
+        /// delivery ID once: a repeat is answered as delivered and kept nowhere.
         #[derive(Default)]
         pub(in crate::hooks) struct Inbox {
             pub(in crate::hooks) got: AsyncMutex<Vec<(String, String)>>,
+            seen: AsyncMutex<std::collections::HashSet<String>>,
             /// Refuse every delivery, as a node that's linked but whose session can't take it.
             pub(in crate::hooks) refuse: std::sync::atomic::AtomicBool,
         }
@@ -2216,6 +2218,10 @@ mod tests {
                 assert_eq!(method, fleetlayer_protocol::link::method::DELIVER);
                 if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(RpcError::internal("the session isn't taking messages now"));
+                }
+                let id = p["deliveryId"].as_str().unwrap_or_default().to_string();
+                if !id.is_empty() && !self.seen.lock().await.insert(id) {
+                    return Ok(json!({"via": "harness_channel"}));
                 }
                 self.got.lock().await.push((p["name"].as_str().unwrap().into(), p["text"].as_str().unwrap().into()));
                 Ok(json!({"via": "harness_channel"}))
