@@ -34,7 +34,14 @@ class ShareActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         val phone = androidPhone(applicationContext)
-        val share = launchShareIn(phone.handoff, phone.tokens, ShortcutSuggestions.sessionOf(intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID)))
+        // In the app's own process: the same messages key and record of machines sealed to, so it seals as the app does.
+        val share = launchShareIn(
+            phone.handoff,
+            phone.tokens,
+            ShortcutSuggestions.sessionOf(intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID)),
+            messagesKeys = phone.messagesKeys ?: phone.approverKeys,
+            preferences = phone.preferences,
+        )
         val shared = uris(intent).take(MOST)
         val words = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { shared.isEmpty() } ?: ""
         setContent {

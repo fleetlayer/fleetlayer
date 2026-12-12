@@ -25,6 +25,17 @@ fun interface IssuerPosts {
     suspend fun postJson(url: String, body: String): Pair<Int, String>
 }
 
+/**
+ * Who seals: this phone's approver key's ID and its fleet's sign-in service, from the approver key's enrolment, and how
+ * that key vouches for the messages key. The share sheet has no [vouch] (sc-12541): it can't ask for Face ID, so it
+ * seals only with a messages key the app has already set up, and never makes one.
+ */
+class SealingAs(val keyID: String, val issuer: String?, val vouch: (suspend (body: ByteArray, reason: String) -> ByteArray)? = null) {
+    companion object {
+        fun of(approver: Approver) = SealingAs(approver.keyID, approver.fleet?.issuer) { body, reason -> approver.signMessagesKey(body, reason) }
+    }
+}
+
 /** Where a message goes, as the fleet lists it: its node, the session's ID, and whether the node takes sealed says. */
 data class SealTarget(val node: String, val session: String, val takesSealed: Boolean)
 
@@ -68,12 +79,14 @@ class SealedNodes(private val preferences: Preferences, address: String) {
 class SaySealer(
     private val reads: IssuerReads,
     private val posts: IssuerPosts,
-    private val approver: () -> Approver?,
+    private val who: () -> SealingAs?,
     private val key: MessagesKey,
     private val sealer: NodeSealer?,
     private val crypto: PlaneRootCrypto,
     private val target: (String) -> SealTarget?,
     private val sealedTo: SealedNodes,
+    /** Whether the fleet's list has come in: before it has, a session not found isn't gone, only not heard yet. */
+    private val listed: () -> Boolean = { true },
     /** Unix milliseconds. */
     private val now: () -> Long,
 ) : SaySealing {
@@ -88,19 +101,20 @@ class SaySealer(
         val node = t?.node ?: message.to.substringAfterLast('@')
         val sealedBefore = sealedTo.has(node)
         val notSealed = { why: String -> if (sealedBefore) Sealing.Refused(why) else Sealing.Clear }
-        val approver = approver() ?: return notSealed(NO_APPROVER)
-        val issuer = approver.fleet?.issuer?.trimEnd('/')?.takeIf { it.startsWith("https://") } ?: return notSealed(NO_SIGN_IN)
+        val who = who() ?: return notSealed(NO_APPROVER)
+        val issuer = who.issuer?.trimEnd('/')?.takeIf { it.startsWith("https://") } ?: return notSealed(NO_SIGN_IN)
         val sealer = sealer ?: return notSealed(CANT_SEAL)
-        if (t == null) return notSealed(NO_SESSION)
+        // Sent as the app starts, before the fleet has answered (one the share sheet left): it waits for the list.
+        if (t == null) return if (listed()) notSealed(NO_SESSION) else Sealing.TryLater(NOT_LISTED)
         if (!t.takesSealed) return notSealed(downgrade(node))
         return try {
-            val pin = SecretPuts.approverPin(read(issuer, "workload/approver_keys/${approver.keyID}") ?: return notSealed(NO_APPROVER), approver.keyID)
+            val pin = SecretPuts.approverPin(read(issuer, "workload/approver_keys/${who.keyID}") ?: return notSealed(NO_APPROVER), who.keyID)
             val keys = read(issuer, "workload/node_keys/${pin.tenant}/$node")?.let { SecretPuts.nodeKeys(it, pin.tenant, node, crypto) }
                 ?: return notSealed(downgrade(node))
-            if (!vouched(issuer, pin.tenant, pin.person, approver, askAgain = sealedBefore)) return notSealed(NOT_SET_UP)
+            if (!vouched(issuer, pin.tenant, pin.person, who, askAgain = sealedBefore)) return notSealed(NOT_SET_UP)
             val body = SealedSays.body(node, t.session, message.id, pin.person, now(), message.text, images, files)
             val sig = key.signSay(body)
-            val sealed = sealer.nested(keys.x25519, keys.pq, SealedSays.signed(body, sig, pin.person, approver.keyID))
+            val sealed = sealer.nested(keys.x25519, keys.pq, SealedSays.signed(body, sig, pin.person, who.keyID))
                 ?: return notSealed(CANT_SEAL)
             sealedTo.add(node)
             Sealing.Sealed(sealed)
@@ -121,16 +135,18 @@ class SaySealer(
      * has, she isn't asked again this run, except for a machine sealed to before (`askAgain`), whose messages go nowhere
      * else.
      */
-    private suspend fun vouched(issuer: String, tenant: String, person: String, approver: Approver, askAgain: Boolean): Boolean {
+    private suspend fun vouched(issuer: String, tenant: String, person: String, who: SealingAs, askAgain: Boolean): Boolean {
         val have = key.publicKey()
         if (vouched && have != null) return true
-        val kept = read(issuer, "workload/messages_keys/${approver.keyID}")?.let { MessagesKeyAdds.kept(it, approver.keyID) }
+        val kept = read(issuer, "workload/messages_keys/${who.keyID}")?.let { MessagesKeyAdds.kept(it, who.keyID) }
         if (have != null && kept == Base64.Default.encode(have)) return true.also { vouched = true }
+        // Nothing here can vouch (the share sheet): only a key the app set up is used, and none is made.
+        val vouch = who.vouch ?: return false
         if (declined && !askAgain) return false
         val public = have ?: key.make()
-        val body = MessagesKeyAdds.body(issuer, tenant, person, approver.keyID, public, now())
+        val body = MessagesKeyAdds.body(issuer, tenant, person, who.keyID, public, now())
         val sig = try {
-            approver.signMessagesKey(body, PROMPT)
+            vouch(body, PROMPT)
         } catch (e: SignerProblem) {
             if (e is SignerProblem.Cancelled) declined = true
             throw e
@@ -144,7 +160,7 @@ class SaySealer(
         }
         // A retry after a lost answer finds its own vouch kept already (409): kept is kept.
         val ok = status in 200..299 ||
-            (status == 409 && read(issuer, "workload/messages_keys/${approver.keyID}")?.let { MessagesKeyAdds.kept(it, approver.keyID) } == Base64.Default.encode(public))
+            (status == 409 && read(issuer, "workload/messages_keys/${who.keyID}")?.let { MessagesKeyAdds.kept(it, who.keyID) } == Base64.Default.encode(public))
         if (!ok) throw SecretPutProblem("Not sent. Your fleet's sign-in service didn't save this phone's messages key ($status).")
         vouched = true
         return true
@@ -153,7 +169,7 @@ class SaySealer(
     override fun mark(to: String): SealMark {
         val t = target(to)
         val node = t?.node ?: to.substringAfterLast('@')
-        val phoneCan = approver()?.fleet?.issuer?.startsWith("https://") == true && sealer != null
+        val phoneCan = who()?.issuer?.startsWith("https://") == true && sealer != null
         val takes = t?.takesSealed == true
         return when {
             sealedTo.has(node) -> if (phoneCan && takes) SealMark.Sealed else SealMark.Blocked(node)
@@ -189,6 +205,9 @@ class SaySealer(
 
         /** Said after "Not delivered yet: " on a message that waits (`onItsWay`). */
         const val UNREACHABLE = "your fleet's sign-in service can't be reached. It will go once the service is back."
+
+        /** Said after "Not delivered yet: " on a message tried before the fleet has answered. */
+        const val NOT_LISTED = "waiting for your fleet"
 
         fun downgrade(node: String) = "Not sent. Your messages to $node are always sealed, and $node isn't offering its keys right now."
     }

@@ -2,6 +2,12 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Scripted
+import ai.fleetlayer.mobile.core.Sealing
+import ai.fleetlayer.mobile.core.SealedSays
+import ai.fleetlayer.mobile.core.SaySealing
+import ai.fleetlayer.mobile.core.SayImage
+import ai.fleetlayer.mobile.core.SayFile
+import ai.fleetlayer.mobile.core.OutboxMessage
 import ai.fleetlayer.mobile.core.HexColour
 import ai.fleetlayer.mobile.core.SessionIcon
 import ai.fleetlayer.mobile.core.MarkColours
@@ -153,6 +159,100 @@ class ShareInTests {
         assertTrue("\"to\":\"api@mac\"" in sent, sent)
         assertTrue("look at this" in sent, sent)
         assertTrue("\"mediaType\":\"image/png\"" in sent, sent)
+    }
+
+    /** The fleet's answer for `api@mac`, on a machine that takes sealed messages. */
+    private val sealedFleet =
+        """{"nodes":[{"name":"mac","link":{"capabilities":["${SealedSays.CAPABILITY}"]}}],"sessions":[{"node":"mac","sessionId":"1","meta":{"tab":"api"},"status":"idle"}]}"""
+
+    /** Seals as `answer` says, recording where each message was going. */
+    private class Sealer(val answer: Sealing) : SaySealing {
+        val targets = mutableListOf<SealTarget?>()
+        var target: (String) -> SealTarget? = { null }
+        override suspend fun seal(message: OutboxMessage, images: List<SayImage>, files: List<SayFile>): Sealing {
+            targets += target(message.to)
+            return answer
+        }
+    }
+
+    private fun sealing(sealer: Sealer): (HandoffFleet, (String) -> SealTarget?) -> SaySealing? = { _, target -> sealer.also { it.target = target } }
+
+    @Test
+    fun theShareSheetSendsSealedWhereItCan() = runTest {
+        val asked = mutableListOf<APIRequest>()
+        val sealer = Sealer(Sealing.Sealed("sealed-bytes"))
+        val share = ShareIn(
+            handoff(), tokens(home), { Scripted { r -> asked += r; if (r.path == "v1/fleet") 200 to sealedFleet else 200 to "{}" } }, tiny,
+            sealingFor = sealing(sealer),
+        )
+        share.chosen = "api@mac"
+        assertTrue(share.send("hello", emptyList()))
+        assertEquals(listOf<SealTarget?>(SealTarget("mac", "1", true)), sealer.targets, "it asked the fleet which machines take sealed messages first")
+        val sent = body(asked.single { it.path == "v1/sessions/say" })
+        assertTrue("\"sealed\":\"sealed-bytes\"" in sent, sent)
+        assertFalse("hello" in sent, sent)
+    }
+
+    /** A share sheet for `api@mac` on [sealedFleet]: counts what it says, and leaves what waits in its own folder. */
+    private class Counted(val share: ShareIn, val says: () -> Int, val left: MemoryFolder)
+
+    private fun counted(sealingFor: (HandoffFleet, (String) -> SealTarget?) -> SaySealing?, fleet: String = sealedFleet, answer: Pair<Int, String> = 200 to "{}"): Counted {
+        var says = 0
+        val left = MemoryFolder()
+        val share = ShareIn(
+            handoff(), tokens(home), { Scripted { r -> if (r.path == "v1/fleet") 200 to fleet else { says++; answer } } }, tiny,
+            sentFolder = left, sealingFor = sealingFor,
+        )
+        share.chosen = "api@mac"
+        return Counted(share, { says }, left)
+    }
+
+    @Test
+    fun aMessageTheShareSheetCantSealNeverGoesInTheClearToAMachineThatTakesSealedOnes() = runTest {
+        // However it comes to be unsealed: no sealing for the fleet (the phone doesn't approve, or the app hasn't said
+        // who seals), or a sealer that answers Clear (the key isn't vouched yet, the approver can't be read), or one
+        // that refuses. Each waits for the app under its own ID, and nothing is said.
+        for (sealingFor in listOf<(HandoffFleet, (String) -> SealTarget?) -> SaySealing?>(
+            { _, _ -> null },
+            sealing(Sealer(Sealing.Clear)),
+            sealing(Sealer(Sealing.Refused("Not sent."))),
+        )) {
+            val c = counted(sealingFor)
+            assertTrue(c.share.send("hello", emptyList()))
+            assertEquals(0, c.says(), "never said in the clear")
+            assertEquals(ShareState.Queued(ShareIn.SEALED_BY_APP), c.share.state)
+            assertTrue(c.left.names().any { it.endsWith(".json") }, "left for the app")
+        }
+        // The sign-in service can't be reached: it waits for the app, saying so.
+        val later = counted(sealing(Sealer(Sealing.TryLater(SaySealer.UNREACHABLE))))
+        assertTrue(later.share.send("hello", emptyList()))
+        assertEquals(0, later.says())
+        assertEquals(ShareState.Queued(SaySealer.UNREACHABLE), later.share.state)
+    }
+
+    @Test
+    fun aMachineThatDoesntTakeSealedMessagesGetsItInTheClear() = runTest {
+        val plain = """{"nodes":[{"name":"mac"}],"sessions":[{"node":"mac","sessionId":"1","meta":{"tab":"api"},"status":"idle"}]}"""
+        val c = counted(sealing(Sealer(Sealing.Clear)), fleet = plain)
+        assertTrue(c.share.send("hello", emptyList()))
+        assertEquals(1, c.says())
+        assertIs<ShareState.Sent>(c.share.state)
+    }
+
+    @Test
+    fun turnedAwayInTheClearWhereTheFleetDidntSayWhereItGoesItWaitsForTheApp() = runTest {
+        // The fleet's answer doesn't list the session, and its machine refuses a message in the clear.
+        val c = counted(sealing(Sealer(Sealing.Clear)), fleet = """{"nodes":[],"sessions":[]}""", answer = 403 to """{"error":"this node takes people's messages only sealed to it"}""")
+        assertTrue(c.share.send("hello", emptyList()))
+        assertEquals(1, c.says())
+        assertEquals(ShareState.Queued(ShareIn.SEALED_BY_APP), c.share.state)
+    }
+
+    @Test
+    fun theHandoffCarriesWhoSeals() {
+        val fleet = HandoffFleet(home, emptyList(), sealing = HandoffSealing("apk_1", "https://signin.example"))
+        assertEquals(fleet, HandoffFleet.fromJson(fleet.toJson()))
+        assertNull(HandoffFleet.fromJson(HandoffFleet(home, emptyList()).toJson()).sealing)
     }
 
     @Test
@@ -344,7 +444,7 @@ class SharedMessageTests {
         assertTrue(folder.files.isEmpty(), "nothing for the app: it's in the session's box, ${folder.files.keys}")
         assertTrue(share.sendAnyway())
         assertIs<ShareState.Sent>(share.state)
-        val id = Regex("\"messageId\":\"([^\"]+)\"").find(body(asked.first()))!!.groupValues[1]
+        val id = Regex("\"messageId\":\"([^\"]+)\"").find(body(asked.first { it.path == "v1/sessions/say" }))!!.groupValues[1]
         val anyway = asked.single { it.path == "v1/sessions/send-anyway" }
         assertTrue("\"messageId\":\"$id\"" in body(anyway), body(anyway))
         assertEquals("a long first paragraph", SharedMessage.take(folder, home).single().first.text)

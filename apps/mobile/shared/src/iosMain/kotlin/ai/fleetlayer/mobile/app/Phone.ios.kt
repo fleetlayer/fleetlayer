@@ -35,6 +35,8 @@ fun iosPhone(): Phone {
         tokens = KeychainTokens(shared = appGroup()),
         secrets = KeychainTokens(service = KeychainTokens.SECRETS),
         approverKeys = SecureEnclaveKeys(),
+        // The messages key where the share extension can seal with it too (sc-12541).
+        messagesKeys = appGroup()?.let { SecureEnclaveKeys(group = it) },
         sheet = WebSheet(),
         lock = PhoneLock(),
         handoff = groupFolder(),

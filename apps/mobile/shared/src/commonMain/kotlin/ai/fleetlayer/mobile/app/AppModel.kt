@@ -46,6 +46,7 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
@@ -168,7 +169,8 @@ class AppModel(
      * Sealing what the person says for each session's node (sc-10486), with this fleet's client, the approver key that
      * counts and where a message goes: null where the phone can't (the demo, no secure hardware).
      */
-    private val saySealingFor: (Account, () -> Approver?, (String) -> SealTarget?) -> SaySealing? = { _, _, _ -> null },
+    /** A fleet's sealer: who seals, where a message goes, and whether the fleet's list has come in yet. */
+    private val saySealingFor: (Account, () -> Approver?, (String) -> SealTarget?, () -> Boolean) -> SaySealing? = { _, _, _, _ -> null },
     /** This phone's places on its person's chains (sc-10755): null where it can't hold chain keys (the demo). */
     private val chains: Chains? = null,
 ) {
@@ -434,13 +436,14 @@ class AppModel(
         val sessions = fleet.sessions.filter { it.running }.map { HandoffSession.of(it, now) }
         val last = lastOpened
         val look = settings
+        val sealing = approvals?.takeIf { it.enrolment?.active == true }?.approver?.let { HandoffSealing(it.keyID, it.fleet?.issuer) }
         handingOff?.cancel()
         handingOff = scope.launch {
             delay(at)
             withContext(Dispatchers.IO) {
                 keepHandoff {
                     val before = fleets.firstOrNull { it.account.id == account.id && it.account.address == account.address }
-                    with(HandoffFleet(account, sessions, last ?: before?.last)).keeping(accounts).copy(look = look)
+                    with(HandoffFleet(account, sessions, last ?: before?.last, sealing)).keeping(accounts).copy(look = look)
                 }
             }
         }
@@ -584,7 +587,7 @@ class AppModel(
             // The display clock, so a frozen demo's snoozes hold still with its badge.
             ai.fleetlayer.mobile.core.DisplayClock.now.toEpochMilliseconds()
         }
-        chats?.sealing = saySealingFor(account, { approving?.approver?.takeIf { approving.enrolment?.active == true } }, ::sealTarget)
+        chats?.sealing = saySealingFor(account, { approving?.approver?.takeIf { approving.enrolment?.active == true } }, ::sealTarget) { loaded }
         // Needs you starts reading once the fleet has loaded (follow), so a removed device asks nothing more.
         todos = waiting
         // The app icon's badge follows Needs you while the app is open, set again at every read even when the count
@@ -631,13 +634,18 @@ class AppModel(
         chats?.keepDrafts()
     }
 
+    /** One take at a time: starting and coming to the front both take, and two at once took a message twice. */
+    private val taking = kotlinx.coroutines.sync.Mutex()
+
     private fun takeShared() {
         val folder = sharedSent ?: return
         val account = current ?: return
         val chats = chats ?: return
         scope.launch {
-            val taken = withContext(Dispatchers.IO) { SharedMessage.take(folder, account) }
-            for ((message, pictures) in taken) chats.adopt(message, pictures)
+            taking.withLock {
+                val taken = withContext(Dispatchers.IO) { SharedMessage.take(folder, account) }
+                for ((message, pictures) in taken) chats.adopt(message, pictures)
+            }
         }
     }
 

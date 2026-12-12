@@ -8,7 +8,15 @@ import ai.fleetlayer.mobile.core.SealedSays
  * ([signSay] puts the say's domain in front of what it signs, and there's no other way to sign with it), and counts at
  * a node only through the approver key's vouch for it ([Approver.signMessagesKey]).
  */
-class MessagesKey(private val hardware: ApproverHardware, tag: String) {
+class MessagesKey(
+    private val hardware: ApproverHardware,
+    tag: String,
+    /**
+     * Where an earlier app kept the key: in the app's own part of the Keychain, which the share sheet can't reach. It's
+     * removed when a key is made where the share sheet can use it (sc-12541).
+     */
+    private val previous: ApproverHardware? = null,
+) {
     private val name = "$tag.messages"
 
     /** Its public half (X9.63, 65 bytes), or null when there's none or it isn't in secure hardware. Never prompts. */
@@ -17,6 +25,7 @@ class MessagesKey(private val hardware: ApproverHardware, tag: String) {
     /** Makes a new one, replacing any before it; its public half. Throws [SignerProblem.Refused]. */
     suspend fun make(): ByteArray {
         hardware.delete(name)
+        previous?.delete(name)
         try {
             hardware.make(name, presence = false)
         } catch (e: HardwareProblem) {
@@ -39,7 +48,10 @@ class MessagesKey(private val hardware: ApproverHardware, tag: String) {
         }
     }
 
-    fun remove() = hardware.delete(name)
+    fun remove() {
+        hardware.delete(name)
+        previous?.delete(name)
+    }
 
     /** The key as the hardware holds it, only when it's in secure hardware: one outside it is never signed with. */
     private fun held(): HeldKey? = try {

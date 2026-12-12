@@ -3,6 +3,8 @@ package ai.fleetlayer.mobile
 import ai.fleetlayer.mobile.app.KeychainTokens
 import ai.fleetlayer.mobile.app.SharedItem
 import ai.fleetlayer.mobile.app.appGroup
+import ai.fleetlayer.mobile.app.UserDefaultsPreferences
+import ai.fleetlayer.mobile.app.SecureEnclaveKeys
 import ai.fleetlayer.mobile.app.groupFolder
 import ai.fleetlayer.mobile.core.SayFile
 import ai.fleetlayer.mobile.ui.ShareInScreen
@@ -48,6 +50,13 @@ class SharedItems {
  */
 @Suppress("FunctionName", "unused")
 fun ShareViewController(items: SharedItems, suggested: String?, done: (Boolean) -> Unit): UIViewController {
-    val share = launchShareIn(groupFolder(), KeychainTokens(shared = appGroup()), suggested)
+    // The messages key the app keeps in the App Group, so what's shared goes sealed as the app's messages do (sc-12541).
+    val share = launchShareIn(
+        groupFolder(),
+        KeychainTokens(shared = appGroup()),
+        suggested,
+        messagesKeys = appGroup()?.let { SecureEnclaveKeys(group = it) },
+        preferences = UserDefaultsPreferences(),
+    )
     return ComposeUIViewController { ShareInScreen(share, items.items.toList(), loading = items.loading, done = done) }
 }

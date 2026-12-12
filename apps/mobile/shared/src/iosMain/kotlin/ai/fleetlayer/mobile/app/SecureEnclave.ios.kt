@@ -40,6 +40,7 @@ import platform.Security.errSecSuccess
 import platform.Security.kSecAccessControlBiometryCurrentSet
 import platform.Security.kSecAccessControlPrivateKeyUsage
 import platform.Security.kSecAttrAccessControl
+import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccessibleWhenUnlockedThisDeviceOnly
 import platform.Security.kSecAttrApplicationTag
@@ -70,9 +71,14 @@ internal expect val simulatorBuild: Boolean
  *
  * Unlike the iPhone app, a simulator never gets a stand-in key in the ordinary keychain: there's no Secure Enclave
  * there, so it can't approve, and says so.
+ *
+ * With [group] (the App Group), its keys are made and found in that group alone: where the messages key is kept, so the
+ * share sheet seals what it sends (sc-12541). Every program in the App Group can sign with a key there: the share
+ * extension and the notifications extension, both our own. The messages key signs only says, so that's all they could
+ * sign. Keys that approve are never made with a group.
  */
 @OptIn(ExperimentalForeignApi::class, BetaInteropApi::class)
-class SecureEnclaveKeys : ApproverHardware {
+class SecureEnclaveKeys(private val group: String? = null) : ApproverHardware {
     override fun unavailable(): String? {
         if (simulatorBuild || NSProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] != null) return SIMULATOR
         val context = LAContext()
@@ -101,15 +107,19 @@ class SecureEnclaveKeys : ApproverHardware {
                 val access = cf.own(SecAccessControlCreateWithFlags(kCFAllocatorDefault, accessible, flags, error.ptr))
                     ?: throw HardwareProblem("This phone couldn't make its key. Try again.")
                 val private = cf.dictionary(
-                    kSecAttrIsPermanent to kCFBooleanTrue,
-                    kSecAttrApplicationTag to cf.data(name.encodeToByteArray()),
-                    kSecAttrAccessControl to access,
+                    *listOfNotNull(
+                        kSecAttrIsPermanent to kCFBooleanTrue,
+                        kSecAttrApplicationTag to cf.data(name.encodeToByteArray()),
+                        kSecAttrAccessControl to access,
+                        group?.let { kSecAttrAccessGroup to cf.string(it) },
+                    ).toTypedArray(),
                 )
                 val attributes = cf.dictionary(
                     kSecAttrKeyType to kSecAttrKeyTypeECSECPrimeRandom,
                     kSecAttrKeySizeInBits to cf.number(256),
                     kSecUseDataProtectionKeychain to kCFBooleanTrue,
                     kSecPrivateKeyAttrs to private,
+                    *listOfNotNull(group?.let { kSecAttrAccessGroup to cf.string(it) }).toTypedArray(),
                     // In the Secure Enclave, never anywhere else: with no enclave this fails, and nothing stands in.
                     kSecAttrTokenID to kSecAttrTokenIDSecureEnclave,
                 )
@@ -173,10 +183,13 @@ class SecureEnclaveKeys : ApproverHardware {
     }
 
     private fun query(cf: Cf, name: String) = cf.dictionary(
-        kSecClass to kSecClassKey,
-        kSecAttrKeyType to kSecAttrKeyTypeECSECPrimeRandom,
-        kSecAttrApplicationTag to cf.data(name.encodeToByteArray()),
-        kSecUseDataProtectionKeychain to kCFBooleanTrue,
+        *listOfNotNull(
+            kSecClass to kSecClassKey,
+            kSecAttrKeyType to kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrApplicationTag to cf.data(name.encodeToByteArray()),
+            kSecUseDataProtectionKeychain to kCFBooleanTrue,
+            group?.let { kSecAttrAccessGroup to cf.string(it) },
+        ).toTypedArray(),
     )
 
     /** The private key tagged `name`, used through `context`; null when there's none. */

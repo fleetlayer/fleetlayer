@@ -981,6 +981,21 @@ class OutboxesTest {
         OutboxMessage(id = id, to = to, text = text, createdAt = Instant.fromEpochSeconds(0), ifStatusChangedAt = "2026-11-29T10:00:00Z")
 
     @Test
+    fun aMessageIsQueuedOnceAndAnOutboxSavedWithOneTwiceKeepsOne() {
+        // A shared message taken twice once froze the app: refusing one left the other waiting behind it for ever.
+        val box = Outbox()
+        box.enqueue(message("m1", text = "first"))
+        box.enqueue(message("m1", text = "again"))
+        assertEquals(listOf("first"), box.messages.map { it.text })
+        box.sending("m1")
+        box.record("m1", SendOutcome.Refused("no"))
+        assertEquals(emptyList(), box.ready, "nothing left to try")
+
+        val twice = Json.parseToJsonElement("""{"messages":[${message("m1").toJson()},${message("m1", text = "again").toJson()}]}""")
+        assertEquals(listOf("hi"), Outbox.fromJson(twice).messages.map { it.text })
+    }
+
+    @Test
     fun messagesToOneSessionGoInOrder() {
         val box = Outbox()
         box.enqueue(message("m1"))

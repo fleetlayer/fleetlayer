@@ -25,6 +25,7 @@ import ai.fleetlayer.mobile.core.SaySealing
 import ai.fleetlayer.mobile.app.SealedNodes
 import ai.fleetlayer.mobile.app.SealTarget
 import ai.fleetlayer.mobile.app.SaySealer
+import ai.fleetlayer.mobile.app.SealingAs
 import ai.fleetlayer.mobile.app.MessagesKey
 import ai.fleetlayer.mobile.app.IssuerPosts
 import ai.fleetlayer.mobile.app.Lock
@@ -141,7 +142,9 @@ fun launch(
         senderPins = phone.secrets,
         secretSenderFor = { client, approver -> secretPutter(fetch, client, approver) },
         issuerReads = issuerReads(fetch),
-        saySealingFor = { account, approver, target -> saySealer(fetch, phone.approverKeys, preferences, account, approver, target) },
+        saySealingFor = { account, approver, target, listed ->
+            saySealer(fetch, phone.approverKeys, phone.messagesKeys, preferences, account, { approver()?.let(SealingAs::of) }, target, listed)
+        },
         chains = chains(phone.approverKeys, preferences, phone.secrets) { address ->
             fleetTransport(http, pinnedHttp, Endpoint(address, "", made?.pinsAt(address).orEmpty()))
         },
@@ -183,9 +186,14 @@ fun launchShareIn(
     suggested: String? = null,
     http: () -> HttpClient = { Network.client },
     pinnedHttp: (address: String, pins: List<String>) -> HttpClient = Network::pinned,
+    /** Where the app keeps the messages key the share sheet can use ([Phone.messagesKeys]); null: it sends in the clear. */
+    messagesKeys: ApproverHardware? = null,
+    /** Where the share sheet keeps the machines it has sealed to, so it never sends them anything in the clear again. */
+    preferences: Preferences? = null,
 ): ShareIn {
     // The made-up fleet is in the handoff only when a debug build's `-demoShare` left it there, and answers itself.
     val server by lazy { DemoServer(DemoOptions(numbered = false, extras = true)) }
+    val fetch by lazy { Fetch(http()) }
     return ShareIn(
         handoff?.let(Handoff::read) ?: Handoff(),
         LaunchTokens(tokens),
@@ -193,6 +201,15 @@ fun launchShareIn(
         ::shrinkPicture,
         suggested,
         sentFolder = handoff?.folder(SHARED_SENT),
+        // Sealed as the app seals, with the key the app set up; nothing here vouches for one (sc-12541).
+        sealingFor = { fleet, target ->
+            val sealing = fleet.sealing
+            if (messagesKeys == null || preferences == null || sealing == null) {
+                null
+            } else {
+                saySealer(fetch, messagesKeys, null, preferences, fleet.account, { SealingAs(sealing.keyID, sealing.issuer) }, target)
+            }
+        },
     )
 }
 
@@ -353,18 +370,21 @@ private fun secretPutter(fetch: Fetch, client: Client<*>, approver: Approver?): 
 private fun saySealer(
     fetch: Fetch,
     hardware: ApproverHardware?,
+    messagesHardware: ApproverHardware?,
     preferences: Preferences,
     account: Account,
-    approver: () -> Approver?,
+    who: () -> SealingAs?,
     target: (String) -> SealTarget?,
+    listed: () -> Boolean = { true },
 ): SaySealing? {
     if (madeUp(account.address)) return null
     val hardware = hardware ?: return null
     val crypto = platformPlaneRootCrypto() ?: return null
     val posts = IssuerPosts { url, body -> fetch.postJson(url, body, most = 64_000).let { it.status to it.body.decodeToString() } }
+    // Kept where the share sheet can use it too, when the platform has such a place; an older app's goes when it's made.
+    val key = messagesHardware?.let { MessagesKey(it, approverTag(account), previous = hardware) } ?: MessagesKey(hardware, approverTag(account))
     return SaySealer(
-        issuerReads(fetch), posts, approver, MessagesKey(hardware, approverTag(account)), platformNodeSealer(), crypto, target,
-        SealedNodes(preferences, account.address),
+        issuerReads(fetch), posts, who, key, platformNodeSealer(), crypto, target, SealedNodes(preferences, account.address), listed,
     ) { kotlin.time.Clock.System.now().toEpochMilliseconds() }
 }
 
