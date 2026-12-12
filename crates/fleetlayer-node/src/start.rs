@@ -1288,7 +1288,7 @@ async fn listed(
         // The session this start created: its pane is joined to it as soon as the harness lists it.
         if let Some(id) = known {
             let unnamed = ext::unnamed_session_id(&opened.address);
-            if node.registry.get(id).await.is_some_and(|s| s.manager.is_some())
+            if node.registry.get(id).await.is_some_and(|s| crate::start_screen::in_pane(&s, &opened.address))
                 || node.registry.join(manager, &unnamed, id).await
             {
                 return Some(id.to_string());

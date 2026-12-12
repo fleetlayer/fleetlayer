@@ -37,7 +37,7 @@ pub async fn join_when_listed(
                 return true;
             }
             // Joined some other way (the manager named the pane itself)
-            if registry.get(id).await.is_some_and(|s| s.manager.is_some()) {
+            if registry.get(id).await.is_some_and(|s| in_pane(&s, unnamed.trim_start_matches('@'))) {
                 return true;
             }
             if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changes.recv().await {
@@ -52,6 +52,14 @@ pub async fn join_when_listed(
         tracing::warn!(session = %id, pane = %unnamed, "its harness plugin didn't list it in time: the pane stays apart");
     }
     joined
+}
+
+/// Whether session `s` runs in the pane at `address`: its session manager runs it there. Having a session manager isn't
+/// enough: one joined to another pane isn't this start's (sc-12674).
+pub fn in_pane(s: &crate::sessions::Session, address: &str) -> bool {
+    s.manager.is_some()
+        && (s.meta.address.as_deref() == Some(address)
+            || s.manager_id.as_deref() == Some(ext::unnamed_session_id(address).as_str()))
 }
 
 /// The ID to read a just-opened session's screen by: its own once it's listed, else its pane's (`@<address>`).
@@ -117,5 +125,12 @@ mod tests {
         assert!(r.get("01a26768").await.unwrap().manager.is_some());
         // Nothing listed in time: false, and the pane stays
         assert!(!super::join_when_listed(&r, "herdr", "@w9:x", "nope", std::time::Duration::from_millis(50)).await);
+        // Its session joined to another pane isn't this pane's: false (sc-12674)
+        let s = r.get("01a26768").await.unwrap();
+        assert!(super::in_pane(&s, "w5:pBS"));
+        assert!(!super::in_pane(&s, "w5:pOther"));
+        assert!(
+            !super::join_when_listed(&r, "herdr", "@w5:pOther", "01a26768", std::time::Duration::from_millis(50)).await
+        );
     }
 }

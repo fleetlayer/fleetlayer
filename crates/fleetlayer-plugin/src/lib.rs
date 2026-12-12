@@ -23,6 +23,7 @@ pub mod keys;
 pub mod outage;
 pub mod relay;
 pub mod say_seal;
+pub mod scope;
 pub mod terminal_stream;
 #[cfg(feature = "testing")]
 pub mod testing;

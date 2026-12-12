@@ -38,6 +38,11 @@ user. Through it, the plugin:
   the config), since Codex keeps a thread's config only while its daemon runs. Both also set the thread's approval
   policy and sandbox from Codex's own arguments in node.yaml (below).
 
+Where the node runs as a systemd user service, the plugin starts the daemon in a user scope of its own
+(`systemd-run --user --scope`), so restarting or updating the node leaves it, and every Codex terminal attached to it,
+running. Started inside the node's service, it would end with the service, and each Codex terminal would stop on
+"Automatic reconnect failed".
+
 When the daemon goes away, the plugin notices at once and starts a new one for the next start or resume. When
 [ai-auth](ai-auth.md) changes Codex's sign-in (it touches
 `~/.local/state/fleetlayer/codex-signin-changed`), the plugin restarts the daemon, which reads its sign-in only when it
