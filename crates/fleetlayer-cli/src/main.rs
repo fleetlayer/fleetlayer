@@ -34,6 +34,7 @@ mod plane_chain;
 mod plane_init;
 mod plane_policy;
 mod plane_root;
+mod pr_check;
 mod presence;
 mod qr;
 mod relocate;
@@ -2969,7 +2970,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let subject = match (&a.commit, &a.branch, a.pr) {
                 (Some(rev), _, _) => Some(commit_subject(rev, a.remote.as_deref())?),
                 (_, Some(branch), _) => Some(branch_subject(branch, a.remote.as_deref())?),
-                (_, _, Some(n)) => Some(format!("{}#{n}", push_repo(a.remote.as_deref(), None)?)),
+                (_, _, Some(n)) => {
+                    let repo = push_repo(a.remote.as_deref(), None)?;
+                    if subscribing {
+                        pr_check::pr_exists(&repo, n)?;
+                    }
+                    Some(format!("{repo}#{n}"))
+                }
                 _ => a.subject.clone(),
             };
             let start = if a.start {
