@@ -129,8 +129,9 @@ async function settleVideos(p) {
   await p.waitForTimeout(1500);
 }
 
-// Reviewing a video (sc-12396): the cut's chat with the review it was sent, then the review screen with two draft
-// comments, a box drawn on the paused frame and a third comment being written.
+// Reviewing a video (sc-12396): the cut's chat with the review it was sent and the agent's answer marking two comments
+// done, then the review screen with two draft comments for round 2, a box drawn on the paused frame and a third comment
+// being written, then round 1's earlier cut playing, then the narration's review with its waveform.
 async function reviewShots(p, theme, width) {
   await p.clock.setFixedTime(new Date("2026-11-25T14:20:00"));
   const cut = "/demo/2026-11-25-opening-cut/";
@@ -148,20 +149,7 @@ async function reviewShots(p, theme, width) {
   await p.waitForSelector(".review video");
   // On a phone the chat covers the page: the shot is of the review.
   if (width < 1104 && await p.isVisible(".chat-close")) await p.click(".chat-close");
-  // The whole clip in, at its frame, before the shot (as for the media page's player).
-  await p.evaluate(() => new Promise((ok) => {
-    const v = document.querySelector(".review video");
-    const ready = () => (v.buffered.length === 1 && v.buffered.end(0) >= v.duration - 0.05 ? ok() : setTimeout(ready, 100));
-    v.preload = "auto";
-    if (v.readyState >= 4) ready();
-    else v.addEventListener("canplaythrough", ready, { once: true });
-    v.load();
-  }));
-  await p.evaluate(() => new Promise((ok) => {
-    const v = document.querySelector(".review video");
-    v.addEventListener("seeked", ok, { once: true });
-    v.currentTime = 2.6;
-  }));
+  await settleReviewVideo(p, 2.6);
   const r = await p.locator(".review-marks").boundingBox();
   await p.mouse.move(r.x + r.width * 0.61, r.y + r.height * 0.3);
   await p.mouse.down();
@@ -172,6 +160,35 @@ async function reviewShots(p, theme, width) {
   // Unfocused and from the top, so the bar is where it belongs in a full-page shot.
   await p.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
   await shot(p, "review", theme, width);
+  // Round 1 was about the first cut, which the page's history still plays: its first comment, on that cut.
+  await p.click(".review-round .review-when");
+  await p.waitForSelector(".review.is-old-cut");
+  await settleReviewVideo(p, 0.4);
+  await p.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
+  await shot(p, "review-earlier-cut", theme, width);
+  // The narration's review: its waveform on the timeline.
+  await p.goto(base + cut + "?review=narration.wav", { waitUntil: "load" });
+  if (width < 1104 && await p.isVisible(".chat-close")) await p.click(".chat-close");
+  await p.waitForSelector('.review-timeline[data-wave="ready"]');
+  await p.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
+  await shot(p, "review-audio", theme, width);
+}
+
+// The review screen's video, all of it in, at second t, before a shot (as for the media page's player).
+async function settleReviewVideo(p, t) {
+  await p.evaluate(() => new Promise((ok) => {
+    const v = document.querySelector(".review video");
+    const ready = () => (v.buffered.length === 1 && v.buffered.end(0) >= v.duration - 0.05 ? ok() : setTimeout(ready, 100));
+    v.preload = "auto";
+    if (v.readyState >= 4) ready();
+    else v.addEventListener("canplaythrough", ready, { once: true });
+    v.load();
+  }));
+  await p.evaluate((t) => new Promise((ok) => {
+    const v = document.querySelector(".review video");
+    v.addEventListener("seeked", ok, { once: true });
+    v.currentTime = t;
+  }), t);
 }
 
 try {

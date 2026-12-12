@@ -20,6 +20,28 @@ pub struct Review {
     /// The media file, as the page's Markdown names it (relative to the page's folder).
     pub file: String,
     pub comments: Vec<Comment>,
+    /// Its round: 1 for the file's first review in the page's chat, counting up. Set by the service; 0 in a review
+    /// sent before rounds were counted, whose round is its place among the file's reviews.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub round: u32,
+    /// The cut it's about: the file's content hash in the page's history when it was sent. Set by the service; a
+    /// newer cut of the file has another, and the history still has this one's bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cut: Option<String>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// What a reply marked done: comments of one round of a file's review.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Marked {
+    pub file: String,
+    pub round: u32,
+    /// Their numbers, from 1, in order.
+    pub comments: Vec<u32>,
 }
 
 /// One comment of a review.
@@ -39,6 +61,9 @@ pub struct Comment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<usize>,
     pub text: String,
+    /// The page's agent marked it done (`fleetlayer pages reply --done`). Set only by the service.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 /// A place on a video's frame.
@@ -151,6 +176,43 @@ pub fn check_file(
     check(r, media, pictures)
 }
 
+/// A review as the browser sent it, made the service's own: what only the service sets (its round, its cut, what's
+/// done) is cleared, and its cut is `cut`. The round is counted when it's kept.
+pub fn stamp(r: &mut Review, cut: Option<String>) {
+    r.round = 0;
+    r.cut = cut;
+    for c in &mut r.comments {
+        c.done = false;
+    }
+}
+
+/// Each review of `file` among `reviews` (a page's chat, oldest first, each with whether it reached the agent) with
+/// its round: its own, or, for one sent before rounds were counted, its place among the file's reviews.
+pub fn rounds<'a>(reviews: impl Iterator<Item = (usize, &'a Review)>, file: &str) -> Vec<(usize, u32)> {
+    let mut out: Vec<(usize, u32)> = vec![];
+    for (i, r) in reviews.filter(|(_, r)| r.file == file) {
+        let before = out.last().map_or(0, |l| l.1);
+        out.push((i, if r.round > 0 { r.round } else { before + 1 }));
+    }
+    out
+}
+
+/// Marks comments `comments` (numbers from 1) of `r`, round `round` of its file, done.
+pub fn mark(r: &mut Review, round: u32, comments: &[u32]) -> Result<Marked, String> {
+    let n = r.comments.len();
+    let mut numbers = comments.to_vec();
+    numbers.sort_unstable();
+    numbers.dedup();
+    if let Some(bad) = numbers.iter().find(|c| **c == 0 || **c as usize > n) {
+        let has = if n == 1 { "1 comment".to_string() } else { format!("{n} comments") };
+        return Err(format!("round {round} of {} has {has}, so there's no comment {bad}", r.file));
+    }
+    for c in &numbers {
+        r.comments[*c as usize - 1].done = true;
+    }
+    Ok(Marked { file: r.file.clone(), round, comments: numbers })
+}
+
 /// A moment as the agent reads it: `0:12.4`, or `1:02:03.0` past an hour.
 pub fn time(ms: u64) -> String {
     let tenths = ms / 100;
@@ -210,17 +272,26 @@ mod tests {
     use super::*;
 
     fn comment(at: Option<u64>, end: Option<u64>, text: &str) -> Comment {
-        Comment { at, end, mark: None, picture: None, text: text.into() }
+        Comment { at, end, mark: None, picture: None, text: text.into(), done: false }
     }
 
     fn boxed(at: u64, shape: Shape, (x, y, w, h): (u16, u16, u16, u16), picture: Option<usize>) -> Comment {
-        Comment { at: Some(at), end: None, mark: Some(Mark { shape, x, y, w, h }), picture, text: "Here".into() }
+        Comment {
+            at: Some(at),
+            end: None,
+            mark: Some(Mark { shape, x, y, w, h }),
+            picture,
+            text: "Here".into(),
+            done: false,
+        }
     }
 
     #[test]
     fn a_review_reads_as_one_comment_a_line() {
         let r = Review {
             file: "cut-3.mp4".into(),
+            round: 0,
+            cut: None,
             comments: vec![
                 comment(Some(12_400), None, "Too fast."),
                 comment(Some(20_000), Some(24_550), "Cut this."),
@@ -241,9 +312,12 @@ mod tests {
 
     #[test]
     fn a_review_that_doesnt_add_up_is_refused() {
-        let one = |c: Comment| Review { file: "a.mp4".into(), comments: vec![c] };
+        let one = |c: Comment| Review { file: "a.mp4".into(), round: 0, cut: None, comments: vec![c] };
         let refused = |r: Review, media, pictures| check(&r, media, pictures).unwrap_err();
-        assert!(refused(Review { file: "a.mp4".into(), comments: vec![] }, Media::Video, 0).contains("at least one"));
+        assert!(
+            refused(Review { file: "a.mp4".into(), round: 0, cut: None, comments: vec![] }, Media::Video, 0)
+                .contains("at least one")
+        );
         assert!(refused(one(comment(Some(5), Some(5), "x")), Media::Video, 0).contains("ends before"));
         assert!(refused(one(comment(None, Some(5), "x")), Media::Video, 0).contains("no start"));
         assert!(refused(one(comment(Some(5), None, "  ")), Media::Video, 0).contains("no words"));
@@ -260,7 +334,12 @@ mod tests {
         assert!(refused(one(boxed(1, Shape::Box, (0, 0, 10, 10), None)), Media::Video, 1).contains("belongs to one"));
         let pictured = Comment { picture: Some(1), ..comment(Some(1), None, "x") };
         assert!(refused(one(pictured), Media::Video, 1).contains("no mark"));
-        let many = Review { file: "a.mp3".into(), comments: vec![comment(None, None, "x"); MAX_COMMENTS + 1] };
+        let many = Review {
+            file: "a.mp3".into(),
+            round: 0,
+            cut: None,
+            comments: vec![comment(None, None, "x"); MAX_COMMENTS + 1],
+        };
         assert!(refused(many, Media::Audio, 0).contains("at most"));
     }
 
@@ -270,7 +349,8 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("2026-12-12-cut")).unwrap();
         std::fs::write(dir.path().join("2026-12-12-cut/cut.mp4"), b"video").unwrap();
         std::fs::write(dir.path().join("2026-12-12-cut/notes.txt"), b"text").unwrap();
-        let review = |file: &str| Review { file: file.into(), comments: vec![comment(Some(1), None, "x")] };
+        let review =
+            |file: &str| Review { file: file.into(), round: 0, cut: None, comments: vec![comment(Some(1), None, "x")] };
         let check = |r: &Review, quoting, pictures, files| {
             check_file(dir.path(), "2026-12-12-cut", r, quoting, pictures, files)
         };
@@ -282,6 +362,35 @@ mod tests {
         );
         assert!(check(&review("cut.mp4"), true, 0, 0).unwrap_err().contains("not a passage"));
         assert!(check(&review("cut.mp4"), false, 0, 1).unwrap_err().contains("only the pictures"));
+    }
+
+    #[test]
+    fn rounds_count_up_per_file_and_older_reviews_take_their_place() {
+        let r = |file: &str, round| Review { file: file.into(), round, cut: None, comments: vec![] };
+        let chat = [r("a.mp4", 0), r("b.mp3", 0), r("a.mp4", 0), r("a.mp4", 3), r("b.mp3", 2)];
+        assert_eq!(rounds(chat.iter().enumerate(), "a.mp4"), vec![(0, 1), (2, 2), (3, 3)]);
+        assert_eq!(rounds(chat.iter().enumerate(), "b.mp3"), vec![(1, 1), (4, 2)]);
+        assert!(rounds(chat.iter().enumerate(), "c.mp4").is_empty());
+    }
+
+    #[test]
+    fn marking_done_takes_the_reviews_own_numbers() {
+        let mut r = Review {
+            file: "cut.mp4".into(),
+            round: 2,
+            cut: None,
+            comments: vec![comment(Some(1), None, "a"), comment(Some(2), None, "b"), comment(None, None, "c")],
+        };
+        let m = mark(&mut r, 2, &[3, 1, 3]).unwrap();
+        assert_eq!(m, Marked { file: "cut.mp4".into(), round: 2, comments: vec![1, 3] });
+        assert_eq!(r.comments.iter().map(|c| c.done).collect::<Vec<_>>(), [true, false, true]);
+        assert_eq!(mark(&mut r, 2, &[4]).unwrap_err(), "round 2 of cut.mp4 has 3 comments, so there's no comment 4");
+        assert!(mark(&mut r, 2, &[0]).is_err());
+        // What the browser sends can't arrive done, or claim a round or a cut.
+        let mut sent = r.clone();
+        stamp(&mut sent, Some("ab".into()));
+        assert_eq!((sent.round, sent.cut.as_deref()), (0, Some("ab")));
+        assert!(sent.comments.iter().all(|c| !c.done));
     }
 
     #[test]

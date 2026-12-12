@@ -1,7 +1,9 @@
 // fleetlayer-pages: reviewing a page's audio or video file (sc-12396). Each player on a page with a chat gets a Review
 // button; the review screen takes the page's place (?review=<file>) with the chat still beside it. Comments are drafts,
 // kept in this browser, until "Send review" sends them to the page's agent as one message, each marked frame as a
-// picture with the mark drawn on it. The page works without this script.
+// picture with the mark drawn on it. Each review sent is a round; the earlier rounds show under the drafts with what
+// the agent marked done, and a round about an earlier cut of the file plays that cut from the page's history. Audio
+// gets a waveform on its timeline. The page works without this script.
 "use strict";
 
 (() => {
@@ -142,6 +144,10 @@
     let canAsk = true;
     let sending = false;
     let pending = { at: null, end: null, mark: null }; // the comment being written
+    let rounds = []; // the file's reviews sent from this page, oldest first: {n, at, cut, comments, waiting}
+    let cutNow = null; // the file's cut on the page now, as the page's history last kept it
+    let playingCut = null; // the earlier cut being played, while one is
+    let seekOnLoad = startMs;
     let editing = -1;
     let cleanups = [];
     const on = (target, ev, fn, opts) => {
@@ -158,9 +164,16 @@
     h1.id = "review-title";
     root.append(back, h1);
 
+    // While an earlier cut plays, a line says so, with the way back.
+    const cutNote = el("div", "notice is-info review-cut-note");
+    cutNote.setAttribute("role", "status");
+    cutNote.hidden = true;
+    root.append(cutNote);
+
     const stage = el("div", `review-stage ${video ? "is-video" : "is-audio"}`);
     const player = el(video ? "video" : "audio");
-    player.src = pageMedia?.getAttribute("src") || file;
+    const pageSrc = pageMedia?.getAttribute("src") || file;
+    player.src = pageSrc;
     player.preload = "metadata";
     if (video) player.playsInline = true;
     stage.append(player);
@@ -203,6 +216,13 @@
     range.hidden = true;
     const head = el("div", "review-head");
     const pins = el("div", "review-pins");
+    // Audio's timeline shows its waveform, so a moment can be found by ear and by eye.
+    const wave = video ? null : el("canvas", "review-wave");
+    if (wave) {
+      wave.setAttribute("aria-hidden", "true");
+      timeline.classList.add("has-wave");
+      timeline.append(wave);
+    }
     timeline.append(range, pins, head);
     root.append(timeline);
 
@@ -260,6 +280,12 @@
     sendRow.append(send);
     root.append(listHead, empty, list, note, status, sendRow);
 
+    // The rounds sent before, newest first.
+    const roundsHead = el("h2", "review-list-title", "Earlier rounds");
+    const roundsList = el("div", "review-rounds");
+    roundsHead.hidden = true;
+    root.append(roundsHead, roundsList);
+
     // ------------------------------------------------ playback
 
     const duration = () => (Number.isFinite(player.duration) ? player.duration * 1000 : 0);
@@ -292,11 +318,12 @@
     on(player, "seeked", paintHead);
     on(player, "loadedmetadata", () => {
       timeline.setAttribute("aria-valuemax", String(Math.round(duration() / 1000)));
-      if (startMs) seek(startMs);
+      if (seekOnLoad) seek(seekOnLoad);
+      seekOnLoad = 0;
       paintAll();
     });
     on(play, "click", () => (player.paused ? player.play() : player.pause()));
-    on(window, "resize", () => { paintHead(); paintPins(); paintRange(); sizeCanvas(); });
+    on(window, "resize", () => { paintHead(); paintPins(); paintRange(); sizeCanvas(); paintWave(); });
 
     // ------------------------------------------------ the timeline
 
@@ -331,7 +358,7 @@
     });
 
     function setRange(a, b) {
-      if (b - a < 100) return;
+      if (b - a < 100 || playingCut) return;
       pending.at = a;
       pending.end = b;
       paintRange();
@@ -438,7 +465,7 @@
         return { shape, x: k(x), y: k(y), w: k(Math.abs(b.fx - a.fx)), h: k(Math.abs(b.fy - a.fy)) };
       };
       on(canvas, "pointerdown", (e) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || playingCut) return;
         if (!player.paused) player.pause();
         canvas.setPointerCapture(e.pointerId);
         from = at(e);
@@ -634,6 +661,7 @@
         takes = s.takes || {};
         canAsk = s.canAsk !== false;
         paintSend();
+        readRounds(s);
       } catch { /* sending says what's wrong */ }
     }
     on(send, "click", async () => {
@@ -694,6 +722,162 @@
       status.append(" ", more);
     }
 
+    // ------------------------------------------------ rounds and cuts
+
+    const cutUrl = (hash) => `/_/history/${page.split("/").map(encodeURIComponent).join("/")}/cut/${hash}`;
+    const earlier = (r) => !!(r.cut && cutNow && r.cut !== cutNow);
+    const day = (at) => new Date(at).toLocaleDateString([], { day: "numeric", month: "short" });
+
+    // The chat's state (as loaded here, or as the chat loads it again): this file's rounds, and its cut now.
+    function readRounds(state) {
+      if (!state || !Array.isArray(state.messages)) return;
+      cutNow = (state.cuts && state.cuts[file]) || null;
+      rounds = [];
+      for (const m of state.messages) {
+        if (!m.review || m.review.file !== file || m.state === "failed") continue;
+        const n = m.review.round || (rounds.length ? rounds[rounds.length - 1].n + 1 : 1);
+        rounds.push({ n, at: m.at, cut: m.review.cut || null, comments: m.review.comments || [], waiting: m.state === "waiting" });
+      }
+      paintRounds();
+    }
+    on(document, "pages:chat", (e) => readRounds(e.detail));
+
+    function paintRounds() {
+      const next = rounds.length ? rounds[rounds.length - 1].n + 1 : 1;
+      listHead.textContent = rounds.length ? `Round ${next}` : "Comments";
+      roundsHead.hidden = !rounds.length;
+      const open = new Set([...roundsList.querySelectorAll("details[open]")].map((d) => d.dataset.round));
+      const first = !roundsList.children.length;
+      roundsList.replaceChildren();
+      rounds.slice().reverse().forEach((r, i) => {
+        const d = el("details", "review-round");
+        d.dataset.round = String(r.n);
+        d.open = first ? i === 0 : open.has(String(r.n));
+        const sum = el("summary");
+        const doneN = r.comments.filter((c) => c.done).length;
+        const meta = r.waiting ? "waiting to send" : `sent ${day(r.at)}, ${doneN} of ${r.comments.length} done`;
+        sum.append(el("span", "review-round-name", `Round ${r.n}`), el("span", "review-round-meta", meta));
+        if (earlier(r)) sum.append(el("span", "tag", "Earlier cut"));
+        d.append(sum);
+        if (earlier(r)) {
+          const play = button("btn btn-sm review-round-play", playingCut === r.cut ? "Playing this cut" : "Play this cut");
+          play.disabled = playingCut === r.cut;
+          play.addEventListener("click", () => playCut(r, 0));
+          d.append(play);
+        }
+        const ol = el("ol", "review-list");
+        r.comments.forEach((c, j) => {
+          const li = el("li", `review-item${c.done ? " is-done" : ""}`);
+          const top = el("div", "review-item-top");
+          const when = button("review-when", place(c), c.at == null ? undefined : `Go to ${place(c)}, round ${r.n}`);
+          if (c.at == null) when.disabled = true;
+          when.addEventListener("click", () => goTo(r, c.at));
+          top.append(el("span", "review-num", `${j + 1}.`), when);
+          if (c.mark) top.append(el("span", "tag", { point: "Point", box: "Box", circle: "Circle" }[c.mark.shape]));
+          if (c.done) top.append(el("span", "review-done-tag", "Done"));
+          li.append(top, el("p", "review-text", c.text));
+          ol.append(li);
+        });
+        d.append(ol);
+        roundsList.append(d);
+      });
+      paintSend();
+    }
+
+    // A comment of round r: on its own cut, which may be an earlier one than the page has now.
+    function goTo(r, at) {
+      if (at == null) return;
+      const want = earlier(r) ? r.cut : null;
+      if (want !== playingCut) return playCut(earlier(r) ? r : null, at);
+      seek(at);
+      if (!player.paused) player.pause();
+    }
+
+    // Plays round r's earlier cut, or (r null) the page's own again, from `at`.
+    function playCut(r, at) {
+      playingCut = r ? r.cut : null;
+      root.classList.toggle("is-old-cut", !!r);
+      resetPending();
+      seekOnLoad = at || 0;
+      player.src = r ? cutUrl(r.cut) : pageSrc;
+      player.load();
+      cutNote.hidden = !r;
+      if (r) {
+        cutNote.replaceChildren(el("span", "", `Playing the earlier cut from round ${r.n}.`));
+        const back = button("btn btn-sm", "Back to the current cut");
+        back.addEventListener("click", () => playCut(null, 0));
+        cutNote.append(back);
+      }
+      loadWave(player.src);
+      paintRounds();
+    }
+    on(player, "error", () => {
+      if (!playingCut) return;
+      playCut(null, 0);
+      say("warn", "That earlier cut isn't kept any more. The page's history keeps files up to 50 MB.");
+    });
+
+    // ------------------------------------------------ the waveform
+
+    let peaks = null;
+    let waveSrc = "";
+    async function loadWave(src) {
+      if (!wave) return;
+      waveSrc = src;
+      peaks = null;
+      paintWave();
+      const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      if (!Offline) return;
+      try {
+        const res = await fetch(src, { credentials: "same-origin" });
+        // A long recording would take more memory to draw than it's worth.
+        if (!res.ok || Number(res.headers.get("Content-Length") || 0) > 80e6) return;
+        const audio = await new Offline(1, 1, 44100).decodeAudioData(await res.arrayBuffer());
+        const n = 1000;
+        const out = new Float32Array(n);
+        for (let ch = 0; ch < audio.numberOfChannels; ch++) {
+          const data = audio.getChannelData(ch);
+          const per = data.length / n;
+          for (let i = 0; i < n; i++) {
+            let top = out[i];
+            for (let k = Math.floor(i * per), end = Math.floor((i + 1) * per); k < end; k++) {
+              const v = Math.abs(data[k]);
+              if (v > top) top = v;
+            }
+            out[i] = top;
+          }
+        }
+        const max = out.reduce((a, b) => Math.max(a, b), 0) || 1;
+        if (waveSrc !== src) return;
+        peaks = out.map((v) => v / max);
+        paintWave();
+      } catch { /* no waveform: the timeline works without one */ }
+    }
+    function paintWave() {
+      if (!wave) return;
+      const dpr = window.devicePixelRatio || 1;
+      const w = timeline.clientWidth;
+      const h = timeline.clientHeight;
+      wave.width = Math.round(w * dpr);
+      wave.height = Math.round(h * dpr);
+      const c2 = wave.getContext("2d");
+      c2.clearRect(0, 0, wave.width, wave.height);
+      timeline.dataset.wave = peaks && w ? "ready" : "";
+      if (!peaks || !w) return;
+      c2.scale(dpr, dpr);
+      c2.fillStyle = css("--review-wave") || "gray";
+      const bar = 2;
+      const gap = 1;
+      for (let x = 0; x < w; x += bar + gap) {
+        const from = Math.floor((x / w) * peaks.length);
+        const to = Math.max(from + 1, Math.floor(((x + bar) / w) * peaks.length));
+        let v = 0;
+        for (let i = from; i < to && i < peaks.length; i++) v = Math.max(v, peaks[i]);
+        const bh = Math.max(1, v * (h - 8));
+        c2.fillRect(x, (h - bh) / 2, bar, bh);
+      }
+    }
+
     // ------------------------------------------------ keys
 
     on(document, "keydown", (e) => {
@@ -712,9 +896,9 @@
         case "l": case "L": seek(nowMs() + 5000); break;
         case ",": player.pause(); seek(nowMs() - step); break;
         case ".": player.pause(); seek(nowMs() + step); break;
-        case "i": case "I": pending.at = nowMs(); if (pending.end != null && pending.end <= pending.at) pending.end = null; paintRange(); paintAbout(); break;
-        case "o": case "O": if (pending.at == null) pending.at = 0; if (nowMs() > pending.at) { pending.end = nowMs(); paintRange(); paintAbout(); } break;
-        case "c": case "C": e.preventDefault(); player.pause(); if (pending.at == null) pending.at = nowMs(); paintAbout(); box.focus(); break;
+        case "i": case "I": if (playingCut) return; pending.at = nowMs(); if (pending.end != null && pending.end <= pending.at) pending.end = null; paintRange(); paintAbout(); break;
+        case "o": case "O": if (playingCut) return; if (pending.at == null) pending.at = 0; if (nowMs() > pending.at) { pending.end = nowMs(); paintRange(); paintAbout(); } break;
+        case "c": case "C": if (playingCut) return; e.preventDefault(); player.pause(); if (pending.at == null) pending.at = nowMs(); paintAbout(); box.focus(); break;
         case "Escape": if (pending.end != null || pending.mark) resetPending(); break;
         default: return;
       }
@@ -729,6 +913,7 @@
     }
     paintAll();
     loadState();
+    loadWave(player.src);
 
     return {
       file,

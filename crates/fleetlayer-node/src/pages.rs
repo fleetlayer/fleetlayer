@@ -158,12 +158,13 @@ pub async fn chat_serve(node: &Node, req: PagesChatServe) -> Result<Value, RpcEr
     Err(RpcError::not_here(format!("{} hosts no pages space {}", node.name, req.space)))
 }
 
-/// `node/pages_chat` from the CLI (`fleetlayer pages reply|chat`): `{page: "<space>/<folder>", text?, why?}` from the
-/// calling session, through the control plane.
+/// `node/pages_chat` from the CLI (`fleetlayer pages reply|chat`): `{page: "<space>/<folder>", text?, done?, why?}` from
+/// the calling session, through the control plane.
 pub async fn chat(
     node: &Node,
     page: &str,
     text: Option<String>,
+    done: Option<l::PagesDone>,
     why: Option<String>,
     caller: String,
 ) -> Result<Value, RpcError> {
@@ -176,7 +177,7 @@ pub async fn chat(
         .peer()
         .await
         .ok_or_else(|| RpcError::not_here(format!("{} isn't linked to a control plane now", node.name)))?;
-    let req = PagesChat { space: space.into(), folder: folder.into(), caller, text, justification: why };
+    let req = PagesChat { space: space.into(), folder: folder.into(), caller, text, done, justification: why };
     peer.request_within(l::method::PAGES_CHAT, &req, Duration::from_secs(30)).await
 }
 

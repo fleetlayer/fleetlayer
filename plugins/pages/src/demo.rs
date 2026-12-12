@@ -104,29 +104,40 @@ session: qa@build-server
 The square now crosses at half speed. Review it and say what to change.
 
 ![Opening shot, second cut](opening.webm)
+
+The narration that goes over it, in the calm voice:
+
+![Narration, take 1](narration.wav)
 ";
 
-/// The cut's chat: Sam's first review, with a marked frame, and the agent's answer.
+/// The cut's chat: Sam's first review of the first cut (`FIRST_CUT` becomes its hash), with a marked frame, and the
+/// agent's answer, which marks two of its three comments done.
 const CUT_CHAT: &str = r#"{"messages": [
   {"id": "demo-r1", "at": "2026-11-25T14:02:00Z", "from": "person:sam", "state": "sent", "to": "qa@build-server",
    "text": "First pass.",
-   "review": {"file": "opening.webm", "comments": [
+   "review": {"file": "opening.webm", "round": 1, "cut": "FIRST_CUT", "comments": [
      {"at": 400, "text": "It starts moving before the screen has settled."},
-     {"at": 1200, "end": 2100, "text": "Too fast through the middle: half speed here."},
+     {"at": 500, "end": 1400, "text": "Too fast through the middle: half speed here.", "done": true},
      {"at": 2600, "mark": {"shape": "box", "x": 610, "y": 300, "w": 220, "h": 380}, "picture": 1,
-      "text": "The square lands off the grid: line it up with this column."}]},
+      "text": "The square lands off the grid: line it up with this column.", "done": true}]},
    "attachments": [{"name": "picture-1.jpg", "kind": "picture", "bytes": 41210}]},
   {"id": "demo-r2", "at": "2026-11-25T14:09:00Z", "from": "qa@build-server",
-   "text": "Second cut is up: the square waits 0.5 s, crosses at half speed and stops on the column."}
+   "text": "Second cut is up: the square crosses at half speed and stops on the column. It still starts at once: the screen's fade comes in the next cut.",
+   "done": {"file": "opening.webm", "round": 1, "comments": [2, 3]}}
 ]}"#;
 
 /// The opening shot's clip: three seconds of an indigo square crossing a grey mock screen, 640×360 VP9, made with
 /// ffmpeg (two `color` sources, `drawbox` for the screen, `overlay=x='56+t*140'` for the square).
 const OPENING: &[u8] = include_bytes!("demo-opening.webm");
 
-/// A silent WAV of `tenths` tenths of a second (8 kHz, 8-bit, mono): a player shows its real length, and the bytes
-/// are the same every time.
-fn silence(tenths: u32) -> Vec<u8> {
+/// The opening shot's first cut, which the chat's first review was about: the same clip at twice the speed, held on
+/// its last frame (ffmpeg `setpts=0.5*PTS,fps=30,tpad=stop_mode=clone:stop=45`).
+const OPENING_FIRST: &[u8] = include_bytes!("demo-opening-first.webm");
+
+/// A WAV of `tenths` tenths of a second (8 kHz, 8-bit, mono) that looks like speech without being any: bursts of a
+/// low hum a syllable long, in words, with pauses between them, so a review's waveform has something to show. A player
+/// shows its real length, and the bytes are the same every time for the same `seed`.
+fn voice(tenths: u32, seed: u32) -> Vec<u8> {
     let samples = 800 * tenths;
     let mut w = Vec::with_capacity(44 + samples as usize);
     w.extend_from_slice(b"RIFF");
@@ -141,7 +152,32 @@ fn silence(tenths: u32) -> Vec<u8> {
     w.extend_from_slice(&8u16.to_le_bytes());
     w.extend_from_slice(b"data");
     w.extend_from_slice(&samples.to_le_bytes());
-    w.resize(44 + samples as usize, 128);
+    let start = w.len();
+    w.resize(start + samples as usize, 128);
+    let pcm = &mut w[start..];
+    let mut rng = seed.wrapping_mul(2_654_435_761).max(1);
+    let mut next = move || {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        rng
+    };
+    let tau = std::f64::consts::TAU;
+    let mut i = 2_400;
+    while i + 2_400 < pcm.len() {
+        for _ in 0..2 + next() % 3 {
+            let len = (1_200 + next() % 1_400) as usize;
+            let loud = f64::from(40 + next() % 70);
+            for k in 0..len.min(pcm.len().saturating_sub(i)) {
+                let env = (std::f64::consts::PI * k as f64 / len as f64).sin().powi(2);
+                let t = (i + k) as f64 / 8_000.0;
+                let hum = 0.7 * (tau * 150.0 * t).sin() + 0.3 * (tau * 300.0 * t).sin();
+                pcm[i + k] = (128.0 + loud * env * hum).round().clamp(0.0, 255.0) as u8;
+            }
+            i += len + 160;
+        }
+        i += (1_600 + next() % 3_200) as usize;
+    }
     w
 }
 
@@ -247,12 +283,19 @@ pub fn make(root: &Path, state: &Path) -> anyhow::Result<history::History> {
     rec(&notes, "2026-11-27-release-notes", "disk", "2026-11-27T08:00:00Z")?;
     let voices = space.join("2026-11-26-narration-voices");
     std::fs::create_dir_all(voices.join("voices"))?;
-    std::fs::write(voices.join("voices/calm.wav"), silence(84))?;
-    std::fs::write(voices.join("voices/bright.wav"), silence(61))?;
+    std::fs::write(voices.join("voices/calm.wav"), voice(84, 1))?;
+    std::fs::write(voices.join("voices/bright.wav"), voice(61, 2))?;
     std::fs::write(voices.join("voices/opening.webm"), OPENING)?;
     std::fs::write(voices.join("index.md"), VOICES)?;
     let cut = space.join("2026-11-25-opening-cut");
     std::fs::create_dir_all(&cut)?;
+    std::fs::write(cut.join("narration.wav"), voice(32, 3))?;
+    std::fs::write(cut.join("opening.webm"), OPENING_FIRST)?;
+    std::fs::write(
+        cut.join("index.md"),
+        CUT.replace("second cut", "first cut").replace("now crosses at half speed", "crosses"),
+    )?;
+    rec(&cut, "2026-11-25-opening-cut", "disk", "2026-11-25T13:50:00Z")?;
     std::fs::write(cut.join("opening.webm"), OPENING)?;
     std::fs::write(cut.join("index.md"), CUT)?;
     rec(&cut, "2026-11-25-opening-cut", "disk", "2026-11-25T14:10:00Z")?;
@@ -294,7 +337,10 @@ async fn chat(dir: &Path) -> anyhow::Result<Arc<crate::chat::Chat>> {
     let chats = dir.join("state/chats/demo");
     std::fs::create_dir_all(&chats)?;
     std::fs::write(chats.join("2026-11-28-signing-qa.json"), CHAT)?;
-    std::fs::write(chats.join("2026-11-25-opening-cut.json"), CUT_CHAT)?;
+    std::fs::write(
+        chats.join("2026-11-25-opening-cut.json"),
+        CUT_CHAT.replace("FIRST_CUT", &history::hash(OPENING_FIRST)),
+    )?;
     let control = crate::chat::Control::new(&crate::chat::ControlConfig { url, token_file: token }, dir)?;
     let chat = Arc::new(crate::chat::Chat::new(control, &dir.join("state"))?);
     chat.read_fleet().await;
@@ -378,9 +424,15 @@ mod tests {
         assert_eq!(va, hb.versions("demo", "2026-11-28-signing-qa"));
         assert_eq!(va.len(), 3);
         assert_eq!(va[2].who, "person:sam");
-        // The voices page's samples are real WAV files a player can read: 8.4 s of silence.
+        // The voices page's samples are real WAV files a player can read: 8.4 s of something like speech.
         let wav = std::fs::read(a.path().join("v/demo/2026-11-26-narration-voices/voices/calm.wav")).unwrap();
         assert_eq!((&wav[..4], &wav[8..12], wav.len()), (&b"RIFF"[..], &b"WAVE"[..], 44 + 8000 * 84 / 10));
+        assert!(wav[44..].iter().any(|b| b.abs_diff(128) > 30), "loud enough to draw");
+        // The cut page keeps its first cut in its history, as a review of it saw it.
+        let cuts = ha.versions("demo", "2026-11-25-opening-cut");
+        assert_eq!(cuts.len(), 2);
+        assert_eq!(cuts[0].files["opening.webm"], history::hash(OPENING_FIRST));
+        assert_ne!(cuts[0].files["opening.webm"], cuts[1].files["opening.webm"]);
         // The opening shot is a WebM clip (an EBML header) a video player can show.
         let clip = std::fs::read(a.path().join("v/demo/2026-11-26-narration-voices/voices/opening.webm")).unwrap();
         assert_eq!(&clip[..4], &[0x1a, 0x45, 0xdf, 0xa3]);

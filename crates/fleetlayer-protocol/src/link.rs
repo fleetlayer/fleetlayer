@@ -1410,9 +1410,29 @@ pub struct PagesChat {
     /// The reply, Markdown. None reads the history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// With a reply: comments of a review in the page's chat that the reply marks done.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<PagesDone>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub justification: Option<String>,
 }
+
+/// Comments a reply marks done: their numbers in one review round, by default the newest review in the page's chat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PagesDone {
+    /// The comments' numbers, from 1, as the review lists them.
+    pub comments: Vec<u32>,
+    /// The reviewed file, as the review names it; default: the file of the newest review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// The review's round; default: that file's newest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+}
+
+/// The most comments one reply marks done.
+pub const PAGES_DONE_MAX: usize = 50;
 
 /// `link/share`: a session shares a page or a session (`add`), stops (`remove`), or lists shares (`list`). Decided as the
 /// session's `share` on the page, or on the session shared.
@@ -1456,6 +1476,8 @@ pub struct PagesChatServe {
     pub caller: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub done: Option<PagesDone>,
     /// The caller reads outside input (the policy's `untrusted:`): its reply is outside data.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted: bool,
