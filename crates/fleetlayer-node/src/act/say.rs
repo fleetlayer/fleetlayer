@@ -40,7 +40,6 @@ pub(super) async fn say_into(
     let name = session.name();
     let name: &str = &name;
     let sid = &session.session_id;
-    let n = paths.len();
     let typed = |word: &str, mut e: RpcError| {
         let mut data = e.data.take().filter(Value::is_object).unwrap_or_else(|| json!({}));
         data["typed"] = json!(word);
@@ -111,7 +110,8 @@ pub(super) async fn say_into(
                     press_enter(node, peer, session, name).await.map_err(|e| typed("none", why("earlier_left", e)))?;
                     sent_first = node.says.resolve(sid, "sent");
                     box_emptied(peer, session).await;
-                } else if l.images == 0 && take_partial(node, peer, session, &l.text, t).await {
+                } else if l.paths.len() == l.images && take_partial(node, peer, session, &l.text, t, l.images > 0).await
+                {
                     // Only part of it went in: taken out, and typed again in full (the earlier one first).
                     node.says.clear_left(sid);
                     if !mine {
@@ -126,10 +126,10 @@ pub(super) async fn say_into(
                             None,
                             &p,
                             Some(l.id.as_deref()),
-                            &[],
+                            &l.paths,
                         )
                         .await;
-                        remember(node, sid, l.id.as_deref(), &l.text, 0, &p, &r);
+                        remember(node, sid, l.id.as_deref(), &l.text, &l.paths, &p, &r);
                         r.map_err(|e| typed("none", why("earlier_left", e)))?;
                         node.says.note_resolved(sid, &l.ids(), "sent");
                         sent_first = l.ids();
@@ -183,7 +183,7 @@ pub(super) async fn say_into(
     let record = if adopt.is_some() { None } else { Some(id) };
     let r =
         type_in(node, peer, session, text, while_working, deadline, adopt.as_deref(), &progress, record, paths).await;
-    remember(node, sid, id, text, n, &progress, &r);
+    remember(node, sid, id, text, paths, &progress, &r);
     r.map_err(|e| typed(progress.get().word(), e)).map(|()| sent_first)
 }
 
@@ -194,14 +194,16 @@ pub(super) fn remember(
     sid: &str,
     id: Option<&str>,
     text: &str,
-    n: usize,
+    paths: &[std::path::PathBuf],
     progress: &Progress,
     r: &Result<(), RpcError>,
 ) {
+    let n = paths.len();
     match (r, progress.get()) {
         (Ok(()), _) | (Err(_), Typed::TakenBack) => node.says.clear_left(sid),
         (Err(_), Typed::InBox | Typed::EnterSent) => {
             node.says.set_left(sid, id, text, n, &progress.pills());
+            node.says.set_paths(sid, paths);
             let (shown, whole) = progress.shown();
             node.says.set_shown(sid, shown.as_deref(), whole);
         }
@@ -224,8 +226,11 @@ pub(super) async fn take_partial(
     session: &Session,
     text: &str,
     line: &str,
+    pictures: bool,
 ) -> bool {
-    let Some(n) = partial_backspaces(line, text) else { return false };
+    // A say with pictures pastes them after all its text: its text alone, without them, is part of it too.
+    let words_only = || (pictures && wrapped_eq(line, text)).then(|| backspaces(text)).flatten();
+    let Some(n) = partial_backspaces(line, text).or_else(words_only) else { return false };
     if no_prompt_now(node, &session.session_id, &session.name()).await.is_err() {
         return false;
     }
@@ -299,6 +304,30 @@ pub(super) async fn send_left(
     if line.is_empty() {
         node.says.resolve(sid, "gone");
         return Ok(("gone", with));
+    }
+    // Only part of the message went in (its first line, without the rest and its pictures): Enter would send the
+    // words without the pictures, and the session would never hear of them (sc-12604). Take the part out and type it
+    // all again, pictures included, which presses Enter once it reads back whole.
+    let whole = l.complete || (l.pills.len() == l.images && holds(&line, &l.text, &l.pills));
+    if left_exactly(&l, &line) && !whole {
+        if l.paths.len() != l.images || !take_partial(node, peer, session, &l.text, &line, l.images > 0).await {
+            return Err(why(
+                "left_unchecked",
+                busy(format!(
+                    "Only part of this message is in {name}'s input line, without its pictures, and Fleetlayer                      couldn't type it again whole, so Enter wasn't pressed: clear it there and send it again"
+                )),
+            ));
+        }
+        node.says.clear_left(sid);
+        let p = Progress::default();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let queues = session.capabilities().say.is_some_and(|c| c.while_working == ext::WhileWorking::Queue);
+        let r =
+            type_in(node, peer, session, &l.text, queues, deadline, None, &p, Some(l.id.as_deref()), &l.paths).await;
+        remember(node, sid, l.id.as_deref(), &l.text, &l.paths, &p, &r);
+        r?;
+        node.says.note_resolved(sid, &l.ids(), "sent");
+        return Ok(("sent", with));
     }
     press_enter(node, peer, session, name).await?;
     node.says.resolve(sid, "sent");

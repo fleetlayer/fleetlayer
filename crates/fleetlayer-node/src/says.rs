@@ -58,6 +58,10 @@ pub struct Left {
     /// Send anyway enters it, but a newer message never sends it first (the put-back may have been someone's Esc).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub restored: bool,
+    /// The pictures' files in the session's inbox, so a part left in the box can be typed again whole, pictures and all
+    /// (sc-12604): Enter on the part alone would send the words without them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<std::path::PathBuf>,
 }
 
 impl Left {
@@ -237,9 +241,19 @@ impl Says {
             shown: None,
             complete: false,
             restored: false,
+            paths: vec![],
         };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
+    }
+
+    /// The files of the pictures a say left in the box pastes after its text: kept with what's left.
+    pub fn set_paths(&self, session_id: &str, paths: &[std::path::PathBuf]) {
+        let mut kept = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(l) = kept.left.get_mut(session_id) {
+            l.paths = paths.to_vec();
+            self.save(&kept);
+        }
     }
 
     /// What the box read once the say's text was in (`shown`), and whether that was all of it: kept with what's left.
@@ -317,6 +331,7 @@ impl Says {
             shown: Some(shown.to_string()),
             complete: true,
             restored: true,
+            paths: vec![],
         };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
@@ -336,6 +351,7 @@ impl Says {
             shown: None,
             complete: false,
             restored: false,
+            paths: vec![],
         };
         kept.left.insert(session_id.to_string(), left);
         self.save(&kept);
@@ -369,6 +385,7 @@ impl Says {
             shown: None,
             complete: false,
             restored: false,
+            paths: vec![],
         };
         kept.left.insert(session_id.to_string(), l);
         self.save(&kept);
