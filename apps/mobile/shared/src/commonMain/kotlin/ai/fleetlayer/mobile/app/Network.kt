@@ -144,6 +144,7 @@ class HttpTransport(private val http: HttpClient, private val endpoint: Endpoint
                     if (!name.equals(HttpHeaders.ContentType, ignoreCase = true)) header(name, value)
                 }
                 request.body?.let { setBody(ByteArrayContent(it, ContentType.Application.Json)) }
+                request.waitMillis?.let { wait -> timeout { socketTimeoutMillis = wait } }
             }
             return TransportResponse(response.status.value, response.bodyAsBytes())
         } catch (e: CancellationException) {

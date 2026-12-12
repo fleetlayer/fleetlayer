@@ -5,14 +5,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -26,10 +25,13 @@ import kotlinx.coroutines.launch
 fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
     val model = LocalModel.current
     val client = model.client ?: return
-    val form = remember(client) { NewSessionForm(client) }
+    val form = remember(client) { NewSessionForm(client, listed = { model.fleet.sessions }) }
+    val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(form) { form.load() }
     val start: () -> Unit = {
+        // The keyboard goes, so a failure under the last field shows.
+        focus.clearFocus()
         scope.launch {
             val started = form.start() ?: return@launch
             // Opened once the fleet lists it (within a few seconds); a session it doesn't list shows in the list later.
@@ -49,7 +51,7 @@ fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
         fraction = 0.92f,
         dismiss = dismiss,
         leading = SheetButton("Cancel", go = dismiss),
-        trailing = SheetButton("Start", prominent = true, enabled = form.canStart, go = start),
+        trailing = SheetButton("Start", prominent = true, enabled = form.canStart, busy = form.starting, go = start),
     ) {
         val options = form.options
         if (options != null && options.nodes.isNotEmpty()) {
@@ -147,7 +149,8 @@ private fun Form(form: NewSessionForm) {
                 }
             }
         }
-        FormSection(footer = form.failed, footerColour = colours.red) {
+        // A start that opened at a setup screen did start: a warning, not a failure.
+        FormSection(footer = form.failed, footerColour = if (form.opened != null) colours.orange else colours.red) {
             row { FieldRow(it, "First message", form.prompt, { form.prompt = it }, FieldKind.MESSAGE) }
             row {
                 MenuRow(
@@ -156,9 +159,6 @@ private fun Form(form: NewSessionForm) {
                         (1..9).map { t -> MenuItem("$t", chosen = form.tier == t) { form.tier = t } },
                 )
             }
-        }
-        if (form.starting) {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center) { Spinner() }
         }
     }
 }

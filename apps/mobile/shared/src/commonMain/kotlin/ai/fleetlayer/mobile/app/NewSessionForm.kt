@@ -25,6 +25,8 @@ class NewSessionForm(
     private val client: Client<out Transport>,
     /** How long it waits before asking again after a failed load. */
     private val wait: suspend (Duration) -> Unit = { delay(it) },
+    /** The fleet's sessions as the app has them now: where a start whose answer was lost is looked for. */
+    private val listed: () -> List<Session> = { emptyList() },
 ) {
     var options: StartOptions? by mutableStateOf(null)
         private set
@@ -53,6 +55,9 @@ class NewSessionForm(
     var starting by mutableStateOf(false)
         private set
     var failed: String? by mutableStateOf(null)
+        private set
+    /** The start opened its session, which waits at a screen only someone at the computer can answer: [failed] says which. */
+    var opened: Started? by mutableStateOf(null)
         private set
 
     val chosen: StartNode? get() = options?.node(node)
@@ -133,16 +138,23 @@ class NewSessionForm(
         prompt = prompt, tier = tier,
     )
 
-    /** Starts it: what started, or null with [failed] saying why. */
+    /**
+     * Starts it: what started, or null with [failed] saying why. An answer that never came may still have started it,
+     * so the fleet's list is looked at for a while before that's called a failure (sc-12521).
+     */
     suspend fun start(): Started? {
         if (!canStart) return null
         starting = true
         failed = null
+        opened = null
+        val asked = request()
         try {
-            return client.start(request())
+            return client.start(asked)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            if (e == APIError.Unreachable) lookFor(asked)?.let { return it }
+            opened = (e as? APIError.Refused)?.opened
             failed = (e as? APIError)?.let(::words) ?: "Couldn't start it."
             return null
         } finally {
@@ -150,9 +162,22 @@ class NewSessionForm(
         }
     }
 
+    /** The session `asked` would have made, if the fleet lists it within [LOOK_FOR] tries. */
+    private suspend fun lookFor(asked: NewSession): Started? {
+        repeat(LOOK_FOR) { attempt ->
+            listed().firstOrNull { it.node == asked.node && it.tab == asked.tab && it.running }?.let { return Started(it.node, asked.tab, it.sessionId) }
+            if (attempt < LOOK_FOR - 1) wait(LOOK_EVERY)
+        }
+        return null
+    }
+
     companion object {
         /** The waits before each new try at loading: about 3.5 seconds in all, enough for a control plane to restart. */
         val LOAD_RETRIES = listOf(500.milliseconds, 1000.milliseconds, 2000.milliseconds)
+
+        /** How often, and how many times, a start whose answer was lost is looked for in the list: about 10 seconds. */
+        val LOOK_EVERY = 500.milliseconds
+        const val LOOK_FOR = 20
 
         /** Why loading failed: about reaching the fleet, never about one machine, since no machine was asked. */
         private fun loadWords(e: Exception): String = when (e) {

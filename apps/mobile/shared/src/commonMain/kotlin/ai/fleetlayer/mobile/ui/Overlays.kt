@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
@@ -199,6 +200,8 @@ class SheetButton(
     /** The confirming one, in the accent. */
     val prominent: Boolean = false,
     val enabled: Boolean = true,
+    /** Its action is under way: a spinner in its place until it's done. */
+    val busy: Boolean = false,
     val go: () -> Unit,
 )
 
@@ -302,7 +305,9 @@ val SHEET_BAR = 75.dp
 
 @Composable
 private fun SheetBarButton(button: SheetButton) {
-    if (button.symbol != null) {
+    if (button.busy) {
+        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) { Spinner() }
+    } else if (button.symbol != null) {
         BarSymbol(button.symbol, prominent = button.prominent, enabled = button.enabled, go = button.go)
     } else {
         BarText(button.title, enabled = button.enabled, bold = button.prominent, go = button.go)
