@@ -302,3 +302,26 @@ fn times_read_naturally() {
     assert_eq!(ago(now - 86_400_000, now), "1\u{a0}day\u{a0}ago");
     assert_eq!(until(now + 38 * 60_000, now), "in 38 min");
 }
+
+/// A session whose machine runs no plugin for its harness says so above its conversation, with the node's words on
+/// the fix (sc-12591).
+#[test]
+fn a_session_without_its_harness_plugin_says_so() {
+    let x: Session = serde_json::from_value(serde_json::json!({
+        "sessionId": "s1", "node": "laptop",
+        "meta": {"tab": "review", "harness": "codex", "status": "blocked",
+                 "capabilities": {"interrupt": true, "missingPlugin": "Codex sessions run here, but <no> codex plugin"}}
+    }))
+    .unwrap();
+    let parts = || SessionParts { sharing: "", details_open: false, waiting: "", foot: "" };
+    let page = session_page(&x, &ctx(), Some(Err("Its transcript can't be read")), &[], None, parts());
+    assert!(
+        page.contains(
+            "<strong>Its machine has no plugin for it.</strong> Codex sessions run here, but &lt;no&gt; codex plugin"
+        ),
+        "{page}"
+    );
+    let fine: Session =
+        serde_json::from_value(serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {}})).unwrap();
+    assert!(!session_page(&fine, &ctx(), None, &[], None, parts()).contains("has no plugin"));
+}

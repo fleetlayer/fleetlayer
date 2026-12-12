@@ -78,6 +78,8 @@ pub fn compute(
         model: agent.model.clone().filter(|m| keys && harness == Some("claude") && !m.models.is_empty()),
         subagents: agent.subagents,
         transcript: agent.transcript,
+        // The registry sets it: it knows every plugin's role (`sessions::finish`)
+        missing_plugin: None,
         mcp: mcp_server && (hosted || harness.is_some_and(crate::start::takes_mcp)),
     }
 }
@@ -118,10 +120,50 @@ fn default_commands() -> Vec<SlashCommand> {
     ]
 }
 
+/// The harnesses Fleetlayer has a plugin for: the harness, its name to show, and the plugin's command in node.yaml.
+const PLUGINS: &[(&str, &str, &str)] = &[
+    ("claude", "Claude Code", "fleetlayer-claude-code"),
+    ("codex", "Codex", "fleetlayer-harness codex"),
+    ("pi", "pi", "fleetlayer-harness pi"),
+    ("opencode", "OpenCode", "fleetlayer-harness opencode"),
+    ("gemini", "Gemini CLI", "fleetlayer-harness gemini"),
+    ("cursor", "Cursor", "fleetlayer-harness cursor"),
+];
+
+/// Why a session of `harness` can't reach Fleetlayer, when no plugin on this node speaks for that harness and
+/// Fleetlayer has one for it (sc-12591: Codex sessions on a machine without the codex plugin for 11 days, unnoticed).
+/// `speaks`: whether some plugin on the node speaks for a harness.
+pub fn missing_plugin(harness: Option<&str>, speaks: impl Fn(&str) -> bool) -> Option<String> {
+    let (h, name, command) = PLUGINS.iter().find(|(h, ..)| Some(*h) == harness)?;
+    (!speaks(h)).then(|| {
+        format!(
+            "{name} sessions run here, but this machine has no {h} plugin running, so their transcripts, messages and \
+             approvals can't reach Fleetlayer. Add it to the node's plugins (command: {command}), or see why it stopped"
+        )
+    })
+}
+
+/// One line per harness whose sessions run here without its plugin (`capabilities.missing_plugin`), for the node's
+/// health.
+pub async fn missing_plugin_problems(registry: &crate::sessions::Registry) -> Vec<String> {
+    let mut lines: Vec<String> = registry
+        .all()
+        .await
+        .into_iter()
+        .filter(|s| s.ended.is_none())
+        .filter_map(|s| s.meta.capabilities.and_then(|c| c.missing_plugin))
+        .collect();
+    lines.sort();
+    lines.dedup();
+    lines
+}
+
 /// The models Claude Code's own model menu offers by name, when no harness plugin says.
 fn claude_models() -> ModelCapabilities {
     let m = |value: &str, name: &str| ModelOption { value: value.into(), name: name.into() };
-    ModelCapabilities { models: vec![m("opus", "Opus"), m("fable", "Fable"), m("sonnet", "Sonnet"), m("haiku", "Haiku")] }
+    ModelCapabilities {
+        models: vec![m("opus", "Opus"), m("fable", "Fable"), m("sonnet", "Sonnet"), m("haiku", "Haiku")],
+    }
 }
 
 /// A harness plugin's role, if it speaks for `harness`.
@@ -132,6 +174,20 @@ pub fn speaking<'a>(role: Option<&'a HarnessRole>, harness: Option<&str>) -> Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_harness_fleetlayer_has_a_plugin_for_says_so_when_none_runs_here() {
+        let note = missing_plugin(Some("codex"), |_| false).unwrap();
+        assert!(note.starts_with("Codex sessions run here, but this machine has no codex plugin running"), "{note}");
+        assert!(note.contains("command: fleetlayer-harness codex"), "{note}");
+        // A plugin speaks for it: nothing to say
+        assert_eq!(missing_plugin(Some("codex"), |h| h == "codex"), None);
+        // Another harness's plugin doesn't count
+        assert!(missing_plugin(Some("codex"), |h| h == "claude").is_some());
+        // A harness Fleetlayer has no plugin for, or none named: nothing to fix here
+        assert_eq!(missing_plugin(Some("aider"), |_| false), None);
+        assert_eq!(missing_plugin(None, |_| false), None);
+    }
     use fleetlayer_protocol::ext::{AnswerCapabilities, PromptCapabilities, PromptKind, QueueCapabilities};
 
     fn role(c: SessionCapabilities) -> HarnessRole {
@@ -161,6 +217,7 @@ mod tests {
             commands: true,
             subagents: true,
             transcript: true,
+            missing_plugin: None,
             mcp: true,
             command_list: default_commands(),
             model: Some(claude_models()),

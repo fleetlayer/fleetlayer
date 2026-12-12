@@ -206,6 +206,8 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                     val problem = conversation.problem
                     when {
                         problem != null -> Unavailable(problem, Symbols.exclamationTriangle)
+                        session.missingPlugin != null ->
+                            Unavailable("Its machine has no plugin for it", Symbols.exclamationTriangle, detail = session.missingPlugin)
                         !session.hasTranscript -> Unavailable("Its conversation stays in its terminal", Symbols.terminal)
                         !conversation.loaded -> ChatPlaceholder(Modifier.align(Alignment.BottomStart))
                     }

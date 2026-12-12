@@ -299,6 +299,7 @@ fn capabilities() -> ext::SessionCapabilities {
         commands: false,
         subagents: false,
         transcript: true,
+        missing_plugin: None,
         mcp: true,
         ..Default::default()
     }

@@ -538,8 +538,13 @@ impl Registry {
             p.capabilities = Some(d.clone());
         }
         let manager = role(&s.manager).and_then(|r| r.session_manager.as_ref());
-        s.meta.capabilities =
-            Some(crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands.as_deref(), c.mcp));
+        let mut caps = crate::capabilities::compute(harness, plugin.as_ref(), manager, c.commands.as_deref(), c.mcp);
+        if plugin.is_none() {
+            caps.missing_plugin = crate::capabilities::missing_plugin(harness, |h| {
+                c.roles.values().any(|r| r.harness.as_ref().is_some_and(|r| r.harnesses.iter().any(|x| x == h)))
+            });
+        }
+        s.meta.capabilities = Some(caps);
         // A project the person picked in the manager counts only from a manager that shows groups.
         let in_manager = s.meta.chosen_project.clone().flatten().filter(|_| manager.is_some_and(|m| m.groups));
         drop(c);
@@ -1609,6 +1614,10 @@ fn executable(path: &std::path::Path) -> bool {
 }
 
 #[cfg(test)]
+#[path = "sessions_missing_plugin_tests.rs"]
+mod missing_plugin_tests;
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -1818,7 +1827,7 @@ mod tests {
     use fleetlayer_protocol::acp::SessionInfoTag;
     use serde_json::json;
 
-    fn info(id: &str, tab: &str, extra: serde_json::Value) -> SessionInfo {
+    pub(super) fn info(id: &str, tab: &str, extra: serde_json::Value) -> SessionInfo {
         let mut meta = json!({"harness":"claude","address":format!("p-{id}"),"tab":tab,"status":"idle","running":true});
         meta.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(json!({"sessionId":id,"title":tab,"_meta":{"fleetlayer.dev/session":meta}})).unwrap()

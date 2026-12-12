@@ -267,6 +267,9 @@ data class Session(
     val listsSubagents: Boolean get() = capabilities?.let { it.subagents == true } ?: true
     val hasTranscript: Boolean get() = capabilities?.let { it.transcript == true } ?: true
 
+    /** Why its transcript, messages and approvals can't reach Fleetlayer: its machine has no plugin for its harness. */
+    val missingPlugin: String? get() = capabilities?.missingPlugin
+
     /**
      * Whether a message said while it works waits in its queue (drawn as waiting). One that takes it into its running
      * turn at once ("steer") has it drawn as sent; a node that doesn't say queues.
@@ -387,6 +390,8 @@ data class Capabilities(
     val commands: Boolean? = null,
     val subagents: Boolean? = null,
     val transcript: Boolean? = null,
+    /** Its machine runs no plugin for its harness, though Fleetlayer has one: why, and how to fix it (sc-12591). */
+    val missingPlugin: String? = null,
     /** The models its person can move it to from outside (sc-10673); null when its model can't be changed that way. */
     val model: Models? = null,
     /** The slash commands its person can type in from a menu (sc-10689); empty when there are none. */
@@ -527,6 +532,7 @@ data class Capabilities(
                 commands = o.optional("commands") { it.asBoolean() },
                 subagents = o.optional("subagents") { it.asBoolean() },
                 transcript = o.optional("transcript") { it.asBoolean() },
+                missingPlugin = o.optional("missingPlugin") { it.asString() }?.takeIf { it.isNotBlank() },
                 model = lenient { o.optional("model") { Models.fromJson(it) } }?.takeIf { it.models.isNotEmpty() },
                 // One the phone can't read is left out, never the whole list; only commands as typed, with no arguments.
                 commandList = lenient { o.optional("commandList") { it.asList { c -> lenient { Command.fromJson(c) } } } }.orEmpty()

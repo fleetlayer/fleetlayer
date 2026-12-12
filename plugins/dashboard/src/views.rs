@@ -1540,6 +1540,15 @@ pub fn session_page(
         name = crate::names::session_title(x),
     );
 
+    // Its machine runs no plugin for its harness: say why its conversation can't be read, and the fix (sc-12591)
+    if let Some(why) = x.missing_plugin() {
+        let _ = write!(
+            o,
+            r#"<div class="notice is-warn" role="note">{}<div><p class="notice-text"><strong>Its machine has no plugin for it.</strong> {}</p></div></div>"#,
+            icon("alert-triangle"),
+            esc(why)
+        );
+    }
     let w = crate::chat::Where { node: &x.node, id: &x.session_id };
     let here = format!("/sessions/{}/{}", enc(&x.node), enc(&x.session_id));
     match transcript {

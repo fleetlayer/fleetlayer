@@ -505,6 +505,10 @@ pub struct SessionCapabilities {
     /// Its transcript can be read, as timeline items.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub transcript: bool,
+    /// Set when the node has no plugin for this session's harness, though Fleetlayer has one: why its transcript,
+    /// messages and approvals can't reach Fleetlayer, and how to fix it, in words to show as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_plugin: Option<String>,
     /// A session the node starts or resumes gets Fleetlayer's MCP tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp: bool,

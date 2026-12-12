@@ -136,6 +136,9 @@ private func page(_ items: [TimelineItem], offset: UInt64, next: UInt64, epoch: 
         #expect(try answering(#""answer": {}"#).canAnswer(prompt("plan")))
         #expect(!(try answering(#""shown": true"#).canAnswer(prompt("permission"))))
         #expect(read.canBeStopped && read.hasTranscript)
+        // Its machine has no plugin for its harness: the node's words, as they are (sc-12591).
+        #expect(read.missingPlugin == nil)
+        #expect(try session(#""capabilities":{"interrupt":true,"missingPlugin":"Codex sessions run here, but"}"#).missingPlugin == "Codex sessions run here, but")
         // Nothing at all, and a word this version doesn't know.
         #expect(try !session(#""capabilities":{}"#).canBeStopped)
         #expect(try session(#""capabilities":{"say":{"whileWorking":"later"}}"#).capabilities?.say?.whileWorking == .wait)

@@ -56,6 +56,12 @@ struct SessionView: View {
             if entries.isEmpty {
                 if let problem = conversation.problem {
                     ContentUnavailableView(problem, systemImage: "exclamationmark.triangle")
+                } else if let missing = session.missingPlugin {
+                    ContentUnavailableView {
+                        Label("Its machine has no plugin for it", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(missing)
+                    }
                 } else if !session.hasTranscript {
                     ContentUnavailableView("Its conversation stays in its terminal", systemImage: "terminal")
                 } else if !conversation.loaded {
@@ -231,7 +237,8 @@ struct SessionView: View {
                 conversation.problem =
                     switch error {
                     case .nodeOffline: "Its machine is offline"
-                    case .refused, .notFound: "Its transcript can't be read"
+                    // Its machine has no plugin for it: the view says so, and how to fix it
+                    case .refused, .notFound: model.session(session.id)?.missingPlugin == nil ? "Its transcript can't be read" : nil
                     default: nil
                     }
                 try? await Task.sleep(for: .seconds(backoff.next(jitter: .random(in: 0...1))))

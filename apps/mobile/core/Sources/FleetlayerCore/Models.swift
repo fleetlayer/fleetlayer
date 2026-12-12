@@ -154,6 +154,8 @@ public struct Capabilities: Decodable, Equatable, Sendable {
     public var commands: Bool?
     public var subagents: Bool?
     public var transcript: Bool?
+    /// Its machine runs no plugin for its harness, though Fleetlayer has one: why, and how to fix it (sc-12591).
+    public var missingPlugin: String?
 }
 
 extension Session {
@@ -178,6 +180,8 @@ extension Session {
     }
     public var listsSubagents: Bool { capabilities.map { $0.subagents == true } ?? true }
     public var hasTranscript: Bool { capabilities.map { $0.transcript == true } ?? true }
+    /// Why its transcript, messages and approvals can't reach Fleetlayer: its machine has no plugin for its harness.
+    public var missingPlugin: String? { capabilities?.missingPlugin }
     /// Whether a message said while it works waits in its queue (drawn as waiting). One that takes it into its
     /// running turn at once ("steer") has it drawn as sent; a node that doesn't say queues.
     public var queuesWhileWorking: Bool { (capabilities?.say?.whileWorking ?? .queue) == .queue }
