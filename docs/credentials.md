@@ -75,6 +75,9 @@ plugin keeps one hub on an always-on machine you control. The hub holds each acc
 (`claude setup-token`: it lasts a year and can only run Claude). It sends the setup tokens to every machine as a
 sealed bundle, encrypted end to end. Each machine writes them into account slots, readable only by its user, and checks that each one
 works. Sessions everywhere use the same accounts without anyone copying a sign-in folder.
+The same hub shares a ChatGPT Plus or Pro sign-in with Codex on every machine with `codex: true`. The hub keeps its
+refresh token, and each machine gets only a short-lived access token, so no machine can sign the others out
+([Codex sign-ins](plugins/ai-auth.md#codex-sign-ins)).
 [Many AI accounts on many machines](guides/ai-accounts.md) covers the setup.
 
 ### Signed-in browser cookies, only where you send them

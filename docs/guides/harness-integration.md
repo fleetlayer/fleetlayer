@@ -87,6 +87,10 @@ menu or a dialog, which would leave the session at a screen nobody sees. Report 
   IDs (Claude Code's) drops them.
 - **Two queues.** The daemon keeps one per thread that any client can read and change. The terminal keeps the
   messages typed with Tab to itself, out of anyone's reach.
+- **Start the daemon outside the node's service.** systemd ends a service's whole cgroup when it stops, so a daemon
+  the plugin starts would end with every restart of the node. Each Codex terminal then stops on "Automatic reconnect
+  failed". Where the node is a systemd user service, the plugin starts the daemon in a user scope of its own
+  (`systemd-run --user --scope`), as tmux's plugin does for tmux's server.
 - **WebSocket clients:** a writer task notices a closed connection only on its next send; watch the reader's end too,
   or you keep calling a daemon that's gone.
 

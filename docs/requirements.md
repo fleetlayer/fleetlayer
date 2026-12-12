@@ -34,7 +34,7 @@ their builds need far more than Fleetlayer does.
 | Harness | Today |
 |---|---|
 | **Claude Code** | Everything: listed with its status, messages through Claude Code's own channel, blocked prompts read from its hooks and answered from anywhere, sessions started, resumed and closed remotely, summaries, and [your own Claude accounts on every machine](guides/ai-accounts.md). |
-| **Codex** | Listed with its status, messages typed in by the session manager, sessions started, resumed and closed remotely, summaries, skills installed for it. |
+| **Codex** | Listed with its status and model, messages through Codex's own daemon, approvals and questions answered from anywhere, transcripts, sessions started, resumed and closed remotely, summaries, skills installed for it, and [your ChatGPT plan on every machine](plugins/ai-auth.md#codex-sign-ins). |
 | **pi, OpenCode** | Listed with their status, messages through the agent's own API (shown in its tab), permission prompts and questions seen from anywhere, transcripts, sessions started and resumed remotely. |
 | **Gemini CLI, Cursor's CLI** | Listed with their status, messages typed in by the session manager (not yet into Gemini CLI where herdr doesn't recognise it), permission prompts seen from anywhere (Gemini CLI), transcripts, sessions started and resumed remotely. |
 | **Aider** | Only listed: the tmux and Rex plugins show an Aider in a pane as a session, with its status unknown, so nothing is typed into it. Type into it by hand. |

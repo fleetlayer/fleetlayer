@@ -17,6 +17,9 @@ plugins:
       install: true             # false takes back the folders it trusted
 ```
 
+A machine that runs Codex sessions without this plugin names the missing plugin in its health, with the command to
+add. The Machines page, the dashboard and the phone app show that too.
+
 ## What it installs
 
 Nothing. The plugin is a client of Codex's own app-server daemon.
@@ -27,7 +30,7 @@ It attaches to the app-server daemon of the same Unix user, over its socket
 (`$CODEX_HOME/app-server-control/app-server-control.sock`, WebSocket JSON-RPC), and never to a daemon of another
 user. Through it, the plugin:
 
-- **follows the loaded threads** (`thread/resume`): their status, turns and rollouts;
+- **follows the loaded threads** (`thread/resume`): their status, model, turns and rollouts;
 - **reports prompts**: the daemon's server requests, answered only for the approvals and questions the person answers,
   never the others (such as a token refresh);
 - **follows the daemon's queue** (`thread/queue/list`, read again on `thread/queue/changed`). Send now takes each item
@@ -97,6 +100,9 @@ Search covers the newest 300 sessions.
 - Each folder it trusts is recorded in `trusted.json` in its state folder. A start that fails takes that folder's
   entry back if that start added it (never one a running session relies on), and `install: false` takes back every
   entry it added. A folder you had trusted yourself is never touched. To remove one by hand, delete its table.
+- **The tab** opens Codex's TUI with `--remote unix://`, so it always joins the daemon's thread and never runs on its
+  own. The node reads the TUI's input box (`empty` or `draft`) about every 15 seconds, and a close refuses over a
+  draft, as it does for Claude Code.
 - **Resuming by ID** opens the existing thread through the daemon, as above, however the session first started. A
   long thread can take the plugin a while to list: until it does, the session shows as its tab, and the two become one
   once it's listed.

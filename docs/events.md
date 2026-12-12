@@ -32,7 +32,9 @@ person editing the bot's comment, still come. Such an edit is stored on the chan
 that GitHub Actions reports is never delivered to a subscriber: its workflow runs say the same, one message each.
 `fleetlayer subscribe ci --commit`, in a checkout after a push, hears that commit's CI only: a failure at once, and
 the rest as one summary once every workflow for the commit has finished (what passed, failed or was cancelled), and
-then the subscription ends; `--each` sends each result as it comes. A plugin with the `event.subscribe` grant subscribes itself and gets each event
+then the subscription ends. A CircleCI workflow that's green and waiting at an approval job ends it too, with the
+job's name. `--each` sends each result as it comes. `--pr` refuses a pull request that the repository of the folder
+you run it in doesn't have. A plugin with the `event.subscribe` grant subscribes itself and gets each event
 as data ([Plugin protocol](protocol.md#receiving-events-plugins-as-subscribers)): a runner acting on alerts, a bridge
 copying a room into another app. The [CI results guide](guides/ci-results.md) shows the whole path for one kind
 of event.
