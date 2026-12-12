@@ -574,9 +574,12 @@ impl Orca {
 
     /// Open Claude Code as a chat in the Orca worktree that holds `cwd`, in the background, with `options` (a model
     /// and an effort, [`chat_options`]) and a first prompt Orca sends once it's ready. Returns the chat's session ID.
-    /// A host that opens a terminal in its place (chats off there) has that terminal closed again, and says why.
+    /// The chat is named `label` in Orca, as a name the person gave it, so Orca's own titles don't replace it; a chat
+    /// Orca couldn't name isn't a failure. A host that opens a terminal in its place (chats off there) has that
+    /// terminal closed again, and says why.
     pub async fn open_chat(
         &self,
+        label: &str,
         cwd: &str,
         prompt: Option<&str>,
         options: &std::collections::BTreeMap<String, String>,
@@ -597,7 +600,12 @@ impl Orca {
         }
         let r = self.call_within("agent.launch", p, Duration::from_secs(130)).await?;
         match launched(&r)? {
-            Launched::Chat(session) => Ok(session),
+            Launched::Chat(session) => {
+                if let Err(e) = self.call("agentSession.rename", json!({"sessionId": session, "name": label})).await {
+                    tracing::debug!("naming chat {session} {label}: {}", e.message());
+                }
+                Ok(session)
+            }
             Launched::Terminal { handle, why } => {
                 if let Err(e) = self.close(&handle).await {
                     tracing::warn!("closing the terminal Orca opened in place of a chat: {}", e.message());
@@ -1152,6 +1160,30 @@ mod tests {
         let id = uuid();
         assert_eq!((id.len(), &id[14..15]), (36, "4"), "{id}");
         assert_ne!(uuid(), id);
+    }
+
+    #[tokio::test]
+    async fn a_chat_opens_under_the_name_it_was_given() {
+        let ps = json!({"worktrees": [{"worktreeId": "w1", "path": "/src/app", "agents": []}]});
+        let launch = json!({"outcome": {"kind": "structured", "sessionId": "s-new"}});
+        let (_dir, orca, mut seen) = fake_orca(vec![
+            ("worktree.ps", ps.clone()),
+            ("agent.launch", launch.clone()),
+            ("agentSession.rename", json!({"name": "orca chat check", "applied": true})),
+        ])
+        .await;
+        let options = std::collections::BTreeMap::new();
+        assert_eq!(orca.open_chat("orca chat check", "/src/app", Some("hi"), &options).await.unwrap(), "s-new");
+        let mut calls = vec![];
+        while let Ok(c) = seen.try_recv() {
+            calls.push(c);
+        }
+        let rename = calls.iter().find(|c| c["method"] == "agentSession.rename").expect("the chat is named");
+        assert_eq!(rename["params"], json!({"sessionId": "s-new", "name": "orca chat check"}));
+
+        // An Orca that can't name it still opens the chat.
+        let (_dir, orca, _) = fake_orca(vec![("worktree.ps", ps), ("agent.launch", launch)]).await;
+        assert_eq!(orca.open_chat("review", "/src/app", None, &options).await.unwrap(), "s-new");
     }
 
     #[tokio::test]

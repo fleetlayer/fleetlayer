@@ -11,6 +11,8 @@
 //!   `$ORCA_USER_DATA_PATH`).
 //! - `claude_dir`: Claude Code's directory, where its session registry is (default `CLAUDE_CONFIG_DIR` or
 //!   `~/.claude`).
+//! - `state_dir`: where it keeps the names of the chats it opened, `chat-names.json` (default
+//!   `~/.local/state/fleetlayer/orca`).
 
 mod orca;
 mod terminal;
@@ -62,11 +64,70 @@ const REPORT_EVERY: Duration = Duration::from_secs(50);
 struct Config {
     user_data: Option<PathBuf>,
     claude_dir: Option<PathBuf>,
+    state_dir: Option<PathBuf>,
 }
 
 struct Settings {
     orca: Orca,
     claude_dir: PathBuf,
+    /// The names of the chats this plugin opened, by address: a chat has no pane to carry its name the way a
+    /// terminal's does, so they're kept here through restarts.
+    chat_names: PathBuf,
+}
+
+/// The chat names kept in `path`; none when it's missing or unreadable.
+fn read_chat_names(path: &std::path::Path) -> HashMap<String, String> {
+    std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Keep the chats' names among `opened` in `path`, replacing the file whole.
+fn write_chat_names(path: &std::path::Path, opened: &HashMap<String, (String, tokio::time::Instant)>) {
+    let names: std::collections::BTreeMap<&str, &str> = opened
+        .iter()
+        .filter(|(address, _)| address.starts_with(orca::CHAT))
+        .map(|(address, (label, _))| (address.as_str(), label.as_str()))
+        .collect();
+    let write = || -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&names)?)?;
+        std::fs::rename(&tmp, path)
+    };
+    if let Err(e) = write() {
+        tracing::warn!("keeping the chats' names in {}: {e}", path.display());
+    }
+}
+
+/// Give each agent this plugin opened the name it was opened with. A chat is named by its session until Orca lists
+/// it, then by its conversation, which outlasts a `/clear`.
+fn name_chats(opened: &mut HashMap<String, (String, tokio::time::Instant)>, agents: &mut [Agent]) {
+    for a in agents.iter_mut() {
+        if let Some(chat) = &a.chat
+            && a.handle != format!("{}{chat}", orca::CHAT)
+            && let Some(named) = opened.remove(&format!("{}{chat}", orca::CHAT))
+        {
+            opened.entry(a.handle.clone()).or_insert(named);
+        }
+        if let Some((label, _)) = opened.get(&a.handle) {
+            a.tab = label.clone();
+        }
+    }
+}
+
+/// Whether `before` and `after` name different chats.
+fn chats_changed(
+    before: &HashMap<String, (String, tokio::time::Instant)>,
+    after: &HashMap<String, (String, tokio::time::Instant)>,
+) -> bool {
+    let chats = |m: &HashMap<String, (String, tokio::time::Instant)>| {
+        m.iter()
+            .filter(|(a, _)| a.starts_with(orca::CHAT))
+            .map(|(a, (l, _))| (a.clone(), l.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    chats(before) != chats(after)
 }
 
 impl Settings {
@@ -80,8 +141,8 @@ struct Plugin {
     settings: Mutex<Option<Arc<Settings>>>,
     /// Each agent terminal's handle → the agent as the last look found it.
     known: Mutex<HashMap<String, Agent>>,
-    /// The tab name each terminal this plugin opened was given: its session keeps that name whatever title the agent
-    /// gives its terminal (the pane's name in Orca says the same where the desktop app could set it).
+    /// The tab name each terminal or chat this plugin opened was given, by address: its session keeps that name
+    /// whatever title the agent gives it (the pane's or the chat's name in Orca says the same where Orca could set it).
     opened: Mutex<HashMap<String, (String, tokio::time::Instant)>>,
     watching: Mutex<bool>,
 }
@@ -151,12 +212,16 @@ impl Plugin {
         }
         {
             let mut opened = self.opened.lock().await;
-            // A terminal opened a moment ago may not be in a list Orca read before it existed.
-            opened.retain(|handle, (_, at)| snap.terminals.contains(handle) || at.elapsed() < OPENED_GRACE);
-            for a in &mut snap.agents {
-                if let Some((label, _)) = opened.get(&a.handle) {
-                    a.tab = label.clone();
-                }
+            let before = opened.clone();
+            name_chats(&mut opened, &mut snap.agents);
+            // A terminal or chat opened a moment ago may not be in a list Orca read before it existed.
+            opened.retain(|handle, (_, at)| {
+                snap.terminals.contains(handle)
+                    || snap.agents.iter().any(|a| a.chat.is_some() && &a.handle == handle)
+                    || at.elapsed() < OPENED_GRACE
+            });
+            if chats_changed(&before, &opened) {
+                write_chat_names(&s.chat_names, &opened);
             }
         }
         let mut known = self.known.lock().await;
@@ -268,7 +333,21 @@ impl Handler for Shared {
                         .claude_dir
                         .map(|d| orca::expand_home(&home, d))
                         .unwrap_or_else(|| orca::claude_dir(&home)),
+                    chat_names: config
+                        .state_dir
+                        .map(|d| orca::expand_home(&home, d))
+                        .unwrap_or_else(|| home.join(".local/state/fleetlayer/orca"))
+                        .join("chat-names.json"),
                 };
+                // The chats opened before a restart keep their names: one closed meanwhile is dropped at the first look
+                // after the grace a new one gets.
+                let now = tokio::time::Instant::now();
+                plugin.opened.lock().await.extend(
+                    read_chat_names(&settings.chat_names)
+                        .into_iter()
+                        .filter(|(address, _)| address.starts_with(orca::CHAT))
+                        .map(|(address, label)| (address, (label, now))),
+                );
                 *plugin.settings.lock().await = Some(Arc::new(settings));
                 let role = SessionManagerRole {
                     open: true,
@@ -333,7 +412,18 @@ impl Handler for Shared {
                 }
                 if open.surface.as_deref() == Some("chat") {
                     let options = orca::chat_options(&open.args).map_err(RpcError::refused)?;
-                    let chat = s.orca.open_chat(&open.cwd, open.prompt.as_deref(), &options).await.map_err(failure)?;
+                    let chat = s
+                        .orca
+                        .open_chat(&open.label, &open.cwd, open.prompt.as_deref(), &options)
+                        .await
+                        .map_err(failure)?;
+                    // Named before Orca lists it, by its session; the first look moves the name to its conversation.
+                    if !open.label.is_empty() {
+                        let mut opened = plugin.opened.lock().await;
+                        opened
+                            .insert(format!("{}{chat}", orca::CHAT), (open.label.clone(), tokio::time::Instant::now()));
+                        write_chat_names(&s.chat_names, &opened);
+                    }
                     // Listed by its conversation once Orca shows it: its address is the row's, its ID Claude Code's.
                     let found = plugin.wait_for_chat(&chat).await;
                     let (address, session_id) = match found {
@@ -584,6 +674,44 @@ mod tests {
             session_id: session.map(Into::into),
             host: Some("local".into()),
         }
+    }
+
+    #[test]
+    fn a_chat_keeps_the_name_it_was_opened_with_through_restarts() {
+        let now = tokio::time::Instant::now();
+        // Opened as session s1: Orca lists it by its conversation c1, under the title it gave the chat.
+        let mut opened: HashMap<String, (String, tokio::time::Instant)> = [
+            ("orca_session_id:s1".to_string(), ("orca chat check".to_string(), now)),
+            ("term_a".to_string(), ("review".to_string(), now)),
+        ]
+        .into();
+        let mut chat = agent("orca_session_id:c1", "main/Message from fleetlayer orca…", Status::Done, None);
+        chat.chat = Some("s1".into());
+        let mut other = agent("orca_session_id:c2", "main/Fix login", Status::Done, None);
+        other.chat = Some("s2".into());
+        let mut agents = vec![chat, other, agent("term_a", "main/✳ Review", Status::Working, None)];
+        name_chats(&mut opened, &mut agents);
+        let tabs: Vec<&str> = agents.iter().map(|a| a.tab.as_str()).collect();
+        assert_eq!(
+            tabs,
+            ["orca chat check", "main/Fix login", "review"],
+            "a chat someone else opened keeps Orca's name"
+        );
+        assert!(opened.contains_key("orca_session_id:c1") && !opened.contains_key("orca_session_id:s1"), "{opened:?}");
+
+        // Kept on disk, chats only (a terminal's pane carries its own name), and read back after a restart.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("orca/chat-names.json");
+        write_chat_names(&file, &opened);
+        let back = read_chat_names(&file);
+        assert_eq!(back, [("orca_session_id:c1".to_string(), "orca chat check".to_string())].into());
+        assert!(read_chat_names(&dir.path().join("missing.json")).is_empty());
+
+        let mut fewer = opened.clone();
+        fewer.remove("term_a");
+        assert!(!chats_changed(&opened, &fewer), "a terminal leaving doesn't rewrite the chats' names");
+        fewer.remove("orca_session_id:c1");
+        assert!(chats_changed(&opened, &fewer));
     }
 
     #[test]
