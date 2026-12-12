@@ -28,6 +28,9 @@ use fleetlayer_protocol::link::{self as l, SessionActRequest, SessionActServe, S
 use fleetlayer_protocol::rpc::{RpcError, code};
 use serde_json::{Value, json};
 
+mod codex_box;
+mod styles;
+use styles::{Cell, styled_lines};
 mod model;
 mod readback;
 pub(crate) use readback::*;
@@ -1992,7 +1995,19 @@ pub fn input_line(screen: &str) -> Option<String> {
 /// otherwise), or None when no box shows. Read from a screen with its styles: dim text alone after the mark is the
 /// suggestion Claude Code draws on an empty prompt (or its hint while messages are queued), not someone's typing. A
 /// plain-text screen can't tell the two apart, and reads a suggestion as a draft.
-pub fn input_state(screen: &str) -> Option<(ext::InputState, String)> {
+///
+/// Codex's box (sc-12680) is the band of shaded rows from its bold `›`: dim text there is its placeholder ("Ask Codex
+/// to do anything"), so it reads as empty, never as a suggestion.
+pub fn input_state(screen: &str, harness: &str) -> Option<(ext::InputState, String)> {
+    if harness == "codex" {
+        let rows = codex_box::input_rows(screen)?;
+        let typed = codex_box::typed(&rows);
+        return Some(if typed.is_empty() {
+            (ext::InputState::Empty, String::new())
+        } else {
+            (ext::InputState::Draft, typed)
+        });
+    }
     let rows = input_rows(screen)?;
     let typed = input_line(screen)?;
     if !typed.is_empty() {
@@ -2022,10 +2037,10 @@ fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     Some(rows)
 }
 
-/// Whether the node reads this session's input line: Claude Code's, through a session manager that shows its screen
-/// (`keys`).
+/// Whether the node reads this session's input line: Claude Code's or Codex's, through a session manager that shows
+/// its screen (`keys`).
 pub(crate) fn reads_input(session: &Session, keys: bool) -> bool {
-    keys && session.meta.harness.as_deref() == Some("claude")
+    keys && matches!(session.meta.harness.as_deref(), Some("claude" | "codex"))
 }
 
 /// Refuse a close while the session's input line holds a draft, naming it. Read fresh off the screen; when no box
@@ -2034,7 +2049,8 @@ async fn no_draft(peer: &fleetlayer_plugin::Peer, session: &Session, name: &str,
     if !reads_input(session, keys) {
         return Ok(());
     }
-    let now = screen(peer, session.manager_session_id(), true).await.ok().and_then(|s| input_state(&s));
+    let harness = session.meta.harness.as_deref().unwrap_or("claude");
+    let now = screen(peer, session.manager_session_id(), true).await.ok().and_then(|s| input_state(&s, harness));
     let draft = match now {
         Some((ext::InputState::Draft, text)) => Some(format!(": \"{}\"", draft_excerpt(&text))),
         Some(_) => None,
@@ -2059,86 +2075,6 @@ fn draft_excerpt(text: &str) -> String {
         Some((i, _)) => format!("{}…", &one[..i]),
         None => one,
     }
-}
-
-/// One character of a screen, and whether it's drawn dim (SGR 2).
-#[derive(Clone, Copy)]
-struct Cell {
-    ch: char,
-    dim: bool,
-}
-
-/// A screen's lines without their escape sequences, each character marked dim or not. Dim starts at SGR 2 and ends
-/// at SGR 0 (or an empty `ESC[m`) or 22, and carries over line ends. Colour arguments (`38;5;n`, `38;2;r;g;b`, and
-/// the same for 48 and 58) are skipped, so their numbers are never read as codes. Other escape sequences (cursor
-/// moves, OSC titles and links) and control characters are dropped. Plain text comes back as it is.
-fn styled_lines(screen: &str) -> Vec<Vec<Cell>> {
-    let mut lines = vec![vec![]];
-    let mut dim = false;
-    let mut chars = screen.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\n' => lines.push(vec![]),
-            '\u{1b}' => match chars.next() {
-                Some('[') => {
-                    let mut params = String::new();
-                    let mut end = None;
-                    for c in chars.by_ref() {
-                        if ('\u{40}'..='\u{7e}').contains(&c) {
-                            end = Some(c);
-                            break;
-                        }
-                        params.push(c);
-                    }
-                    if end == Some('m') {
-                        dim = sgr_dim(&params, dim);
-                    }
-                }
-                // OSC: up to BEL or ST (ESC \\).
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                // A character set (`ESC ( B`) takes one more character.
-                Some('(' | ')' | '*' | '+') => {
-                    chars.next();
-                }
-                _ => {}
-            },
-            c if c.is_control() && c != '\t' => {}
-            c => lines.last_mut().expect("never empty").push(Cell { ch: c, dim }),
-        }
-    }
-    lines
-}
-
-/// Whether text is dim after one SGR sequence's parameters (`2`, `0;2`, `38;5;244`...).
-fn sgr_dim(params: &str, mut dim: bool) -> bool {
-    if params.is_empty() {
-        return false;
-    }
-    let mut codes = params.split(';');
-    while let Some(code) = codes.next() {
-        // `38:2:r:g:b` keeps its arguments in one parameter; only its first number is the code.
-        match code.split(':').next().unwrap_or("") {
-            "" | "0" | "22" => dim = false,
-            "2" => dim = true,
-            "38" | "48" | "58" if !code.contains(':') => match codes.next() {
-                Some("5") => {
-                    codes.next();
-                }
-                Some("2") => {
-                    codes.nth(2);
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    dim
 }
 
 fn gone() -> RpcError {
@@ -3411,12 +3347,16 @@ mod tests {
         use ext::InputState::*;
         let rule = "\u{1b}[2m\u{1b}[38;5;244m────────────────────────────────────────\u{1b}[0m";
         let screen = |input: &str| format!("● Done.\n{rule}\n{input}\n{rule}\n  ⏵⏵ bypass permissions on\n");
-        let state = |input: &str| input_state(&screen(input));
+        let state = |input: &str| input_state(&screen(input), "claude");
         assert_eq!(state("❯\u{a0}"), Some((Empty, String::new())));
         // Claude Code's suggestion, as herdr's `--format ansi` drew it: plain text would read it as typed.
         let suggested = "❯\u{a0}\u{1b}[0m\u{1b}[2madd the go ahead rule to CLAUDE.md\u{1b}[0m";
         assert_eq!(state(suggested), Some((Suggestion, String::new())));
-        assert_eq!(input_state(&screen(suggested).replace("\u{1b}[2m", "")).unwrap().0, Draft, "plain text can't tell");
+        assert_eq!(
+            input_state(&screen(suggested).replace("\u{1b}[2m", ""), "claude").unwrap().0,
+            Draft,
+            "plain text can't tell"
+        );
         // Its hint while messages are queued is a suggestion too.
         assert_eq!(state("❯\u{a0}\u{1b}[0m\u{1b}[2mPress up to edit queued messages\u{1b}[0m").unwrap().0, Suggestion);
         // Typed text, with or without the rest of a suggestion after it, over several lines.
@@ -3424,12 +3364,13 @@ mod tests {
         assert_eq!(state("❯ \u{1b}[38;5;2mfix the\u{1b}[0m\n  footer"), Some((Draft, "fix the\nfooter".into())));
         // No box: a menu, bash mode.
         assert_eq!(state("! ls"), None);
-        assert_eq!(input_state(DIALOG_SCREEN), None);
+        assert_eq!(input_state(DIALOG_SCREEN, "claude"), None);
         assert_eq!(draft_excerpt("one\n\n two "), "one ⏎ two");
         assert_eq!(draft_excerpt(&"x".repeat(130)).chars().count(), 121);
     }
 
-    const DIALOG_SCREEN: &str = " Bash command\n rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+    pub(super) const DIALOG_SCREEN: &str =
+        " Bash command\n rm -rf build\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
 
     #[test]
     fn only_allowlisted_commands_are_typed() {
