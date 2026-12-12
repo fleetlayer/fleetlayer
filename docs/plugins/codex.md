@@ -61,7 +61,9 @@ user is the trust boundary ([concepts](../concepts.md)).
 Codex runs each command from its daemon, not from the tab, so the tab's environment doesn't reach it. A `fleetlayer`
 command a Codex thread runs names its session by `CODEX_THREAD_ID`, which Codex sets for every command. A call to
 Fleetlayer's MCP tools, or to a shared tool such as the browser, names it by the thread Codex puts in each call. So
-`fleetlayer me`, messages and the browser's tab group all carry the session's name, as they do for Claude Code.
+`fleetlayer me`, messages and the browser's tab group all carry the session's name, as they do for Claude Code. When
+two threads share one MCP server, a call from one waits while the other's call is still running, so it never goes
+out under the other thread's name.
 
 ## Transcripts
 
