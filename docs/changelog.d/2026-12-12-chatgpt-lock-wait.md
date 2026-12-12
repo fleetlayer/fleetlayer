@@ -1,0 +1,1 @@
+- **A ChatGPT sign-in's renewal is no longer skipped because Codex was starting for another sign-in.** On macOS, a process that's starting briefly holds a copy of every open file. So the AI auth hub could find a sign-in's lock taken while it was free, and skip that sign-in's renewal or usage read. The hub now waits up to a second for the lock.

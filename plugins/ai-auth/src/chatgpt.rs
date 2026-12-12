@@ -281,9 +281,23 @@ pub fn lock(home: &Path) -> Option<std::fs::File> {
     Some(f)
 }
 
+/// [`lock`], waiting up to a second for it. A free lock can look held for a moment: a process another thread is
+/// starting holds a copy of every open file, the lock's included, until it runs its program (where spawning forks, as
+/// on macOS). The hub starts Codex for several sign-ins at once, so without the wait a renewal could be skipped for
+/// nothing.
+pub async fn lock_soon(home: &Path) -> Option<std::fs::File> {
+    for _ in 0..20 {
+        if let Some(f) = lock(home) {
+            return Some(f);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    lock(home)
+}
+
 /// Renew the sign-in in `home` through Codex: Err unless Codex holds a new access token afterwards.
 pub async fn renew(bin: &str, home: &Path) -> Result<SignedIn, String> {
-    let _held = lock(home).ok_or("another renewal of this sign-in is running")?;
+    let _held = lock_soon(home).await.ok_or("another renewal of this sign-in is running")?;
     let (before, _, _) = read(home)?;
     let mut s = start(bin, home).await?;
     let (plan, email) = s.account(true).await?;
@@ -299,7 +313,7 @@ pub async fn renew(bin: &str, home: &Path) -> Result<SignedIn, String> {
 /// Codex renewed it while answering (its token was near its end). Held like a renewal, since Codex may spend the
 /// refresh token; Err while a renewal or another read holds it.
 pub async fn usage(bin: &str, home: &Path) -> Result<(Value, Value, Option<SignedIn>), String> {
-    let _held = lock(home).ok_or("a renewal of this sign-in is running")?;
+    let _held = lock_soon(home).await.ok_or("a renewal of this sign-in is running")?;
     let (before, _, _) = read(home)?;
     let mut s = start(bin, home).await?;
     let account = s.call("account/read", json!({})).await?;
@@ -516,7 +530,7 @@ mod tests {
         assert_eq!((s.plan.as_deref(), s.email.as_deref()), (Some("pro"), Some("robin@example.com")));
 
         // A renewal holds the sign-in: the read waits for the next round instead of starting Codex beside it.
-        let held = lock(&home).unwrap();
+        let held = lock_soon(&home).await.unwrap();
         assert!(usage(&bin, &home).await.is_err());
         drop(held);
     }
