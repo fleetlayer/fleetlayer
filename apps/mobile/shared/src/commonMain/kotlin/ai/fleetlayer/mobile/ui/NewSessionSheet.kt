@@ -2,6 +2,8 @@ package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.NewSessionForm
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -15,6 +17,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -58,6 +67,8 @@ fun NewSessionSheet(
     LaunchedEffect(form.options) {
         if (picture != null && form.options != null && form.name.isEmpty()) {
             form.name = "review"
+            // The setup message is the tmux one: the screen names the same session manager.
+            if (picture == "new.setup") form.manager = "tmux"
             start()
         }
     }
@@ -170,16 +181,35 @@ private fun Form(form: NewSessionForm) {
                 }
             }
         }
-        // What the start said sits under the last section: scrolled into view once it's laid out, wherever the person was.
+        // What the start said sits under the last section: scrolled into view once it's laid out, wherever the person was,
+        // with the form's bottom margin too (the scroll stops at its end), so the last line clears the home indicator.
         val end = remember { BringIntoViewRequester() }
+        var endSize by remember { mutableStateOf(IntSize.Zero) }
+        val margin = with(LocalDensity.current) { (LocalBottomClearance.current + 24.dp).toPx() }
         LaunchedEffect(form.failed) {
             if (form.failed != null) {
                 withFrameNanos {}
-                end.bringIntoView()
+                end.bringIntoView(Rect(0f, 0f, endSize.width.toFloat(), endSize.height + margin))
             }
         }
-        // A start that opened at a setup screen did start: a warning, not a failure.
-        Column(Modifier.bringIntoViewRequester(end)) { FormSection(footer = form.failed, footerColour = if (form.opened != null) colours.orange else colours.red) {
+        // A start that opened at a setup screen did start: a warning, not a failure. Its paragraph is in the footer's
+        // own ink, marked by an orange symbol, since orange text that long is hard to read (craftsman, 13 Dec).
+        // A machine's reasons come without a full stop (they're read inside other sentences too); here one stands alone.
+        val said = form.failed?.let { if (it.trimEnd().last() in ".!?") it else it.trimEnd() + "." }
+        val warning = said?.takeIf { form.opened != null }
+        Column(Modifier.bringIntoViewRequester(end).onSizeChanged { endSize = it }) { FormSection(
+            footer = said.takeIf { warning == null },
+            footerColour = colours.red,
+            footerContent = warning?.let { words ->
+                {
+                    Row {
+                        Symbol(Symbols.exclamationTriangle, colours.orange, 13.dp, Modifier.padding(top = 2.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Txt(words, Type.footnote, colours.secondary)
+                    }
+                }
+            },
+        ) {
             row { FieldRow(it, "First message", form.prompt, { form.prompt = it }, FieldKind.MESSAGE) }
             row {
                 MenuRow(

@@ -213,8 +213,8 @@ A start can take as long as the machine does: the control plane gives the node 1
 keyboard goes so a failure under the last field is seen. An answer that never came may still have started the
 session, so the form looks for it in the fleet's list for about ten seconds before saying it couldn't reach the fleet.
 A start refused with `data.mayHaveArrived` (Claude Code's first-run setup, its sign-in or the folder trust question,
-which only someone at the computer can answer) did open its session: the machine's sentence shows as a warning, in
-orange, rather than as a failure. Start becomes Done, since a second start would only ask for a name that's taken.
+which only someone at the computer can answer) did open its session: the machine's sentence shows as a warning
+(an orange warning sign before it, the words in the footer's usual grey) rather than as a red failure. Start becomes Done, since a second start would only ask for a name that's taken.
 `-demoPage new.setup` and `new.starting` show both states for the pictures.
 `shared/.../app/NewSessionForm.kt`, `ui/NewSessionSheet.kt`.
 
