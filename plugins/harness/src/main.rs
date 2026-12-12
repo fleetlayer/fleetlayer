@@ -644,6 +644,7 @@ impl Plugin {
         if self.kind == Kind::Opencode {
             return Ok(false); // OpenCode doesn't ask
         }
+        let _one = trust_lock();
         // pi's trust covers every folder below (the nearest trusted folder wins) and Gemini CLI's TRUST_FOLDER its
         // subfolders: trusting `/` or the home folder would trust every project in it, and pi would run their code.
         // Codex's covers a Git repository from its root: never one that big either.
@@ -712,6 +713,7 @@ impl Plugin {
     /// Take back the trust this plugin added: for `only` that folder, else every folder it trusted.
     fn untrust(&self, only: Option<&str>) -> Result<(), String> {
         let s = self.settings.get().ok_or("initialize first")?;
+        let _one = trust_lock();
         let list = self.trusted();
         let (gone, kept): (Vec<String>, Vec<String>) = list.into_iter().partition(|d| only.is_none_or(|o| o == d));
         if gone.is_empty() {
@@ -803,6 +805,14 @@ fn ours_alone(cwd: &str, home: &Path) -> Result<(), String> {
         return Err(format!("won't trust {cwd}: other users can write in it (a shared folder such as /tmp)"));
     }
     Ok(())
+}
+
+/// One trust edit at a time in this plugin: each reads the harness's file (Codex's `config.toml`, `trusted.json`) and
+/// writes it back whole, so two starts at once (two sessions opening in the same second) would each write a copy
+/// without the other's folder.
+fn trust_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// The table Codex keeps a folder's trust in (`~/.codex/config.toml`), as Codex itself writes it.
@@ -1856,6 +1866,37 @@ mod tests {
         let list = p.transcripts().unwrap();
         assert_eq!((list.len(), list[0].format.as_str()), (1, "fleetlayer-jsonl"));
         assert!(p.transcript("nope").is_err());
+    }
+
+    /// Two sessions starting at once in one plugin, each in a folder of its own: both succeed and both folders stay
+    /// trusted. They shared one temporary file, and one start failed ("writing config.toml: No such file or
+    /// directory") while its copy of the file could drop the other's folder.
+    #[test]
+    fn starts_at_the_same_moment_each_keep_their_folder() {
+        let home = tempfile::tempdir().unwrap();
+        let codex = std::sync::Arc::new(plugin(Kind::Codex, home.path()));
+        let dirs: Vec<String> = (0..8)
+            .map(|i| {
+                let d = home.path().join(format!("w/p{i}"));
+                std::fs::create_dir_all(&d).unwrap();
+                d.to_str().unwrap().to_string()
+            })
+            .collect();
+        let runs: Vec<_> = dirs
+            .iter()
+            .cloned()
+            .map(|d| {
+                let codex = codex.clone();
+                std::thread::spawn(move || codex.prepare(&d, false))
+            })
+            .collect();
+        for r in runs {
+            assert_eq!(r.join().unwrap(), Ok(true));
+        }
+        for d in &dirs {
+            assert!(codex.trusts(d).unwrap(), "{d} kept");
+        }
+        assert_eq!(codex.trusted().len(), dirs.len(), "each recorded to take back");
     }
 
     /// Codex keeps a folder's trust in config.toml beside the person's own settings, which a start never disturbs
