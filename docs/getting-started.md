@@ -8,7 +8,9 @@ Hosted Fleetlayer, so there's nothing to keep online yourself. [Join the waitlis
 :::
 
 You need a Mac or Linux computer with Claude Code or Codex, running in [herdr](https://herdr.dev), tmux or
-[Rex](rex.md) ([what else works](requirements.md)).
+[Rex](rex.md) ([what else works](requirements.md)). Run `claude` once on that computer and sign in before you start.
+Until then, a session you start from your phone or the dashboard stops at Claude Code's welcome screens, which only
+someone at the computer can answer.
 
 ## 1. Install it and start it
 

@@ -367,10 +367,20 @@ fn send(peer: &Peer, c: Change, from_list: bool) {
     }
 }
 
+/// Why a new agent didn't take input.
+#[derive(Debug, PartialEq)]
+enum NotReady {
+    /// It exited, or didn't take input within the minute.
+    Failed(String),
+    /// Claude Code shows a screen that waits for a person (its first-run setup, its login screen, the folder trust
+    /// question): said as soon as it shows, not after the minute (sc-12519).
+    WaitsForPerson(String),
+}
+
 /// Wait until a new agent takes input: Claude Code's registry says it's idle, or (for an agent with no registry
 /// state) its screen reads idle, or a few seconds pass with nothing to say otherwise. Up to a minute. Answers the
 /// session's ID when it's known by then.
-async fn wait_ready(s: &Settings, pane: &str, harness: &str) -> Result<Option<String>, String> {
+async fn wait_ready(s: &Settings, pane: &str, harness: &str) -> Result<Option<String>, NotReady> {
     let start = tokio::time::Instant::now();
     let mut seen: Option<tokio::time::Instant> = None;
     while start.elapsed() < Duration::from_secs(60) {
@@ -378,7 +388,7 @@ async fn wait_ready(s: &Settings, pane: &str, harness: &str) -> Result<Option<St
         let p = match s.tmux.pane(pane).await {
             Ok(p) if !p.dead => p,
             Ok(_) | Err(Failure::NotHere(_) | Failure::NoServer) => {
-                return Err(format!("{harness} exited before it took input"));
+                return Err(NotReady::Failed(format!("{harness} exited before it took input")));
             }
             Err(Failure::Other(m)) => {
                 tracing::debug!("waiting for {harness}: {m}");
@@ -391,6 +401,12 @@ async fn wait_ready(s: &Settings, pane: &str, harness: &str) -> Result<Option<St
         let settled = since.elapsed() > Duration::from_secs(3);
         let screen = s.tmux.screen(pane, 30, false).await.unwrap_or_default();
         if harness == "claude" {
+            // Claude Code registers its session only once past these screens, so without this the start would wait
+            // out the minute and then the node's own wait for the listing (76 s in all, on a computer where it had
+            // never run).
+            if let Some(why) = fleetlayer_plugin::claude::waits_for_person(&screen) {
+                return Err(NotReady::WaitsForPerson(why));
+            }
             let regs = tmux::claude_registrations(&s.claude_sessions).await;
             if let Some(r) = regs.iter().find(|r| r.pid == agent.pid) {
                 match r.status.as_deref().map(tmux::registry_status) {
@@ -409,7 +425,7 @@ async fn wait_ready(s: &Settings, pane: &str, harness: &str) -> Result<Option<St
             }
         }
     }
-    Err(format!("{harness} didn't take input within a minute"))
+    Err(NotReady::Failed(format!("{harness} didn't take input within a minute")))
 }
 
 /// The handler is an `Arc<Plugin>` so the events task can share the plugin's state.
@@ -487,7 +503,18 @@ impl Handler for Shared {
                 }
                 let command = tmux::window_command(&s.shell, &open.harness, &open.args, &open.env);
                 let pane = s.tmux.open(&s.session, &open.label, &open.cwd, &command).await.map_err(failure)?;
-                let ready = wait_ready(&s, &pane, &open.harness).await;
+                let ready = match wait_ready(&s, &pane, &open.harness).await {
+                    // The window stays open for the person to answer in, as herdr leaves its tab.
+                    Err(NotReady::WaitsForPerson(why)) => {
+                        let mut e = RpcError::refused(format!(
+                            "{why}. The tmux window stays open, so someone at the computer can finish setup there"
+                        ));
+                        e.data = Some(json!({"mayHaveArrived": true, "address": tmux::address(&pane)}));
+                        return Err(e);
+                    }
+                    Err(NotReady::Failed(e)) => Err(e),
+                    Ok(id) => Ok(id),
+                };
                 let session_id = ready.as_ref().ok().cloned().flatten();
                 // The session is up either way: a prompt that doesn't go in is reported, not a failed open.
                 let prompt_error = match (&open.prompt, ready) {

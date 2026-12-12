@@ -745,46 +745,21 @@ async fn herdr_output(herdr: &str, args: &[String]) -> Result<std::process::Outp
 }
 
 /// What a Claude Code pane that never became ready shows, as a reason anyone can act on: its first-run setup, its
-/// login screen, or the folder trust question. None for anything else (the caller keeps herdr's own message).
+/// login screen, the folder trust question ([`fleetlayer_plugin::claude::waits_for_person`]) or its usage-limit menu.
+/// None for anything else (the caller keeps herdr's own message).
 pub fn why_not_ready(screen: &str, harness: &str) -> Option<String> {
     if harness != "claude" {
         return None;
     }
-    let user = std::env::var("USER").unwrap_or_else(|_| "the node's user".into());
-    let has = |s: &str| screen.contains(s);
-    let first_run = [
-        ("Choose the text style", "its theme picker"),
-        ("Let's get started", "its welcome screen"),
-        ("Security notes", "its security notes"),
-        ("Use Claude Code's terminal setup", "its terminal setup question"),
-        ("Detected a custom API key", "its API key question"),
-    ];
-    if has("Select login method") || has("Claude account with subscription") || has("/login") && has("Not logged in") {
-        return Some(format!(
-            "Claude Code isn't signed in for {user} here: it shows its login screen. Sign it in once (run claude as \
-             {user} and log in), or give this machine a Claude token (the Claude accounts guide)"
-        ));
-    }
-    if let Some((_, what)) = first_run.iter().find(|(m, _)| has(m)) {
-        return Some(format!(
-            "Claude Code is showing its first-run setup for {user} here ({what}), so it waits for a person: run claude \
-             once as {user} and finish it, or set \"hasCompletedOnboarding\": true in {user}'s ~/.claude.json"
-        ));
-    }
-    if let Some(limit) = limit_menu(screen) {
-        return Some(format!(
-            "Claude Code stopped at its usage-limit menu ({limit}) and didn't get past it: the session's account is \
-             full. The account rotator moves sessions to an account with room; answer the menu from the session's page \
-             or in its tab (fleetlayer attach)"
-        ));
-    }
-    if has("Is this a project you created or one you trust?") || has("Do you trust the files in this folder?") {
-        return Some(format!(
-            "Claude Code asks whether to trust this folder, and waits for a person: run claude there once as {user} \
-             and trust it, or start in a folder it already trusts"
-        ));
-    }
-    None
+    fleetlayer_plugin::claude::waits_for_person(screen).or_else(|| {
+        limit_menu(screen).map(|limit| {
+            format!(
+                "Claude Code stopped at its usage-limit menu ({limit}) and didn't get past it: the session's account \
+                 is full. The account rotator moves sessions to an account with room; answer the menu from the \
+                 session's page or in its tab (fleetlayer attach)"
+            )
+        })
+    })
 }
 
 /// The limit line of Claude Code's usage-limit menu (`You've hit your weekly limit · resets …`), when the screen shows

@@ -420,7 +420,16 @@ impl Handler for Shared {
                 {
                     return Err(RpcError { data: Some(data), ..RpcError::refused(why) });
                 }
-                let (pane, session_id) = herdr::create_tab(&s.program, &open).await.map_err(RpcError::refused)?;
+                // A tab left open at a start-up screen is a session that may have started, which the caller can
+                // open (sc-12519); the node names the tab.
+                let (pane, session_id) = herdr::create_tab(&s.program, &open).await.map_err(|e| {
+                    let opened = e.contains("The tab is left open");
+                    let mut r = RpcError::refused(e);
+                    if opened {
+                        r.data = Some(json!({"mayHaveArrived": true}));
+                    }
+                    r
+                })?;
                 // The session is up either way: a prompt that doesn't go in is reported, not a failed open.
                 let mut prompt_error = None;
                 if let Some(text) = &open.prompt

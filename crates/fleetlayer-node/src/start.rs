@@ -241,9 +241,18 @@ pub async fn serve(node: &Arc<Node>, mut req: SessionServe) -> Result<Value, Rpc
         // Not a refusal: its tab may be open already, so the start still counts against the caller's limits.
         .map_err(|_| RpcError::internal("the session didn't start within two and a half minutes"))?;
     let mut started = match (started, &sealed) {
-        (Err(e), Some((_, _, tab))) => {
-            // its data kept: whether the session may have started (sc-9944)
+        (Err(mut e), Some((_, _, tab))) => {
+            // its data kept: whether the session may have started (sc-9944); never the sealed name
+            if let Some(d) = e.data.as_mut().and_then(Value::as_object_mut) {
+                d.remove("tab");
+            }
             return Err(RpcError { message: crate::sealed_names::without_tab(&e.message, tab), ..e });
+        }
+        (Err(mut e), None) if crate::sealed_names::on_for_request(node) => {
+            if let Some(d) = e.data.as_mut().and_then(Value::as_object_mut) {
+                d.remove("tab");
+            }
+            return Err(e);
         }
         (r, _) => r?,
     };
@@ -448,7 +457,7 @@ pub async fn here(
             return Err(if e.code == code::METHOD_NOT_FOUND {
                 RpcError::refused(format!("{} can't open sessions", manager.name()))
             } else {
-                e
+                left_open(e, &node.name, &plan.tab)
             });
         }
     };
@@ -477,7 +486,7 @@ pub async fn here(
         // The session has opened, so this isn't a start that didn't happen (sc-9944).
         let mut refused = RpcError::refused(format!("{why}. The tab {} is left open for it", plan.tab));
         refused.data = Some(serde_json::json!({"mayHaveArrived": true}));
-        return Err(refused);
+        return Err(left_open(refused, &node.name, &plan.tab));
     }
     let mut prompt_error = opened.prompt_error.clone();
     let mut prompt_delivered = None;
@@ -530,6 +539,18 @@ pub async fn here(
         tier_error: None,
         sealed_tab: None,
     })
+}
+
+/// A start that opened its tab but stopped at a screen waiting for a person (`data.mayHaveArrived`) names that tab, so
+/// whoever asked can open its terminal: the control plane picks the name when the person gives none (sc-12519).
+fn left_open(mut e: RpcError, node: &str, tab: &str) -> RpcError {
+    if let Some(d) = e.data.as_mut().and_then(Value::as_object_mut)
+        && d.get("mayHaveArrived") == Some(&Value::Bool(true))
+    {
+        d.insert("node".into(), node.into());
+        d.insert("tab".into(), tab.into());
+    }
+    e
 }
 
 /// The harness plugin that runs sessions of `harness` itself, with no terminal, if one does: its name.
@@ -1561,6 +1582,17 @@ mod tests {
         assert_eq!(super::found_on(&found, "01a26ab1-x").as_deref(), Some("box-3"));
         assert_eq!(super::found_on(&found, "01a26ab1"), None, "only an exact ID");
         assert_eq!(super::found_on(&serde_json::json!({}), "x"), None);
+    }
+
+    #[test]
+    fn a_start_left_waiting_for_a_person_names_its_tab() {
+        use fleetlayer_protocol::rpc::RpcError;
+        let waiting =
+            RpcError { data: Some(serde_json::json!({"mayHaveArrived": true})), ..RpcError::refused("theme") };
+        let d = super::left_open(waiting, "box", "claude-3").data.unwrap();
+        assert_eq!((d["node"].as_str(), d["tab"].as_str()), (Some("box"), Some("claude-3")));
+        let failed = super::left_open(RpcError::refused("no such folder"), "box", "claude-3");
+        assert_eq!(failed.data, None, "a start that didn't happen names nothing");
     }
 
     /// A control plane that says every node has room.
