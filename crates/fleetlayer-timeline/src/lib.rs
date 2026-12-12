@@ -15,6 +15,8 @@
 //! Formats: `claude-jsonl`, `fleetlayer-jsonl` (the same shape, written by the harness plugin for other harnesses)
 //! and `codex-jsonl`.
 
+mod codex_directives;
+
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -774,7 +776,7 @@ fn codex(record: &Value, out: &mut Out) {
                     }
                 }
                 Some("assistant") if !text.is_empty() => {
-                    out.text(Kind::Assistant, text, TEXT_MAX);
+                    out.text(Kind::Assistant, &codex_directives::readable(text), TEXT_MAX);
                 }
                 _ => {}
             }
