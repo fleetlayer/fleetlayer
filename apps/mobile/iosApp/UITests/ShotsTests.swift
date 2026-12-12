@@ -26,7 +26,9 @@ final class ShotsTests: XCTestCase {
         Screen(name: "signin", arguments: ["-fresh"], shows: "Use a device token"),
         Screen(name: "first-sessions", arguments: ["-demoFleet", "one"], shows: "Your sessions show up here"),
         Screen(name: "first-machines", arguments: ["-demoFleet", "one", "-place.tab", "2"], shows: "laptop"),
-        Screen(name: "sessions", arguments: [], shows: "Paused for usage until"),
+        // The Usage tab comes with the fleet's readings, so it's waited for too: build 5480 caught the list half-loaded,
+        // a spinner and an offline row, with no Usage tab.
+        Screen(name: "sessions", arguments: [], shows: "Paused for usage until", picture: "Usage"),
         // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
         Screen(name: "sessions-icons", arguments: ["-demoIcons"], shows: "Writing the invoice export"),
         Screen(name: "conversation", arguments: ["-place.sessions", "planning-1@server"], shows: "Why do some rows show twice?"),
@@ -88,6 +90,10 @@ final class ShotsTests: XCTestCase {
         // The question before the system's own about notifications (sc-11101).
         Screen(name: "notifications", arguments: ["-demoPage", "notifications"], shows: "Should the release ship as 2.0.0?"),
         Screen(name: "newsession", arguments: ["-demoPage", "new"], shows: "Session manager"),
+        // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
+        // Then a start still waiting for its answer: Start's spinner.
+        Screen(name: "new-session-setup", arguments: ["-demoPage", "new.setup"], shows: "finish setup there"),
+        Screen(name: "new-session-starting", arguments: ["-demoPage", "new.starting"], shows: "Starting"),
         Screen(
             name: "prompt-form", arguments: ["-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"],
             shows: "Inline annotations"),

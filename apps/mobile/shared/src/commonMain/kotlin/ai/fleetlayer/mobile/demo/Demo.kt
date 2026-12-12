@@ -19,6 +19,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -404,6 +405,17 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         }
         Regex("^/v1/todo/([^/]+)/(snooze|note|done|cant)$").find(path)?.let { m ->
             return lock.withLock { todoAct(request.method, m.groupValues[1], m.groupValues[2], body) }
+        }
+        // New Session's pictures (sc-12521): `new.setup` stops at Claude Code's first-run setup, as a computer where it
+        // has never run answers; `new.starting` never answers, so Start keeps its spinner.
+        if (request.method == "POST" && path == "/v1/sessions/start") {
+            if (options.page == "new.starting") awaitCancellation()
+            if (options.page == "new.setup") {
+                return 403 to obj(
+                    "code" to -32001, "message" to SETUP_REFUSAL,
+                    "data" to obj("mayHaveArrived" to true, "node" to (body.str("node") ?: "server"), "tab" to (body.str("tab") ?: "new"), "address" to "main:4"),
+                )
+            }
         }
         return when (request.method to path) {
             "GET" to "/v1/me" -> 200 to obj(
@@ -1442,6 +1454,11 @@ private fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)
 private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
 
 /** Where the made-up fleet lets Sam start a session: Sam's server with room, and the studio, full and the design team's. */
+/** What a computer where Claude Code has never run answers a start (sc-12519), for New Session's picture. */
+private const val SETUP_REFUSAL = "Claude Code is showing its first-run setup for sam here (its theme picker), so it waits for a person: " +
+    "run claude once as sam and finish it, or set \"hasCompletedOnboarding\": true in sam's ~/.claude.json. " +
+    "The tmux window stays open, so someone at the computer can finish setup there"
+
 private val START_OPTIONS = obj(
     "suggested" to "server",
     "nodes" to JsonArray(

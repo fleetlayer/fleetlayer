@@ -137,7 +137,7 @@ data class Start(
     val pageTab: Int?
         get() = when (page) {
             null -> null
-            "icon", "view", "view.custom", "groups", "new" -> Tab.SESSIONS.number
+            "icon", "view", "view.custom", "groups", "new", "new.setup", "new.starting" -> Tab.SESSIONS.number
             "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "planeroot.new", "planeroot.kit", "planeroot.vouched", "browsers", "pair" -> Tab.SETTINGS.number
             else -> if (page.startsWith("ap_") || page.startsWith("todo")) Tab.TODO.number else null
         }
