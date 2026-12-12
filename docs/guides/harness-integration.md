@@ -71,6 +71,11 @@ menu or a dialog, which would leave the session at a screen nobody sees. Report 
 - **Any `-c` flag other than `features.*` runs the terminal embedded**, where nothing else can reach it. So give a
   thread an MCP server by making it through the daemon (`thread/start` with `config.mcp_servers`), then open it with
   `codex resume <id>`.
+- **Open a thread the daemon holds with `--remote unix://`** (`codex resume <id> --remote unix://`). Without it the
+  TUI checks the daemon's socket only briefly; when the daemon is slow to answer (busy starting other threads) or is
+  another version, it quietly runs an embedded server, which can't write the daemon's thread ("thread-store conflict
+  ... already has an active writer"). The tab then says "This conversation is open in another app" and takes no
+  input. With `--remote`, a TUI that can't connect says so and exits.
 - **The daemon keeps a thread's MCP servers only while it runs**: they aren't in the rollout. To add one to a resumed
   thread, send `thread/resume` with `config.mcp_servers` before the terminal's `codex resume <id>`. An MCP server that
   never answers `initialize` makes that resume hang.
