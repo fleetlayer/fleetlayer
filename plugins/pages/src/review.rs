@@ -105,7 +105,9 @@ pub fn check(r: &Review, media: Media, pictures: usize) -> Result<(), String> {
             if c.at.is_none() {
                 return Err(format!("Comment {n} marks a place but not the moment it's at."));
             }
-            let inside = m.x <= FRAME && m.y <= FRAME && m.x + m.w <= FRAME && m.y + m.h <= FRAME;
+            // Widened, so a huge width can't wrap round to look inside the frame.
+            let inside = u32::from(m.x) + u32::from(m.w) <= u32::from(FRAME)
+                && u32::from(m.y) + u32::from(m.h) <= u32::from(FRAME);
             let sized = (m.shape == Shape::Point) == (m.w == 0 && m.h == 0);
             if !inside || !sized {
                 return Err(format!("Comment {n}'s mark isn't on the frame."));
@@ -247,6 +249,9 @@ mod tests {
         assert!(refused(one(comment(Some(5), None, "  ")), Media::Video, 0).contains("no words"));
         let mark = boxed(1, Shape::Box, (900, 0, 200, 10), None);
         assert!(refused(one(mark), Media::Video, 0).contains("isn't on the frame"));
+        // A width that would wrap a u16 round to inside the frame is still off the frame.
+        let wraps = boxed(1, Shape::Box, (1000, 0, 64_536, 10), None);
+        assert!(refused(one(wraps), Media::Video, 0).contains("isn't on the frame"));
         let point_with_size = boxed(1, Shape::Point, (10, 10, 5, 0), None);
         assert!(refused(one(point_with_size), Media::Video, 0).contains("isn't on the frame"));
         assert!(refused(one(boxed(1, Shape::Box, (0, 0, 10, 10), None)), Media::Audio, 0).contains("only a video"));
