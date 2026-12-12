@@ -6,12 +6,26 @@ import UserNotifications
 @main
 struct FleetlayerApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @Environment(\.scenePhase) private var phase
+    @State private var foreground = false
 
     var body: some Scene {
         WindowGroup {
-            SharedApp().ignoresSafeArea()
-                // A link that opens the app on a fleet (ConnectLink.kt): the address filled in, never a sign-in.
-                .onOpenURL { url in Links.shared.arrived(link: url.absoluteString) }
+            Group {
+                // The screens are made once the app first comes to the front. A silent push (the badge's) can start the
+                // app in the background, where iOS refuses GPU work: screens first drawn there kept every word blank and
+                // every icon a square until the app was closed (sc-12592). Until then, the launch screen's colour.
+                if foreground {
+                    SharedApp().ignoresSafeArea()
+                } else {
+                    Color(uiColor: .systemBackground).ignoresSafeArea()
+                }
+            }
+            .onChange(of: phase, initial: true) { _, now in
+                if now == .active { foreground = true }
+            }
+            // A link that opens the app on a fleet (ConnectLink.kt): the address filled in, never a sign-in.
+            .onOpenURL { url in Links.shared.arrived(link: url.absoluteString) }
         }
     }
 }
