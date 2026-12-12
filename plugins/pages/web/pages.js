@@ -368,10 +368,11 @@
     }
 
     // A review sent from this page (review.js): its file and comments, each moment a link that opens the review there.
-    function reviewEl(r) {
+    function reviewEl(r, note) {
       const d = el("div", "review-card");
       const n = r.comments.length;
       d.append(el("span", "review-card-title", `Review of ${r.file.split("/").pop()}: ${n} ${n === 1 ? "comment" : "comments"}`));
+      if (note) d.append(el("p", "review-card-note", note));
       const ol = el("ol");
       const time = (ms) => {
         const t = Math.floor(ms / 100);
@@ -429,11 +430,12 @@
         if (m.outside) meta.append(el("span", "msg-other", "outside data"));
         box_.append(meta);
         if (m.quote) box_.append(quoteEl(m.quote));
-        if (m.review) box_.append(reviewEl(m.review));
+        // A review's note goes in its card, before the comments, as the agent reads it.
+        if (m.review) box_.append(reviewEl(m.review, m.text));
         const bubble = el("div", "bubble");
         if (person) bubble.textContent = m.text;
         else bubble.innerHTML = m.html || "";
-        if (!person || m.text) box_.append(bubble);
+        if (!person || (m.text && !m.review)) box_.append(bubble);
         if (m.attachments && m.attachments.length) box_.append(sentAttachments(m));
         if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Waiting to send"));
         if (m.state === "failed") box_.append(el("span", "msg-state fail", `Not sent: ${m.error || "refused"}`));

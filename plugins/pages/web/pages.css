@@ -382,7 +382,7 @@ a.crumb:hover { color: var(--color-ink); }
 .prose figure { margin: 0; }
 /* Every image has its width and height from the server, so its space is kept before it loads, with a spinner in it
    until it has (pages.js marks the link .loaded), and nothing below it moves when it arrives. */
-.prose figure a.lb { display: block; position: relative; border-radius: var(--radius-md); background: var(--color-surface); }
+.prose figure a.lb { display: block; width: fit-content; max-width: 100%; position: relative; border-radius: var(--radius-md); background: var(--color-surface); }
 .prose figure img {
   position: relative; display: block; max-width: 100%; height: auto;
   border: 1px solid var(--color-rule); border-radius: var(--radius-md);
@@ -404,6 +404,7 @@ a.crumb:hover { color: var(--color-ink); }
 }
 .prose .gallery.tall { grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr)); }
 .prose .gallery img { width: 100%; }
+.prose .gallery a.lb { width: auto; }
 @media (max-width: 30rem) {
   .prose .gallery.tall { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-sm) var(--space-xs); }
 }

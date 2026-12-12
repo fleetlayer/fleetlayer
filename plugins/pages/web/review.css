@@ -95,6 +95,7 @@
 .prose figure .review-open { margin-top: var(--space-2xs); }
 .review-card { display: grid; gap: var(--space-3xs); padding: var(--space-2xs) var(--space-xs); border-left: 2px solid var(--color-accent); font-size: var(--text-sm); }
 .review-card-title { font-weight: 600; }
+.review-card-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-card ol { margin: 0; padding-left: 1.25rem; display: grid; gap: var(--space-3xs); }
 .review-card a { font-variant-numeric: tabular-nums; }
 

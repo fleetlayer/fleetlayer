@@ -136,7 +136,6 @@
 
   function build(file, pageMedia, startMs) {
     const video = isVideo(file);
-    const caption = pageMedia?.closest("figure")?.querySelector("figcaption")?.textContent?.trim();
     const name = file.split("/").pop();
     const draft = readDraft(file);
     let takes = null; // the session's limits for pictures, once the chat's state is read
@@ -155,7 +154,7 @@
     const back = el("a", "review-back", "Back to the page");
     back.href = location.pathname;
     on(back, "click", (e) => { e.preventDefault(); close(true); });
-    const h1 = el("h1", "review-title", `Review ${caption || name}`);
+    const h1 = el("h1", "review-title", `Review of ${name}`);
     h1.id = "review-title";
     root.append(back, h1);
 
@@ -494,7 +493,8 @@
       about.append(el("span", "review-about-label", lead), el("span", "tag review-at", editing >= 0 ? place(draft.comments[editing]) : where));
       if (editing < 0 && pending.mark) about.append(el("span", "tag", { point: "Point", box: "Box", circle: "Circle" }[pending.mark.shape]));
       if (editing < 0 && (pending.end != null || pending.mark)) {
-        const clear = button("btn btn-ghost btn-sm review-clear", "Clear");
+        const what = pending.mark ? `Remove ${pending.mark.shape}` : "Remove range";
+        const clear = button("btn btn-ghost btn-sm review-clear", pending.mark && pending.end != null ? "Remove range and mark" : what);
         clear.addEventListener("click", resetPending);
         about.append(clear);
       }
