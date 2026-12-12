@@ -1114,7 +1114,7 @@ and audited as them; nothing is typed in, nobody is told when it's done, and the
 so does the dashboard for the person signed in to it (its delegate token, naming them in `Fleetlayer-Person`). Any
 other token is refused (401), and a delegate token naming nobody too:
 
-- `GET /v1/sessions/start` → where they may start one and with what: `{suggested, nodes: [{node, harnesses,
+- `GET /v1/sessions/start` → where they may start one and with what: `{suggested, unavailable, nodes: [{node, harnesses,
   defaultTabs, defaultFolder, folderRoot, models, presets, managers, folders, full, room, sessions, maxSessions,
   memAvailable, memTotal, ask, owner}]}`. Only online nodes with
   a harness that the policy doesn't refuse them `start` on; `ask` when it wants their approval first. `harnesses` are
@@ -1132,7 +1132,9 @@ other token is refused (401), and a delegate token naming nobody too:
   emptiest of the person's own nodes with room, else the emptiest with room that no team owns: never a team's machine,
   so a private session doesn't land where the team reads it because it had more room. Null when there's none (a
   team's machine is still theirs to choose). A start that names no node (`POST` below) goes to the same one, and is
-  refused (409) when there's none.
+  refused (409) when there's none. `unavailable` (`[{node, reason, owner}]`) lists the online nodes the policy would
+  let them start on that have no agent installed, each with the sentence to show (install Claude Code or Codex
+  there, then `fleetlayer up --add claude-code`), so New Session never shows an empty list without a reason.
 - `POST /v1/sessions/start` `{node?, tab?, cwd?, harness?, model?, effort?, preset?, manager?, prompt?, tier?}` starts it, checked as
   their `start` on `<tab>@<node>` with the start bound to any approval, like `fleetlayer session start`: start limits,
   room, then the policy. No `node`: the suggested one. No `tab`: the harness and the next number there, as

@@ -1287,8 +1287,24 @@ pub(super) mod start {
                 .await
                 .unwrap();
         }
+        // A machine online without an agent installed is said why, not left out unexplained (sc-12514).
+        crate::db::enrol(&app.db, "default", "mini").await.unwrap();
+        let _mini = link(&app, "mini").await;
+        crate::people::node_owner(&app.db, "default", "mini", Some(&mine), "admin", "default").await.unwrap();
         let o = crate::new_session::options(&app, "default", "person:nathan").await.unwrap();
         assert_eq!(o["suggested"], "home", "{o}");
+        assert!(o["nodes"].as_array().unwrap().iter().all(|n| n["node"] != "mini"), "{o}");
+        let mini = o["unavailable"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["node"] == "mini")
+            .cloned()
+            .unwrap_or_else(|| panic!("{o}"));
+        assert_eq!(mini["reason"], crate::new_session::no_agent("mini"));
+        assert_eq!(mini["owner"], "yours");
+        let dana = crate::new_session::options(&app, "default", "person:dana").await.unwrap();
+        assert!(dana["unavailable"].as_array().unwrap().iter().all(|n| n["node"] != "mini"), "never another's: {dana}");
         let owner = |n: &str| o["nodes"].as_array().unwrap().iter().find(|x| x["node"] == n).unwrap()["owner"].clone();
         assert_eq!(owner("home"), "yours");
         assert_eq!(owner("build"), "team:app");

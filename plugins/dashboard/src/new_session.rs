@@ -197,10 +197,14 @@ pub fn page(
         }
     };
     let nodes = options["nodes"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let why_not = unavailable(options);
     if nodes.is_empty() {
-        o.push_str(
-            r#"<p class="empty">There's no machine you may start a session on now: none is online with a harness, or the access rules don't let you start one.</p>"#,
-        );
+        if why_not.is_empty() {
+            o.push_str(
+                r#"<p class="empty">There's no machine you may start a session on now: none is online with a harness, or the access rules don't let you start one.</p>"#,
+            );
+        }
+        o.push_str(&why_not);
         return o;
     }
     let node = chosen(options, asked.or(kept.map(|k| k.node.as_str())));
@@ -360,6 +364,22 @@ pub fn page(
         esc(val(|k| &k.prompt)),
         icon("plus"),
     );
+    o.push_str(&why_not);
+    o
+}
+
+#[cfg(test)]
+const NO_AGENT_TEST: &str = "No agent is installed on mini: install Claude Code there.";
+
+/// Why each machine the person could start on can't start a session (sc-12514: no agent installed there), as the
+/// control plane says in `unavailable`.
+fn unavailable(options: &Value) -> String {
+    let mut o = String::new();
+    for u in options["unavailable"].as_array().into_iter().flatten() {
+        if let Some(reason) = u["reason"].as_str() {
+            let _ = write!(o, r#"<p class="hint" role="note">{}</p>"#, esc(reason));
+        }
+    }
     o
 }
 
@@ -407,6 +427,14 @@ mod tests {
         assert!(full.contains(r#"<input type="hidden" name="node" value="studio">"#), "still allowed");
         let none = super::page(Ok(&json!({"nodes": []})), None, "c", None, None);
         assert!(none.contains("no machine you may start a session on"));
+        let why =
+            json!({"nodes": [], "unavailable": [{"node": "mini", "reason": super::NO_AGENT_TEST, "owner": "yours"}]});
+        let why = super::page(Ok(&why), None, "c", None, None);
+        assert!(why.contains("No agent is installed on mini") && !why.contains("no machine you may start"), "{why}");
+        let mut some = options();
+        some["unavailable"] = json!([{"node": "mini", "reason": super::NO_AGENT_TEST}]);
+        let some = super::page(Ok(&some), None, "c", None, None);
+        assert!(some.contains("<form") && some.contains("No agent is installed on mini"), "said beside the form");
         let refused = super::page(Err("Sign in with your account."), None, "c", None, None);
         assert!(refused.contains("Sign in with your account.") && !refused.contains("<form"));
     }

@@ -450,7 +450,8 @@ figures from an earlier month, and marks a figure not read for twice its interva
   name, the folder (a full path or one under `~/`; that machine's recent ones offered: the folders of its sessions
   you may read, then those the control plane remembers), its harness, session manager and model, a first message and a usage tier. The options are what the control plane says this person may start (`GET
   /v1/sessions/start`), and the start goes through its checks as them: their `start` permission (an approval first
-  where the policy asks), start limits, room, and the first message checked as anything they say is. Name and folder
+  where the policy asks), start limits, room, and the first message checked as anything they say is. A machine of
+  yours with no agent installed isn't offered: the page says so, with how to add one. Name and folder
   may be left blank: the placeholders show what the machine uses then, its next name (`claude-3`) and a new folder
   named after the session (`New folder: ~/fleetlayer/claude-3`), following the name as it's typed. It needs the
   delegate token and a signed-in person, not the login key. The first message isn't logged by the dashboard. Once

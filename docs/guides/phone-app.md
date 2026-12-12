@@ -192,6 +192,9 @@ one it uses when none is named, so the app doesn't name it), the folders its ses
 machine with the most room is chosen first, as the control plane orders them when it refuses a start onto a full one;
 a full machine is marked and greyed out in the list, since a start there is refused until it has room. The start
 goes through the same checks as `fleetlayer session start`, as the person.
+A machine of theirs with no agent installed isn't offered. New Session says so instead, with what to do: install
+Claude Code or Codex there, then run `fleetlayer up --add claude-code` (or `--add codex`). `fleetlayer up` on such a
+machine ends with the same line.
 Name and folder are optional, so someone who has just installed Fleetlayer needn't know a path on their computer:
 with no name the session is the harness and the machine's next number (`claude-1`, each machine's `defaultTabs`),
 and with no folder it works in a new one named after it, `~/fleetlayer/claude-1` (`defaultFolder`, and `folderRoot`
