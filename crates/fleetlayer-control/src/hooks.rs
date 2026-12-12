@@ -2219,8 +2219,7 @@ mod tests {
                 if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(RpcError::internal("the session isn't taking messages now"));
                 }
-                let id = p["deliveryId"].as_str().unwrap_or_default().to_string();
-                if !id.is_empty() && !self.seen.lock().await.insert(id) {
+                if !self.seen.lock().await.insert(p["deliveryId"].to_string()) {
                     return Ok(json!({"via": "harness_channel"}));
                 }
                 self.got.lock().await.push((p["name"].as_str().unwrap().into(), p["text"].as_str().unwrap().into()));
