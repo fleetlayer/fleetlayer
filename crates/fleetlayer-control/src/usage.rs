@@ -189,7 +189,10 @@ impl Track {
     /// a stale source, and is left out, as is one whose reset is further off than a window can be. Figures from before a plan change measure another allowance, so the pace
     /// starts at the newest one. None without `span` of figures to tell.
     fn pace(&self, t: i64, window: i64, span: i64) -> Option<f64> {
-        let mut pts: Vec<_> = self.points.iter().filter(|p| p.0 <= t && p.0 >= t - window).collect();
+        // A reset more than one window after its own reading can't be real (a clock or parsing slip): it would make
+        // every right reading after it look stale.
+        let real = |p: &&(i64, f64, Option<i64>, usize)| !p.2.is_some_and(|n| n > p.0 + self.period + 30 * MIN);
+        let mut pts: Vec<_> = self.points.iter().filter(|p| p.0 <= t && p.0 >= t - window).filter(real).collect();
         if let Some(i) = pts.iter().rposition(|p| self.rescaled.contains(&p.3)) {
             let s = pts[i].3;
             pts.retain(|p| p.3 >= s);
@@ -201,11 +204,6 @@ impl Track {
         // Within half an hour, two resets are the same one: sources round it differently.
         let (mut reset, mut base, mut high, mut used) = (first.2, first.1, first.1, 0.0);
         for p in &pts[1..] {
-            // A reset more than one window after its own reading can't be real (a clock or parsing slip): it would
-            // make every right reading after it look stale.
-            if p.2.is_some_and(|n| n > p.0 + self.period + 30 * MIN) {
-                continue;
-            }
             match (reset, p.2) {
                 (Some(r), Some(n)) if n < r - 30 * MIN => continue,
                 (Some(r), Some(n)) if n > r + 30 * MIN => {

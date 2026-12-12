@@ -501,3 +501,14 @@ fn a_reset_too_far_off_to_be_real_doesnt_freeze_the_pace() {
     let pace = t["fleets"]["claude"]["pacePerHour"].as_f64().unwrap();
     assert!((pace - 2.0).abs() < 0.2, "{pace}");
 }
+
+#[test]
+fn a_reset_too_far_off_is_skipped_even_as_the_windows_first_reading() {
+    let now = T0 + DAY;
+    let resets = now + 3 * DAY;
+    let mut rows = vec![Past { key: "a".into(), ..reading("hub", T0 - MIN, "poll", 10.0, now + 30 * DAY) }];
+    rows.extend(steady("a", T0, now, 10.0, 2.0, resets));
+    let t = trend(&rows, &[], &[], &[], now + MIN, now - DAY);
+    let pace = t["fleets"]["claude"]["pacePerHour"].as_f64().unwrap();
+    assert!((pace - 2.0).abs() < 0.2, "{pace}");
+}
