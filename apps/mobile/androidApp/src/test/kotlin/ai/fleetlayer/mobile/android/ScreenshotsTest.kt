@@ -84,8 +84,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
             // The share sheet (the iPhone draws its own in SwiftUI, sc-12579): a screenshot shared with words typed, then
             // words past the limit, then no fleet signed in. "studio" is a machine under a session, once listed.
-            "sharein" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "The build fails at the migration step."), "studio"),
-            "sharein-over" to Screen(listOf("-demoExtras", "-demoPage", "sharein", "-place.sessions", "api@studio", "-demoTyped", "over"), "Send as a file"),
+            "sharein" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "The build fails at the migration step."), "studio", picture = "Picture"),
+            "sharein-over" to Screen(listOf("-demoExtras", "-demoPage", "sharein", "-place.sessions", "api@studio", "-demoTyped", "over"), "Send as a file", picture = "Picture"),
             "sharein-signedout" to Screen(listOf("-fresh", "-demoPage", "sharein"), "Sign in to your fleet in Fleetlayer first."),
             // The question before the system's own about notifications (sc-11101).
             // A lone step with words typed in its box, which is always open (Nathan, 9 Dec): Send and Done beside it.

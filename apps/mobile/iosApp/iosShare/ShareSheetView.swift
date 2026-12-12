@@ -132,7 +132,7 @@ struct ShareSheetView: View {
             if !model.thumbs.isEmpty || !view.files.isEmpty {
                 Section {
                     Items(thumbs: model.thumbs, files: view.files)
-                        .listRowInsets(EdgeInsets())
+                        .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                         .listRowBackground(Color.clear)
                 }
             }
@@ -161,11 +161,16 @@ struct ShareSheetView: View {
                     ForEach(view.rows, id: \.address) { row in
                         Button { model.sheet.choose(address: row.address) } label: { SessionRow(row: row) }
                             .foregroundStyle(Colours.label)
+                            .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
                     }
                 }
             }
         }
         .listStyle(.insetGrouped)
+        // Android's rhythm (ShareInScreen.kt): 16 points between sections and 8 above the first, not the system's 35.
+        .listSectionSpacing(16)
+        .contentMargins(.top, 8, for: .scrollContent)
+        .environment(\.defaultMinListRowHeight, 52)
         .scrollContentBackground(.hidden)
         .scrollDismissesKeyboard(.immediately)
         // A tap on any blank spot puts the keyboard away, as everywhere in the app.
@@ -184,12 +189,12 @@ private struct Items: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(Array(thumbs.enumerated()), id: \.offset) { _, thumb in
-                            Image(uiImage: thumb)
-                                .resizable()
-                                .scaledToFill()
+                            // The square sets the size and the picture fills it, so nothing it crops shows past the corners.
+                            Colours.fillTertiary
                                 .frame(width: 96, height: 96)
-                                .background(Colours.fillTertiary)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .overlay { Image(uiImage: thumb).resizable().scaledToFill() }
+                                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .accessibilityElement()
                                 .accessibilityLabel("Picture")
                         }
                     }
@@ -203,7 +208,6 @@ private struct Items: View {
                 }
             }
         }
-        .padding(.vertical, 4)
     }
 }
 
