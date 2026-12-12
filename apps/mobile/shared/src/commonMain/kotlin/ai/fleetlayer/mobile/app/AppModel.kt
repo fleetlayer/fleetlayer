@@ -629,6 +629,14 @@ class AppModel(
         todos?.let { push?.badge(it.count) }
     }
 
+    /**
+     * The app is in use again after something covered it without sending it to the background: the share sheet over
+     * the screenshot editor, say. What that share sheet sent is taken then, so its pictures show in the chat (sc-12641).
+     */
+    fun active() {
+        takeShared()
+    }
+
     /** The app went to the background, where it may be ended without a word: what's typed is written now. */
     fun paused() {
         chats?.keepDrafts()
