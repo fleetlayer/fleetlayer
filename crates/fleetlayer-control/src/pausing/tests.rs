@@ -46,8 +46,10 @@ fn a_pool_is_read_from_the_trend() {
     assert!(c.line.contains("12% of the week left across 5 accounts, next reset 2026-12-05T09:00:00Z"), "{}", c.line);
 }
 
-/// The default tiers without pausing on the forecast, for tests of the thresholds alone: `usage_at` rewrites two
-/// hours of history each time, which the pool's pace would read as a burst of use.
+/// The default tiers without pausing on the forecast, for tests of the thresholds alone. Their figures jump (80 to 90
+/// in a minute) and fall back to 0 with no new reset: real use at a pace that runs a fresh week dry within a day, so
+/// with the forecast on, tier 1 would rightly stay paused after the "reset". Forecast pausing is `decide`'s test, and
+/// the pace's own tests cover sources that disagree (`usage::tests`).
 fn thresholds_only() -> Pausing {
     Pausing { forecast: vec![], ..Pausing::default() }
 }

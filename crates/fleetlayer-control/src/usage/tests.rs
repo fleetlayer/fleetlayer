@@ -458,3 +458,33 @@ fn the_outlook_holds_steady_across_a_reset() {
     let (before, after) = (outlook(reset - 10 * MIN), outlook(reset + HOUR));
     assert!((after - before).abs() <= 2 * HOUR, "before {}, after {}", iso(before), iso(after));
 }
+
+#[test]
+fn sources_that_disagree_add_no_use_to_the_pace() {
+    // One account, flat at 60 for a day, read by two sources whose readings win alternate buckets. One agrees; the
+    // other is a stale session still showing last week (95, with last week's reset) or a figure that dips (20, same
+    // reset). Neither is use.
+    let now = T0 + DAY;
+    let resets = now + 3 * DAY;
+    let mut rows = vec![];
+    let mut t = T0;
+    let mut i = 0;
+    while t <= now {
+        let r = match i % 3 {
+            0 => reading("hub", t, "poll", 60.0, resets),
+            1 => reading("hub", t, "poll", 95.0, resets - WEEK),
+            _ => reading("hub", t, "poll", 20.0, resets),
+        };
+        rows.push(Past { key: "a".into(), ..r });
+        t += 5 * MIN;
+        i += 1;
+    }
+    rows.push(Past { key: "a".into(), ..reading("hub", now, "poll", 60.0, resets) });
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
+    let f = &t["fleets"]["claude"];
+    for k in ["ratePerHour", "avgPerHour", "pacePerHour"] {
+        let pace = f[k].as_f64().unwrap_or(0.0);
+        assert!(pace < 0.1, "{k}: {pace} from sources that disagree");
+    }
+    assert!(f["outlook"].is_null(), "{f}");
+}
