@@ -359,7 +359,7 @@ if (DASHBOARD) {
   check(true, "a dashboard that can't be reached is said, with Retry");
   await shoot(away, 'panel-chat-failed', false);
   check((await away.locator('.skeleton-top h1').textContent()) === `${SESSION} on edge`, 'it says which chat failed');
-  check(await away.getByRole('button', { name: 'Change dashboard' }).isVisible(), 'and offers to change the dashboard');
+  check(await away.getByRole('button', { name: 'Change Fleetlayer URL' }).isVisible(), 'and offers to change the Fleetlayer URL');
   await context.unroute(toDashboard);
   await away.getByRole('button', { name: 'Retry' }).click();
   await away.locator('.chat-loader[data-state="shown"]').waitFor();

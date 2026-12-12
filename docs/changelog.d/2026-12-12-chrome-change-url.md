@@ -1,0 +1,1 @@
+- **Fleetlayer for Chrome's "Change dashboard" link is now "Change Fleetlayer URL".**

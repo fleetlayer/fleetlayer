@@ -164,7 +164,7 @@ const ChatFrame: React.FC<{ src: string, dashboard: string, session: string, onC
             <h2>The chat didn't load</h2>
             <p>{new URL(dashboard).host} didn't answer.</p>
             <div><button type='button' className='btn btn-primary' onClick={() => setAttempt(n => n + 1)}>Retry</button></div>
-            <div className='panel-links'><button type='button' onClick={onChangeDashboard}>Change dashboard</button></div>
+            <div className='panel-links'><button type='button' onClick={onChangeDashboard}>Change Fleetlayer URL</button></div>
           </main>
         </div>
       )}
@@ -176,7 +176,7 @@ const Links: React.FC<{ onToken: () => void, onChangeDashboard?: () => void }> =
   <div className='panel-links'>
     <button type='button' onClick={onToken}>Browser tool token</button>
     <a href='manage.html' target='_blank' rel='noreferrer'>Agents using this browser</a>
-    {onChangeDashboard && <button type='button' onClick={onChangeDashboard}>Change dashboard</button>}
+    {onChangeDashboard && <button type='button' onClick={onChangeDashboard}>Change Fleetlayer URL</button>}
   </div>
 );
 
