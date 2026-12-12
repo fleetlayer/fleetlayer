@@ -438,6 +438,8 @@ pub async fn here(
     {
         node.registry.alias(name, id, &format!("start:{}", manager.name()));
     }
+    // Codex 0.177.1 opens its status panel at launch: closed before any prompt goes in (sc-12563).
+    crate::codex_panel::close_at_launch(node, &peer, &plan.harness, session_id.as_deref()).await;
     if let Some(why) = at_startup_screen(node, &peer, &plan.harness, session_id.as_deref()).await {
         // The session has opened, so this isn't a start that didn't happen (sc-9944).
         let mut refused = RpcError::refused(format!("{why}. The tab {} is left open for it", plan.tab));
