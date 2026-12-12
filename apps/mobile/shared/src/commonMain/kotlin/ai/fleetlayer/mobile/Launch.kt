@@ -43,6 +43,10 @@ import ai.fleetlayer.mobile.app.SecretPutter
 import ai.fleetlayer.mobile.app.SecretSender
 import ai.fleetlayer.mobile.app.HandoffSession
 import ai.fleetlayer.mobile.app.ShareIn
+import ai.fleetlayer.mobile.ui.ShareInPage
+import ai.fleetlayer.mobile.demo.DemoPicture
+import ai.fleetlayer.mobile.app.SharedItem
+import ai.fleetlayer.mobile.app.HandoffFleet
 import ai.fleetlayer.mobile.app.ShareSuggestions
 import ai.fleetlayer.mobile.app.TokenStore
 import ai.fleetlayer.mobile.app.addingGroup
@@ -211,6 +215,28 @@ fun launchShareIn(
             }
         },
     )
+}
+
+/** Whether `arguments` open the made-up share sheet on its own (`-demo -demoPage sharein`), for the pictures. */
+fun demoShareInPage(arguments: List<String>): Boolean =
+    "-demo" in arguments && arguments.getOrNull(arguments.indexOf("-demoPage") + 1) == "sharein"
+
+/**
+ * The share sheet over the made-up fleet, for both apps' pictures (`-demoPage sharein`): a screenshot shared, the
+ * session `-place.sessions` names picked, and `-demoTyped` typed (`over`: past the length limit). `-fresh`: no fleet
+ * signed in. Nothing leaves the phone, and nothing is left for the app.
+ */
+fun demoShareIn(arguments: List<String>, scope: CoroutineScope, done: (Boolean) -> Unit): ShareInPage {
+    val options = DemoOptions.from(arguments)
+    if (options.frozen) DisplayClock.fixed = options.launched
+    val server = DemoServer(options)
+    val fleets = if (options.fresh) emptyList() else listOf(HandoffFleet(Account(id = "", address = DemoOptions.ADDRESS, handle = "sam"), emptyList(), last = options.session))
+    val share = ShareIn(Handoff(fleets), MemoryTokens.demo(fleets.map { it.account }), { DemoTransport(server, it.address) }, ::shrinkPicture, options.session)
+    val words = if (options.typed == "over") "All of the build log, pasted. ".repeat(360) else options.typed.orEmpty()
+    val screenshot = DemoPicture.png
+    return ShareInPage(share, words, scope, done).also { page ->
+        page.items = listOf(SharedItem("Screenshot.png", screenshot, screenshot.size.toLong(), image = true))
+    }
 }
 
 /** The handoff folder's folder of messages the share sheet sent ([SharedMessage]), for the app to take. */

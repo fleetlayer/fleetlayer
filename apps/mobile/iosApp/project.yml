@@ -30,7 +30,7 @@ targets:
     platform: iOS
     # The opener of push notifications (AgePq.swift, PushNote.swift) is the notification service's, shared: the app
     # makes the key's recipient with it, and opens badge updates in the background (sc-12464).
-    sources: [iosApp, NotificationService/AgePq.swift, NotificationService/PushNote.swift]
+    sources: [iosApp, NotificationService/AgePq.swift, NotificationService/PushNote.swift, iosShare/ShareSheetView.swift]
     scheme:
       testTargets: [FleetlayerUITests]
     dependencies:

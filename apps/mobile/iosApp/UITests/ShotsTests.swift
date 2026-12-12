@@ -68,6 +68,14 @@ final class ShotsTests: XCTestCase {
         // Waits for the readings, not the title: the title shows while they load (build 3267).
         Screen(name: "usage", arguments: ["-place.tab", "4"], shows: "left this week"),
         Screen(name: "settings", arguments: ["-place.tab", "3"], shows: "Settings"),
+        // The share sheet, in SwiftUI in the share extension; Android's is Compose (sc-12579). A screenshot shared with words
+        // typed, then words past the limit, then no fleet signed in. "studio" is a machine under a session, once listed.
+        Screen(
+            name: "sharein",
+            arguments: ["-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "The build fails at the migration step."],
+            shows: "studio"),
+        Screen(name: "sharein-over", arguments: ["-demoExtras", "-demoPage", "sharein", "-place.sessions", "api@studio", "-demoTyped", "over"], shows: "Send as a file"),
+        Screen(name: "sharein-signedout", arguments: ["-fresh", "-demoPage", "sharein"], shows: "Sign in to your fleet in Fleetlayer first."),
         // A lone step with words in its box, which is always open: the caret in it, Send and Done beside it. The words come
         // with the launch (`-demoTyped`), so the box has the caret without the software keyboard, as Android's picture.
         Screen(

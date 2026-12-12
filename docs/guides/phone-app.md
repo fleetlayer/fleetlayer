@@ -520,12 +520,21 @@ which loads the pictures (a screenshot from the markup screen comes as an image,
 `apps/mobile/shared/.../app/ShareIn.kt`, `Keychain.ios.kt` (`KeychainTokens`), `ShareSuggestions.ios.kt`.
 
 **Each share starts in a fresh process** (sc-12559). iOS keeps a share extension's process once it has answered its
-request, and suspends it at once. It then reuses that process for the next share, with the last sheet's Compose screen,
+request, and suspends it at once. It then reuses that process for the next share, with the last sheet's screen,
 drawing surfaces and Kotlin heap still in it. That reused process went over the extension's 120 MB as it opened, and iOS
 killed it, so every second share closed by itself. Now the extension answers, asks iOS for half a second with
 `ProcessInfo.performExpiringActivity`, and exits. A timer alone never fires there, because the process is suspended
 first. Each sheet has a number, so an exit meant for one sheet never ends the next. The extension also runs Kotlin's
 garbage collector on iOS's memory warnings (`ShareMemory`), which Kotlin doesn't hear by itself.
+
+**The iPhone draws the share sheet in SwiftUI** (sc-12579). A Compose Multiplatform screen with one screenshot took the
+extension from 6 MB to about 76 MB, and to 116 MB at its peaks, of its 120 MB. Skia's caches weren't the cost: Compose,
+Metal and their drawing surfaces were. So the extension draws its screen natively (`ShareSheetView.swift`), and
+everything it says and does comes from shared Kotlin (`ShareInPage`: the bar's title and buttons, the notice, the
+length line, the list and each tap), which Android's Compose screen draws too. `ShareSheet.kt` hands SwiftUI one plain
+snapshot of the screen each time it changes. With no Compose screen running, nothing sends Compose's snapshot
+notifications, so the bridge sends them itself (`Snapshot.registerGlobalWriteObserver`). The pictures show the two side
+by side: `-demoPage sharein` opens the made-up share sheet in the app, in SwiftUI on the iPhone and Compose on Android.
 
 Files of any kind take three things the pictures didn't:
 
@@ -539,11 +548,11 @@ Files of any kind take three things the pictures didn't:
   from a browser arrives with `EXTRA_TEXT` and no stream: put it in the message box rather than showing an empty share.
   The `<share-target>` in `shortcuts.xml` needs the same type, or the session shortcuts stop showing for files.
 - **Show the screen before the items are read.** A photo can come from iCloud, so reading it can take seconds; the
-  extension shows its screen at once and the items arrive in it (`SharedItems` holds Compose state), Send waiting for
+  extension shows its screen at once and the items arrive in it (`SharedItems` holds snapshot state), Send waiting for
   them.
 - **A long message wants iOS's own text view.** Compose's text field on iOS slows with every character of a long
-  message; the share sheet uses the chat's `MessageField` (a `UITextView`), fixed under the bar rather than inside the
-  scrolling list, since a UIKit view placed over Compose isn't clipped by it.
+  message. The share sheet's box is SwiftUI's vertical `TextField` (a `UITextView` underneath), fixed under the bar
+  rather than inside the scrolling list.
 - **Swift 6 and Kotlin objects.** A Kotlin class isn't `Sendable`, so the extension loads tuples of `String`, `Data`
   and `Int64` off the main actor and builds `SharedItems` (the Kotlin side's collector) on it.
 
