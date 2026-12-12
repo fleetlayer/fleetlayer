@@ -17,6 +17,7 @@ mod chain_invite;
 mod child_last;
 mod ci_check;
 mod close_check;
+mod codex_panel;
 mod commands;
 mod config;
 mod deliver;
