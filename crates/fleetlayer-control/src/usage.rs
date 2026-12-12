@@ -144,8 +144,6 @@ struct Track {
     points: Vec<(i64, f64, Option<i64>, usize)>,
     /// The stretches that start at a plan change, whose figures are of a different allowance.
     rescaled: Vec<usize>,
-    /// The stretches that start at a reset (the reset moved on), whose first figure is what was used since it.
-    fresh: Vec<usize>,
     /// How long the window is: the next reset comes this long after the last.
     period: i64,
 }
@@ -154,7 +152,7 @@ impl Track {
     fn new(series: &[Point], name: &str, plans: &[i64]) -> Track {
         let period = if name == "fiveHour" { 5 * HOUR } else { WEEK };
         let mut points: Vec<(i64, f64, Option<i64>, usize)> = vec![];
-        let (mut rescaled, mut fresh) = (vec![], vec![]);
+        let mut rescaled = vec![];
         for p in series {
             let Some((pct, resets)) = p.windows.get(name) else { continue };
             let stretch = match points.last() {
@@ -162,8 +160,6 @@ impl Track {
                     let new = breaks((at, lp, lr), (p.at, *pct, *resets), plans);
                     if new && plans.iter().any(|x| *x > at && *x <= p.at) {
                         rescaled.push(s + 1);
-                    } else if new && lr.zip(*resets).is_some_and(|(a, b)| b - a > 30 * MIN) {
-                        fresh.push(s + 1);
                     }
                     s + usize::from(new)
                 }
@@ -171,7 +167,7 @@ impl Track {
             };
             points.push((p.at, *pct, *resets, stretch));
         }
-        Track { points, rescaled, fresh, period }
+        Track { points, rescaled, period }
     }
 
     /// The point in effect at `t`: the last one at or before it.
@@ -186,10 +182,12 @@ impl Track {
         slope(&stretch, t, window, span)
     }
 
-    /// The points used an hour from `t - window` to `t`, counting every stretch in it: a reset in the window doesn't
-    /// throw away what was used before it, and a stretch that starts at a reset adds its first figure (used since the
-    /// reset). Figures from before a plan change are of another allowance, so the pace starts at the newest one. None
-    /// without `span` of figures to tell.
+    /// The points used an hour from `t - window` to `t`, across resets: what was used before a reset in the window
+    /// still counts. Each period between resets counts from its first figure (from 0 when it starts at a reset in the
+    /// window) up to the highest it reached, so figures from several sources that flip between each other add
+    /// nothing, and a figure that drops without a reset is ignored. A reading with an older reset than the period's is
+    /// a stale source, and is left out. Figures from before a plan change measure another allowance, so the pace
+    /// starts at the newest one. None without `span` of figures to tell.
     fn pace(&self, t: i64, window: i64, span: i64) -> Option<f64> {
         let mut pts: Vec<_> = self.points.iter().filter(|p| p.0 <= t && p.0 >= t - window).collect();
         if let Some(i) = pts.iter().rposition(|p| self.rescaled.contains(&p.3)) {
@@ -200,14 +198,23 @@ impl Track {
         if last.0 - first.0 < span {
             return None;
         }
-        let mut used = 0.0;
-        for (i, run) in pts.chunk_by(|a, b| a.3 == b.3).enumerate() {
-            let (a, b) = (run[0], run[run.len() - 1]);
-            used += (b.1 - a.1).max(0.0);
-            if i > 0 && self.fresh.contains(&a.3) {
-                used += a.1;
+        // Within half an hour, two resets are the same one: sources round it differently.
+        let (mut reset, mut base, mut high, mut used) = (first.2, first.1, first.1, 0.0);
+        for p in &pts[1..] {
+            match (reset, p.2) {
+                (Some(r), Some(n)) if n < r - 30 * MIN => continue,
+                (Some(r), Some(n)) if n > r + 30 * MIN => {
+                    used += (high - base).max(0.0);
+                    (reset, base, high) = (Some(n), 0.0, p.1);
+                }
+                (None, Some(n)) => {
+                    reset = Some(n);
+                    high = high.max(p.1);
+                }
+                _ => high = high.max(p.1),
             }
         }
+        used += (high - base).max(0.0);
         Some(used / (t - first.0) as f64 * HOUR as f64)
     }
 
