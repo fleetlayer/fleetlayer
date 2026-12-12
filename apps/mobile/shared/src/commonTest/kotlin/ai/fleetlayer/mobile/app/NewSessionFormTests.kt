@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.NewSession
 import ai.fleetlayer.mobile.core.NoAgent
 import ai.fleetlayer.mobile.core.Scripted
 import ai.fleetlayer.mobile.core.Session
@@ -176,5 +177,61 @@ class NewSessionFormTests {
         assertEquals("s9", NewSessionForm.find(sessions, Started("server", "api", "s9"))?.sessionId)
         assertEquals("s1", NewSessionForm.find(sessions, Started("server", "api", null))?.sessionId)
         assertNull(NewSessionForm.find(sessions, Started("studio", "api", "s9")))
+    }
+
+    /** sc-12521: the start waits as long as the control plane gives the machine (170 s), and a little more. */
+    @Test
+    fun theStartWaitsLongerThanTheControlPlaneDoes() {
+        val waits = APIRequest.start(NewSession(tab = "api", cwd = "/home/sam/app")).waitMillis
+        assertTrue(waits != null && waits > 170_000L, "waits $waits")
+    }
+
+    /** sc-12519 and sc-12521: a start that stops at Claude Code's first-run setup opened its session, so it's a warning. */
+    @Test
+    fun aStartThatStopsAtASetupScreenSaysWhichAndThatItOpened() = runTest {
+        val says = "Claude Code is showing its first-run setup for sam here (its theme picker). The tmux window stays open, so someone at the computer can finish setup there."
+        val f = form(start = 403 to """{"code":-32001,"message":"$says","data":{"mayHaveArrived":true,"node":"server","tab":"api","address":"main:3"}}""")
+        f.load()
+        f.name = "api"
+        assertNull(f.start())
+        assertEquals(says, f.failed)
+        assertEquals(Started("server", "api", null), f.opened)
+
+        // A plain refusal opened nothing, and a node that seals its names leaves the tab out.
+        for (body in listOf("""{"message":"no"}""", """{"message":"no","data":{"mayHaveArrived":true,"node":"server"}}""")) {
+            val g = form(start = 403 to body)
+            g.load()
+            g.name = "api"
+            assertNull(g.start())
+            assertEquals("no", g.failed)
+            assertNull(g.opened)
+        }
+    }
+
+    /** sc-12521: an answer that never came may still have started it, so the list is looked at before it fails. */
+    @Test
+    fun aStartWhoseAnswerWasLostIsFoundInTheList() = runTest {
+        var listed = emptyList<Session>()
+        var looks = 0
+        val lost = Client(object : ai.fleetlayer.mobile.core.Transport {
+            override suspend fun send(request: APIRequest): ai.fleetlayer.mobile.core.TransportResponse =
+                if (request.method == "POST") throw NoAnswer() else ai.fleetlayer.mobile.core.TransportResponse(200, options.encodeToByteArray())
+        })
+        val f = NewSessionForm(lost, wait = { looks += 1; if (looks == 3) listed = listOf(Session("server", "s9", tab = "api")) }, listed = { listed })
+        f.load()
+        f.name = "api"
+        assertEquals(Started("server", "api", "s9"), f.start())
+        assertNull(f.failed)
+        assertEquals(3, looks)
+
+        // Never listed: then it's said, after about ten seconds of looking.
+        var waited = 0
+        val g = NewSessionForm(lost, wait = { waited += 1 }, listed = { emptyList() })
+        g.load()
+        g.name = "api"
+        assertNull(g.start())
+        assertEquals("Couldn't reach the fleet.", g.failed)
+        assertEquals(NewSessionForm.LOOK_FOR - 1, waited)
+        assertFalse(g.starting)
     }
 }

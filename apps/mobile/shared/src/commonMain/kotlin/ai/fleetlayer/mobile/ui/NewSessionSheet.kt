@@ -2,17 +2,29 @@ package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.NewSessionForm
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -23,13 +35,21 @@ import kotlinx.coroutines.launch
  * and the fleet lists it, its conversation opens.
  */
 @Composable
-fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
+fun NewSessionSheet(
+    dismiss: () -> Unit,
+    open: (String) -> Unit,
+    /** For the pictures (`-demoPage new.setup`, `new.starting`): a name typed and Start tapped once the form is filled. */
+    picture: String? = null,
+) {
     val model = LocalModel.current
     val client = model.client ?: return
-    val form = remember(client) { NewSessionForm(client) }
+    val form = remember(client) { NewSessionForm(client, listed = { model.fleet.sessions }) }
+    val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()
     LaunchedEffect(form) { form.load() }
     val start: () -> Unit = {
+        // The keyboard goes, so a failure under the last field shows.
+        focus.clearFocus()
         scope.launch {
             val started = form.start() ?: return@launch
             // Opened once the fleet lists it (within a few seconds); a session it doesn't list shows in the list later.
@@ -44,12 +64,26 @@ fun NewSessionSheet(dismiss: () -> Unit, open: (String) -> Unit) {
             dismiss()
         }
     }
+    LaunchedEffect(form.options) {
+        if (picture != null && form.options != null && form.name.isEmpty()) {
+            form.name = "review"
+            // The setup message is the tmux one: the screen names the same session manager.
+            if (picture == "new.setup") form.manager = "tmux"
+            start()
+        }
+    }
     Sheet(
         "New Session",
         fraction = 0.92f,
         dismiss = dismiss,
         leading = SheetButton("Cancel", go = dismiss),
-        trailing = SheetButton("Start", prominent = true, enabled = form.canStart, go = start),
+        // A start that opened at a setup screen is done here: its session is in the list, and Start again would only
+        // ask for a name that's taken.
+        trailing = if (form.opened != null) {
+            SheetButton("Done", prominent = true, go = dismiss)
+        } else {
+            SheetButton("Start", prominent = true, enabled = form.canStart, busy = "Starting".takeIf { form.starting }, go = start)
+        },
     ) {
         val options = form.options
         if (options != null && options.nodes.isNotEmpty()) {
@@ -147,7 +181,35 @@ private fun Form(form: NewSessionForm) {
                 }
             }
         }
-        FormSection(footer = form.failed, footerColour = colours.red) {
+        // What the start said sits under the last section: scrolled into view once it's laid out, wherever the person was,
+        // with the form's bottom margin too (the scroll stops at its end), so the last line clears the home indicator.
+        val end = remember { BringIntoViewRequester() }
+        var endSize by remember { mutableStateOf(IntSize.Zero) }
+        val margin = with(LocalDensity.current) { (LocalBottomClearance.current + 24.dp).toPx() }
+        LaunchedEffect(form.failed) {
+            if (form.failed != null) {
+                withFrameNanos {}
+                end.bringIntoView(Rect(0f, 0f, endSize.width.toFloat(), endSize.height + margin))
+            }
+        }
+        // A start that opened at a setup screen did start: a warning, not a failure. Its paragraph is in the footer's
+        // own ink, marked by an orange symbol, since orange text that long is hard to read (craftsman, 13 Dec).
+        // A machine's reasons come without a full stop (they're read inside other sentences too); here one stands alone.
+        val said = form.failed?.let { if (it.trimEnd().last() in ".!?") it else it.trimEnd() + "." }
+        val warning = said?.takeIf { form.opened != null }
+        Column(Modifier.bringIntoViewRequester(end).onSizeChanged { endSize = it }) { FormSection(
+            footer = said.takeIf { warning == null },
+            footerColour = colours.red,
+            footerContent = warning?.let { words ->
+                {
+                    Row {
+                        Symbol(Symbols.exclamationTriangle, colours.orange, 13.dp, Modifier.padding(top = 2.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Txt(words, Type.footnote, colours.secondary)
+                    }
+                }
+            },
+        ) {
             row { FieldRow(it, "First message", form.prompt, { form.prompt = it }, FieldKind.MESSAGE) }
             row {
                 MenuRow(
@@ -156,10 +218,7 @@ private fun Form(form: NewSessionForm) {
                         (1..9).map { t -> MenuItem("$t", chosen = form.tier == t) { form.tier = t } },
                 )
             }
-        }
-        if (form.starting) {
-            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.Center) { Spinner() }
-        }
+        } }
     }
 }
 
