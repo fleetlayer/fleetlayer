@@ -257,8 +257,8 @@ private fun SampleNotification() {
 }
 
 /**
- * Each time the app comes back to the front: what the share sheet sent meanwhile, and push. Each time it goes to the
- * background: what's typed is written.
+ * Each time the app comes back to the front: what the share sheet sent meanwhile, and push. Each time it's in use
+ * again: what the share sheet sent. Each time it goes to the background: what's typed is written.
  */
 @Composable
 private fun BringsUpToDateOnReturn(model: AppModel) {
@@ -267,6 +267,8 @@ private fun BringsUpToDateOnReturn(model: AppModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> model.resumed()
+                // Back from a share sheet shown over the app, which never sends it to the background (sc-12641).
+                Lifecycle.Event.ON_RESUME -> model.active()
                 Lifecycle.Event.ON_STOP -> model.paused()
                 else -> {}
             }

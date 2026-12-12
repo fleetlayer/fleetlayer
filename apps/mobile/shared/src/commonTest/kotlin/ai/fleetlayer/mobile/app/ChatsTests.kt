@@ -9,6 +9,7 @@ import ai.fleetlayer.mobile.core.DraftFiles
 import ai.fleetlayer.mobile.core.OutboxFile
 import ai.fleetlayer.mobile.core.TimelineItem
 import ai.fleetlayer.mobile.core.PromptAnswer
+import ai.fleetlayer.mobile.core.SayImage
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.Status
 import ai.fleetlayer.mobile.core.TimelineRow
@@ -102,6 +103,7 @@ class ChatsTests {
     private fun TestScope.model(
         store: PhoneStore = MemoryStore(),
         options: DemoOptions = this@ChatsTests.options,
+        sharedSent: Folder? = null,
         transport: ((Transport) -> Transport)? = null,
     ): AppModel {
         DisplayClock.fixed = options.launched
@@ -114,6 +116,7 @@ class ChatsTests {
             keepSettings = {},
             jitter = { 0.0 },
             stores = { store },
+            sharedSent = sharedSent,
         )
         runCurrent()
         return model
@@ -355,6 +358,27 @@ class ChatsTests {
         assertEquals("share-1", waiting.id)
         assertEquals("someone is typing in it", waiting.waiting)
         assertEquals(listOf("share-1", "share-2"), chats.sent.map { it.id })
+    }
+
+    /**
+     * A share sheet shown over the app (from the screenshot editor) never sends it to the background, so what it sent
+     * is taken when the app is in use again, with its picture (sc-12641).
+     */
+    @Test
+    fun whatAShareSheetOverTheAppSentIsTakenWhenTheAppIsInUseAgain() = runTest {
+        val folder = MemoryFolder()
+        val model = model(sharedSent = folder)
+        val planning = model.tab("planning")
+        val picture = kotlin.io.encoding.Base64.Default.encode(ai.fleetlayer.mobile.demo.DemoPicture.png)
+        assertTrue(SharedMessage(account, "share-7", planning.address, "Look at this", DisplayClock.now).leave(folder, listOf(SayImage("image/png", picture))))
+        model.active()
+        // The take reads the folder on the IO dispatcher, outside the test's clock.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+            kotlinx.coroutines.withTimeout(5_000) { while (model.chats().sent.none { it.id == "share-7" }) kotlinx.coroutines.delay(10) }
+        }
+        val sent = model.chats().sent.single { it.id == "share-7" }
+        assertEquals(1, sent.images?.size)
+        assertTrue(folder.names().isEmpty())
     }
 
     /** What the share sheet couldn't send becomes the session's draft, after what's typed there, and only once. */
