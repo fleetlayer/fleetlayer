@@ -1209,6 +1209,12 @@ impl Cache {
         s
     }
 
+    /// How many times [`Cache::forget`] has run.
+    #[cfg(test)]
+    pub fn forgotten(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// Something changed (an action): every kept snapshot is read again before it's shown fresh, and a page waits a
     /// moment for that read ([`AFTER_ACTION`]). They're kept meanwhile, so a page never waits longer than that.
     pub async fn forget(&self) {

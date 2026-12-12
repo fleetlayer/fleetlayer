@@ -526,6 +526,8 @@ const setCounts = (() => {
   let again = false;
   let timer = null;
   let streaming = false;
+  // Views in a row drawn from a stale snapshot, each followed by another look a second later.
+  let stale = 0;
 
   // A message after an action is shown once: drop ?msg= from the address so a reload doesn't show it again.
   if (location.search.includes("msg=")) {
@@ -593,6 +595,15 @@ const setCounts = (() => {
       // Access taken away: the page says so.
       if (res.status === 403) { location.reload(); return; }
       if (!res.ok) throw new Error(String(res.status));
+      // A view drawn from a kept snapshot while a fresh one is read (Server-Timing's snapshot "stale"): look again in
+      // a second, a few times, rather than waiting for the slow poll. Coming back to the tab after a while always gets
+      // one, and the change that brought the person here may not be in it yet (Nathan, 12 Dec 2026).
+      if (/snapshot;desc=stale/.test(res.headers.get("server-timing") || "") && stale < 5) {
+        stale += 1;
+        setTimeout(() => tick(true), 1000);
+      } else {
+        stale = 0;
+      }
       // The questions, and the requests this person may decide: what the tab's count has besides them.
       const q = res.headers.get("x-fleetlayer-questions");
       const w = res.headers.get("x-fleetlayer-waiting");

@@ -110,23 +110,40 @@ impl Hub {
     }
 }
 
-/// Record what a read found: the counts, and a new version when the keys differ from the last read's.
-fn found(tx: &watch::Sender<Live>, seen: &std::sync::Mutex<Seen>, questions: Option<Vec<String>>, approvals: Option<Vec<String>>) {
-    let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
-    let mut changed = false;
-    if let Some(q) = questions
-        && s.questions.as_ref() != Some(&q)
-    {
-        s.questions = Some(q);
-        changed = true;
+/// Record what a read found: the counts, and a new version when the keys differ from the last read's. A change after
+/// the first read also marks the dashboard's kept snapshots as out of date before the page hears of it, so the view
+/// the page then fetches waits for a fresh read instead of showing the one from before the change (Nathan, 12 Dec
+/// 2026: a question pinged his phone, and Needs you showed it only after many seconds, or a reload).
+async fn found(
+    cache: &crate::model::Cache,
+    tx: &watch::Sender<Live>,
+    seen: &std::sync::Mutex<Seen>,
+    questions: Option<Vec<String>>,
+    approvals: Option<Vec<String>>,
+) {
+    let (changed, news, q, a) = {
+        let mut s = seen.lock().unwrap_or_else(|e| e.into_inner());
+        let mut changed = false;
+        let mut news = false;
+        if let Some(q) = questions
+            && s.questions.as_ref() != Some(&q)
+        {
+            news |= s.questions.is_some();
+            s.questions = Some(q);
+            changed = true;
+        }
+        if let Some(a) = approvals
+            && s.approvals.as_ref() != Some(&a)
+        {
+            news |= s.approvals.is_some();
+            s.approvals = Some(a);
+            changed = true;
+        }
+        (changed, news, s.questions.as_ref().map_or(0, Vec::len), s.approvals.as_ref().map_or(0, Vec::len))
+    };
+    if news {
+        cache.forget().await;
     }
-    if let Some(a) = approvals
-        && s.approvals.as_ref() != Some(&a)
-    {
-        s.approvals = Some(a);
-        changed = true;
-    }
-    let (q, a) = (s.questions.as_ref().map_or(0, Vec::len), s.approvals.as_ref().map_or(0, Vec::len));
     tx.send_if_modified(|l| {
         let before = l.clone();
         l.questions = q;
@@ -172,11 +189,11 @@ async fn run(app: Arc<App>, who: Who, tx: Arc<watch::Sender<Live>>) {
         loop {
             let s = app.cache.get(&app.source, who.person.as_deref()).await;
             let q = question_keys(&app, &who, s.sessions.clone()).await;
-            found(&tx, &seen, Some(q), Some(approval_keys(&s.approvals, who.act)));
+            found(&app.cache, &tx, &seen, Some(q), Some(approval_keys(&s.approvals, who.act))).await;
             tokio::time::sleep(DEMO_EVERY).await;
         }
     };
-    tokio::join!(questions(&app, c, &who, &tx, &seen), approvals(c, &who, &tx, &seen));
+    tokio::join!(questions(&app, c, &who, &tx, &seen), approvals(&app, c, &who, &tx, &seen));
 }
 
 /// Wait on the viewer's questions: each answer is the view when it changed, or the same one after [`WAIT_S`].
@@ -192,7 +209,7 @@ async fn questions(app: &App, c: &Control, who: &Who, tx: &watch::Sender<Live>, 
                 tries = 0;
                 etag = v["etag"].as_str().map(str::to_string);
                 let sessions: Vec<Session> = serde_json::from_value(v["sessions"].clone()).unwrap_or_default();
-                found(tx, seen, Some(question_keys(app, who, sessions).await), None);
+                found(&app.cache, tx, seen, Some(question_keys(app, who, sessions).await), None).await;
             }
             Err(e) => {
                 note(&e, "questions");
@@ -205,7 +222,7 @@ async fn questions(app: &App, c: &Control, who: &Who, tx: &watch::Sender<Live>, 
 }
 
 /// Wait on the `access` channel's events (a request filed or decided), reading the viewer's requests after each.
-async fn approvals(c: &Control, who: &Who, tx: &watch::Sender<Live>, seen: &std::sync::Mutex<Seen>) {
+async fn approvals(app: &App, c: &Control, who: &Who, tx: &watch::Sender<Live>, seen: &std::sync::Mutex<Seen>) {
     let person = who.person.as_deref();
     let mut next: Option<i64> = None;
     let mut tries = 0;
@@ -225,7 +242,7 @@ async fn approvals(c: &Control, who: &Who, tx: &watch::Sender<Live>, seen: &std:
         match c.wait_for("/v1/approvals", person, Duration::from_secs(10)).await {
             Ok(v) => {
                 let list: Vec<Approval> = serde_json::from_value(v["approvals"].clone()).unwrap_or_default();
-                found(tx, seen, None, Some(approval_keys(&list, who.act)));
+                found(&app.cache, tx, seen, None, Some(approval_keys(&list, who.act))).await;
             }
             Err(e) => {
                 note(&e, "approvals");

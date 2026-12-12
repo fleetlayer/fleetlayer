@@ -32,7 +32,10 @@ async fn fake_control() -> (String, Arc<Plane>) {
         format!("{:x}", h.finish())
     };
     let router = Router::new()
-        .route("/v1/token", get(|| async { axum::Json(json!({"scope": "admin", "tenant": "default", "tenantSlug": "home"})) }))
+        .route(
+            "/v1/token",
+            get(|| async { axum::Json(json!({"scope": "admin", "tenant": "default", "tenantSlug": "home"})) }),
+        )
         .route(
             "/v1/fleet",
             get(move |Query(q): Query<HashMap<String, String>>| async move {
@@ -70,7 +73,10 @@ async fn fake_control() -> (String, Arc<Plane>) {
                 axum::Json(json!({"events": [], "next": now()}))
             }),
         )
-        .route("/v1/approvals", get(move || async move { axum::Json(json!({"approvals": *p3.approvals.lock().unwrap()})) }));
+        .route(
+            "/v1/approvals",
+            get(move || async move { axum::Json(json!({"approvals": *p3.approvals.lock().unwrap()})) }),
+        );
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, router).await.unwrap() });
@@ -181,6 +187,28 @@ async fn a_question_or_a_request_reaches_an_open_page_at_once() {
     })
     .await
     .expect("the watcher stops with its last page");
+}
+
+/// A change after the first read marks the kept snapshots out of date before any page hears of it, so the view a page
+/// fetches when the stream tells it waits for a fresh read instead of drawing the one from before the change (Nathan,
+/// 12 Dec 2026: Needs you showed a new question only after many seconds, or a reload). The first read changes nothing.
+#[tokio::test]
+async fn a_change_marks_the_kept_snapshots_out_of_date_before_pages_hear() {
+    let (control, _plane) = fake_control().await;
+    let (app, _url) = dashboard(&control).await;
+    let (tx, mut rx) = watch::channel(Live::default());
+    let seen = std::sync::Mutex::new(Seen::default());
+    let before = app.cache.forgotten();
+    found(&app.cache, &tx, &seen, Some(vec!["q_1".into()]), Some(vec![])).await;
+    assert_eq!(app.cache.forgotten(), before, "the first read");
+    rx.borrow_and_update();
+    found(&app.cache, &tx, &seen, Some(vec!["q_1".into()]), Some(vec![])).await;
+    assert_eq!(app.cache.forgotten(), before, "nothing changed");
+    found(&app.cache, &tx, &seen, Some(vec!["q_2".into()]), None).await;
+    assert_eq!(app.cache.forgotten(), before + 1, "a question swapped");
+    assert!(rx.has_changed().unwrap(), "and the page is told");
+    found(&app.cache, &tx, &seen, None, Some(vec!["ap_1".into()])).await;
+    assert_eq!(app.cache.forgotten(), before + 2, "a request filed");
 }
 
 #[tokio::test]
