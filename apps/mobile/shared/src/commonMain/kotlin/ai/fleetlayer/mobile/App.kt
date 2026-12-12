@@ -3,6 +3,7 @@ package ai.fleetlayer.mobile
 import ai.fleetlayer.mobile.app.ConnectLink
 import ai.fleetlayer.mobile.app.Links
 import ai.fleetlayer.mobile.app.Phone
+import ai.fleetlayer.mobile.ui.DemoShareInScreen
 import ai.fleetlayer.mobile.ui.LoadFaces
 import ai.fleetlayer.mobile.ui.Shell
 import ai.fleetlayer.mobile.ui.Start
@@ -19,6 +20,12 @@ import kotlinx.coroutines.SupervisorJob
  */
 @Composable
 fun App(arguments: List<String> = emptyList(), phone: Phone? = null) {
+    // The share sheet's screen on its own, for the pictures (the iPhone draws its own in SwiftUI).
+    if (demoShareInPage(arguments)) {
+        LoadFaces()
+        DemoShareInScreen(arguments)
+        return
+    }
     val started = remember { Started.get(arguments, phone) }
     val options = started.options
     LoadFaces()

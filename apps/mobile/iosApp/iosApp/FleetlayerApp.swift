@@ -9,13 +9,29 @@ struct FleetlayerApp: App {
     @Environment(\.scenePhase) private var phase
     @State private var foreground = false
 
+    /// `-demo -demoPage sharein`: the share extension's screen, which the pictures can't open in the extension itself.
+    @MainActor private static let demoShare: ShareSheetModel? = {
+        guard let sheet = ShareViewControllerKt.demoShareSheet(arguments: ProcessInfo.processInfo.arguments) else { return nil }
+        return ShareSheetModel(sheet)
+    }()
+
+    /// The pictures' `-demoTheme light|dark`.
+    private static var demoScheme: ColorScheme? {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let at = arguments.firstIndex(of: "-demoTheme"), at + 1 < arguments.count else { return nil }
+        return ["light": .light, "dark": .dark][arguments[at + 1]]
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
                 // The screens are made once the app first comes to the front. A silent push (the badge's) can start the
                 // app in the background, where iOS refuses GPU work: screens first drawn there kept every word blank and
                 // every icon a square until the app was closed (sc-12592). Until then, the launch screen's colour.
-                if foreground {
+                if let share = Self.demoShare {
+                    // The share sheet's SwiftUI screen on its own, over the made-up fleet, for the pictures.
+                    ShareSheetView(model: share).preferredColorScheme(Self.demoScheme)
+                } else if foreground {
                     SharedApp().ignoresSafeArea()
                 } else {
                     Color(uiColor: .systemBackground).ignoresSafeArea()

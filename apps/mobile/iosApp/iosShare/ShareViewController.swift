@@ -1,10 +1,11 @@
 import Intents
 import Shared
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// The share extension's principal class: loads the pictures and files another app shared, then shows the shared
-/// Compose screen (ShareViewController.kt) to send them to a session. The session the system suggested in the share
+/// The share extension's principal class: loads the pictures and files another app shared, then shows the share
+/// sheet's SwiftUI screen (ShareSheetView.swift, driven by the shared Kotlin in ShareSheet.kt) to send them to a session. The session the system suggested in the share
 /// sheet's top row (an INSendMessageIntent the app donated) is picked to start with.
 final class ShareViewController: UIViewController {
     /// As many pictures, and as many files, as a message takes, and as the activation rule lets through.
@@ -83,10 +84,12 @@ final class ShareViewController: UIViewController {
     }
 
     private func show(_ items: SharedItems, suggested: String?) {
-        let screen = ShareViewControllerKt.ShareViewController(
+        var sheet: ShareSheet?
+        sheet = ShareViewControllerKt.shareSheet(
             items: items,
             suggested: suggested
         ) { [weak self] sent in
+            sheet?.close()
             guard let self, let context = self.extensionContext else { return }
             self.finished = true
             let share = self.share
@@ -104,6 +107,8 @@ final class ShareViewController: UIViewController {
                 DispatchQueue.main.sync { Self.end(share) }
             }
         }
+        guard let sheet else { return }
+        let screen = UIHostingController(rootView: ShareSheetView(model: ShareSheetModel(sheet)))
         addChild(screen)
         screen.view.frame = view.bounds
         screen.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
