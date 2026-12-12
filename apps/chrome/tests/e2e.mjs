@@ -421,7 +421,11 @@ async function invite(path, when) {
   check(await frame.locator('.invite-tab', { hasText: 'Checkout · 127.0.0.1:8123' }).isVisible(), "the invitation names the tab by its title");
   if (when === 'connected')
     await shoot(panel, 'panel-invite', false);
-  await frame.getByRole('combobox', { name: 'Agent' }).click();
+  // Opened from the keyboard (↓ on the field), as a person can. In CI a click here now and then found the field's own
+  // label at the field's centre for the whole timeout, though nothing draws it there (sc-12408).
+  const agent = frame.getByRole('combobox', { name: 'Agent' });
+  await agent.focus();
+  await agent.press('ArrowDown');
   // The list opens with the focus in its search: typing keeps the sessions that match.
   await frame.locator('.select-search:focus').waitFor();
   if (when === 'connected')
