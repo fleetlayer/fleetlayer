@@ -1,0 +1,108 @@
+/* Reviewing a page's audio or video file (review.js, sc-12396): the player, a timeline with the comments on it, the
+   comment being written and the drafts, then Send. Pages' own tokens and buttons; flat, on rules. */
+
+.review { display: grid; gap: var(--space-sm); padding: var(--space-md) 0 var(--space-xl); }
+.review[hidden] { display: none; }
+.review-back { justify-self: start; font-size: var(--text-sm); color: var(--color-ink-2); text-decoration: none; }
+.review-back::before { content: "\2190\00a0"; }
+@media (hover: hover) { .review-back:hover { color: var(--color-ink); text-decoration: underline; text-underline-offset: 3px; } }
+.review-title { font-size: var(--text-2xl); }
+
+/* The player, and the marks drawn over a video's frame. */
+.review-stage { position: relative; }
+.review-stage.is-video video { display: block; width: 100%; max-height: 70vh; background: var(--color-backdrop); border-radius: var(--radius-md); }
+.review-stage.is-audio audio { display: none; }
+.review-marks { position: absolute; inset: 0; cursor: crosshair; touch-action: none; }
+.review { --review-mark: var(--color-accent); --review-mark-halo: var(--color-on-accent); }
+
+.review-transport { display: flex; align-items: center; gap: var(--space-xs); flex-wrap: wrap; }
+.review-play { min-width: 5rem; }
+.review-clock { font-variant-numeric: tabular-nums; font-size: var(--text-sm); }
+.review-total { color: var(--color-ink-3); }
+.review-keys { margin-left: auto; font-size: var(--text-sm); color: var(--color-ink-2); }
+.review-keys summary { cursor: pointer; }
+.review-keys dl { display: grid; grid-template-columns: auto 1fr; gap: var(--space-3xs) var(--space-xs); margin: var(--space-2xs) 0 0; }
+.review-keys dt { display: flex; gap: var(--space-3xs); }
+.review-keys dd { margin: 0; }
+.review kbd {
+  font-family: var(--font-mono); font-size: var(--text-xs); padding: 0 0.35rem;
+  border: 1px solid var(--color-rule-2); border-radius: 4px; background: var(--color-surface-2); color: var(--color-ink);
+}
+
+/* The timeline: the track, comments pinned to it, a dragged range and the playhead. */
+.review-timeline {
+  position: relative; height: 2.5rem; border: 1px solid var(--color-rule); border-radius: var(--radius-sm);
+  background: var(--color-surface-2); cursor: pointer; touch-action: none; overflow: hidden;
+}
+.review-timeline:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+.review-range { position: absolute; top: 0; bottom: 0; background: var(--color-accent-soft); border-inline: 2px solid var(--color-accent); pointer-events: none; }
+.review-head { position: absolute; top: 0; bottom: 0; left: 0; width: 2px; margin-left: -1px; background: var(--color-ink); pointer-events: none; }
+.review-pins { position: absolute; inset: 0; pointer-events: none; }
+.review-pin {
+  position: absolute; bottom: 0; width: 2px; height: 55%; margin-left: -1px; padding: 0; border: 0;
+  background: var(--color-accent); pointer-events: auto; cursor: pointer;
+}
+.review-pin::after { content: ""; position: absolute; inset: 0 -6px; }
+.review-pin.is-range { height: 0.35rem; margin-left: 0; border-radius: 2px; }
+.review-pin:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+
+.review-tool-row { display: flex; align-items: center; gap: var(--space-xs); flex-wrap: wrap; }
+.review-hint { font-size: var(--text-sm); color: var(--color-ink-3); }
+
+/* The comment being written. */
+.review-composer { display: grid; gap: var(--space-2xs); padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); }
+.review-about { display: flex; align-items: center; gap: var(--space-2xs); flex-wrap: wrap; font-size: var(--text-sm); color: var(--color-ink-2); min-height: var(--control-h-sm); }
+.review-composer-row { display: flex; gap: var(--space-2xs); align-items: flex-end; }
+.review-box { flex: 1; min-width: 0; resize: vertical; }
+.review .tag {
+  display: inline-flex; align-items: center; height: 1.5rem; padding: 0 var(--space-2xs);
+  border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm); font-size: var(--text-xs); color: var(--color-ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The drafts. */
+.review-list-title { font-size: var(--text-lg); padding-top: var(--space-sm); }
+.review-empty { color: var(--color-ink-3); font-size: var(--text-sm); }
+.review-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.review-list[hidden] { display: none; }
+.review-item { display: grid; gap: var(--space-3xs); padding: var(--space-xs) 0; border-bottom: 1px solid var(--color-rule); }
+.review-item:first-child { border-top: 1px solid var(--color-rule); }
+.review-item.is-current { background: var(--color-accent-soft); }
+.review-item-top { display: flex; align-items: center; gap: var(--space-2xs); flex-wrap: wrap; }
+.review-when {
+  padding: 0; border: 0; background: none; font: inherit; font-size: var(--text-sm); font-weight: 600;
+  color: var(--color-accent); font-variant-numeric: tabular-nums; cursor: pointer;
+}
+.review-when:disabled { color: var(--color-ink-2); cursor: default; }
+.review-when:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; border-radius: 2px; }
+.review-item-actions { margin-left: auto; display: flex; gap: var(--space-3xs); }
+.review-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-still { max-width: min(100%, 20rem); border-radius: var(--radius-sm); border: 1px solid var(--color-rule); }
+
+.review-note { resize: vertical; }
+.review textarea.input { height: auto; min-height: var(--control-h); padding: var(--space-2xs) var(--space-xs); font: inherit; line-height: 1.5; }
+.review-send-row { display: flex; justify-content: flex-end; }
+
+/* Lines under the comments: each of its kind. */
+.review .notice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); padding: var(--space-xs); border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.45; overflow-wrap: anywhere; }
+.review .notice[hidden] { display: none; }
+.review .notice.is-ok { background: var(--color-ok-soft); color: var(--color-ink); }
+.review .notice.is-info { background: var(--color-accent-soft); color: var(--color-ink); }
+.review .notice.is-warn { background: var(--color-warn-soft); color: var(--color-warn-ink); }
+.review .notice.is-bad { background: var(--color-bad-soft); color: var(--color-bad); }
+
+/* The Review button under a page's player, and a review in the chat. */
+.prose figure .review-open { margin-top: var(--space-2xs); }
+.review-card { display: grid; gap: var(--space-3xs); padding: var(--space-2xs) var(--space-xs); border-left: 2px solid var(--color-accent); font-size: var(--text-sm); }
+.review-card-title { font-weight: 600; }
+.review-card-note { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-card ol { margin: 0; padding-left: 1.25rem; display: grid; gap: var(--space-3xs); }
+.review-card a { font-variant-numeric: tabular-nums; }
+
+@media (max-width: 40rem) {
+  .review-composer-row { flex-direction: column; align-items: stretch; }
+  .review-keys { margin-left: 0; width: 100%; }
+}
+/* The keys are for a keyboard: a touch screen goes without the list. */
+@media (hover: none) { .review-keys { display: none; } }
+@media (prefers-reduced-motion: reduce) { .review-item { transition: none; } }

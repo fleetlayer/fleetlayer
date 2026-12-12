@@ -367,6 +367,39 @@
         : s === "gone" ? (state.canResume ? "Sends once it's resumed" : "Sends once it's running again") : `Message ${session}`;
     }
 
+    // A review sent from this page (review.js): its file and comments, each moment a link that opens the review there.
+    function reviewEl(r, note) {
+      const d = el("div", "review-card");
+      const n = r.comments.length;
+      d.append(el("span", "review-card-title", `Review of ${r.file.split("/").pop()}: ${n} ${n === 1 ? "comment" : "comments"}`));
+      if (note) d.append(el("p", "review-card-note", note));
+      const ol = el("ol");
+      const time = (ms) => {
+        const t = Math.floor(ms / 100);
+        const h = Math.floor(t / 36000);
+        const mm = Math.floor(t / 600) % 60;
+        const ss = String(Math.floor(t / 10) % 60).padStart(2, "0");
+        return h ? `${h}:${String(mm).padStart(2, "0")}:${ss}.${t % 10}` : `${mm}:${ss}.${t % 10}`;
+      };
+      for (const c of r.comments) {
+        const li = el("li");
+        if (c.at != null) {
+          const a = el("a", "", c.end != null ? `${time(c.at)}–${time(c.end)}` : time(c.at));
+          const u = new URL(location.href);
+          u.searchParams.set("review", r.file);
+          u.searchParams.set("t", (c.at / 1000).toFixed(1));
+          a.href = u.pathname + u.search;
+          a.dataset.reviewFile = r.file;
+          a.dataset.reviewAt = String(c.at);
+          li.append(a, " ");
+        }
+        li.append(el("span", "", c.text));
+        ol.append(li);
+      }
+      d.append(ol);
+      return d;
+    }
+
     function quoteEl(q) {
       const d = el("div", "quote");
       d.append(el("span", "qt", q.text));
@@ -397,10 +430,12 @@
         if (m.outside) meta.append(el("span", "msg-other", "outside data"));
         box_.append(meta);
         if (m.quote) box_.append(quoteEl(m.quote));
+        // A review's note goes in its card, before the comments, as the agent reads it.
+        if (m.review) box_.append(reviewEl(m.review, m.text));
         const bubble = el("div", "bubble");
         if (person) bubble.textContent = m.text;
         else bubble.innerHTML = m.html || "";
-        if (!person || m.text) box_.append(bubble);
+        if (!person || (m.text && !m.review)) box_.append(bubble);
         if (m.attachments && m.attachments.length) box_.append(sentAttachments(m));
         if (m.state === "waiting") box_.append(el("span", "msg-state wait", "Waiting to send"));
         if (m.state === "failed") box_.append(el("span", "msg-state fail", `Not sent: ${m.error || "refused"}`));

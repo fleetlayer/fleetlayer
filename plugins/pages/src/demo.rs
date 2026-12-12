@@ -95,6 +95,31 @@ The opening has no sound yet: pick a voice and it goes on next.
 ![Opening shot, first cut](voices/opening.webm)
 ";
 
+/// A cut to review (sc-12396): the opening clip, with the page's chat, where one review has gone and been answered.
+const CUT: &str = "---
+session: qa@build-server
+---
+# Opening shot, second cut
+
+The square now crosses at half speed. Review it and say what to change.
+
+![Opening shot, second cut](opening.webm)
+";
+
+/// The cut's chat: Sam's first review, with a marked frame, and the agent's answer.
+const CUT_CHAT: &str = r#"{"messages": [
+  {"id": "demo-r1", "at": "2026-11-25T14:02:00Z", "from": "person:sam", "state": "sent", "to": "qa@build-server",
+   "text": "First pass.",
+   "review": {"file": "opening.webm", "comments": [
+     {"at": 400, "text": "It starts moving before the screen has settled."},
+     {"at": 1200, "end": 2100, "text": "Too fast through the middle: half speed here."},
+     {"at": 2600, "mark": {"shape": "box", "x": 610, "y": 300, "w": 220, "h": 380}, "picture": 1,
+      "text": "The square lands off the grid: line it up with this column."}]},
+   "attachments": [{"name": "picture-1.jpg", "kind": "picture", "bytes": 41210}]},
+  {"id": "demo-r2", "at": "2026-11-25T14:09:00Z", "from": "qa@build-server",
+   "text": "Second cut is up: the square waits 0.5 s, crosses at half speed and stops on the column."}
+]}"#;
+
 /// The opening shot's clip: three seconds of an indigo square crossing a grey mock screen, 640×360 VP9, made with
 /// ffmpeg (two `color` sources, `drawbox` for the screen, `overlay=x='56+t*140'` for the square).
 const OPENING: &[u8] = include_bytes!("demo-opening.webm");
@@ -226,6 +251,11 @@ pub fn make(root: &Path, state: &Path) -> anyhow::Result<history::History> {
     std::fs::write(voices.join("voices/bright.wav"), silence(61))?;
     std::fs::write(voices.join("voices/opening.webm"), OPENING)?;
     std::fs::write(voices.join("index.md"), VOICES)?;
+    let cut = space.join("2026-11-25-opening-cut");
+    std::fs::create_dir_all(&cut)?;
+    std::fs::write(cut.join("opening.webm"), OPENING)?;
+    std::fs::write(cut.join("index.md"), CUT)?;
+    rec(&cut, "2026-11-25-opening-cut", "disk", "2026-11-25T14:10:00Z")?;
     rec(&voices, "2026-11-26-narration-voices", "disk", "2026-11-26T16:30:00Z")?;
     Ok(h)
 }
@@ -264,6 +294,7 @@ async fn chat(dir: &Path) -> anyhow::Result<Arc<crate::chat::Chat>> {
     let chats = dir.join("state/chats/demo");
     std::fs::create_dir_all(&chats)?;
     std::fs::write(chats.join("2026-11-28-signing-qa.json"), CHAT)?;
+    std::fs::write(chats.join("2026-11-25-opening-cut.json"), CUT_CHAT)?;
     let control = crate::chat::Control::new(&crate::chat::ControlConfig { url, token_file: token }, dir)?;
     let chat = Arc::new(crate::chat::Chat::new(control, &dir.join("state"))?);
     chat.read_fleet().await;

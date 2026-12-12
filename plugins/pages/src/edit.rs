@@ -579,7 +579,7 @@ async fn tell_agent(app: &App, person: &auth::Person, space: &str, folder: &str,
             person.tenant.clone(),
             &session,
             text.to_string(),
-            None,
+            crate::chat::About::Page,
             untrusted,
             vec![],
         )
