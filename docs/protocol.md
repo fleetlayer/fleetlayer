@@ -320,7 +320,9 @@ The node calls ACP's own `session/list`. Each entry is ACP's session info with F
   its styles, about every 15 seconds: `empty`, `draft` (text someone typed and hasn't sent), `suggestion` (only the
   grey suggestion Claude Code draws on an empty prompt, in SGR 2, which a plain-text screen shows as if typed) or
   `unknown` (no input line shows: a menu or a dialog is over it). A session waiting on a prompt keeps its last reading.
-  Absent when the node doesn't read the session's input line: only Claude Code's, through a manager with `keys: true`.
+  Codex's box (its shaded band from `›`, sc-12680) is `empty` while it shows only its dim placeholder. Absent when the
+  node doesn't read the session's input line: it reads Claude Code's and Codex's, through a manager with `keys: true`.
+  A close refuses over a `draft` for both.
   A plugin's value is replaced.
 
 ### Project groups: `groups`

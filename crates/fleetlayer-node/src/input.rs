@@ -3,8 +3,8 @@
 //! an empty prompt, which reads the same in a plain-text screen. A close refuses over a draft (`act::no_draft`, read
 //! fresh then); this keeps the list's view current, about every [`EVERY`].
 //!
-//! Only sessions whose input line the node reads (`act::reads_input`: Claude Code, through a session manager that
-//! shows its screen). A session waiting on a prompt keeps its last reading: the dialog is drawn over the box, and
+//! Only sessions whose input line the node reads (`act::reads_input`: Claude Code and Codex, through a session manager
+//! that shows its screen). A session waiting on a prompt keeps its last reading: the dialog is drawn over the box, and
 //! what was typed is still under it.
 
 use std::sync::Arc;
@@ -57,7 +57,8 @@ pub async fn read_session(node: &Node, session: &crate::sessions::Session, peer:
     let lock = node.registry.keys_lock(&session.session_id);
     let Ok(_keys) = lock.try_lock() else { return };
     let Ok(shown) = crate::act::screen(peer, session.manager_session_id(), true).await else { return };
-    let state = crate::act::input_state(&shown).map_or(ext::InputState::Unknown, |(s, _)| s);
+    let harness = session.meta.harness.as_deref().unwrap_or("claude");
+    let state = crate::act::input_state(&shown, harness).map_or(ext::InputState::Unknown, |(s, _)| s);
     node.registry.set_input(&session.session_id, state).await;
     resolve_left(node, session, state);
     claim_put_back(node, session, state, &shown);
