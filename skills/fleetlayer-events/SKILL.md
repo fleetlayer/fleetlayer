@@ -76,7 +76,9 @@ fleetlayer unsubscribe infrastructure-alerts
   the workflows the setup workflow continued into too: don't poll CircleCI after the setup's result; a workflow held for an approval sends nothing, so it ends at
   `--within` saying nothing failed and it's most likely on hold). A job that fails in a CircleCI workflow still going
   wakes you at once too: the commit is red even if its workflow then waits at an approval job, so never ask for that
-  approval. A workflow the summary lists as
+  approval. When every CircleCI job has passed and the workflow waits at an approval job, you hear "green and waiting
+  at an approval job" at once, and the subscription ends: that's the result. Approve (or ask for the approval), then
+  subscribe again to hear the deploy. A workflow the summary lists as
   cancelled was usually replaced by a newer push: follow that commit with the command the summary gives. Every agent running `gh` as the same person shares one GitHub
   allowance (5,000 calls an hour), so never loop over `gh run watch`, `gh pr checks --watch` or `gh run list`. Check
   GitHub yourself once, only when the subscription tells you no result came. Where a repository has no webhook yet,

@@ -187,6 +187,31 @@ pub async fn failed_jobs_of_pending(
     Ok(out)
 }
 
+/// The commit's GitHub commit statuses stored in the last [`COMMIT_KEEP_MS`], oldest first: `(context, state,
+/// description)` (sc-12570).
+pub async fn commit_statuses(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    repo: &str,
+    sha: &str,
+) -> anyhow::Result<Vec<(String, String, String)>> {
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT json_extract(body, '$.context'), json_extract(body, '$.state'), json_extract(body, '$.description')
+         FROM events WHERE tenant = ? AND channel = ? AND at >= ? AND kind = 'github.status'
+           AND json_extract(body, '$.repository') = ? AND json_extract(body, '$.sha') = ?
+         ORDER BY id",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(now_ms() - COMMIT_KEEP_MS)
+    .bind(repo)
+    .bind(sha)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().filter_map(|(c, s, d)| Some((c?, s?, d.unwrap_or_default()))).collect())
+}
+
 /// End the subscriptions to a commit whose runs all completed: each is removed, except those of `keep` (targets its
 /// last result didn't reach), which get the deadline `retry_at` instead. Answers the targets removed.
 pub async fn end_commit_subscriptions(

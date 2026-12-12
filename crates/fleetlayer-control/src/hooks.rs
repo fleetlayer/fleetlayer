@@ -33,6 +33,9 @@ use crate::readers::{self, Reader, header};
 #[path = "hooks_circleci.rs"]
 mod circleci;
 
+#[path = "hooks_holds.rs"]
+mod holds;
+
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
@@ -390,7 +393,13 @@ async fn handle(app: Arc<App>, tenant: String, endpoint: db::Endpoint, event: Ev
         tracing::warn!("clearing {repo}'s missed deliveries: {e}");
     }
     let Some(run) = commit_run(&event) else {
-        return publish_other(&app, &tenant, event, &source).await;
+        // A CircleCI job on hold or passed: stored first, then read with the commit's other statuses (sc-12570).
+        let hold = holds::status_of(&event);
+        publish_other(&app, &tenant, event, &source).await;
+        if let Some((repo, sha)) = hold {
+            holds::tell_green_at_hold(&app, &tenant, &endpoint.channel, &repo, &sha).await;
+        }
+        return;
     };
     let channel = endpoint.channel.as_str();
     let commit = format!("{}@{}", run.repo, run.sha);
@@ -1240,6 +1249,8 @@ fn github_body(kind: &str, j: &Value) -> Value {
         // A commit status (CircleCI and others report each job as one): its job and state
         ("context", first(&["/context"]).filter(|_| kind == "status")),
         ("state", first(&["/state"]).filter(|_| kind == "status")),
+        // CircleCI's says an approval job is on hold (sc-12570)
+        ("description", first(&["/description"]).filter(|_| kind == "status")),
         (
             "url",
             first(&[

@@ -321,6 +321,13 @@ a workflow waits for an approval job (a hold before a deploy, say), not even whe
 when only CircleCI's workflows are left and nothing failed, that message says so: nothing failed, and the workflow is
 most likely on hold for an approval.
 
+A commit's GitHub statuses tell more, when GitHub's webhook sends them to the same channel (the **Statuses** event).
+CircleCI posts each job there, an approval job as pending and "on hold". As soon as a job is on hold and every other
+CircleCI job of the commit has passed, with nothing failed and no other run still going, the subscribers hear "green
+and waiting at an approval job", with its name. That's the result they waited for, so the subscription ends: after the
+approval, subscribe again to hear the deploy. A hold whose status a pipeline later patches to success, so the pull
+request's checks read green, still counts as on hold until CircleCI says it was approved.
+
 A workflow can also reach its approval job after some of its jobs failed, and then it never reports either. So each
 failed job reaches the commit's subscribers at once, as a failure that names the job and its workflow. When the
 subscription ends, a failed job of a workflow that hasn't reported makes the commit failing, never "nothing failed":
