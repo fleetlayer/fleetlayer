@@ -251,6 +251,7 @@ impl Plugin {
             for l in self.codex_local.lock().expect("codex_local").iter() {
                 let meta = SessionMeta {
                     harness: harness.clone(),
+                    address: l.address.clone(),
                     deliverable: Some(false),
                     status: Some(l.status),
                     model: l.model.as_deref().map(codex_model),

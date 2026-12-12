@@ -18,6 +18,8 @@ pub struct Local {
     pub cwd: Option<String>,
     pub model: Option<String>,
     pub status: Status,
+    /// Its terminal pane (`HERDR_PANE_ID` in the TUI's environment), so the node joins it to that pane and no other.
+    pub address: Option<String>,
 }
 
 /// The in-process sessions under `codex_home`: the rollouts a Codex process other than the app-server holds open,
@@ -25,8 +27,9 @@ pub struct Local {
 pub fn sessions(codex_home: &Path, served: &HashSet<String>) -> Vec<Local> {
     let root = codex_home.join("sessions");
     let mut out: BTreeMap<String, Local> = BTreeMap::new();
-    for path in held(&root) {
-        let Some(l) = read(&path) else { continue };
+    for (path, address) in held(&root) {
+        let Some(mut l) = read(&path) else { continue };
+        l.address = address;
         if !served.contains(&l.id) {
             out.insert(l.id.clone(), l);
         }
@@ -34,16 +37,29 @@ pub fn sessions(codex_home: &Path, served: &HashSet<String>) -> Vec<Local> {
     out.into_values().collect()
 }
 
-/// The rollouts under `root` that a running Codex TUI holds open (never the daemon's: `codex app-server`).
-fn held(root: &Path) -> Vec<PathBuf> {
-    open_files()
-        .into_iter()
-        .filter(|(args, _)| !args.contains("app-server"))
-        .flat_map(|(_, files)| files)
-        .filter(|f| is_rollout(root, f))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .collect()
+/// The rollouts under `root` that a running Codex TUI holds open (never the daemon's: `codex app-server`), each with
+/// the TUI's pane.
+fn held(root: &Path) -> Vec<(PathBuf, Option<String>)> {
+    let mut out = BTreeMap::new();
+    for p in open_files().into_iter().filter(|p| !p.args.contains("app-server")) {
+        for f in p.files.into_iter().filter(|f| is_rollout(root, f)) {
+            out.insert(f, p.pane.clone());
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// One of this user's Codex processes.
+struct Proc {
+    args: String,
+    files: Vec<PathBuf>,
+    /// `HERDR_PANE_ID` from its environment.
+    pane: Option<String>,
+}
+
+/// The pane ID in an environment's `NAME=value` entries.
+fn pane_of<'a>(env: impl Iterator<Item = &'a str>) -> Option<String> {
+    env.filter_map(|e| e.strip_prefix("HERDR_PANE_ID=")).find(|v| !v.is_empty()).map(str::to_string)
 }
 
 fn is_rollout(root: &Path, f: &Path) -> bool {
@@ -52,9 +68,9 @@ fn is_rollout(root: &Path, f: &Path) -> bool {
         && f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("rollout-"))
 }
 
-/// Each of this user's Codex processes: its command line and the files it has open.
+/// Each of this user's Codex processes: its command line, the files it has open and its pane.
 #[cfg(target_os = "linux")]
-fn open_files() -> Vec<(String, Vec<PathBuf>)> {
+fn open_files() -> Vec<Proc> {
     let me = my_uid();
     let Ok(procs) = std::fs::read_dir("/proc") else { return vec![] };
     let mut out = vec![];
@@ -76,7 +92,9 @@ fn open_files() -> Vec<(String, Vec<PathBuf>)> {
         let files = std::fs::read_dir(dir.join("fd"))
             .map(|fds| fds.flatten().filter_map(|fd| std::fs::read_link(fd.path()).ok()).collect())
             .unwrap_or_default();
-        out.push((args, files));
+        let env = std::fs::read(dir.join("environ")).unwrap_or_default();
+        let pane = pane_of(String::from_utf8_lossy(&env).split('\0'));
+        out.push(Proc { args, files, pane });
     }
     out
 }
@@ -87,9 +105,10 @@ fn my_uid() -> u32 {
     std::fs::metadata("/proc/self").map(|m| std::os::unix::fs::MetadataExt::uid(&m)).unwrap_or(u32::MAX)
 }
 
-/// Each of this user's Codex processes: its command line and the files it has open, from `lsof` and `ps`.
+/// Each of this user's Codex processes: its command line, the files it has open and its pane, from `lsof` and `ps`
+/// (`-E` adds a process's environment to its command line, for the user's own processes).
 #[cfg(not(target_os = "linux"))]
-fn open_files() -> Vec<(String, Vec<PathBuf>)> {
+fn open_files() -> Vec<Proc> {
     let user = std::env::var("USER").unwrap_or_default();
     let Ok(o) =
         std::process::Command::new("lsof").args(["-n", "-w", "-F", "pn", "-c", "codex", "-u", &user, "-a"]).output()
@@ -111,30 +130,37 @@ fn open_files() -> Vec<(String, Vec<PathBuf>)> {
         .into_iter()
         .map(|(pid, files)| {
             let args = std::process::Command::new("ps")
-                .args(["-o", "args=", "-p", &pid.to_string()])
+                .args(["-ww", "-E", "-o", "args=", "-p", &pid.to_string()])
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_default();
-            (args, files)
+            let pane = pane_of(args.split(' '));
+            Proc { args, files, pane }
         })
         .collect()
 }
 
 /// How much of a rollout's end is read for its status and model: a turn's last records are near the end.
 const TAIL: u64 = 256 * 1024;
+/// The most read of a rollout's first record (its session, with Codex's instructions).
+const FIRST: u64 = 1024 * 1024;
 
 /// A session from its rollout: the first record names it and its folder; the last task event says whether a turn is
 /// running, and the last turn context its model.
 pub fn read(path: &Path) -> Option<Local> {
     let mut f = std::fs::File::open(path).ok()?;
     let mut first = String::new();
-    std::io::BufReader::new(&f).read_line(&mut first).ok()?;
+    std::io::BufReader::new((&f).take(FIRST)).read_line(&mut first).ok()?;
     let meta: Value = serde_json::from_str(&first).ok()?;
     if meta["type"] != "session_meta" {
         return None;
     }
     let p = &meta["payload"];
-    let id = p["id"].as_str().filter(|s| !s.is_empty())?.to_string();
+    // An ID like every other session's, and the file's own: the transcript is found by the name's `-<id>.jsonl`.
+    let id = p["id"].as_str().filter(|id| crate::check_id(id).is_ok())?.to_string();
+    if !path.file_name()?.to_str()?.ends_with(&format!("-{id}.jsonl")) {
+        return None;
+    }
     // A subagent's thread shows on its parent's session, as the daemon's do.
     if p["source"].get("subagent").is_some() {
         return None;
@@ -144,7 +170,7 @@ pub fn read(path: &Path) -> Option<Local> {
     let mut tail = String::new();
     f.read_to_string(&mut tail).ok()?;
     let (status, model) = state(&tail);
-    Some(Local { id, cwd: p["cwd"].as_str().map(str::to_string), model, status })
+    Some(Local { id, cwd: p["cwd"].as_str().map(str::to_string), model, status, address: None })
 }
 
 /// Whether the rollout's last turn is running, and the model it last ran, from its tail.
@@ -170,6 +196,7 @@ mod tests {
 
     fn rollout(dir: &Path, lines: &[Value]) -> PathBuf {
         let p = dir.join("rollout-2026-12-12T19-45-57-t1.jsonl");
+        let _ = std::fs::remove_file(&p);
         std::fs::write(&p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
         p
     }
@@ -204,10 +231,21 @@ mod tests {
         assert!(read(&p).is_none());
         let p = rollout(d.path(), &[json!({"type": "response_item", "payload": {}})]);
         assert!(read(&p).is_none());
+        // An ID that isn't a session ID, or isn't the file's own, is no session.
+        let p = rollout(d.path(), &[json!({"type": "session_meta", "payload": {"id": "@w1:p1", "cwd": "/w"}})]);
+        assert!(read(&p).is_none());
+        let p = rollout(d.path(), &[json!({"type": "session_meta", "payload": {"id": "t2", "cwd": "/w"}})]);
+        assert!(read(&p).is_none(), "the file is t1's");
         let root = Path::new("/home/a/.codex/sessions");
         assert!(is_rollout(root, Path::new("/home/a/.codex/sessions/2026/12/12/rollout-x-t1.jsonl")));
         assert!(!is_rollout(root, Path::new("/home/a/.codex/sessions/2026/12/12/other.jsonl")));
         assert!(!is_rollout(root, Path::new("/home/a/elsewhere/rollout-x-t1.jsonl")));
+    }
+
+    #[test]
+    fn a_tuis_pane_comes_from_its_environment() {
+        assert_eq!(pane_of(["PATH=/bin", "HERDR_PANE_ID=w1:pM"].into_iter()).as_deref(), Some("w1:pM"));
+        assert_eq!(pane_of(["HERDR_PANE_ID=", "TERM=x"].into_iter()), None);
     }
 
     #[test]
