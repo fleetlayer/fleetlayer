@@ -1588,6 +1588,18 @@ impl Handler for Shared {
                     .map_err(|e| RpcError::internal(e.to_string()))??;
                 answer(&json!({"transcripts": list}))
             }
+            // A Codex session closed (its TUI gone, or listed by this plugin alone): let go of its thread (sc-12601).
+            acp::method::SESSION_CLOSE if kind == Kind::Codex => {
+                let id =
+                    p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;
+                if check_id(id).is_err() {
+                    return Err(RpcError::invalid_params("sessionId"));
+                }
+                plugin.codex.release(id).await.map_err(RpcError::refused)?;
+                tracing::info!(thread = %id, "let go of a closed Codex thread");
+                peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+                Ok(json!({}))
+            }
             ext::method::HARNESS_PREPARE => {
                 let r: ext::HarnessPrepare = params(p)?;
                 if r.harness != kind.name() {

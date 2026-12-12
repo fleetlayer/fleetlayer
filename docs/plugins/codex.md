@@ -74,7 +74,12 @@ Search covers the newest 300 sessions.
 - Each folder it trusts is recorded in `trusted.json` in its state folder. A start that fails takes that folder's
   entry back if that start added it (never one a running session relies on), and `install: false` takes back every
   entry it added. A folder you had trusted yourself is never touched. To remove one by hand, delete its table.
-- **Resuming by ID** opens the existing thread through the daemon, as above.
+- **Resuming by ID** opens the existing thread through the daemon, as above, however the session first started. A
+  long thread can take the plugin a while to list: until it does, the session shows as its tab, and the two become one
+  once it's listed.
+- **Closing a session** lets go of its thread: the plugin unsubscribes, so Codex's daemon unloads it once nothing else
+  holds it (`thread_unload_delay_secs`, a minute by default) and the session leaves the list. A thread still loaded
+  five minutes later has another holder, such as a TUI you resumed by hand, and is followed again.
 
 Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`.
 

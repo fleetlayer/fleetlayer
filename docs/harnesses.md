@@ -33,7 +33,8 @@ Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it
 question and its sign-in, and
 Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
 leaving the tab open for it. Codex 0.177.1 also opens its status panel when it starts, though nothing asked for it:
-the start closes it with Esc, once, before any prompt goes in.
+a start or resume closes it with Esc, once, before any prompt goes in. Both checks read the session's screen through
+its pane until the harness plugin lists it, which can take a while for a long Codex thread.
 
 A Claude Code session starts and resumes on the account with the most room, by the newest usage readings, when the
 node runs ai-auth ([Claude accounts](guides/ai-accounts.md)): the node passes that account to the agent as it opens
