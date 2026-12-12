@@ -30,6 +30,10 @@ TLS for it (Caddy, Traefik, a Cloudflare tunnel), you don't need this.
   paired phone, so the control plane keeps serving with that key and reports itself degraded in `/healthz`, naming the
   file, until it's private again. Set `fsGroupChangePolicy: OnRootMismatch` on the pod (or leave `fsGroup` out) and
   `chmod 600` the files in `tls.dir` once. If someone else could have read the certificate's key, change it as above.
+- **More than two new certificates in 30 days is reported.** Renewals come about every 60 days, so a third within 30
+  days means something orders one when none is due, such as a restart that lost the key or the stored certificate.
+  `/healthz` reports the control plane degraded until the count drops back. Each one counts against the CA's weekly
+  limit. The times are kept in the store beside the certificate, so a restart doesn't forget them.
 - **A key file any user can read or change stops the control plane from starting** (mode 644, say): it may have been
   copied, so it's neither served nor replaced. `chmod 600` it to keep it, or remove it to start over with a new key.
   A link, or anything that isn't a plain file, where a key or the ACME account should be stops it too, so nothing is

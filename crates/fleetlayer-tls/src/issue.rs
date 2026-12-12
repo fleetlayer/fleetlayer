@@ -23,6 +23,12 @@ use crate::store::{Store, loose, read_private, refuse_unsafe, write_private};
 const MAX_SLEEP: Duration = Duration::from_secs(6 * 3600);
 /// The first retry after a failure, doubled each time up to [`MAX_SLEEP`].
 const FIRST_RETRY: Duration = Duration::from_secs(60);
+/// How far back `/healthz` counts the certificates issued for the same names, and how many it allows there: renewals
+/// come about every 60 days, so more than two in 30 days means something orders a new one when none is due (a restart
+/// that lost the key or the stored chain, as fleetlayer.link's relay did at every restart for days before 10 Dec
+/// 2026). Each counts against the CA's weekly limit for the domain.
+const ISSUED_WINDOW: u64 = 30 * 86_400;
+const ISSUED_MAX: usize = 2;
 /// How long the CA has to check the names and to issue.
 const ORDER_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -71,6 +77,9 @@ pub struct Tls {
     resolver: Arc<Resolver>,
     store: Arc<dyn Store>,
     status: watch::Sender<Status>,
+    /// When the certificates for these names were issued, within [`ISSUED_WINDOW`]: kept in the store beside the chain,
+    /// so a restart doesn't forget them.
+    issued: std::sync::Mutex<Vec<u64>>,
 }
 
 /// The certificate the store holds and whether this machine has its key.
@@ -97,6 +106,7 @@ impl Tls {
             eab: settings.eab,
             store,
             status: watch::Sender::new(Status::Waiting { since: now(), last_error: None, next_try: None }),
+            issued: std::sync::Mutex::new(vec![]),
         });
         // A link where a key should be, or a key any user could have copied: refuse to start rather than serve it or
         // order a new certificate over it.
@@ -109,7 +119,27 @@ impl Tls {
     /// What `/healthz` should report as degraded: a key or account file others can read (fsGroup's default policy on
     /// Kubernetes loosens every file at each mount). It's still used, so the certificate keeps the pin paired phones
     /// check; it clears once the file is private again.
+    /// Also more than [`ISSUED_MAX`] certificates issued for these names within [`ISSUED_WINDOW`].
     pub fn problems(&self) -> Vec<String> {
+        let mut out = self.issued_problem().into_iter().collect::<Vec<_>>();
+        out.extend(self.loose_files());
+        out
+    }
+
+    fn issued_problem(&self) -> Option<String> {
+        let since = now().saturating_sub(ISSUED_WINDOW);
+        let n = self.issued.lock().expect("issued").iter().filter(|t| **t >= since).count();
+        (n > ISSUED_MAX).then(|| {
+            format!(
+                "tls: {n} new certificates for {} in the last 30 days, where renewals explain at most {ISSUED_MAX}. \
+                 Something orders one when none is due, often a restart that lost the key or the stored certificate, \
+                 and each counts against the CA's weekly limit",
+                self.names.join(", ")
+            )
+        })
+    }
+
+    fn loose_files(&self) -> Vec<String> {
         self.private_files()
             .into_iter()
             .filter_map(|(what, path)| {
@@ -188,6 +218,7 @@ impl Tls {
     /// Installs what the store and the key directory hold, renews it when it's due, and says how long to wait before
     /// looking again.
     async fn step(&self) -> anyhow::Result<Duration> {
+        self.note_issued(None).await;
         let found = self.load().await?;
         if let Some(found @ Found { usable: Some(key), .. }) = &found {
             self.resolver.install(key.clone());
@@ -204,6 +235,7 @@ impl Tls {
         }
         let replaces = found.as_ref().filter(|f| f.same_names).map(|f| f.chain[0].clone());
         let (key, not_after) = self.issue(&account, replaces).await?;
+        self.note_issued(Some(now())).await;
         let pin = pin(&key.cert[0])?;
         self.resolver.install(key);
         self.status.send_replace(Status::Ready { not_after, pin, last_error: None });
@@ -218,6 +250,33 @@ impl Tls {
         use sha2::Digest;
         let id = hex::encode(sha2::Sha256::digest(self.directory.as_bytes()));
         (self.dir.join(format!("account-{}.key", &id[..16])), self.dir.join(format!("account-{}.json", &id[..16])))
+    }
+
+    fn issued_key(&self) -> String {
+        format!("issued {} {}", self.directory, self.names.join(","))
+    }
+
+    /// Reads when the certificates for these names were issued (within [`ISSUED_WINDOW`]) and, with `new`, adds one. A
+    /// store that can't be read or written costs only the count, never the certificate.
+    async fn note_issued(&self, new: Option<u64>) {
+        let key = self.issued_key();
+        let mut list: Vec<u64> = match self.store.get(&key).await {
+            Ok(v) => v.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            Err(e) => {
+                tracing::warn!(error = %e, "tls: can't read when certificates were issued");
+                self.issued.lock().expect("issued").clone()
+            }
+        };
+        let since = now().saturating_sub(ISSUED_WINDOW);
+        list.retain(|t| *t >= since);
+        if let Some(t) = new {
+            list.push(t);
+            let json = serde_json::to_string(&list).unwrap_or_default();
+            if let Err(e) = self.store.put(&key, &json).await {
+                tracing::warn!(error = %e, "tls: can't keep when the certificate was issued");
+            }
+        }
+        *self.issued.lock().expect("issued") = list;
     }
 
     fn chain_key(&self) -> String {
@@ -514,6 +573,43 @@ mod tests {
         assert_eq!(expected.len(), 43);
         let other = rcgen::KeyPair::generate().unwrap();
         assert_ne!(pin(cert(&other).der()).unwrap(), expected);
+    }
+
+    /// More certificates for the relay's own name than renewals explain is a problem in `/healthz`, counted across
+    /// restarts (sc-12385): fleetlayer.link ordered one at every restart for days and nothing said so.
+    #[tokio::test]
+    async fn more_new_certificates_than_renewals_explain_is_reported_across_restarts() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(crate::store::DirStore::new(dir.path().join("store")));
+        let start = || {
+            Tls::new(
+                Settings {
+                    names: vec!["k7m2qx4fpa.example.com".to_owned()],
+                    directory: "https://acme.invalid/directory".to_owned(),
+                    dir: dir.path().join("tls"),
+                    acme_root: None,
+                    eab: None,
+                },
+                store.clone(),
+            )
+            .unwrap()
+        };
+        let tls = start();
+        // One issued two months ago (out of the window), then two lately: a renewal and one more is still fine.
+        let old = now() - 60 * 86_400;
+        store.put(&tls.issued_key(), &serde_json::to_string(&[old]).unwrap()).await.unwrap();
+        tls.note_issued(Some(now() - 86_400)).await;
+        tls.note_issued(Some(now())).await;
+        assert!(tls.problems().is_empty(), "{:?}", tls.problems());
+        // A restart that orders another: three in 30 days, remembered by the next start too.
+        let tls = start();
+        tls.note_issued(Some(now())).await;
+        let again = start();
+        again.note_issued(None).await;
+        let problems = again.problems();
+        assert!(problems.len() == 1 && problems[0].contains("3 new certificates"), "{problems:?}");
+        let kept: Vec<u64> = serde_json::from_str(&store.get(&tls.issued_key()).await.unwrap().unwrap()).unwrap();
+        assert!(!kept.contains(&old), "older ones are dropped");
     }
 
     #[tokio::test]

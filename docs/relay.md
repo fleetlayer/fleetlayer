@@ -136,6 +136,10 @@ released for being idle. The relay's page names the address abuse reports go to.
   (renewal starts a month before), or when its TLS key or ACME account files can be read by their group. Those are
   still used, so a pod's `fsGroup` doesn't make it order a new certificate at every restart: set
   `fsGroupChangePolicy: OnRootMismatch` and `chmod 600` them once. A file any user can read stops the start instead.
+  It also answers 503 when more than two new certificates were issued for the relay's own name in the last 30 days.
+  Renewals come about every 60 days, so a third means something orders one when none is due, such as a restart that
+  lost the key or the stored certificate. Each one counts against Let's Encrypt's weekly limit. The count is kept with
+  the certificate, so restarts don't reset it.
   It's served on the relay's own name over TLS, so a relay that can't get its certificate doesn't answer at all: the
   uptime check fails either way.
 - **An end-to-end check through a control plane.** A control plane that uses the relay serves its own `/healthz` at
