@@ -1387,10 +1387,12 @@ pub async fn stopped_starts(db: &Db, since: i64) -> anyhow::Result<Vec<(String, 
 }
 
 pub async fn unsubscribe(db: &Db, tenant: &str, s: &Subscription) -> anyhow::Result<bool> {
-    // Its own subscriptions by its tab, or by the session that made them (a renamed session's).
+    // Its own subscriptions by its tab, or by the session that made them (a renamed session's). A row made under the
+    // session's ID address before the plane knew the session has no `session`: its target is the session (sc-12470).
     let session = session_subject(db, tenant, &s.target).await;
     let n = sqlx::query(
-        "DELETE FROM subscriptions WHERE tenant = ? AND channel = ? AND subject IS ? AND (target = ? OR session = ?)",
+        "DELETE FROM subscriptions WHERE tenant = ? AND channel = ? AND subject IS ?
+         AND (target = ? OR COALESCE(session, target) = ?)",
     )
     .bind(tenant)
     .bind(&s.channel)
@@ -1537,11 +1539,11 @@ pub async fn matched(
     .await?;
     let mut out = vec![];
     for r in rows.iter().filter(|r| Subscription::filters_of(r).wants(e)) {
-        let running = match r.get::<Option<String>, _>("session") {
-            Some(session) => running_name(db, tenant, &session).await,
-            None => None,
-        };
         let target: String = r.get("target");
+        // A target that is a session's ID address is that session, whether or not the plane knew it then (sc-12470):
+        // it hears under the name it goes by now. A tab address names no session ID, so it stays as it is.
+        let session = r.get::<Option<String>, _>("session").unwrap_or_else(|| target.clone());
+        let running = running_name(db, tenant, &session).await;
         let admin_made: bool = r.get("admin_made");
         out.push(Matched {
             to: running.unwrap_or_else(|| target.clone()),
@@ -2738,5 +2740,34 @@ mod tests {
         // Gone: to the tab, as before, which a fresh session there gets.
         replace_sessions(&db, t, "n", &[live("s2", "ci")]).await.unwrap();
         assert_eq!(targets(&db, t, &e, None).await.unwrap(), vec!["ci@n"]);
+    }
+
+    #[tokio::test]
+    async fn a_subscription_made_under_a_sessions_id_is_its_own_once_it_has_a_tab() {
+        let db = open_memory().await.unwrap();
+        let t = DEFAULT_TENANT;
+        // Made by its ID address before the plane knew the session: no `session` recorded (sc-12470).
+        let s = Subscription {
+            channel: "ci".into(),
+            subject: Some("repo@branch".into()),
+            target: "s1@n".into(),
+            ..Default::default()
+        };
+        subscribe(&db, t, &s).await.unwrap();
+        let live = serde_json::json!({"sessionId": "s1", "meta": {"tab": "policy", "running": true}});
+        replace_sessions(&db, t, "n", &[live]).await.unwrap();
+        let e = fleetlayer_protocol::ext::Event {
+            channel: "ci".into(),
+            kind: "ci.done".into(),
+            subject: Some("repo@branch".into()),
+            at: jiff::Timestamp::now(),
+            dedupe_key: None,
+            summary: "done".into(),
+            body: serde_json::Value::Null,
+        };
+        assert_eq!(targets(&db, t, &e, Some("repo@branch")).await.unwrap(), vec!["policy@n"], "heard by its name");
+        let by_tab = Subscription { target: "policy@n".into(), ..s.clone() };
+        assert!(unsubscribe(&db, t, &by_tab).await.unwrap(), "undone by its name");
+        assert!(targets(&db, t, &e, Some("repo@branch")).await.unwrap().is_empty());
     }
 }

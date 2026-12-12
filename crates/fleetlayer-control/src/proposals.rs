@@ -135,7 +135,8 @@ pub async fn outside_sources(app: &App, tenant: &str, who: &str) -> anyhow::Resu
     // Watches are kept by session ID, and a subscription remembers the session that made it (sc-9581).
     let me = crate::db::session_subject(db, tenant, who).await;
     let subscribed: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT channel FROM subscriptions WHERE tenant = ? AND (target = ? OR session = ?) ORDER BY channel",
+        "SELECT DISTINCT channel FROM subscriptions WHERE tenant = ? AND (target = ? OR COALESCE(session, target) = ?)
+         ORDER BY channel",
     )
     .bind(tenant)
     .bind(who)
