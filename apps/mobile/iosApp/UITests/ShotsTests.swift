@@ -26,7 +26,9 @@ final class ShotsTests: XCTestCase {
         Screen(name: "signin", arguments: ["-fresh"], shows: "Use a device token"),
         Screen(name: "first-sessions", arguments: ["-demoFleet", "one"], shows: "Your sessions show up here"),
         Screen(name: "first-machines", arguments: ["-demoFleet", "one", "-place.tab", "2"], shows: "laptop"),
-        Screen(name: "sessions", arguments: [], shows: "Paused for usage until"),
+        // The Usage tab comes with the fleet's readings, so it's waited for too: build 5480 caught the list half-loaded,
+        // a spinner and an offline row, with no Usage tab.
+        Screen(name: "sessions", arguments: [], shows: "Paused for usage until", picture: "Usage"),
         // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
         Screen(name: "sessions-icons", arguments: ["-demoIcons"], shows: "Writing the invoice export"),
         Screen(name: "conversation", arguments: ["-place.sessions", "planning-1@server"], shows: "Why do some rows show twice?"),
