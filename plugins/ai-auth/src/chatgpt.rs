@@ -295,6 +295,28 @@ pub async fn renew(bin: &str, home: &Path) -> Result<SignedIn, String> {
     Ok(SignedIn { access, tokens, expires_at, plan, email })
 }
 
+/// The sign-in's usage as Codex reads it (`account/read` and `account/rateLimits/read`), and the sign-in itself when
+/// Codex renewed it while answering (its token was near its end). Held like a renewal, since Codex may spend the
+/// refresh token; Err while a renewal or another read holds it.
+pub async fn usage(bin: &str, home: &Path) -> Result<(Value, Value, Option<SignedIn>), String> {
+    let _held = lock(home).ok_or("a renewal of this sign-in is running")?;
+    let (before, _, _) = read(home)?;
+    let mut s = start(bin, home).await?;
+    let account = s.call("account/read", json!({})).await?;
+    let limits = s.call("account/rateLimits/read", json!({})).await?;
+    drop(s);
+    let (access, tokens, expires_at) = read(home)?;
+    let a = &account["account"];
+    let renewed = (access != before).then(|| SignedIn {
+        access,
+        tokens,
+        expires_at,
+        plan: a["planType"].as_str().map(str::to_string),
+        email: a["email"].as_str().map(str::to_string),
+    });
+    Ok((account, limits, renewed))
+}
+
 /// What Codex holds in `home` after a sign-in, with its plan and email.
 pub fn signed_in(home: &Path, plan: Option<String>, email: Option<String>) -> Result<SignedIn, String> {
     let (access, tokens, expires_at) = read(home)?;
@@ -444,5 +466,58 @@ mod tests {
             ["initialize", "initialized", "account/login/start", "", "account/read"],
             "the request refused"
         );
+    }
+
+    /// A fake `codex app-server`: answers each request by its method, and on `account/read` takes `renewed.json` as its
+    /// sign-in when there is one, as Codex does when it renews a token while answering.
+    fn fake_app_server(dir: &Path) -> String {
+        let src = dir.join("codex.src");
+        let bin = dir.join("codex");
+        let script = "#!/bin/sh\nwhile IFS= read -r line; do\n  id=$(printf '%s' \"$line\" | sed -n 's/.*\"id\":\\([0-9]*\\).*/\\1/p')\n  \
+            [ -z \"$id\" ] && continue\n  case \"$line\" in\n    \
+            *'\"account/rateLimits/read\"'*) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"accountId\":\"acct-1\",\
+            \"rateLimits\":{\"primary\":{\"usedPercent\":30,\"windowDurationMins\":10080}}}}\\n' \"$id\";;\n    \
+            *'\"account/read\"'*) [ -f \"$CODEX_HOME/renewed.json\" ] && mv \"$CODEX_HOME/renewed.json\" \"$CODEX_HOME/auth.json\"\n      \
+            printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"account\":{\"type\":\"chatgpt\",\"email\":\"robin@example.com\",\
+            \"planType\":\"pro\"}}}\\n' \"$id\";;\n    \
+            *) printf '{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{}}\\n' \"$id\";;\n  esac\ndone\n";
+        std::fs::write(&src, script).unwrap();
+        // Installed by a child process (as the other fakes are), so no test thread's fork holds it open for writing.
+        let ok = std::process::Command::new("install").arg("-m").arg("755").arg(&src).arg(&bin).status().unwrap();
+        assert!(ok.success());
+        bin.display().to_string()
+    }
+
+    #[tokio::test]
+    async fn a_sign_ins_usage_is_read_under_its_lock_and_a_token_codex_renewed_meanwhile_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = fake_app_server(d.path());
+        let home = d.path().join("home");
+        std::fs::create_dir(&home).unwrap();
+        let auth =
+            |access: &str| json!({"tokens": {"access_token": access, "refresh_token": "r", "account_id": "acct-1"}});
+        let first = jwt(json!({"exp": 1_800_000_000}));
+        std::fs::write(home.join("auth.json"), auth(&first).to_string()).unwrap();
+
+        let (account, limits, renewed) = usage(&bin, &home).await.unwrap();
+        assert!(renewed.is_none(), "Codex kept the same token");
+        let r = fleetlayer_plugin::codex_usage::reading(&account, &limits, "poll").unwrap();
+        assert_eq!((r.kind.as_str(), r.key.as_str()), ("codex.usage", "acct-1"));
+        assert_eq!((r.data["source"].as_str(), r.data["tier"].as_str()), (Some("poll"), Some("pro")));
+        assert_eq!(r.data["sevenDay"]["pct"], 30.0);
+
+        // Codex renewed the token while answering: the new one comes back, without its refresh token.
+        let second = jwt(json!({"exp": 1_900_000_000}));
+        std::fs::write(home.join("renewed.json"), auth(&second).to_string()).unwrap();
+        let (_, _, renewed) = usage(&bin, &home).await.unwrap();
+        let s = renewed.expect("the renewed sign-in");
+        assert_eq!(s.access, second);
+        assert!(s.tokens.get("refresh_token").is_none());
+        assert_eq!((s.plan.as_deref(), s.email.as_deref()), (Some("pro"), Some("robin@example.com")));
+
+        // A renewal holds the sign-in: the read waits for the next round instead of starting Codex beside it.
+        let held = lock(&home).unwrap();
+        assert!(usage(&bin, &home).await.is_err());
+        drop(held);
     }
 }

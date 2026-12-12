@@ -170,13 +170,7 @@ impl Hub {
             held.tried_at = Some(Timestamp::now());
             match renewed {
                 Ok(s) => {
-                    a.secret = s.access;
-                    a.expires_at = s.expires_at;
-                    held.tokens = s.tokens;
-                    held.plan = s.plan.or(held.plan.take());
-                    held.email = s.email.or(held.email.take());
-                    held.refreshed_at = held.tried_at;
-                    held.refresh_error = None;
+                    took(a, s);
                     tracing::info!(number = n, "renewed a ChatGPT sign-in for Codex");
                 }
                 Err(e) => {
@@ -190,6 +184,55 @@ impl Hub {
                 tracing::error!("saving the hub after renewing a ChatGPT sign-in: {e}");
             }
         }
+    }
+}
+
+/// A renewed sign-in into its account: the machines get its new token with their next bundle.
+fn took(a: &mut crate::codex::Account, s: SignedIn) {
+    let Some(held) = a.chatgpt.as_mut() else { return };
+    a.secret = s.access;
+    a.expires_at = s.expires_at;
+    held.tokens = s.tokens;
+    held.plan = s.plan.or(held.plan.take());
+    held.email = s.email.or(held.email.take());
+    held.refreshed_at = Some(Timestamp::now());
+    held.tried_at = held.refreshed_at;
+    held.refresh_error = None;
+}
+
+impl Hub {
+    /// Each ChatGPT sign-in's usage, read through Codex as a `codex.usage` reading with source `poll`, so the usage
+    /// screens show Codex's limits when no Codex session runs (sc-12682). A sign-in Codex renewed while answering is
+    /// saved like any renewal. A sign-in that can't be read is left out: its renewal and its machines' checks report
+    /// a broken sign-in.
+    pub async fn chatgpt_usage(&self) -> Vec<ext::Reading> {
+        let homes: Vec<(u32, String)> = {
+            let store = self.store.lock().await;
+            store.codex.iter().filter_map(|(n, a)| Some((*n, a.chatgpt.as_ref()?.home.clone()))).collect()
+        };
+        let mut readings = vec![];
+        for (n, home) in homes {
+            let read = crate::chatgpt::usage(&self.cfg.codex, &crate::chatgpt::root(&self.cfg.dir).join(&home)).await;
+            let (account, limits, renewed) = match read {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(number = n, "reading a ChatGPT sign-in's Codex usage: {e}");
+                    continue;
+                }
+            };
+            readings.extend(fleetlayer_plugin::codex_usage::reading(&account, &limits, "poll"));
+            let Some(s) = renewed else { continue };
+            let mut store = self.store.lock().await;
+            let Some(a) = store.codex.get_mut(&n) else { continue };
+            took(a, s);
+            tracing::info!(number = n, "Codex renewed a ChatGPT sign-in while reading its usage");
+            let snapshot = store.clone();
+            drop(store);
+            if let Err(e) = self.save(&snapshot).await {
+                tracing::error!("saving the hub after Codex renewed a ChatGPT sign-in: {e}");
+            }
+        }
+        readings
     }
 }
 
