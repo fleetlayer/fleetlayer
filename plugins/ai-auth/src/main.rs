@@ -1003,12 +1003,24 @@ async fn hub_subscribe(peer: Peer, hub: Arc<hub::Hub>, kinds: Vec<String>) {
                 }
                 return;
             }
+            // Not granted: asking again can't help (a change to node.yaml restarts the plugin), so say it once.
+            Err(e) if not_granted(&e) => {
+                tracing::warn!(
+                    "the hub can't show Codex usage: {e}. Add reading.subscribe to the ai-auth plugin's grants to see it"
+                );
+                return;
+            }
             Err(e) => {
                 tracing::warn!("subscribing to the machines' Codex readings: {e}; trying again in a minute");
                 tokio::time::sleep(Duration::from_secs(60)).await;
             }
         }
     }
+}
+
+/// Whether the node refused a request because node.yaml doesn't grant it.
+fn not_granted(e: &RpcError) -> bool {
+    e.data.as_ref().is_some_and(|d| d["reason"] == "not_granted")
 }
 
 /// Check each managed slot's token when it's due (`health::due`), and publish a `claude.token_health` reading for each
@@ -1275,6 +1287,14 @@ async fn main() {
 #[cfg(test)]
 mod signing_tests {
     use super::*;
+
+    #[test]
+    fn a_missing_grant_is_told_apart_from_a_failure() {
+        let mut e = super::RpcError::refused("reading.subscribe isn't granted to plugin ai-auth in node.yaml");
+        assert!(!super::not_granted(&e), "no reason given");
+        e.data = Some(serde_json::json!({"reason": "not_granted", "grant": "reading.subscribe"}));
+        assert!(super::not_granted(&e));
+    }
 
     #[test]
     fn the_tokens_bundle_is_signed_and_a_target_trusts_it_after_the_hub_moves() {

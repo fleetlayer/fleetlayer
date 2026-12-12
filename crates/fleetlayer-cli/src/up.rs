@@ -466,7 +466,7 @@ pub fn node_yaml_text(
   # It only collects sign-ins; add this machine's node name to targets to use them here.
   - name: ai-auth
     command: fleetlayer-ai-auth
-    grants: [sync.publish, reading.publish]
+    grants: [sync.publish, reading.publish, reading.subscribe]
     config:
       role: hub
       targets: []
@@ -1363,6 +1363,11 @@ mod tests {
         let v: serde_json::Value = yaml_serde_from(&y);
         assert_eq!(v["gateway"], "http://127.0.0.1:7680");
         assert_eq!(v["plugins"][0]["config"]["hub"]["listen"], "127.0.0.1:0");
+        assert_eq!(
+            v["plugins"][0]["grants"],
+            serde_json::json!(["sync.publish", "reading.publish", "reading.subscribe"]),
+            "the hub hears the machines' Codex readings (sc-12520)"
+        );
         assert_eq!(v["plugins"][1]["config"]["base_url"], "http://pages.localhost:7680");
         assert_eq!(v["plugins"][1]["config"]["spaces"]["personal"]["dir"], "/h/Fleetlayer/personal/pages");
         assert_eq!(v["plugins"][2]["name"], "herdr");
