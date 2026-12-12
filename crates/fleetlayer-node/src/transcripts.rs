@@ -796,6 +796,7 @@ impl RawLine {
                 kind: Option<String>,
                 message: Option<Message>,
                 attachment: Option<Attachment>,
+                payload: Option<Value>,
             }
             #[derive(serde::Deserialize)]
             struct Message {
@@ -808,6 +809,9 @@ impl RawLine {
             }
             let line: Line = serde_json::from_slice(&self.bytes).ok()?;
             let kind = line.kind?;
+            if kind == "response_item" {
+                return Some(codex_kind(line.payload.as_ref()));
+            }
             if kind == "attachment" && line.attachment.and_then(|a| a.kind).as_deref() == Some("queued_command") {
                 return Some("user".into());
             }
@@ -818,6 +822,11 @@ impl RawLine {
             Some(if kind == "user" && results { "tool_result".into() } else { kind })
         } else {
             let kind = top_level_type(&self.bytes)?;
+            // A Codex line too long to read whole is a tool's output, or else its call.
+            if kind == "response_item" {
+                let output = self.bytes.windows(9).any(|w| w == b"_output\"");
+                return Some(if output { "tool_result" } else { "response_item" }.into());
+            }
             if kind == "attachment" && self.bytes.windows(16).any(|w| w == b"\"queued_command\"") {
                 return Some("user".into());
             }
@@ -959,6 +968,19 @@ fn marker(kind: Option<String>, len: u64, head: &[u8], cap: usize) -> Vec<u8> {
 }
 
 /// The value of the top-level `"type"` key in the start of a JSON object, if it's there.
+/// A Codex rollout's `response_item` as Claude Code's kinds name it, so `types: user,assistant` reads a Codex
+/// session's conversation too (sc-12674): a message is its role's (`user`, `assistant`, `developer`), a tool's call is
+/// the assistant's, its output is `tool_result`, and anything else (reasoning) stays `response_item`.
+fn codex_kind(payload: Option<&Value>) -> String {
+    let field = |k: &str| payload.and_then(|p| p.get(k)).and_then(Value::as_str);
+    match field("type") {
+        Some("message") => field("role").unwrap_or("response_item").to_string(),
+        Some(t) if t.ends_with("_call_output") => "tool_result".into(),
+        Some(t) if t.ends_with("_call") => "assistant".into(),
+        _ => "response_item".into(),
+    }
+}
+
 fn top_level_type(b: &[u8]) -> Option<String> {
     top_level_str(b, b"type")
 }

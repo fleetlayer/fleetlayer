@@ -254,7 +254,8 @@ enum Command {
         #[arg(long, default_value_t = 16384)]
         line_max: u64,
         /// Only lines of these kinds, comma-separated: a Claude Code line's `type` (`user`, `assistant`, `system`...),
-        /// or `tool_result` for tool results. `--types user,assistant` is the conversation without tool output.
+        /// or `tool_result` for tool results; a Codex message is its role's, a tool call `assistant`. `--types
+        /// user,assistant` is the conversation without tool output, for either.
         #[arg(long, value_delimiter = ',')]
         types: Vec<String>,
         /// One of its subagents' transcripts (an `agentId` from `fleetlayer transcript-search`).

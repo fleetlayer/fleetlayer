@@ -511,6 +511,31 @@ fn types_keep_the_newest_turns() {
     assert_eq!((values(&l).len(), l.skipped, l.offset, l.next), (40, 20, 0, l.size));
 }
 
+/// A Codex rollout's turns are `response_item` lines: `types: user,assistant` keeps its messages and tool calls, and
+/// passes over tool output, reasoning and Codex's own events (sc-12674: the overseer read nothing of a Codex session).
+#[test]
+fn types_read_a_codex_rollouts_conversation() {
+    let item = |payload: &str| format!("{{\"timestamp\":\"t\",\"type\":\"response_item\",\"payload\":{payload}}}\n");
+    let all = [
+        r#"{"type":"session_meta","payload":{"id":"x"}}"#.to_string() + "\n",
+        item(r#"{"type":"message","role":"user","content":[{"type":"input_text","text":"run it"}]}"#),
+        item(r#"{"type":"reasoning","summary":[]}"#),
+        item(r#"{"type":"function_call","name":"exec","arguments":"{}"}"#),
+        item(r#"{"type":"custom_tool_call_output","call_id":"c","output":"lots"}"#),
+        r#"{"type":"event_msg","payload":{"type":"token_count"}}"#.to_string() + "\n",
+        item(r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}"#),
+    ]
+    .concat();
+    let (_d, p) = file(&all);
+    let types = Some(vec!["user".to_string(), "assistant".to_string()]);
+    let range = TranscriptRange { offset: Some(0), types, ..Default::default() };
+    let v = values(&read(&p, &range));
+    let kinds: Vec<&str> = v.iter().map(|v| v["payload"]["type"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["message", "function_call", "message"]);
+    let range = TranscriptRange { offset: Some(0), types: Some(vec!["tool_result".into()]), ..Default::default() };
+    assert_eq!(values(&read(&p, &range))[0]["payload"]["output"], "lots");
+}
+
 /// A message that arrived while Claude was working is a `queued_command` attachment: `types: user` keeps it, and
 /// passes over every other attachment.
 #[test]
