@@ -585,6 +585,7 @@ fn capabilities(hooks: bool) -> SessionCapabilities {
         model: Some(model::offered()),
         subagents: true,
         transcript: true,
+        missing_plugin: None,
         mcp: true,
     }
 }

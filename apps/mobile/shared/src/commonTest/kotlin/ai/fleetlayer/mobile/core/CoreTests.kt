@@ -171,6 +171,9 @@ class WhatAMessageSaysTest {
         assertTrue(answering(""""answer": {}""").canAnswer(prompt("plan")))
         assertFalse(answering(""""shown": true""").canAnswer(prompt("permission")))
         assertTrue(read.canBeStopped && read.hasTranscript)
+        // Its machine has no plugin for its harness: the node's words, as they are (sc-12591).
+        assertEquals(null, read.missingPlugin)
+        assertEquals("Codex sessions run here, but", session(""""capabilities":{"interrupt":true,"missingPlugin":"Codex sessions run here, but"}""").missingPlugin)
         // Nothing at all, and a word this version doesn't know.
         assertFalse(session(""""capabilities":{}""").canBeStopped)
         assertEquals(Capabilities.Say.WhileWorking.WAIT, session(""""capabilities":{"say":{"whileWorking":"later"}}""").capabilities?.say?.whileWorking)

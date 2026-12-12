@@ -484,7 +484,8 @@ class Chats(
             } catch (e: APIError) {
                 conversation.problem = when (e) {
                     APIError.NodeOffline -> "Its machine is offline"
-                    is APIError.Refused, APIError.NotFound -> "Its transcript can't be read"
+                    // Its machine has no plugin for it: the screen says so, and how to fix it
+                    is APIError.Refused, APIError.NotFound -> if (session(id)?.missingPlugin == null) "Its transcript can't be read" else null
                     else -> null
                 }
                 delay(backoff.next(jitter()))

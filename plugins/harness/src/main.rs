@@ -137,6 +137,7 @@ impl Kind {
                 },
             }),
             transcript: true,
+            missing_plugin: None,
             // Codex: its spawned agents, from the rollouts (`_fleetlayer.dev/harness/subagents`).
             subagents: self == Kind::Codex,
             ..Default::default()

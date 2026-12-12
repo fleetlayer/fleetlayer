@@ -3987,6 +3987,7 @@ pub(crate) mod live_tests {
                 }),
                 subagents: true,
                 transcript: true,
+                missing_plugin: None,
                 mcp: true,
             }),
             ..Default::default()

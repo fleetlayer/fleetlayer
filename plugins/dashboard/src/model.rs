@@ -213,6 +213,12 @@ impl Session {
         (self.status() == "working").then(|| self.meta.turn.as_ref()?["at"].as_str()).flatten()
     }
 
+    /// Why its transcript, messages and approvals can't reach Fleetlayer: its machine runs no plugin for its harness
+    /// (`capabilities.missingPlugin`, sc-12591).
+    pub fn missing_plugin(&self) -> Option<&str> {
+        self.meta.capabilities.as_ref()?.get("missingPlugin")?.as_str().filter(|s| !s.is_empty())
+    }
+
     /// What it left running in the background when its last turn ended, by description: a finished turn isn't
     /// finished work while one of these still runs (sc-12024).
     pub fn background_running(&self) -> Vec<&str> {

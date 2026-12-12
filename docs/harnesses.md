@@ -132,7 +132,10 @@ plugins:
     args: [cursor]
 ```
 
-Each is its own plugin process; add only the harnesses you use. What each one installs, and how to take it out
+Each is its own plugin process; add only the harnesses you use. A machine that runs sessions of a harness without
+its plugin says so: its health names the missing plugin, so the Machines page shows it, and each such session
+explains it in the phone app and on the dashboard. Without the plugin, Fleetlayer can't read the session's transcript,
+get messages to it through the agent's own channel, or answer its approvals from elsewhere. What each one installs, and how to take it out
 again, is on each one's page: [pi](plugins/pi.md), [Codex](plugins/codex.md), [OpenCode](plugins/opencode.md),
 [Gemini CLI](plugins/gemini.md) and [Cursor](plugins/cursor.md). Start a session with one:
 

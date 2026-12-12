@@ -48,6 +48,8 @@ pub async fn health(node: &Node, has_control: bool) -> Option<String> {
     problems.extend(node.says.problems());
     // One agent session running in two places at once (a resume beside a revived copy).
     problems.extend(node.registry.duplicate_problems());
+    // Sessions of a harness whose plugin isn't running here: their transcripts and approvals can't reach Fleetlayer.
+    problems.extend(crate::capabilities::missing_plugin_problems(&node.registry).await);
     // A clean-up of the pictures people sent that failed (`inbox.rs`).
     problems.extend(crate::inbox::problems());
     // The reader of sessions' input lines (`input.rs`) no longer finishing its rounds.
