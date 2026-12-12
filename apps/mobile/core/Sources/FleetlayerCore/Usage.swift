@@ -168,9 +168,11 @@ public struct UsageTrend: Decodable, Equatable, Sendable {
         public var ratePerHour: Double?
         public var avgPerHour: Double?
         public var nextResetAt: String?
-        /// At the rate now, and at the last day's average: nil when it lasts.
-        public var atRate: Forecast?
-        public var atAvg: Forecast?
+        /// The pace the outlook goes by, chosen by the control plane, and what it's called.
+        public var pacePerHour: Double?
+        public var basis: String?
+        /// When every account runs out at that pace: nil when it lasts.
+        public var outlook: Forecast?
         public var costPerHour: Double?
         public var avgCostPerHour: Double?
         public var apiCostToNextReset: Double?
@@ -182,13 +184,10 @@ public struct UsageTrend: Decodable, Equatable, Sendable {
             return min(100, max(0, left / capacity * 100))
         }
 
-        /// The forecast to show: at the rate now when that runs dry, else at the day's average when that does.
-        public var outlook: Outlook? {
-            func read(_ f: Forecast?, average: Bool) -> Outlook? {
-                guard let f, let dry = parseTime(f.dryAt) else { return nil }
-                return Outlook(dry: dry, back: parseTime(f.backAt), gapHours: f.gapHours, apiCost: f.apiCost, atAverage: average)
-            }
-            return read(atRate, average: false) ?? read(atAvg, average: true)
+        /// When the pool runs dry, as the control plane forecasts it: nil when it lasts.
+        public var runsDry: Outlook? {
+            guard let f = outlook, let dry = parseTime(f.dryAt) else { return nil }
+            return Outlook(dry: dry, back: parseTime(f.backAt), gapHours: f.gapHours, apiCost: f.apiCost)
         }
 
         /// What's left over time, oldest first, for a chart.
@@ -205,8 +204,6 @@ public struct UsageTrend: Decodable, Equatable, Sendable {
         public var back: Date?
         public var gapHours: Double?
         public var apiCost: Double?
-        /// True when it's the last day's average that runs dry, not the rate now.
-        public var atAverage: Bool
     }
 
     /// The pools worth showing, Claude's first: the ones with accounts that have limits.

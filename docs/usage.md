@@ -7,9 +7,9 @@ tell whether the week will last. Fleetlayer keeps a history of each account's us
   day), in points of the window an hour;
 - **when each runs out** at that rate, for its 5-hour window, its week and each model's week, and whether that's
   before the window resets;
-- **when all your accounts run dry together**, stepping forward with each account's reset topping it up again, and
-  how long you'd be without until the first one comes back;
-- **a warning in advance**, as an event, when the last day's rate would run them all dry before they're topped up;
+- **when all your accounts run dry together**, at the pace of the last 3 days, stepping forward with each account's
+  reset topping it up again, and how long you'd be without until the first one comes back;
+- **a warning in advance**, as an event, when that pace would run them all dry before they're topped up;
 - **how many tokens your agents use** an hour, and what the same work would cost on the API: now, over the last day,
   until the next reset, and for the hours when every account is empty (what an account with API extra usage would
   spend).
@@ -38,14 +38,15 @@ to compare yet. The dashboard's page is at `/usage` before that too.
 
 ## The warning
 
-When the forecast at the last day's average rate says every account of a harness runs out at least an hour before
-the first one resets, the control plane publishes **`usage.forecast`** on the `usage` channel, once:
+When the outlook says every account of a harness runs out at least an hour before the first one resets, the control
+plane publishes **`usage.forecast`** on the `usage` channel, once:
 
-> At the last day's rate, every claude account runs out in 1 day 4 hours (2026-12-02T09:10:00Z); the first one is
+> At the last 3 days' pace, every claude account runs out in 1 day 4 hours (2026-12-02T09:10:00Z); the first one is
 > back 2026-12-03T12:00:00Z, 27 hours later.
 
 When the forecast recovers (a reset, a bigger plan, a quieter day), **`usage.ok`** follows, once. Its `body` carries
-the pool's figures: `left`, `capacity`, `ratePerHour`, `avgPerHour`, `atAvg {dryAt, backAt, gapHours}`. Subscribe a
+the pool's figures: `left`, `capacity`, `ratePerHour`, `avgPerHour`, `pacePerHour`, `outlook {dryAt, backAt,
+gapHours}`. Subscribe a
 session that should act on it (`fleetlayer subscribe usage`), or route the channel to your alerts. Only the control
 control plane publishes on `usage`.
 
@@ -66,7 +67,7 @@ below its threshold. Tier 1 pauses first:
 
 | Tier | Pauses below | Also pauses when |
 |---|---|---|
-| 1 | 30% left | the last day's rate would run every account dry before the first one resets (`usage.forecast`) |
+| 1 | 30% left | the outlook runs every account dry before the first one resets (`usage.forecast`) |
 | 2 | 15% left | |
 | 3 | 5% left | |
 
@@ -258,6 +259,14 @@ overflow account at a time, and only you set it: it spends money.
   bigger plan (where 100% now means more) starts its slope afresh.
 - **Rates** are least-squares slopes within the stretch: over the last two hours for the rate now (needing at least half
   an hour of it), over the last day for the average (needing an hour).
+- **The pool's pace counts across resets.** A pool's rates add up its accounts' use over the window, in every stretch:
+  what was used before a reset still counts, and the first figure after it is what's been used since. Only a plan
+  change starts afresh, since its figures measure another allowance. Without this, an account that had just reset
+  added nothing to the pace, and the forecast jumped days later.
+- **The outlook** goes by the pool's pace over the last 3 days. Replaying 10 days of a fleet's history at 55 moments
+  before the pool really ran dry, that pace named the run-out with a median error of about 9 hours; the last day's
+  pace missed by 18, and the last two hours' by 19. The control plane chooses it, so the dashboard, the phone apps and
+  the warning all say the same thing.
 - **Tokens.** Each machine's `claude.tokens` reading is a running total per account and model since it started
   counting (`since`): input, output, cache writes and cache reads, from the assistant messages in the transcripts of
   the sessions the account rotator has on that account (a subagent's too). The control plane adds up the rises across
@@ -290,8 +299,8 @@ only the readings of nodes that person may `read`.
               "unpriced": []}}],
  "fleets": {"claude": {"accounts": 5, "capacity": 500, "left": 61, "ratePerHour": 3.1, "avgPerHour": 2.2,
    "nextResetAt": "…",
-   "atRate": {"dryAt": "…", "backAt": "…", "gapHours": 19, "apiCost": 216.6},
-   "atAvg": null,
+   "pacePerHour": 2.6, "basis": "the last 3 days' pace",
+   "outlook": {"dryAt": "…", "backAt": "…", "gapHours": 19, "apiCost": 216.6},
    "tokensPerHour": 6300000, "avgTokensPerHour": 5100000, "costPerHour": 31.2, "avgCostPerHour": 26.0,
    "apiCostToNextReset": 1092.0,
    "series": [{"at": "…", "left": 70, "accounts": 5, "rate": 3.0, "avg": 2.1, "tokens": 6000000,
@@ -302,8 +311,8 @@ only the readings of nodes that person may `read`.
 - `runsOutAt` uses the rate now, or the average without one; `beforeReset` says whether that's before `resetsAt`.
   `binding` names the window that runs out first before its reset (`sevenDay`, `fiveHour`, `model:<name>`), if any.
 - A window whose reset has passed shows `pct` 0 and its next reset until a new reading comes.
-- `atRate` and `atAvg` are the pool's forecast at the rate now and at the day's average: `null` when it lasts eight
-  days. Their `apiCost` is the API cost of the gap at the matching dollars an hour.
+- `outlook` is the pool's forecast at `pacePerHour`, which `basis` names in words: `null` when it lasts eight
+  days. Its `apiCost` is the API cost of the gap at the last 3 days' dollars an hour.
 - Tokens are an hour's worth (two hours for the rate now, a day for the average); dollars likewise.
   `apiCostToNextReset` is the day's average cost an hour until the pool's next reset.
 - Each series has at most about 300 points.

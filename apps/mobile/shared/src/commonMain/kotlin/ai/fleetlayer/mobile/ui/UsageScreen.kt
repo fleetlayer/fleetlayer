@@ -106,7 +106,7 @@ private fun Pool(name: String?, pool: UsageTrend.Pool) {
         }
         Spacer(Modifier.height(12.dp))
         Meter(left, colours.accentFill, 8.dp)
-        pool.outlook?.let { outlook ->
+        pool.runsDry?.let { outlook ->
             val soon = (outlook.dry - DisplayClock.now).inWholeSeconds < 6 * 3600
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -128,11 +128,10 @@ private fun Pool(name: String?, pool: UsageTrend.Pool) {
     }
 }
 
-/** "Runs out Wed 5:41 AM, 3 days early", and "at the last day's pace" when that's the pace that says so. */
+/** "Runs out Wed 5:41 AM, 3 days early". */
 private fun runsOut(outlook: UsageTrend.Outlook): String = buildString {
     append("Runs out ${clockTime(outlook.dry, weekday = true)}")
     outlook.gapHours?.takeIf { it > 0 }?.let { append(", ${hoursInWords(it)} early") }
-    if (outlook.atAverage) append(" at the last day's pace")
 }
 
 /** A number with one decimal place, halves away from zero ("3.1"). */
