@@ -118,6 +118,8 @@ async function reviewShots(p, theme, width) {
   ] })), "fleetlayer-pages-review:demo/2026-11-25-opening-cut:opening.webm");
   await p.goto(base + cut + "?review=opening.webm&t=2.6", { waitUntil: "load" });
   await p.waitForSelector(".review video");
+  // On a phone the chat covers the page: the shot is of the review.
+  if (width < 1104 && await p.isVisible(".chat-close")) await p.click(".chat-close");
   // The whole clip in, at its frame, before the shot (as for the media page's player).
   await p.evaluate(() => new Promise((ok) => {
     const v = document.querySelector(".review video");
@@ -139,7 +141,8 @@ async function reviewShots(p, theme, width) {
   await p.mouse.up();
   await p.fill(".review-box", "Line the square up with this column.");
   await p.waitForTimeout(800);
-  await p.evaluate(() => document.activeElement?.blur());
+  // Unfocused and from the top, so the bar is where it belongs in a full-page shot.
+  await p.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
   await shot(p, "review", theme, width);
 }
 

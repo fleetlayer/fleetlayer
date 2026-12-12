@@ -126,6 +126,8 @@
     const a = e.target.closest && e.target.closest("a[data-review-file]");
     if (!a || e.metaKey || e.ctrlKey || e.shiftKey) return;
     e.preventDefault();
+    // Where the chat covers the page (a phone), it steps aside so the review shows.
+    if (window.matchMedia("(max-width: 68.99rem)").matches) document.querySelector(".chat-close")?.click();
     const at = Number(a.dataset.reviewAt || 0);
     if (screen && screen.file === a.dataset.reviewFile) screen.seek(at);
     else open(a.dataset.reviewFile, at, true);

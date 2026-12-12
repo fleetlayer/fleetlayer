@@ -1,7 +1,7 @@
 /* Reviewing a page's audio or video file (review.js, sc-12396): the player, a timeline with the comments on it, the
    comment being written and the drafts, then Send. Pages' own tokens and buttons; flat, on rules. */
 
-.review { display: grid; gap: var(--space-sm); padding-bottom: var(--space-xl); }
+.review { display: grid; gap: var(--space-sm); padding: var(--space-md) 0 var(--space-xl); }
 .review[hidden] { display: none; }
 .review-back { justify-self: start; font-size: var(--text-sm); color: var(--color-ink-2); text-decoration: none; }
 .review-back::before { content: "\2190\00a0"; }
@@ -80,6 +80,7 @@
 .review-still { max-width: min(100%, 20rem); border-radius: var(--radius-sm); border: 1px solid var(--color-rule); }
 
 .review-note { resize: vertical; }
+.review textarea.input { height: auto; min-height: var(--control-h); padding: var(--space-2xs) var(--space-xs); font: inherit; line-height: 1.5; }
 .review-send-row { display: flex; justify-content: flex-end; }
 
 /* Lines under the comments: each of its kind. */
@@ -101,4 +102,6 @@
   .review-composer-row { flex-direction: column; align-items: stretch; }
   .review-keys { margin-left: 0; width: 100%; }
 }
+/* The keys are for a keyboard: a touch screen goes without the list. */
+@media (hover: none) { .review-keys { display: none; } }
 @media (prefers-reduced-motion: reduce) { .review-item { transition: none; } }

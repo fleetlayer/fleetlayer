@@ -509,8 +509,8 @@ a.crumb:hover { color: var(--color-ink); }
 
 /* the sidebar pushes the page over on wide screens, and covers it on narrower ones */
 @media (min-width: 69rem) {
-  body.chat-open > main { margin: 0 var(--chat-w) 0 0; max-width: none; }
-  body.chat-open > main > #content { max-width: 64rem; margin: 0 auto; }
+  body.chat-open > main { width: auto; margin: 0 var(--chat-w) 0 0; max-width: none; }
+  body.chat-open > main > #content, body.chat-open > main > .review { max-width: 64rem; margin: 0 auto; }
   body.chat-open:not(.wide) .appbar .wrap { max-width: none; }
 }
 
