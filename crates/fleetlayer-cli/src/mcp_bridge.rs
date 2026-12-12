@@ -142,6 +142,10 @@ pub async fn bridge<I, O>(
     let mut init: Option<Value> = None;
     let mut initialized = false;
     let mut stdin_open = true;
+    // A call from another Codex thread that came while calls were in flight: it waits (and so does everything the
+    // client sends after it) until they're answered, then the link opens again as its thread and it goes (sc-12631).
+    // Sent at once, it would reach the tool as the thread before it (that thread's browser tab group).
+    let mut held: Option<String> = None;
     // Whether the tool offered `browser_file_upload` in its list: only then is an upload answered here. A person who
     // took it out of their shared browser's tools (a `tools:` deny) keeps it out: the call goes on as it is, and is
     // refused there.
@@ -155,9 +159,22 @@ pub async fn bridge<I, O>(
         let next = pending.values().map(|p| p.at).min();
         tokio::select! {
             // All cancel-safe: a line half read stays buffered.
-            line = up.next_line(), if stdin_open => match line {
+            line = async {
+                match held.take() {
+                    Some(l) => Ok(Some(l)),
+                    None => up.next_line().await,
+                }
+            }, if stdin_open && (held.is_none() || pending.is_empty()) => match line {
                 Ok(Some(line)) => {
                     let mut v: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    if let (Some(thread), Some(t)) = (thread, v.pointer("/params/_meta/threadId").and_then(Value::as_str))
+                        && v["method"] == "tools/call"
+                        && !pending.is_empty()
+                        && thread.lock().unwrap_or_else(|e| e.into_inner()).as_deref() != Some(t)
+                    {
+                        held = Some(line);
+                        continue;
+                    }
                     let mut line = line;
                     // A file upload through a shared browser is done here, from this machine's files
                     // (`browser_upload.rs`).
@@ -546,6 +563,43 @@ mod tests {
         let mut tool = tools.recv().await.unwrap();
         assert_eq!(THREAD.lock().unwrap().as_deref(), Some("t2"));
         assert_eq!(tool.read().await["id"], "fleetlayer-reinit");
+    }
+
+    /// A call from another thread while one is in flight waits for it, then goes as its own thread, never as the one
+    /// before it (sc-12631).
+    #[tokio::test(start_paused = true)]
+    async fn another_threads_call_waits_for_the_one_in_flight() {
+        static THREAD: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let (mut client, tool, next, mut tools, _task) =
+            start_as(Duration::from_secs(120), Answers::load(None), true, Some(&THREAD));
+        let mut tool = tool.unwrap();
+        client.send(serde_json::from_str(INIT).unwrap()).await;
+        assert_eq!(tool.read().await["method"], "initialize");
+        tool.answer(&json!(0), json!({"protocolVersion": "2025-11-25"})).await;
+        assert_eq!(client.read().await["id"], 0);
+        let call = |id: u64, thread: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"browser_tabs","_meta":{"threadId":thread}}});
+        next.send(true).unwrap();
+        client.send(call(1, "t1")).await;
+        let mut tool = tools.recv().await.unwrap();
+        assert_eq!(tool.read().await["id"], "fleetlayer-reinit");
+        tool.answer(&json!("fleetlayer-reinit"), json!({})).await;
+        assert_eq!(tool.read().await["id"], 1);
+        // t2 calls while t1's call runs: nothing reaches the tool, and the link stays t1's.
+        client.send(call(2, "t2")).await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(THREAD.lock().unwrap().as_deref(), Some("t1"));
+        assert!(tools.try_recv().is_err(), "no new link yet");
+        // t1's answer comes: then the link opens again as t2, and its call goes.
+        next.send(true).unwrap();
+        tool.answer(&json!(1), json!({"ok": true})).await;
+        assert_eq!(client.read().await["id"], 1);
+        let mut tool = tools.recv().await.unwrap();
+        assert_eq!(THREAD.lock().unwrap().as_deref(), Some("t2"));
+        assert_eq!(tool.read().await["id"], "fleetlayer-reinit");
+        tool.answer(&json!("fleetlayer-reinit"), json!({})).await;
+        assert_eq!(tool.read().await["id"], 2);
+        tool.answer(&json!(2), json!({"ok": true})).await;
+        assert_eq!(client.read().await["id"], 2);
     }
 
     #[tokio::test(start_paused = true)]
