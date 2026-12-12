@@ -21,6 +21,8 @@ class APIRequest(
     val body: ByteArray? = null,
     /** Headers of its own, beside the device's token (an approver key's signature). */
     val headers: Map<String, String> = emptyMap(),
+    /** How long it may go without a byte, when that's longer than the app's usual wait. */
+    val waitMillis: Long? = null,
 ) {
     /** Its address at a control plane at `base` (`https://fleet.example` or `https://fleet.example/base/`). */
     fun url(base: String): String {
@@ -219,7 +221,14 @@ class APIRequest(
 
         val startOptions: APIRequest = APIRequest(path = "v1/sessions/start")
 
-        fun start(session: NewSession): APIRequest = APIRequest(method = "POST", path = "v1/sessions/start", body = requestBody(session.toJson()))
+        /**
+         * A start waits as long as the machine does: the control plane gives the node 170 seconds, so the app gives
+         * the control plane 180 (sc-12521).
+         */
+        fun start(session: NewSession): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/start", body = requestBody(session.toJson()), waitMillis = START_WAIT_MILLIS)
+
+        const val START_WAIT_MILLIS = 180_000L
 
         fun resume(session: Session): APIRequest = APIRequest(
             method = "POST", path = "v1/sessions/resume",
@@ -269,7 +278,11 @@ sealed class APIError(message: String) : Exception(message) {
     /** The device was removed or its token is no longer good: sign in again. */
     data object SignedOut : APIError("signed out")
 
-    data class Refused(val reason: String) : APIError(reason)
+    /**
+     * [opened]: the session did open, and waits at a screen only someone at the computer can answer, such as Claude
+     * Code's first-run setup (the error's `data.mayHaveArrived`, with its `node` and `tab`, sc-12519).
+     */
+    data class Refused(val reason: String, val opened: Started? = null) : APIError(reason)
 
     data object NotFound : APIError("not found")
 
@@ -317,6 +330,20 @@ sealed class APIError(message: String) : Exception(message) {
 
         private val NODE_OFFLINE = Regex("""^node \S.* is offline$""")
 
+        /**
+         * The session a refused start opened anyway: the error's `data` says `mayHaveArrived` and names its node and
+         * tab. Null when it doesn't, or names no tab (a node that seals its names leaves the tab out).
+         */
+        private fun opened(body: ByteArray): Started? = lenient {
+            readJson(body.decodeToString()) { json ->
+                val data = json.asObject().optional("data") { it.asObject() } ?: return@readJson null
+                if (data.optional("mayHaveArrived") { it.asBoolean() } != true) return@readJson null
+                val node = data.optional("node") { it.asString() } ?: return@readJson null
+                val tab = data.optional("tab") { it.asString() } ?: return@readJson null
+                Started(node, tab, null)
+            }
+        }
+
         /** The error an answer says, or null when it's a success (2xx). */
         fun from(status: Int, body: ByteArray): APIError? {
             val parsed = lenient {
@@ -342,7 +369,7 @@ sealed class APIError(message: String) : Exception(message) {
                 429 -> TooManyRequests
                 503 -> if (saysNodeOffline(body)) NodeOffline else Server(status)
                 in 500 until 600 -> Server(status)
-                else -> Refused(text)
+                else -> Refused(text, opened(body))
             }
         }
     }
