@@ -150,22 +150,26 @@ impl Refused {
     }
 }
 
-/// A refused code: logged, and in the audit log of the tenant that made it (a wrong code has none), then answered
-/// with its reason. The code itself is never logged.
+/// A refused code: logged, and the first refused try of a code the tenant made goes in its audit log (a wrong code has
+/// no tenant), then answered with its reason. Later tries of the same code are only logged, so a code someone has seen
+/// once (in a screenshot) can't fill the audit log. The code itself is never logged.
 async fn refuse(db: &Db, code: &str, why: Refused) -> PairRefusal {
-    let known: Option<(String, String)> =
-        sqlx::query_as("SELECT tenant, person FROM device_pairing WHERE code_hash = ?")
-            .bind(crate::db::hash(code))
-            .fetch_optional(db)
-            .await
-            .ok()
-            .flatten();
+    let first: Option<(String, String)> = sqlx::query_as(
+        "UPDATE device_pairing SET refused_at = ? WHERE code_hash = ? AND refused_at IS NULL RETURNING tenant, person",
+    )
+    .bind(now_ms())
+    .bind(crate::db::hash(code))
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten();
     tracing::warn!(
         reason = why.reason(),
-        tenant = known.as_ref().map(|k| k.0.as_str()),
+        tenant = first.as_ref().map(|k| k.0.as_str()),
+        audited = first.is_some(),
         "a phone's pairing code was refused"
     );
-    if let Some((tenant, person)) = known {
+    if let Some((tenant, person)) = first {
         let what = match why {
             Refused::Used => "a pairing code was tried again after it was used",
             _ => "a pairing code was tried after it expired",
@@ -326,17 +330,16 @@ mod tests {
         let (fresh, _) = new_code(&db, DEFAULT_TENANT, &person, "cli").await.unwrap();
         assert_eq!(refused(pair(&db, &code, "Phone").await), Some(Refused::Expired));
         assert!(pair(&db, &fresh, "Phone").await.is_ok());
-        assert_eq!(refused(pair(&db, &fresh, "Phone").await), Some(Refused::Used));
+        // Tried again and again: each is refused, only the first is audited.
+        for _ in 0..3 {
+            assert_eq!(refused(pair(&db, &fresh, "Phone").await), Some(Refused::Used));
+        }
         // A code nobody made belongs to no tenant: logged, never audited.
         assert_eq!(refused(pair(&db, "flp_nottherightcode", "Phone").await), Some(Refused::Wrong));
         assert_eq!(refused(pair(&db, "fld_sometoken", "Phone").await), Some(Refused::Wrong));
         assert_eq!(
             denied(&db).await,
-            [
-                "a pairing code was tried after it expired",
-                "a pairing code was tried after it expired",
-                "a pairing code was tried again after it was used"
-            ]
+            ["a pairing code was tried after it expired", "a pairing code was tried again after it was used"]
         );
         let (code, _) = new_code(&db, DEFAULT_TENANT, &person, "cli").await.unwrap();
         assert_eq!(
