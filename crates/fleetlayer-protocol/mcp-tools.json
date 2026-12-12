@@ -143,7 +143,7 @@
           "type": "string"
         },
         "types": {
-          "description": "Only lines of these kinds, comma-separated: a Claude Code line's `type` (`user`, `assistant`, `system`...), or `tool_result` for tool results. `--types user,assistant` is the conversation without tool output",
+          "description": "Only lines of these kinds, comma-separated: a Claude Code line's `type` (`user`, `assistant`, `system`...), or `tool_result` for tool results; a Codex message is its role's, a tool call `assistant`. `--types user,assistant` is the conversation without tool output, for either",
           "items": {
             "type": "string"
           },
