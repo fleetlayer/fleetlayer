@@ -233,6 +233,7 @@ impl Plugin {
                     queued: Some(t.messages()),
                     prompt: Some(t.waiting.map(|w| w.prompt)),
                     turn: t.turn,
+                    model: t.model.as_deref().map(codex_model),
                     ..Default::default()
                 };
                 out.push(SessionInfo {
@@ -377,19 +378,47 @@ impl Plugin {
     }
 
     /// Codex's daemon, attached: started when no Codex runs yet (`codex app-server daemon start`), then waited for.
+    /// Where the node is a systemd user service, the daemon starts in a scope of its own: started from the plugin, it
+    /// would be in the node's cgroup and end with every restart of the node, leaving each Codex terminal on "Automatic
+    /// reconnect failed" (sc-12674).
     async fn codex_daemon(&self) -> Result<(), String> {
         if self.codex.attached() {
             return Ok(());
         }
         let s = self.s().map_err(|e| e.message)?;
         let program = &s.program;
-        let out = tokio::process::Command::new(program)
-            .args(["app-server", "daemon", "start"])
-            .env("CODEX_HOME", &s.dir)
-            .stdin(std::process::Stdio::null())
-            .output()
-            .await
-            .map_err(|e| format!("couldn't run {program}: {e}"))?;
+        let command = [program.clone(), "app-server".into(), "daemon".into(), "start".into()];
+        let run = |argv: Vec<String>| {
+            tokio::process::Command::new(&argv[0])
+                .args(&argv[1..])
+                .env("CODEX_HOME", &s.dir)
+                .stdin(std::process::Stdio::null())
+                .output()
+        };
+        let scoped = if fleetlayer_plugin::scope::in_user_service() {
+            let unit = fleetlayer_plugin::scope::scope_unit("codex-daemon");
+            match run(fleetlayer_plugin::scope::scope_command(&unit, &command)).await {
+                Ok(out) if out.status.success() => Some(out),
+                Ok(out) => {
+                    tracing::warn!(
+                        "starting Codex's daemon in a scope of its own failed ({}); it starts in the node's service \
+                         and ends when the node restarts",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                    None
+                }
+                Err(e) => {
+                    tracing::warn!("systemd-run: {e}; Codex's daemon starts in the node's service");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let out = match scoped {
+            Some(out) => out,
+            None => run(command.to_vec()).await.map_err(|e| format!("couldn't run {program}: {e}"))?,
+        };
         if !out.status.success() {
             return Err(format!(
                 "Codex's daemon didn't start: {}",
@@ -994,6 +1023,23 @@ fn cursor_slug(path: &str) -> String {
         }
     }
     out.trim_matches('-').to_string()
+}
+
+/// A Codex thread's model as Fleetlayer shows it (`gpt-6.3-astra` as `GPT-6.3-Astra`, as Codex's own status line
+/// shows it), so a Codex session's row names its model as a Claude Code one does (sc-12674).
+fn codex_model(id: &str) -> fleetlayer_protocol::ext::SessionModel {
+    let name = id
+        .split('-')
+        .map(|w| match w {
+            "gpt" | "o" => w.to_uppercase(),
+            _ => {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+            }
+        })
+        .collect::<Vec<String>>()
+        .join("-");
+    fleetlayer_protocol::ext::SessionModel { name, id: Some(id.to_string()), value: None }
 }
 
 /// `opencode export <id>`, run for a moment with no input.
@@ -1742,6 +1788,13 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_codex_model_shows_as_codex_names_it() {
+        let m = super::codex_model("gpt-6.3-astra");
+        assert_eq!((m.name.as_str(), m.id.as_deref()), ("GPT-6.3-Astra", Some("gpt-6.3-astra")));
+        assert_eq!(super::codex_model("gpt-6-codex-mini").name, "GPT-6-Codex-Mini");
+    }
 
     #[test]
     fn session_ids_that_could_name_another_file_are_refused() {

@@ -365,12 +365,16 @@ fn only_pane(
     if alike != 1 {
         return None;
     }
+    // A thread named after its tab (a start names it so) is never another tab's: after a restart of the node, a
+    // start's new thread in the same folder took the pane of a session whose thread wasn't listed (sc-12674).
+    let named = info.title.as_deref().filter(|t| !t.is_empty());
     let mut panes = sessions.values().filter(|s| {
         s.session_id.starts_with('@')
             && s.meta.harness.as_deref() == Some(harness)
             && folder(&s.cwd).as_deref() == Some(cwd.as_str())
             && s.running()
             && aliases.get(&s.session_id).is_none_or(|(to, _)| to == &info.session_id)
+            && named.is_none_or(|n| s.tab().is_none_or(|t| t == n))
     });
     let pane = panes.next()?;
     if panes.next().is_some() {
@@ -2097,6 +2101,23 @@ mod tests {
         r.replace("herdr", Role::Manager, vec![pane("w1:p1", "/w")]).await;
         r.replace("codex", Role::Harness, vec![thread("t1", "/w"), thread("t2", "/w")]).await;
         assert!(r.get("t1").await.unwrap().manager.is_none() && r.get("t2").await.unwrap().manager.is_none());
+        // A thread named after another tab is never that tab's: after a restart of the node, the pane of a session
+        // whose thread wasn't listed took a start's new thread in the same folder (sc-12674). Named after the pane's
+        // tab, it joins.
+        let tab_pane =
+            |p: &str, tab: &str| at(info(&format!("@{p}"), tab, json!({"harness": "codex", "address": p})), "/w");
+        let named = |id: &str, name: &str| {
+            at(info(id, name, json!({"harness": "codex", "address": null, "deliverable": true, "tab": null})), "/w")
+        };
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![tab_pane("w1:pR", "parity 1")]).await;
+        r.replace("codex", Role::Harness, vec![named("t2", "parity 2")]).await;
+        assert!(r.get("t2").await.unwrap().manager.is_none(), "another tab's pane: apart");
+        assert!(r.get("@w1:pR").await.is_some());
+        let r = Registry::default();
+        r.replace("herdr", Role::Manager, vec![tab_pane("w1:pR", "parity 1")]).await;
+        r.replace("codex", Role::Harness, vec![named("t1", "parity 1")]).await;
+        assert_eq!(r.get("t1").await.unwrap().manager_session_id(), "@w1:pR", "its own tab's pane: joined");
         // Another agent's pane in the same folder is never a candidate.
         let r = Registry::default();
         let claude = at(info("@w1:p4", "c", json!({"harness": "claude", "address": "w1:p4"})), "/w");

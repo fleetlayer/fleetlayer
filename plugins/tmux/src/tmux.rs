@@ -369,37 +369,15 @@ impl Tmux {
     }
 }
 
-/// The cgroup this process runs in (cgroup v2's one line, `0::<path>`); None off Linux or under cgroup v1.
-pub fn own_cgroup() -> Option<String> {
-    let s = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    s.lines().any(|l| l.starts_with("0::")).then(|| cgroup_path(&s))
-}
-
-fn cgroup_path(s: &str) -> String {
-    s.lines().find_map(|l| l.strip_prefix("0::")).unwrap_or_default().trim().to_string()
-}
-
-/// The user service a cgroup path is in (`fleetlayer-node.service` in
-/// `/user.slice/user-1000.slice/user@1000.service/app.slice/fleetlayer-node.service`): a unit that systemd ends whole,
-/// children and all, when it stops. None for a login session's scope, a scope of its own, or a system service (where
-/// starting a scope needs root).
-pub fn user_service(cgroup: &str) -> Option<&str> {
-    let mut parts = cgroup.split('/').filter(|p| !p.is_empty());
-    parts.by_ref().find(|p| p.starts_with("user@") && p.ends_with(".service"))?;
-    let last = parts.next_back()?;
-    last.ends_with(".service").then_some(last)
-}
+pub use fleetlayer_plugin::scope::{cgroup_path, own_cgroup, user_service};
 
 /// The systemd-run command that runs tmux in a transient user scope named `unit`: the scope holds the server it
 /// starts, outside the node's service, and goes when the server exits (`--collect`, even after a failure).
 pub fn scope_command(program: &str, socket: &[String], args: &[&str], unit: &str) -> Vec<String> {
-    let mut c: Vec<String> =
-        ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit", unit, "--", program]
-            .map(String::from)
-            .into();
+    let mut c = vec![program.to_string()];
     c.extend(socket.iter().cloned());
     c.extend(args.iter().map(|a| a.to_string()));
-    c
+    fleetlayer_plugin::scope::scope_command(unit, &c)
 }
 
 /// The scope's name: `fleetlayer-tmux-<socket>` (`default` for tmux's default server), only letters, digits, `-` and
@@ -410,9 +388,7 @@ pub fn scope_unit(socket: Option<&Socket>) -> String {
         Some(Socket::Path(p)) => p.rsplit('/').next().unwrap_or(p),
         None => "default",
     };
-    let clean: String =
-        name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
-    format!("fleetlayer-tmux-{clean}-{}", std::process::id())
+    fleetlayer_plugin::scope::scope_unit(&format!("tmux-{name}"))
 }
 
 /// What to say when tmux's server shares the node's service (its cgroup is the plugin's own): every session ends
@@ -836,15 +812,6 @@ mod tests {
     #[test]
     fn the_server_starts_in_a_scope_of_its_own_under_a_user_service() {
         let node = "/user.slice/user-1000.slice/user@1000.service/app.slice/fleetlayer-node.service";
-        assert_eq!(user_service(node), Some("fleetlayer-node.service"));
-        assert_eq!(user_service("/user.slice/user-1000.slice/session-3.scope"), None, "a login shell");
-        assert_eq!(
-            user_service("/user.slice/user-1000.slice/user@1000.service/app.slice/fleetlayer-tmux.service"),
-            Some("fleetlayer-tmux.service")
-        );
-        assert_eq!(user_service("/system.slice/fleetlayer-node.service"), None, "a system service: no user scope");
-        assert_eq!(user_service("/user.slice/user-1000.slice/user@1000.service/init.scope"), None);
-        assert_eq!(cgroup_path("0::/user.slice/x.service\n"), "/user.slice/x.service");
         let socket = Some(Socket::Name("fleet.layer".into()));
         let unit = scope_unit(socket.as_ref());
         assert_eq!(unit, format!("fleetlayer-tmux-fleet_layer-{}", std::process::id()));
