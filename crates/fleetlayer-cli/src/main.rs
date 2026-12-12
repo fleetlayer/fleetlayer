@@ -15,6 +15,9 @@ mod ask;
 mod ask_hook;
 mod ask_pending;
 mod browser_upload;
+mod caller;
+#[cfg(test)]
+mod caller_tests;
 mod chat;
 mod drain;
 mod help;
@@ -1280,7 +1283,8 @@ async fn mcp(
             None
         }
     };
-    mcp_bridge::bridge(tokio::io::stdin(), tokio::io::stdout(), link, connect, answers, target, limit).await;
+    let thread = Some(&MCP_THREAD);
+    mcp_bridge::bridge(tokio::io::stdin(), tokio::io::stdout(), link, connect, answers, target, limit, thread).await;
     // Exit now: tokio reads stdin on a blocking thread, and the runtime would wait for that read (for the client to
     // close stdin) before exiting.
     std::process::exit(0)
@@ -1313,7 +1317,9 @@ async fn serve(socket: &std::path::Path) -> anyhow::Result<()> {
         }
     };
     let name = fleetlayer_protocol::mcp::SERVER_NAME;
-    mcp_bridge::bridge(tokio::io::stdin(), tokio::io::stdout(), link, connect, answers, name, SERVE_CALL_LIMIT).await;
+    // The node names each Codex call by its thread itself (`mcp_server::codex_thread`).
+    mcp_bridge::bridge(tokio::io::stdin(), tokio::io::stdout(), link, connect, answers, name, SERVE_CALL_LIMIT, None)
+        .await;
     std::process::exit(0)
 }
 
@@ -2382,19 +2388,7 @@ fn endpoint_settings(e: &Value) -> Vec<String> {
     out
 }
 
-/// The session a hook runs for, from what Claude Code passed it (`fleetlayer ask hook`): it comes before the
-/// environment's.
-pub(crate) static HOOK_SESSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-pub(crate) fn caller() -> Value {
-    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    json!({
-        // Claude Code's own, or the one the node gave a session it started where the agent passes none (Codex's MCP
-        // servers run in its daemon, with no trace of the tab).
-        "sessionId": HOOK_SESSION.get().cloned().or_else(|| env("CLAUDE_CODE_SESSION_ID")).or_else(|| env("FLEETLAYER_SESSION_ID")),
-        "address": env("FLEETLAYER_SESSION_ADDRESS").or_else(|| env("HERDR_PANE_ID")),
-    })
-}
+pub(crate) use caller::{HOOK_SESSION, MCP_THREAD, caller};
 
 /// Write to stdout; once the reader has gone, exit at once (0 for a closed pipe, which only means nobody reads any
 /// more; 1 for any other failure), never panic.

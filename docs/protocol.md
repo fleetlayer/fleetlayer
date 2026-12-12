@@ -2199,8 +2199,12 @@ Not part of the plugin protocol either: how `fleetlayer mcp serve` reaches the n
 - The client connects to the node's tools socket (`node.tools.sock` beside `node.sock`, mode 0600) and writes one
   line: `{"mcp": "fleetlayer", "sessionId": <id or null>, "address": <address or null>, "leases": <$FLEETLAYER_LEASES
   or null>}`, the same caller fields every `fleetlayer` command sends from the session's environment
-  (`CLAUDE_CODE_SESSION_ID`, `FLEETLAYER_SESSION_ADDRESS` or `HERDR_PANE_ID`; the relay sends the session ID only when
-  there's no address, since a `/clear` changes it under a running relay). They're trusted exactly as the CLI's are:
+  (`CLAUDE_CODE_SESSION_ID`, Codex's `CODEX_THREAD_ID`, `FLEETLAYER_SESSION_ID`, `FLEETLAYER_SESSION_ADDRESS` or
+  `HERDR_PANE_ID`; the relay sends the session ID only when there's no address, since a `/clear` changes it under a
+  running relay). A tool call from Codex names its thread in `_meta.threadId`: the node takes it as the caller when
+  it's a Codex session its codex plugin follows, since Codex runs MCP servers in its daemon, whose environment names
+  no thread. A bridge to a shared tool (`fleetlayer mcp <tool>@<node>`) opens its link again as that thread when a call
+  names another one. They're trusted exactly as the CLI's are:
   only the node's Unix user can open the socket, and any of its processes could claim them. `leases` only picks the
   lease tools' default authority.
 - The node answers `{"ok": true}` (or `{"error": "…"}`), and the connection then carries MCP: one JSON-RPC message per
