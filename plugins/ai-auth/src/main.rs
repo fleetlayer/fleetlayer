@@ -922,12 +922,17 @@ async fn codex_publish_loop(peer: Peer, hub: Arc<hub::Hub>, key: fleetlayer_secr
     }
 }
 
-/// The hub's ChatGPT sign-ins renewed when due (`chatgpt::due`), looked at every ten minutes. A renewal that fails or
-/// doesn't run shows in the heartbeat once the token is near its end (`codex::problems`).
+/// The hub's ChatGPT sign-ins renewed when due (`chatgpt::due`), and each one's Codex usage read and published, every ten
+/// minutes. A renewal that fails or doesn't run shows in the heartbeat once the token is near its end
+/// (`codex::problems`).
 async fn chatgpt_loop(peer: Peer, hub: Arc<hub::Hub>) {
     tokio::time::sleep(Duration::from_secs(20)).await;
     while !peer.is_closed() {
         hub.renew_chatgpt().await;
+        let readings = hub.chatgpt_usage().await;
+        if !readings.is_empty() {
+            peer.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });
+        }
         tokio::time::sleep(Duration::from_secs(600)).await;
     }
 }

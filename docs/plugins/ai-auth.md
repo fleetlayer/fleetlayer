@@ -299,6 +299,11 @@ when a machine's check fails with it, at most once an hour. The machines get the
 Renewing doesn't cancel the tokens handed out before, so nothing stops while the new one travels. A sign-in the hub
 couldn't renew fails its heartbeat once its token has fewer than five days left.
 
+Every ten minutes the hub also reads each ChatGPT sign-in's usage through Codex and publishes it as a `codex.usage`
+reading with source `poll`, as it does for Claude's accounts. The Usage page then shows Codex's 5-hour and weekly
+windows even when no Codex session runs anywhere. The read holds the sign-in as a renewal does. If Codex renews the
+token while answering, the hub keeps the new one, and the machines get it with their next bundle.
+
 - **On the hub's page**, "Add Codex account" takes the kind and an optional name for it. A ChatGPT sign-in then
   shows the code to enter at OpenAI, and the account appears once you've signed in (within 15 minutes), named after
   its email unless you gave a name. An API key or token is pasted instead (checked: an API key starts `sk-`, a token

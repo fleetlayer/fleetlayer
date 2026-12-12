@@ -17,7 +17,8 @@ tell whether the week will last. Fleetlayer keeps a history of each account's us
 It's built from the `claude.usage` readings the [AI auth hub](guides/ai-accounts.md) and every session
 already publish, and the `claude.tokens` totals each machine's ai-auth plugin counts from its sessions'
 transcripts, so there's nothing to set up beyond that. Codex's and pi's readings (`codex.usage`, `codex.tokens`,
-`pi.tokens`, from [their harness plugins](harnesses.md)) get the same treatment, each harness as a pool of its own; an
+`pi.tokens`, from [their harness plugins](harnesses.md), and `codex.usage` for each ChatGPT sign-in the AI auth hub
+holds) get the same treatment, each harness as a pool of its own; an
 account with token totals and no limits (an API key) shows its spend alone.
 
 ## Where to see it

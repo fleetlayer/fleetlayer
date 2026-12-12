@@ -1,0 +1,1 @@
+- **The AI auth hub reads Codex's usage.** Every ten minutes the hub reads each ChatGPT sign-in's usage through Codex, as it does for Claude's accounts. The Usage page shows Codex's 5-hour and weekly windows even when no Codex session is running.
