@@ -72,7 +72,7 @@ another extension's pages.
 **The first time,** the panel asks for your Fleetlayer dashboard's address. Copy it from your dashboard's tab
 (`https://fleetlayer.example.com`, for example), click **Connect** and allow Chrome's prompt. If you aren't signed in to the dashboard, the
 panel shows **Sign in** and opens the dashboard's sign-in page in a new tab. Once you've signed in there, the panel
-notices by itself. To go back to this step later, click **Change dashboard** at the bottom of the panel on any tab
+notices by itself. To go back to this step later, click **Change Fleetlayer URL** at the bottom of the panel on any tab
 that doesn't belong to an agent.
 
 ## Why it takes the Playwright Extension's place
