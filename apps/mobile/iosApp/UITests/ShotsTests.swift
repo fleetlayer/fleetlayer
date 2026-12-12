@@ -228,8 +228,18 @@ final class ShotsTests: XCTestCase {
                             continue
                         }
                     }
+                    let picture = Self.still()
+                    // And still that screen once the picture has settled, which can take 8 s: build 4966's approval
+                    // went in that time, and an empty Needs you reached review as a "change" (craftsman, 12 Dec).
+                    if screen.then == nil {
+                        let words = Self.find(app, screen.shows)
+                        guard words.exists, app.windows.firstMatch.frame.intersects(words.frame) else {
+                            problem = "\"\(screen.shows)\" went while the picture settled"
+                            continue
+                        }
+                    }
                     let file = URL(fileURLWithPath: folder).appendingPathComponent("\(screen.name)-\(theme).png")
-                    try Self.still().write(to: file)
+                    try picture.write(to: file)
                     problem = nil
                 }
                 if let problem { missed.append("\(screen.name)-\(theme): \(problem)") }
