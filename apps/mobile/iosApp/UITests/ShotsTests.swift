@@ -16,6 +16,9 @@ final class ShotsTests: XCTestCase {
         var picture: String? = nil
         var large = false
         var then: ((XCUIApplication) -> Void)? = nil
+        /// Words only the screen a `then` leads to shows, checked as `shows` is: build 5164's tap on an answered
+        /// question didn't open it, and the list reached review as a "change".
+        var ends: String? = nil
     }
 
     private static let screens: [Screen] = [
@@ -53,7 +56,8 @@ final class ShotsTests: XCTestCase {
                     _ = latest.waitForExistence(timeout: 3)
                 }
                 ShotsTests.settle(app, latest)
-            }),
+            },
+            ends: "Latest"),
         // A file sent with a message: named under it, never opened.
         Screen(
             name: "conversation-file", arguments: ["-demoExtras", "-place.sessions", "release-1@studio"], shows: "error-rates.csv",
@@ -116,14 +120,16 @@ final class ShotsTests: XCTestCase {
             then: { app in
                 app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Done")).firstMatch.tap()
                 ShotsTests.arrived(app, "Look over the empty states")
-            }),
+            },
+            ends: "Look over the empty states"),
         Screen(
             name: "needs-you-answered", arguments: ["-demoCaughtUp", "-place.tab", "5"], shows: "Answered lately",
             then: { app in
                 ShotsTests.find(app, "Which setup should the quick start lead with?").tap()
                 // The card's own words, settled, so the picture isn't taken half-way through the push (build 3257).
                 ShotsTests.arrived(app, "Your answer")
-            }),
+            },
+            ends: "Your answer"),
         // A question typed into and withdrawn under the person (sc-12201): it stays with their words.
         Screen(name: "needs-you-withdrawn", arguments: ["-demoWithdrawn", "-demoPage", "todo:form:studio:release-1:f-7"], shows: "withdrew this question"),
         Screen(name: "needs-you-withdrawn-list", arguments: ["-demoWithdrawn", "-place.tab", "5"], shows: "withdrew this question"),
@@ -148,6 +154,12 @@ final class ShotsTests: XCTestCase {
 
     private static func find(_ app: XCUIApplication, _ text: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
+    }
+
+    /** Whether `text` is on the screen now. */
+    private static func showing(_ app: XCUIApplication, _ text: String) -> Bool {
+        let element = find(app, text)
+        return element.exists && app.windows.firstMatch.frame.intersects(element.frame)
     }
 
     /** After a tap: waits for words only the next screen has, then for them to stop moving. */
@@ -220,23 +232,18 @@ final class ShotsTests: XCTestCase {
                     // A beat for scrolling and transitions to settle.
                     Thread.sleep(forTimeInterval: 1.5)
                     // Still the screen it's meant to be: its words on the screen now, not only when it first came up.
-                    // (A `then` moves on to another screen and checks that one itself.)
-                    if screen.then == nil {
-                        let words = Self.find(app, screen.shows)
-                        guard words.exists, app.windows.firstMatch.frame.intersects(words.frame) else {
-                            problem = "\"\(screen.shows)\" went before its picture"
-                            continue
-                        }
+                    // A `then` that moves on to another screen names that screen's words in `ends`.
+                    let words = screen.then == nil ? screen.shows : screen.ends
+                    if let words, !Self.showing(app, words) {
+                        problem = "\"\(words)\" wasn't there for its picture"
+                        continue
                     }
                     let picture = Self.still()
                     // And still that screen once the picture has settled, which can take 8 s: build 4966's approval
                     // went in that time, and an empty Needs you reached review as a "change" (craftsman, 12 Dec).
-                    if screen.then == nil {
-                        let words = Self.find(app, screen.shows)
-                        guard words.exists, app.windows.firstMatch.frame.intersects(words.frame) else {
-                            problem = "\"\(screen.shows)\" went while the picture settled"
-                            continue
-                        }
+                    if let words, !Self.showing(app, words) {
+                        problem = "\"\(words)\" went while the picture settled"
+                        continue
                     }
                     let file = URL(fileURLWithPath: folder).appendingPathComponent("\(screen.name)-\(theme).png")
                     try picture.write(to: file)
