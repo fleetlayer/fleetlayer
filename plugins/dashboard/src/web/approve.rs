@@ -59,8 +59,8 @@ pub(super) async fn confirm(
     if let Some(k) = key
         && auth_eq(k, &approve_key(&v.csrf, &id))
     {
-        let (Ok(msg) | Err(msg)) = decide_now(&app, &v, &id, true).await;
-        return back(&headers, Some("/needs-you"), &msg);
+        let done = decide_now(&app, &v, &id, true).await;
+        return back_done(&headers, Some("/needs-you"), done);
     }
     // Anything but a window: the request in plain words where it has them, else as access control words it, with the
     // agent's own text.

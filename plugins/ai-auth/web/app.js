@@ -362,6 +362,7 @@ $('#codex-form').addEventListener('submit', async (e) => {
     $('#codex-form').reset();
     codexDlg.close();
     await load();
+    toast(`Added ${body.label || 'it'} for Codex: the machines can sign in with it now.`, true);
   } catch (err) {
     if (err.status !== 401) codexError(err.message);
   } finally {
@@ -382,9 +383,10 @@ function renderError(message) {
 // ------------------------------------------------------------------ toast
 
 let toastTimer;
-function toast(message) {
+// A failure by default; `ok` for what a change did, so a finished change says so (sc-12723).
+function toast(message, ok = false) {
   const t = $('#toast');
-  t.innerHTML = `${icon('alert')}<span>${esc(message)}</span>`;
+  t.innerHTML = `${icon(ok ? 'check' : 'alert')}<span>${esc(message)}</span>`;
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.hidden = true; }, 6000);
@@ -440,13 +442,25 @@ addEventListener('resize', () => { if (menu.matches(':popover-open')) menu.hideP
 async function setOverflow(slot) {
   const a = find(slot);
   const on = !a.overflow;
-  if (on && !confirm(`Use ${a.email || `account ${slot}`} as the overflow account?\n\nSessions move to it only once every other account is spent, and it pays for that with Claude extra usage, up to the monthly limit set on claude.ai. Turn extra usage on there first.`)) return;
-  try {
+  const name = a.email || `account ${slot}`;
+  const apply = async () => {
     await api(`/api/accounts/${slot}/overflow`, { method: 'POST', body: { on } });
     await load();
-  } catch (e) {
-    if (e.status !== 401) toast(`Couldn't change the overflow account: ${e.message}`);
+    toast(on ? `${name} is the overflow account now.` : `${name} isn't the overflow account any more.`, true);
+  };
+  if (!on) {
+    try { await apply(); } catch (e) { if (e.status !== 401) toast(`Couldn't change the overflow account: ${e.message}`); }
+    return;
   }
+  // It spends money, so it's asked in the page's own dialog (never the browser's confirm()).
+  ask({
+    title: `Use ${name} as the overflow account?`,
+    sub: '',
+    text: 'Sessions move to it only once every other account is spent, and it pays for that with Claude extra usage, up to the monthly limit set on claude.ai.',
+    note: 'Turn extra usage on there first.',
+    yes: 'Use it', danger: false,
+    run: apply, failed: 'Couldn\'t change the overflow account',
+  });
 }
 
 async function addAccount(btn) {
@@ -463,48 +477,72 @@ async function addAccount(btn) {
 }
 
 const confirmDlg = $('#confirm');
-let confirmSlot = null;
-let confirmCodex = null;
+// What the dialog's button does: {run, failed}, set by ask().
+let confirming = null;
 
-function askDelete(slot) {
-  const a = find(slot);
-  confirmSlot = slot;
-  confirmCodex = null;
-  $('#confirm-title').textContent = `Delete account ${slot}?`;
-  $('#confirm-sub').textContent = a.email || '';
-  $('#confirm-text').textContent = `The hub signs it out, and every machine clears account ${slot}.`;
-  $('#confirm-note').textContent = 'Its setup token stays valid until you revoke it on claude.ai.';
+function ask({ title, sub, text, note, yes, danger, run, failed }) {
+  confirming = { run, failed };
+  $('#confirm-title').textContent = title;
+  $('#confirm-sub').textContent = sub;
+  $('#confirm-text').textContent = text;
+  $('#confirm-note').textContent = note;
+  $('#confirm-error').hidden = true;
+  const btn = $('#confirm-yes');
+  btn.textContent = yes;
+  btn.classList.toggle('btn-danger', danger);
+  btn.classList.toggle('btn-primary', !danger);
   confirmDlg.showModal();
   $('#confirm-no').focus();
 }
 
+async function deleted(path, what) {
+  await api(path, { method: 'DELETE' });
+  await load();
+  toast(`Deleted ${what}.`, true);
+}
+
+function askDelete(slot) {
+  const a = find(slot);
+  ask({
+    title: `Delete account ${slot}?`,
+    sub: a.email || '',
+    text: `The hub signs it out, and every machine clears account ${slot}.`,
+    note: 'Its setup token stays valid until you revoke it on claude.ai.',
+    yes: 'Delete account', danger: true,
+    run: () => deleted(`/api/accounts/${slot}`, `account ${slot}`), failed: `Couldn't delete account ${slot}`,
+  });
+}
+
 function askDeleteCodex(number) {
   const c = codex.find((x) => x.number === number) || { number };
-  confirmCodex = number;
-  $('#confirm-title').textContent = `Delete Codex account ${number}?`;
-  $('#confirm-sub').textContent = c.label || '';
-  $('#confirm-text').textContent = `Every machine signed in with it signs Codex out.`;
-  $('#confirm-note').textContent = c.kind === 'chatgpt'
-    ? 'The hub signs out of this ChatGPT account at OpenAI too, so the tokens the machines held stop working.'
-    : c.kind === 'apiKey'
-      ? 'The key stays valid until you revoke it at platform.openai.com.'
-      : 'The token stays valid until you revoke it at chatgpt.com/admin/access-tokens.';
-  confirmDlg.showModal();
-  $('#confirm-no').focus();
+  ask({
+    title: `Delete Codex account ${number}?`,
+    sub: c.label || '',
+    text: 'Every machine signed in with it signs Codex out.',
+    note: c.kind === 'chatgpt'
+      ? 'The hub signs out of this ChatGPT account at OpenAI too, so the tokens the machines held stop working.'
+      : c.kind === 'apiKey'
+        ? 'The key stays valid until you revoke it at platform.openai.com.'
+        : 'The token stays valid until you revoke it at chatgpt.com/admin/access-tokens.',
+    yes: 'Delete account', danger: true,
+    run: () => deleted(`/api/codex/${number}`, `Codex account ${number}`), failed: `Couldn't delete Codex account ${number}`,
+  });
 }
 
 $('#confirm-no').addEventListener('click', () => confirmDlg.close());
 $('#confirm-yes').addEventListener('click', async (e) => {
   const btn = e.currentTarget;
+  if (!confirming || btn.classList.contains('is-loading')) return;
   btn.classList.add('is-loading');
-  const what = confirmCodex != null ? `Codex account ${confirmCodex}` : `account ${confirmSlot}`;
   try {
-    await api(confirmCodex != null ? `/api/codex/${confirmCodex}` : `/api/accounts/${confirmSlot}`, { method: 'DELETE' });
+    await confirming.run();
     confirmDlg.close();
-    await load();
   } catch (err) {
-    if (err.status !== 401) toast(`Couldn't delete ${what}: ${err.message}`);
-    confirmDlg.close();
+    // A failure keeps the dialog: it says why there, and Cancel or another try is the person's choice.
+    if (err.status !== 401) {
+      $('#confirm-error').textContent = `${confirming.failed}: ${err.message}`;
+      $('#confirm-error').hidden = false;
+    } else confirmDlg.close();
   } finally {
     btn.classList.remove('is-loading');
   }

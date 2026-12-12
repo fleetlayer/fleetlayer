@@ -63,11 +63,7 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
                     .into_response(),
             );
         }
-        return simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        );
+        return expired();
     }
     // What the page showed will do, when the session is still there (and, for an answer, still on that prompt): the
     // control plane and the node decide whether it may go.
@@ -385,11 +381,7 @@ pub(super) async fn sessions_settings(
         Err(r) => return r,
     };
     if !auth_eq(&v.csrf, field("csrf")) {
-        return simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        );
+        return expired();
     }
     if let Err(why) = can_say(&app, &v) {
         return back("err", why);

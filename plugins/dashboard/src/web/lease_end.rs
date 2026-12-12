@@ -64,11 +64,7 @@ pub(crate) async fn lease_end(
         Err(r) => return r,
     };
     if !auth_eq(&v.csrf, &f.csrf) {
-        return simple(
-            StatusCode::FORBIDDEN,
-            "Try again",
-            "<p>That form had expired. Go back, reload and try again.</p>",
-        );
+        return expired();
     }
     if let Err(why) = can_end(&app, &v) {
         return back(false, why);
