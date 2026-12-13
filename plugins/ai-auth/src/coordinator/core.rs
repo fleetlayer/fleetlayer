@@ -911,16 +911,32 @@ impl<D: Deps> Coordinator<D> {
     /// A turn hit the usage limit on a login: read it now, and where the usage doesn't show it yet, count the window
     /// that limits it full; a session on a model with its own week (`scope`) counts that week.
     pub async fn spent(&self, id: &str, scope: Option<&str>) -> Result<(), HttpError> {
+        self.spent_unless_reset(id, scope, None).await.map(|_| ())
+    }
+
+    /// [`Self::spent`] for a usage-limit menu first shown at `shown_at`: when the fresh reading shows the login's
+    /// limiting window has started again since, the menu is stale and the login isn't counted spent (a session left on
+    /// the menu over a reset would mark the reset login full again and again). Ok(false) then; Ok(true) when the login
+    /// counts spent.
+    pub async fn spent_unless_reset(
+        &self,
+        id: &str,
+        scope: Option<&str>,
+        shown_at: Option<Ms>,
+    ) -> Result<bool, HttpError> {
         Self::need(&self.st(), id)?;
         self.check(id, Usage::Fresh).await;
         let now = self.deps().now();
         let mut st = self.st();
         let r = st.readings.get(id).cloned();
+        if shown_at.is_some_and(|at| limit_reset_since(r.as_ref(), now, scope, at)) {
+            return Ok(false);
+        }
         if matches!(st.health.get(id), Some(Health::LoginNeeded { .. })) || is_spent(r.as_ref(), now, scope) {
-            return Ok(());
+            return Ok(true);
         }
         self.put_reading(&mut st, id, spent_reading(r.as_ref(), now, scope), ReadingSource::Session);
-        Ok(())
+        Ok(true)
     }
 
     /// A turn's sign-in was rejected on a login.

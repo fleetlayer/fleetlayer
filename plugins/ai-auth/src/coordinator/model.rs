@@ -280,6 +280,41 @@ fn limits_five_hour(r: Option<&Reading>) -> bool {
     r.is_some_and(|r| r.five_hour.is_some())
 }
 
+const FIVE_HOURS_MS: Ms = 5 * 60 * 60 * 1000;
+const WEEK_MS: Ms = 7 * 24 * 60 * 60 * 1000;
+
+/// The window [`spent_reading`] would count full, and how long it lasts.
+fn limiting_window<'a>(r: Option<&'a Reading>, now: Ms, scope: Option<&str>) -> Option<(&'a UsageWindow, Ms)> {
+    let r = r?;
+    let week = window_pct(r.seven_day.as_ref(), now).unwrap_or(0.0);
+    if scope.is_some() && week < LEAVE_SEVEN_DAY && !limits_five_hour(Some(r)) {
+        return model_window(Some(r), scope).or(r.seven_day.as_ref()).map(|w| (w, WEEK_MS));
+    }
+    match &r.five_hour {
+        Some(w) => Some((w, FIVE_HOURS_MS)),
+        None => r.seven_day.as_ref().map(|w| (w, WEEK_MS)),
+    }
+}
+
+/// Whether a usage-limit menu first shown at `shown_at` is stale by the reading `r`: the reading was taken after the
+/// menu showed, has room, and the window that limits the login has started again since (a week that reset at noon,
+/// for a menu shown at 3am). Such a menu says nothing about the login now, so it mustn't count the login spent.
+/// Anything less certain (a reading from before the menu, no reset time and too little time gone) isn't stale.
+pub fn limit_reset_since(r: Option<&Reading>, now: Ms, scope: Option<&str>, shown_at: Ms) -> bool {
+    let Some(reading) = r else { return false };
+    if reading.at <= shown_at || is_spent(r, now, scope) {
+        return false;
+    }
+    let Some((w, len)) = limiting_window(r, now, scope) else { return false };
+    match w.resets_at.as_deref().and_then(parse_iso) {
+        // Reset already: the next window started when it reset. Else the current one started a window's length ago.
+        Some(resets) if resets <= now => resets > shown_at,
+        Some(resets) => resets - len > shown_at,
+        // No reset time: the window that showed the menu can't have lasted longer than its length.
+        None => now - shown_at >= len,
+    }
+}
+
 /// A login's reading once a turn hit its usage limit before its usage showed it: the limiting window full.
 pub fn spent_reading(r: Option<&Reading>, now: Ms, scope: Option<&str>) -> Reading {
     let mut out = r.cloned().unwrap_or(Reading { five_hour: None, seven_day: None, models: None, at: now });
@@ -606,6 +641,38 @@ mod tests {
         let now = parse_iso("2026-11-09T10:00:00Z").unwrap();
         let w = UsageWindow { pct: 95.0, resets_at: Some("2026-11-09T09:00:00Z".into()) };
         assert_eq!(window_pct(Some(&w), now), Some(0.0));
+    }
+
+    #[test]
+    fn a_limit_menu_from_before_the_week_reset_is_stale_and_a_fresh_one_isnt() {
+        let t = |s: &str| parse_iso(s).unwrap();
+        let week = |pct: f64, at: &str| Reading {
+            five_hour: None,
+            seven_day: Some(UsageWindow { pct, resets_at: Some("2026-12-20T12:00:00Z".into()) }),
+            models: None,
+            at: t(at),
+        };
+        let (menu, now) = (t("2026-12-13T03:31:00Z"), t("2026-12-13T15:17:00Z"));
+        // The week reset at noon, after the 3:31 menu: the hub reads 0%.
+        assert!(limit_reset_since(Some(&week(0.0, "2026-12-13T15:15:00Z")), now, None, menu));
+        // The same reading, for a menu shown after the reset: the limit is real, whatever the reading says yet.
+        assert!(!limit_reset_since(Some(&week(0.0, "2026-12-13T15:15:00Z")), now, None, t("2026-12-13T15:10:00Z")));
+        // A reading from before the menu tells nothing.
+        assert!(!limit_reset_since(Some(&week(0.0, "2026-12-13T03:00:00Z")), now, None, menu));
+        // Still full: not stale.
+        assert!(!limit_reset_since(Some(&week(100.0, "2026-12-13T15:15:00Z")), now, None, menu));
+        assert!(!limit_reset_since(None, now, None, menu));
+        // A 5-hour window whose reset time has passed since the menu: stale. With no reset time, after 5 hours.
+        let five = |resets: Option<&str>| Reading {
+            five_hour: Some(UsageWindow { pct: 0.0, resets_at: resets.map(str::to_string) }),
+            seven_day: None,
+            models: None,
+            at: t("2026-12-13T15:15:00Z"),
+        };
+        assert!(limit_reset_since(Some(&five(Some("2026-12-13T08:00:00Z"))), now, None, menu));
+        assert!(!limit_reset_since(Some(&five(Some("2026-12-13T03:00:00Z"))), now, None, menu));
+        assert!(limit_reset_since(Some(&five(None)), now, None, menu));
+        assert!(!limit_reset_since(Some(&five(None)), now, None, t("2026-12-13T14:00:00Z")));
     }
 
     #[test]

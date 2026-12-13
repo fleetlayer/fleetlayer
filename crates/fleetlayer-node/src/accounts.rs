@@ -8,6 +8,10 @@
 //! is moved here: the plugin counts its account spent and names another with room, and the node takes the menu down,
 //! closes the session and resumes it by its ID on that account, telling it to carry on. The menu is never answered
 //! with anything that spends money (its "Add funds"). When no account has room, the menu stays, as a question.
+//!
+//! A menu first shown before its account's limit reset is stale (sc-11562): the plugin doesn't count the account spent,
+//! and while it has room answers with it (`same`). The node then takes the menu down and tells the session to carry
+//! on where it is, without closing it.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -35,15 +39,34 @@ pub fn moved_prompt(limit: &str, to: &str) -> String {
     )
 }
 
-/// The account for a session of `harness` to start, resume (`session`) or move (`limited`) on, from the first plugin
-/// that chooses accounts for it. None when no plugin does, or it doesn't answer: the session starts as before.
-pub async fn pick(node: &Node, harness: &str, session: Option<&str>, limited: bool) -> Option<AccountPicked> {
+/// What a session left on a stale menu is told once its own account has room again.
+pub fn carry_on_prompt(limit: &str, account: &str) -> String {
+    format!(
+        "From Fleetlayer: this session's Claude account hit its usage limit ({limit}), and it has room again: \
+         {account}. Carry on where you left off."
+    )
+}
+
+/// The account for a session of `harness` to start, resume (`session`) or move on, from the first plugin that chooses
+/// accounts for it. `limited`: the session shows the usage-limit menu, first shown then. None when no plugin does, or
+/// it doesn't answer: the session starts as before.
+pub async fn pick(
+    node: &Node,
+    harness: &str,
+    session: Option<&str>,
+    limited: Option<jiff::Timestamp>,
+) -> Option<AccountPicked> {
     for p in &node.plugins {
         if !p.roles().await.accounts.is_some_and(|r| r.harnesses.iter().any(|h| h == harness)) {
             continue;
         }
         let Some(peer) = p.peer().await else { continue };
-        let ask = AccountPick { harness: harness.into(), session_id: session.map(str::to_string), limited };
+        let ask = AccountPick {
+            harness: harness.into(),
+            session_id: session.map(str::to_string),
+            limited: limited.is_some(),
+            limit_shown_at: limited,
+        };
         match peer.request_within::<_, AccountPicked>(ext::method::HARNESS_ACCOUNT, &ask, PICK_WITHIN).await {
             Ok(a) => return Some(a),
             Err(e) => tracing::warn!(plugin = %p.name(), %harness, "couldn't choose an account: {}", e.message),
@@ -58,7 +81,7 @@ pub async fn start_env(
     harness: &str,
     session: Option<&str>,
 ) -> std::collections::BTreeMap<String, String> {
-    match pick(node, harness, session, false).await {
+    match pick(node, harness, session, None).await {
         Some(a) if !a.env.is_empty() => {
             tracing::info!(%harness, ?session, account = ?a.account, "starting on the account with the most room");
             a.env
@@ -84,9 +107,30 @@ fn may_move(session_id: &str, now: Instant) -> bool {
     true
 }
 
-/// A Claude session shows the usage-limit menu (`limit`, its line): move it to an account with room, in the
-/// background. Nothing for another harness, a session with no tab or folder to resume it in, or one moved lately.
-pub fn limit_shown(node: &Arc<Node>, session: &Session, limit: &str) {
+/// What to do with a session on the usage-limit menu, by the plugin's answer.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Close it and resume it on this account.
+    Move(String),
+    /// The menu was stale and its own account has room: take the menu down and carry on there.
+    CarryOn(String),
+    /// Leave the menu, as a question.
+    Stay,
+}
+
+fn step(to: &AccountPicked) -> Step {
+    match (&to.account, to.env.is_empty(), to.same) {
+        (Some(a), false, false) => Step::Move(a.clone()),
+        // Asked with `limited`, the plugin names the session's own account only when the menu is stale.
+        (Some(a), _, true) => Step::CarryOn(a.clone()),
+        _ => Step::Stay,
+    }
+}
+
+/// A Claude session shows the usage-limit menu (`limit`, its line), first shown at `shown_at`: move it to an account
+/// with room, or carry on where it is when the menu is stale, in the background. Nothing for another harness, a
+/// session with no tab or folder to resume it in, or one moved lately.
+pub fn limit_shown(node: &Arc<Node>, session: &Session, limit: &str, shown_at: jiff::Timestamp) {
     if session.meta.harness.as_deref().is_some_and(|h| h != "claude") || !session.running() {
         return;
     }
@@ -94,32 +138,35 @@ pub fn limit_shown(node: &Arc<Node>, session: &Session, limit: &str) {
     if !may_move(&session.session_id, Instant::now()) {
         return;
     }
-    tokio::spawn(move_off(node.clone(), session.clone(), tab, cwd, limit.to_string()));
+    tokio::spawn(move_off(node.clone(), session.clone(), tab, cwd, limit.to_string(), shown_at));
 }
 
-async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: String) {
+/// Picks the menu's "Stop and wait for limit to reset", which only takes the menu down: the session takes input again.
+/// Never an option that spends money.
+async fn take_menu_down(node: &Node, s: &Session) {
+    let Some(peer) = manager_peer(node, s).await else { return };
+    let keys =
+        ext::SessionKeys { session_id: s.manager_session_id().to_string(), steps: vec![ext::KeyStep::Key("1".into())] };
+    if let Err(e) = peer.request_within::<_, serde_json::Value>(ext::method::SESSION_KEYS, &keys, PICK_WITHIN).await {
+        tracing::info!(session = %s.session_id, "couldn't take the usage-limit menu down: {}", e.message);
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+}
+
+async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: String, shown_at: jiff::Timestamp) {
     let id = s.session_id.clone();
-    let Some(to) = pick(&node, "claude", Some(&id), true).await else { return };
-    let account = match (&to.account, to.env.is_empty(), to.same) {
-        (Some(a), false, false) => a.clone(),
-        _ => {
+    let Some(to) = pick(&node, "claude", Some(&id), Some(shown_at)).await else { return };
+    let account = match step(&to) {
+        Step::Move(a) => a,
+        Step::CarryOn(a) => return carry_on(&node, &s, &tab, &limit, &a).await,
+        Step::Stay => {
             tracing::info!(session = %id, %tab, why = ?to.why, "a session at its usage limit stays: no other account has room");
             return;
         }
     };
     tracing::warn!(session = %id, %tab, from = ?to.current, to = %account, "moving a session off its full account");
-    // "Stop and wait" only takes the menu down: the session takes input again, and closes like any idle one.
-    if let Some(peer) = manager_peer(&node, &s).await {
-        let keys = ext::SessionKeys {
-            session_id: s.manager_session_id().to_string(),
-            steps: vec![ext::KeyStep::Key("1".into())],
-        };
-        if let Err(e) = peer.request_within::<_, serde_json::Value>(ext::method::SESSION_KEYS, &keys, PICK_WITHIN).await
-        {
-            tracing::info!(session = %id, "couldn't take the usage-limit menu down: {}", e.message);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    // Taken down, the session closes like any idle one.
+    take_menu_down(&node, &s).await;
     let why = format!("its account hit its usage limit ({limit}); moving it to {account}");
     // A draft someone typed is never thrown away: the close refuses, and the session stays where it is.
     let close = SessionAction::Close { discard_draft: false, force: true };
@@ -149,6 +196,18 @@ async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: 
     }
 }
 
+/// A stale menu, and the session's own account has room: take the menu down and tell the session to carry on there.
+async fn carry_on(node: &Arc<Node>, s: &Session, tab: &str, limit: &str, account: &str) {
+    let id = &s.session_id;
+    tracing::info!(session = %id, %tab, %account, "a session's usage-limit menu is from before its account reset: carrying on");
+    take_menu_down(node, s).await;
+    let from = ext::From { label: "Fleetlayer".into(), ..Default::default() };
+    let marks = crate::deliver::Marks { queue: true, ..Default::default() };
+    if let Err(e) = crate::deliver::send(node, id, &carry_on_prompt(limit, account), from, None, marks).await {
+        tracing::warn!(session = %id, %tab, "a session whose account has room again couldn't be told to carry on: {}", e.message);
+    }
+}
+
 async fn manager_peer(node: &Node, s: &Session) -> Option<fleetlayer_plugin::Peer> {
     node.plugin(s.manager.as_deref()?)?.peer().await
 }
@@ -164,6 +223,35 @@ mod tests {
         assert!(!may_move("moved-once", t + Duration::from_secs(60)), "it met the limit again: it stays on the menu");
         assert!(may_move("another", t));
         assert!(may_move("moved-once", t + MOVE_EVERY + Duration::from_secs(1)));
+    }
+
+    fn picked(account: Option<&str>, env: bool, same: bool) -> AccountPicked {
+        AccountPicked {
+            env: if env {
+                [("CLAUDE_SECURESTORAGE_CONFIG_DIR".to_string(), "/a/3".to_string())].into()
+            } else {
+                [].into()
+            },
+            account: account.map(str::to_string),
+            same,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_stale_menu_on_an_account_with_room_carries_on_there_else_it_moves_or_stays() {
+        let a = "account 3 (b@example.com, week 0%)";
+        assert_eq!(step(&picked(Some(a), true, true)), Step::CarryOn(a.into()), "its own account: no move");
+        assert_eq!(step(&picked(Some(a), false, true)), Step::CarryOn(a.into()), "Claude Code's own sign-in");
+        assert_eq!(step(&picked(Some(a), true, false)), Step::Move(a.into()));
+        assert_eq!(step(&picked(None, false, false)), Step::Stay, "no account has room");
+        assert_eq!(step(&picked(Some(a), false, false)), Step::Stay);
+    }
+
+    #[test]
+    fn a_session_whose_account_has_room_again_is_told_to_carry_on() {
+        let p = carry_on_prompt("You've hit your weekly limit · resets Dec 13", "account 3 (b@example.com, week 0%)");
+        assert!(p.contains("has room again: account 3") && p.contains("Carry on"), "{p}");
     }
 
     #[test]

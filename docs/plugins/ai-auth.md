@@ -150,7 +150,11 @@ node leaves that alone.
   The answer is `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to its slot (empty for Claude Code's own sign-in), and nothing
   else: the session's config, transcripts and settings stay in `~/.claude`, so it resumes on any account. Asked with
   `limited: true` (the session shows the usage-limit menu), it first counts the session's account spent, as the
-  rotator's `POST /accounts/:id/spent` does, by the rotator's registration of that session, and names another.
+  rotator's `POST /accounts/:id/spent` does, by the rotator's registration of that session, and names another. With
+  `limitShownAt` (when the menu first showed), a menu from before the account's limit reset is stale. That's when a
+  reading taken since has room and the window that limits the account started after the menu showed. Then the account
+  isn't counted spent, and the answer is the same account (`same: true`) while it has room. The overflow account stays
+  held back either way.
 - It needs the rotator 0.10.2 or later, the first that knows this coordinator by its name (`GET /hello` answers
   `fleetlayer-ai-auth`) and leaves it alone; from 0.7.7 the rotator also hides Sign in, Add and Remove.
 - The hub polls each signed-in account's usage every five minutes and publishes it as `claude.usage` with
