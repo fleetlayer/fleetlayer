@@ -550,6 +550,22 @@ async fn a_session_without_an_address_joins_its_pane_only_when_nothing_else_coul
     let t3 = r.get("t3").await.unwrap();
     assert_eq!((t3.manager_session_id(), t3.tab()), ("@w1:pF", Some("factgraph")), "its own pane: joined");
     assert!(r.get("@w1:pF").await.is_none());
+    // A thread a start made for a tab that has closed since keeps to that tab: its plugin's record says which, and the
+    // one other Codex pane in its folder isn't it (sc-12766).
+    let recorded = |id: &str, tab: &str| {
+        let m = json!({"harness": "codex", "address": null, "deliverable": true, "startTab": tab});
+        at(info(id, "please check out the research notes…", m), "/w")
+    };
+    let r = Registry::default();
+    r.replace("herdr", Role::Manager, vec![tab_pane("w1:pB", "b")]).await;
+    r.replace("codex", Role::Harness, vec![recorded("t4", "a")]).await;
+    assert!(r.get("t4").await.unwrap().manager.is_none(), "its tab closed: apart");
+    assert!(r.get("@w1:pB").await.is_some());
+    // Recorded for the pane's own tab, whatever Codex named the thread: joined.
+    let r = Registry::default();
+    r.replace("herdr", Role::Manager, vec![tab_pane("w1:pB", "b")]).await;
+    r.replace("codex", Role::Harness, vec![recorded("t5", "b")]).await;
+    assert_eq!(r.get("t5").await.unwrap().manager_session_id(), "@w1:pB", "its own tab: joined");
     let r = Registry::default();
     r.replace("herdr", Role::Manager, vec![tab_pane("w1:pR", "parity 1")]).await;
     r.replace("codex", Role::Harness, vec![named("t1", "parity 1")]).await;

@@ -372,15 +372,17 @@ fn only_pane(
     if alike != 1 {
         return None;
     }
-    // A thread named after its tab (a start names it so) is never another tab's: after a restart of the node, a
-    // start's new thread in the same folder took the pane of a session whose thread wasn't listed (sc-12674). Its name
-    // counts as a tab only when it is one, a start opening it now or a session's tab here: Codex names a thread
-    // itself from its first message, and that name kept a resumed thread from its own pane (sc-12759).
-    let named = info
-        .title
-        .as_deref()
-        .filter(|t| !t.is_empty())
-        .filter(|t| crate::start::starting_tab(t) || sessions.values().any(|s| s.tab() == Some(*t)));
+    // A thread a start made for its tab is never another tab's: after a restart of the node, a start's new thread in
+    // the same folder took the pane of a session whose thread wasn't listed (sc-12674). Its plugin records that tab
+    // (`start_tab`), so the rule holds when the tab has closed (sc-12766). A thread's name stands in only when it is a
+    // tab, a start opening it now or a session's tab here (one made before the record): Codex names a thread itself
+    // from its first message, and that name kept a resumed thread from its own pane (sc-12759).
+    let named = meta.start_tab.as_deref().filter(|t| !t.is_empty()).or_else(|| {
+        info.title
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .filter(|t| crate::start::starting_tab(t) || sessions.values().any(|s| s.tab() == Some(*t)))
+    });
     let mut panes = sessions.values().filter(|s| {
         s.session_id.starts_with('@')
             && s.meta.harness.as_deref() == Some(harness)
