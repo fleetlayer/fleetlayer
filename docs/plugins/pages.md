@@ -656,8 +656,10 @@ and the state is tied to the browser that started the sign-in by a cookie. The I
 - The app's own page, styles and script are built into the binary; every answer carries a strict
   Content-Security-Policy (scripts and styles only from the service, no framing by other sites), `Referrer-Policy:
   no-referrer` and `X-Content-Type-Options: nosniff`.
-- A page's own files are served with `Content-Security-Policy: sandbox allow-same-origin; script-src 'none'` (plus
-  limits on where styles, images and fonts come from), so an SVG or an HTML file opened directly can't run anything.
+- A page's own files are served with `Content-Security-Policy: sandbox allow-same-origin allow-popups
+  allow-popups-to-escape-sandbox; script-src 'none'` (plus limits on where styles, images and fonts come from), so an
+  SVG or an HTML file opened directly can't run anything. A link with `target="_blank"` opens its own tab, outside
+  the sandbox.
   Files are opened inside the space's folder part by part, never through a symbolic link (a linked file is a problem
   on the page and isn't served).
 - Markdown is rendered with raw HTML turned into text and links limited to safe schemes.

@@ -206,8 +206,8 @@ async fn security_headers(mut res: Response) -> Response {
 
 /// For a page's own files: no scripts at all, even in an SVG or HTML file opened on its own; framed only by the app.
 /// `allow-same-origin` keeps the sign-in cookie on the mock-up's own CSS and images; with no `allow-scripts`, nothing
-/// can use that origin.
-pub(crate) const FILE_CSP: &str = "sandbox allow-same-origin; default-src 'self'; script-src 'none'; \
+/// can use that origin. Links may open new tabs (`allow-popups`), outside the sandbox, as on a public page.
+pub(crate) const FILE_CSP: &str = "sandbox allow-same-origin allow-popups allow-popups-to-escape-sandbox; default-src 'self'; script-src 'none'; \
     style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'; \
     form-action 'none'; frame-ancestors 'self'; base-uri 'none'";
 
@@ -1055,7 +1055,7 @@ pub(crate) fn page_content(space: &str, folder: &str, r: &Rendered, date: &str, 
             body = r.body,
         ),
         Kind::Html => format!(
-            r#"<div class="mock"><header class="doc-head doc-head-mock"><div><h1>{t}</h1>{summary}{meta}</div><a class="btn btn-sm" href="/{s}/{f}/index.html?v={v}" target="_blank" rel="noopener">Open on its own</a></header>{problems}<iframe class="mock-frame" src="/{s}/{f}/index.html?v={v}" title="{t}" sandbox="allow-same-origin" referrerpolicy="no-referrer"></iframe></div>"#,
+            r#"<div class="mock"><header class="doc-head doc-head-mock"><div><h1>{t}</h1>{summary}{meta}</div><a class="btn btn-sm" href="/{s}/{f}/index.html?v={v}" target="_blank" rel="noopener">Open on its own</a></header>{problems}<iframe class="mock-frame" src="/{s}/{f}/index.html?v={v}" title="{t}" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer"></iframe></div>"#,
             t = esc(&title),
             s = url_seg(space),
             f = url_seg(folder),
@@ -2742,7 +2742,7 @@ pub(crate) mod tests {
         let (app, _d) = app();
         let sid = signed_in(&app).await;
         let b = body(get(&app, "/personal/2026-11-26-mock/", Some(&sid)).await).await;
-        assert!(b.contains(r#"sandbox="allow-same-origin""#), "{b}");
+        assert!(b.contains(r#"sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox""#), "{b}");
         assert!(!b.contains("allow-scripts"));
     }
 
