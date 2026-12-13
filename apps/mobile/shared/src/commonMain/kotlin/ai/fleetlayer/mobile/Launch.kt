@@ -223,7 +223,8 @@ fun demoShareInPage(arguments: List<String>): Boolean =
 
 /**
  * The share sheet over the made-up fleet, for both apps' pictures (`-demoPage sharein`): a screenshot shared, the
- * session `-place.sessions` names picked, and `-demoTyped` typed (`over`: past the length limit). `-fresh`: no fleet
+ * session `-place.sessions` names picked, and `-demoTyped` typed (`over`: past the length limit; `link`: a web page
+ * shared, with no screenshot; `file`: a voice memo and a PDF, with no screenshot). `-fresh`: no fleet
  * signed in. Nothing leaves the phone, and nothing is left for the app.
  */
 fun demoShareIn(arguments: List<String>, scope: CoroutineScope, done: (Boolean) -> Unit): ShareInPage {
@@ -235,10 +236,25 @@ fun demoShareIn(arguments: List<String>, scope: CoroutineScope, done: (Boolean) 
     // iPhone's SwiftUI square caught it at a different point in each run (main's builds 5479 to 5492).
     val look = if (options.frozen) ViewSettings(still = true) else null
     val share = ShareIn(Handoff(fleets, look), MemoryTokens.demo(fleets.map { it.account }), { DemoTransport(server, it.address) }, ::shrinkPicture, options.session)
-    val words = if (options.typed == "over") "All of the build log, pasted. ".repeat(360) else options.typed.orEmpty()
+    // `link`: a web page shared from another app (sc-12757), its title above the link and nothing else with them.
+    val link = options.typed == "link"
+    val words = when (options.typed) {
+        "over" -> "All of the build log, pasted. ".repeat(360)
+        "link" -> "Release checklist\nhttps://docs.example.com/release-checklist"
+        "file" -> "Notes from this morning's call."
+        else -> options.typed.orEmpty()
+    }
     val screenshot = DemoPicture.png
     return ShareInPage(share, words, scope, done).also { page ->
-        page.items = listOf(SharedItem("Screenshot.png", screenshot, screenshot.size.toLong(), image = true))
+        page.items = when {
+            link -> emptyList()
+            // `file`: files of any kind arrive by name and size (sc-12757); their bytes don't matter here.
+            options.typed == "file" -> listOf(
+                SharedItem("Standup.m4a", ByteArray(1_843_200), 1_843_200),
+                SharedItem("Q3 plan.pdf", ByteArray(412_000), 412_000),
+            )
+            else -> listOf(SharedItem("Screenshot.png", screenshot, screenshot.size.toLong(), image = true))
+        }
     }
 }
 

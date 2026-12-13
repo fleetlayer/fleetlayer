@@ -559,6 +559,14 @@ Files of any kind take three things the pictures didn't:
 - **Android's `*/*` filter matches text too.** With the share activity open to any type, a link or a paragraph shared
   from a browser arrives with `EXTRA_TEXT` and no stream: put it in the message box rather than showing an empty share.
   The `<share-target>` in `shortcuts.xml` needs the same type, or the session shortcuts stop showing for files.
+- **iOS offers the extension only for the kinds its rule names** (sc-12757). A rule with just images and files left
+  Fleetlayer out of the share sheet for a link (Safari's, a chat app's "Share conversation") and for text. The rule
+  also names `WebURL`, `WebPage`, `Text`, `Movie` and `Attachments`. In the extension, a provider with `public.url` but
+  not `public.file-url` is a link, and `public.plain-text` with no file name is words. Both go in the message box, a
+  link under the page's title when the sharing app gives one (`attributedContentText`). Everything else that's data is
+  a file. Plain text conforms to `public.data`, so it has to be picked out first, or it goes as a nameless file.
+  Android's share target puts `EXTRA_SUBJECT` above a link the same way (Chrome sends the page's title there), and keeps
+  `EXTRA_TEXT` when files come with it.
 - **Show the screen before the items are read.** A photo can come from iCloud, so reading it can take seconds; the
   extension shows its screen at once and the items arrive in it (`SharedItems` holds snapshot state), Send waiting for
   them.

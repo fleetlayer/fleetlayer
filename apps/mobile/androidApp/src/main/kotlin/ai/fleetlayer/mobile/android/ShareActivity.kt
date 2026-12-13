@@ -43,7 +43,7 @@ class ShareActivity : ComponentActivity() {
             preferences = phone.preferences,
         )
         val shared = uris(intent).take(MOST)
-        val words = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()?.takeIf { shared.isEmpty() } ?: ""
+        val words = sharedWords(intent.getCharSequenceExtra(Intent.EXTRA_TEXT), intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT))
         setContent {
             var items by remember { mutableStateOf<List<SharedItem>?>(null) }
             // Never more of a file than one may be: a larger one comes with its name and size, to be refused by name.
@@ -94,4 +94,15 @@ class ShareActivity : ComponentActivity() {
         /** As many pictures and files as a message takes. */
         const val MOST = 8
     }
+}
+
+/**
+ * The words shared with the files, for the message box (sc-12757): the text (a link, a caption), with the page's title
+ * above a link when the app gives one as the subject (Chrome does). Text that came with files stays too.
+ */
+internal fun sharedWords(text: CharSequence?, subject: CharSequence?): String {
+    val words = text?.toString()?.trim().orEmpty()
+    val title = subject?.toString()?.trim().orEmpty()
+    val link = words.startsWith("http://") || words.startsWith("https://")
+    return if (link && title.isNotEmpty() && title !in words) "$title\n$words" else words
 }

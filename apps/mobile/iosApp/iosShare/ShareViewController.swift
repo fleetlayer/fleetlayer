@@ -30,11 +30,17 @@ final class ShareViewController: UIViewController {
             IosSealingBridge.shared.sealToNode = { x25519, pq, plain in try? AgeSeal.nested(x25519: x25519, pq: pq, plain: plain as Data) }
         }
         PlaneRootKeys.install()
-        let providers = (extensionContext?.inputItems as? [NSExtensionItem] ?? []).flatMap { $0.attachments ?? [] }
-        let pictures = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }.prefix(Self.most)
+        let inputs = extensionContext?.inputItems as? [NSExtensionItem] ?? []
+        let providers = inputs.flatMap { $0.attachments ?? [] }
+        // A web link or text goes in the message (sc-12757): ChatGPT's and Safari's shares are links, which offered no
+        // Fleetlayer at all before. A file's own address is a file, not a link.
+        let words = providers.filter { Self.isLink($0) || Self.isText($0) }
+        let pictures = providers.filter { !Self.isLink($0) && $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }.prefix(Self.most)
         let files = providers
-            .filter { !$0.hasItemConformingToTypeIdentifier(UTType.image.identifier) && $0.hasItemConformingToTypeIdentifier(UTType.data.identifier) }
+            .filter { !Self.isLink($0) && !Self.isText($0) && !$0.hasItemConformingToTypeIdentifier(UTType.image.identifier) && $0.hasItemConformingToTypeIdentifier(UTType.data.identifier) }
             .prefix(Self.most)
+        // The page's title, when the app sharing a link gives one (Safari, ChatGPT), goes above the link.
+        let title = inputs.lazy.compactMap { $0.attributedContentText?.string.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty }
         let suggested = (extensionContext?.intent as? INSendMessageIntent)?.conversationIdentifier
         let shared = Array(pictures) + Array(files)
         let items = SharedItems()
@@ -42,6 +48,8 @@ final class ShareViewController: UIViewController {
         // The screen first, so the sheet shows at once; the items arrive in it as they're read.
         show(items, suggested: suggested)
         Task {
+            let typed = await Self.words(words, title: title)
+            if !typed.isEmpty { items.addText(text: typed) }
             let loaded = await Self.load(shared, fileLimit: limit)
             for (name, data, size, image) in loaded { items.add(name: name, data: data, size: size, image: image) }
             items.finish()
@@ -60,6 +68,40 @@ final class ShareViewController: UIViewController {
             }
         }
         return out
+    }
+
+    /// A web link (not a file's address).
+    private static func isLink(_ provider: NSItemProvider) -> Bool {
+        provider.hasItemConformingToTypeIdentifier(UTType.url.identifier) && !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+    }
+
+    /// Words shared as words, not as a text file: a `.txt` from Files comes with its file's name, and stays a file.
+    private static func isText(_ provider: NSItemProvider) -> Bool {
+        guard !isLink(provider), provider.hasItemConformingToTypeIdentifier(UTType.plainText.identifier),
+              !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) else { return false }
+        return !(provider.suggestedName ?? "").contains(".")
+    }
+
+    /// The words for the message from the links and text shared: each link with the page's title above it when there's
+    /// one (and the title isn't the link itself), each text as it came, one after another.
+    private static func words(_ providers: [NSItemProvider], title: String?) async -> String {
+        var parts: [String] = []
+        for provider in providers {
+            if isLink(provider) {
+                let url: URL? = await withCheckedContinuation { done in
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in done.resume(returning: url) }
+                }
+                guard let link = url?.absoluteString else { continue }
+                if let title, title != link, !parts.contains(title) { parts.append(title) }
+                parts.append(link)
+            } else {
+                let text: String? = await withCheckedContinuation { done in
+                    _ = provider.loadObject(ofClass: String.self) { text, _ in done.resume(returning: text) }
+                }
+                if let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty, !parts.contains(text) { parts.append(text) }
+            }
+        }
+        return parts.joined(separator: "\n")
     }
 
     override func didReceiveMemoryWarning() {
