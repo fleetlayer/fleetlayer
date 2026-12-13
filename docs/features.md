@@ -52,6 +52,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [A closed session resumed by its ID comes back under its old tab name, so messages to it still arrive](guides/day-to-day.md)
 - [A session can't be closed while its last message still waits on you, unless you say so](guides/day-to-day.md)
 - [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone, and stop a roll partway](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
+- [Rename a session from your phone or the dashboard: its herdr tab and its name in the fleet change together](guides/phone-app.md#renaming-a-session)
 - [Move a running session to another model from your phone or the dashboard, when one model's limits run low, or have an agent do it with `fleetlayer session model`](harnesses.md#changing-a-running-sessions-model)
 - [Run a session's slash commands (`/compact`, `/clear`) from its menu on your phone](guides/phone-app.md#running-a-sessions-slash-commands)
 - [See how many sessions are on each model beside each account's limits for it, and change several sessions' settings at once (model, context window, permission mode, effort) from one panel](dashboard.md#the-pages)

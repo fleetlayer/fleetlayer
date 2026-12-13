@@ -152,7 +152,7 @@ own address as before:
   ends the conversation, a card you scroll to like any message, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
   to approve or say what to change. The session's name and status stay at the top of the window, the message box at
-  the bottom. Its summary, folder, session ID, handoffs, Share, Model, Commands and Restart are under Details, at the right of its name.
+  the bottom. Its summary, folder, session ID, handoffs, Share, Model, Commands, Name (rename its tab, for a session manager that renames tabs) and Restart are under Details, at the right of its name.
   A Claude Code session's model shows beside its status. Model moves it to another one (Opus, Fable, Sonnet or
   Haiku) for that session only, while it's idle or working, for when one model's limits run low; Commands runs
   `/compact` or `/clear` in it.

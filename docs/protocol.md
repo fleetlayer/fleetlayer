@@ -335,6 +335,14 @@ value it already shows; a group the person picks there comes back as `chosenProj
 `group` token, and shows `Other` as no group, herdr's own "other" heading. It sets `groups` only when herdr takes pane
 tokens (`pane report-metadata --token`) and its config doesn't say `groups: false`.
 
+### Renaming a tab: `rename`
+
+A session manager that renames tabs when asked sets `rename: true` in its role, and its sessions' names follow their
+tabs. The node then offers it (`capabilities.rename`) and sends it `_fleetlayer.dev/session/rename` `{sessionId,
+tab}`, answered `{tab}`, only for a rename the control plane has allowed (`POST /v1/sessions/rename`). The herdr plugin
+renames the session's tab and refuses a name another tab has, and a tab that holds other panes, whose sessions would
+all take the new name. tmux, Rex and Orca don't rename yet.
+
 ### What a session can do: `capabilities`
 
 Every session a node lists carries `capabilities`, so an app or an agent offers only what would be carried out (a
@@ -369,6 +377,7 @@ Stop button, pictures with a message, Edit on a queued message) instead of assum
 | `subagents` | Its subagents can be listed and read (`/v1/sessions/subagents`). |
 | `transcript` | Its transcript can be read as timeline items. |
 | `mcp` | A session the node starts or resumes gets Fleetlayer's MCP tools ([MCP tools](mcp.md)). |
+| `rename` | Its tab can be renamed (`POST /v1/sessions/rename`): its session manager renames tabs. |
 
 An absent member, or `false`, means not supported. A node always sends `capabilities`, `{}` when nothing beyond
 reading the session works.
@@ -929,6 +938,14 @@ enrolled with its token) are removed with it, however it goes. With it:
   every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200
   with `done` `cleared` or `nothing` (it was empty); 409 while a prompt or menu shows, or when the line doesn't read
   empty after; 403 for another harness. What a say left there goes with it: a retry or withdraw of it finds it gone.
+- `POST /v1/sessions/rename` `{to, tab}` renames a running session's tab (the Rename menu item), so it becomes
+  `<tab>@<node>`; messages, approvals and rules written for its old name no longer reach it. `tab`: up to 64
+  characters, no `@`, backtick or control character, not starting with `-`, not a reserved name. Only a person,
+  checked as their `close` on it and their `start` on the new name, since the policy decides by a session's name;
+  never from a page's speak token, and a session share doesn't open it. The node must have agreed the link's `rename`
+  and its names mustn't be sealed. 200 with `done` `renamed` or `unchanged` and `tab`, the name it has now; 400 for a
+  name it can't have; 409 (`data.reason: name_taken`) when another running session on the node has it; 403 when
+  refused.
 - `POST /v1/sessions/model` `{to, model}` moves a running session to another model, for that session only (the
   Model menu): `model` is a `value` from the session's `capabilities.model.models`, and the session's `meta.model` is
   the one it's on. Only a person, checked as their `attach`; never from a page's speak token. 200 with `done`

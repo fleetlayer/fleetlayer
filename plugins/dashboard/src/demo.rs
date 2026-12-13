@@ -41,7 +41,7 @@ fn now_ms() -> i64 {
 }
 
 /// What every made-up session can do from elsewhere, as a Claude Code session's node says: pictures and files with a
-/// message, and its prompts answered.
+/// message, its prompts answered, and its tab renamed (herdr's).
 fn capabilities() -> Value {
     json!({"say": {"multiline": true, "whileWorking": "queue",
             "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]},
@@ -52,7 +52,8 @@ fn capabilities() -> Value {
             {"command": "/compact", "description": "Summarise the conversation so far to free up context"},
             {"command": "/clear", "description": "Start a new conversation in this session"}],
         "model": {"models": [{"value": "opus", "name": "Opus"}, {"value": "fable", "name": "Fable"},
-            {"value": "sonnet", "name": "Sonnet"}, {"value": "haiku", "name": "Haiku"}]}})
+            {"value": "sonnet", "name": "Sonnet"}, {"value": "haiku", "name": "Haiku"}]},
+        "rename": true})
 }
 
 /// The Leases page's rows (sc-10266): the build server's two holders and three in line, a merge queue for main, and a

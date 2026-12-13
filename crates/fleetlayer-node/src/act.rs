@@ -33,6 +33,7 @@ mod styles;
 use styles::{Cell, styled_lines};
 mod model;
 mod readback;
+mod rename;
 pub(crate) use readback::*;
 mod say;
 pub(crate) use say::claim_restored;
@@ -54,6 +55,9 @@ pub async fn act(
         return Err(RpcError::refused(
             "only a signed-in person can answer a question, through the control plane: nothing on a node can",
         ));
+    }
+    if matches!(action, SessionAction::Rename { .. }) {
+        return Err(RpcError::refused("only a signed-in person can rename a session, through the control plane"));
     }
     if matches!(
         action,
@@ -87,7 +91,8 @@ pub async fn act(
                 | SessionAction::Withdraw { .. }
                 | SessionAction::ClearInput
                 | SessionAction::SendLeft { .. }
-                | SessionAction::FormAnswer { .. } => {
+                | SessionAction::FormAnswer { .. }
+                | SessionAction::Rename { .. } => {
                     unreachable!("refused above")
                 }
             };
@@ -268,6 +273,7 @@ pub(crate) async fn here(
         | SessionAction::Withdraw { .. }
         | SessionAction::ClearInput
         | SessionAction::SetModel { .. }
+        | SessionAction::Rename { .. }
         | SessionAction::FormAnswer { .. }
         | SessionAction::Restart { .. } => None,
         SessionAction::Answer { .. } => Some("answered"),
@@ -452,6 +458,11 @@ pub(crate) async fn here(
             let mut done = acted(node, &session, if changed { "model_set" } else { "unchanged" });
             done.model = Some(now);
             return Ok(done);
+        }
+        // Only from the control plane, for a signed-in person, allowed there (sc-12754).
+        SessionAction::Rename { tab } => {
+            let roles = plugin.roles().await.session_manager.unwrap_or_default();
+            return rename::rename(node, &peer, &roles, &session, &tab, caller).await;
         }
         // Only from the control plane, for the person whose message it was.
         SessionAction::FormAnswer { .. } => unreachable!("a form's answer went to its plugin above"),
@@ -3973,6 +3984,7 @@ pub(crate) mod live_tests {
                 transcript: true,
                 missing_plugin: None,
                 mcp: true,
+                rename: false,
             }),
             ..Default::default()
         }

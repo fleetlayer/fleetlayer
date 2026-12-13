@@ -457,6 +457,9 @@ impl Handler for Shared {
                     groups: false,
                     // It runs a harness's name as a program: it launches only what a harness plugin offers.
                     harnesses: vec![],
+                    // Not yet: a Claude session's name is Claude Code's own (`--name`), which a window's new name
+                    // wouldn't change (sc-12754).
+                    rename: false,
                 };
                 let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
                 answer(&InitializeResponse {

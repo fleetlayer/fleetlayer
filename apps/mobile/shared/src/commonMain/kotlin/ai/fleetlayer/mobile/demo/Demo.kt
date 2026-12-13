@@ -588,6 +588,14 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                 rev += 1
                 200 to obj("done" to done, "model" to obj("name" to to.first, "id" to to.second, "value" to asked))
             }
+            // A name another session has is refused, as a real control plane refuses it.
+            "POST" to "/v1/sessions/rename" -> when (val tab = body.str("tab").orEmpty()) {
+                "docs", "api" -> 409 to obj(
+                    "code" to -32012, "message" to "$tab@server is taken by another running session",
+                    "data" to obj("reason" to "name_taken"),
+                )
+                else -> 200 to obj("done" to "renamed", "tab" to tab)
+            }
             "POST" to "/v1/sessions/command" -> {
                 when (body.str("command")) {
                     "/compact" -> 200 to obj("done" to "typed")
@@ -1211,6 +1219,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                             "subagents" to true,
                             "transcript" to true,
                             "model" to obj("models" to JsonArray(DEMO_MODELS.map { (value, m) -> obj("value" to value, "name" to m.first) })),
+                            "rename" to true,
                             "commands" to true,
                             "commandList" to JsonArray(
                                 listOf(

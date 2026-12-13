@@ -477,6 +477,7 @@ mod tests {
             "/_/sessions/n/s/shares/x/end",
             "/_/sessions/n/s/restart",
             "/_/sessions/n/s/model",
+            "/_/sessions/n/s/rename",
             "/_/sessions/n/s/command",
             "/_/sessions/start",
             "/_/people/add",
@@ -512,7 +513,7 @@ mod tests {
     async fn the_session_page_in_the_panel_leaves_out_its_admin_controls() {
         let (_, _, own) = get(&demo(), "/sessions/workers/a7c2", false).await;
         let (_, _, panel) = get(&demo(), "/sessions/workers/a7c2", true).await;
-        for action in ["/restart\"", "/model\"", "/share\""] {
+        for action in ["/restart\"", "/model\"", "/rename\"", "/share\""] {
             assert!(own.contains(action), "{action} in its own tab");
             assert!(!panel.contains(action), "{action} in the panel");
         }

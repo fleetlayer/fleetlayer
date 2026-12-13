@@ -1117,6 +1117,21 @@ fn screen_args(pane: &str, lines: u64, ansi: bool) -> Vec<String> {
         .to_vec()
 }
 
+/// Rename a tab (sc-12754). `label` has passed `ext::rename_problem`, so it can't be read as an option.
+pub async fn rename_tab(herdr: &str, tab_id: &str, label: &str) -> Result<(), Failure> {
+    run_plain(herdr, &["tab", "rename", tab_id, label]).await
+}
+
+/// Why the tab `tab_id` can't be renamed to `label`, or None: another tab has that name, or the tab holds other panes,
+/// whose sessions would all take the new name.
+pub fn rename_refused(tabs: &TabList, tab_id: &str, label: &str) -> Option<String> {
+    if let Some(t) = tabs.tabs.iter().find(|t| t.label.as_deref() == Some(label) && t.tab_id != tab_id) {
+        return Some(format!("a tab named {label} is open in herdr already ({})", t.tab_id));
+    }
+    let panes = tabs.tabs.iter().find(|t| t.tab_id == tab_id).and_then(|t| t.pane_count).unwrap_or(1);
+    (panes > 1).then(|| format!("its tab holds {panes} panes, and every session in it would take the new name"))
+}
+
 /// Close a tab.
 pub async fn close_tab(herdr: &str, tab_id: &str) -> Result<(), Failure> {
     run_plain(herdr, &["tab", "close", tab_id]).await
@@ -1277,6 +1292,22 @@ mod tests {
         assert_eq!(regs.len(), 1);
         assert!(super::is_background(&regs, "c1013b23"));
         assert!(super::claude_registrations(std::path::Path::new("/nonexistent/sessions")).await.is_empty());
+    }
+
+    #[test]
+    fn a_rename_is_refused_for_a_name_in_use_or_a_tab_with_other_panes() {
+        let tabs: super::TabList = serde_json::from_value(serde_json::json!({"tabs": [
+            {"tab_id": "w1:t3", "label": "planning", "pane_count": 1, "agent_status": "idle"},
+            {"tab_id": "w1:t4", "label": "review", "pane_count": 1, "agent_status": "idle"},
+            {"tab_id": "w1:t5", "label": "split", "pane_count": 2, "agent_status": "idle"}]}))
+        .unwrap();
+        assert_eq!(super::rename_refused(&tabs, "w1:t3", "deploy"), None);
+        // Its own name again is no clash.
+        assert_eq!(super::rename_refused(&tabs, "w1:t3", "planning"), None);
+        let taken = super::rename_refused(&tabs, "w1:t3", "review").unwrap();
+        assert!(taken.contains("a tab named review is open in herdr already (w1:t4)"), "{taken}");
+        let shared = super::rename_refused(&tabs, "w1:t5", "deploy").unwrap();
+        assert!(shared.contains("holds 2 panes"), "{shared}");
     }
 
     #[test]

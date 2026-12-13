@@ -773,6 +773,16 @@ class Chats(
         ModelSet(modelRefusal(e), changed = false)
     }
 
+    /** Renames the session's tab for the person (sc-12754): null once it's renamed, else why not. */
+    suspend fun rename(session: Session, tab: String): String? = try {
+        client.rename(session.address, tab)
+        null
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: APIError) {
+        renameRefusal(e)
+    }
+
     /** Types one of the session's slash commands for the person (sc-10689): what to say after, done or why not. */
     suspend fun runCommand(session: Session, command: Capabilities.Command): ModelSet = try {
         client.sessionCommand(session.address, command.command)
@@ -1246,6 +1256,10 @@ data class ModelSet(val said: String, val changed: Boolean)
  */
 internal fun modelRefusal(e: APIError): String =
     fleetRefusal(e, "Your fleet can't change models yet.", "Its machine is offline: the model wasn't changed.", "The model wasn't changed.")
+
+/** What a refused rename says (sc-12754), the same way. */
+internal fun renameRefusal(e: APIError): String =
+    fleetRefusal(e, "Your fleet can't rename sessions yet.", "Its machine is offline: it wasn't renamed.", "It wasn't renamed.")
 
 /** What a refused slash command says (sc-10689), the same way. */
 internal fun commandRefusal(e: APIError, command: String): String =

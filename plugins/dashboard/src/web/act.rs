@@ -1,5 +1,5 @@
-//! The session page's message box, Stop, Send now, prompt answers, Restart, Model and slash commands, sent to the
-//! control plane as the person (sc-9814; Restart sc-10353; Model and commands sc-10674). A child of `web`, so it uses
+//! The session page's message box, Stop, Send now, prompt answers, Restart, Model, slash commands and Rename, sent to
+//! the control plane as the person (sc-9814; Restart sc-10353; Model and commands sc-10674; Rename sc-12754). A child of `web`, so it uses
 //! the page helpers as they are.
 
 use super::*;
@@ -27,6 +27,8 @@ enum Act {
     Model(String),
     /// Type one of its slash commands in (sc-10674).
     Command(String),
+    /// Rename its tab (sc-12754).
+    Rename(String),
 }
 
 /// `POST /_/sessions/<node>/<id>/say`, `/interrupt` and `/send-now`: the message box (sc-9814, stage 2). Sent as the
@@ -143,6 +145,7 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
         Act::Restart(now) => ("/v1/sessions/restart", serde_json::json!({"now": now})),
         Act::Model(model) => ("/v1/sessions/model", serde_json::json!({"model": model})),
         Act::Command(command) => ("/v1/sessions/command", serde_json::json!({"command": command})),
+        Act::Rename(tab) => ("/v1/sessions/rename", serde_json::json!({"tab": tab.trim()})),
     };
     body["to"] = Value::String(format!("{id}@{node}"));
     // A signed-in person's words sealed to the session's node by the dashboard's own, where it's set up to (sc-10486):
@@ -154,7 +157,7 @@ async fn session_act(app: Arc<App>, headers: HeaderMap, node: String, id: String
     }
     let answer = match (&app.source, app.acting_as(&v)) {
         (Source::Demo(_), _) => Ok(
-            serde_json::json!({"done": match &act { Act::Say(..) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered", Act::Restart(_) => "restarted", Act::Model(_) => "model_set", Act::Command(_) => "typed" },
+            serde_json::json!({"done": match &act { Act::Say(..) => "said", Act::Interrupt => "stopped", Act::SendNow => "sent_now", Act::Answer(_) => "answered", Act::Restart(_) => "restarted", Act::Model(_) => "model_set", Act::Command(_) => "typed", Act::Rename(_) => "renamed" },
                 "model": match &act { Act::Model(m) => serde_json::json!({"name": m}), _ => Value::Null }}),
         ),
         (Source::Control(c), person) => c.post_for(path, &body, person).await,
@@ -221,6 +224,7 @@ fn act_words(done: &str) -> &'static str {
         "skipped" => "Not restarted:",
         "failed" => "The restart failed:",
         "typed" => "Typed in.",
+        "renamed" => "Renamed.",
         _ => "Done.",
     }
 }
@@ -461,6 +465,37 @@ pub(super) async fn session_command(
     Form(f): Form<CommandForm>,
 ) -> Response {
     session_act(app, headers, node, id, &f.csrf, Act::Command(f.command)).await
+}
+
+pub(super) async fn session_rename(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath((node, id)): UrlPath<(String, String)>,
+    Form(f): Form<RenameForm>,
+) -> Response {
+    session_act(app, headers, node, id, &f.csrf, Act::Rename(f.tab)).await
+}
+
+#[derive(Deserialize)]
+pub(super) struct RenameForm {
+    csrf: String,
+    tab: String,
+}
+
+/// The session page's Rename (sc-12754): for a running session whose session manager renames tabs.
+pub(super) fn rename_form(x: &crate::model::Session, base: &str, csrf: &str, can: bool) -> String {
+    let renames = x.meta.capabilities.as_ref().is_some_and(|c| c["rename"] == true);
+    if !can || x.meta.running != Some(true) || !renames {
+        return String::new();
+    }
+    let tab = x.meta.tab.as_deref().unwrap_or_default();
+    format!(
+        r#"<section aria-labelledby="s-rename" class="restart">{}<p class="hint">Messages and approvals for its old name won't reach it.</p><form class="restart-form" method="post" action="{}/rename"><input type="hidden" name="csrf" value="{}"><label class="field"><span class="label">Name</span><input class="input" name="tab" value="{}" maxlength="64" required autocomplete="off" spellcheck="false"></label><button type="submit" class="btn btn-sm">Rename</button></form></section>"#,
+        views::sec_head("s-rename", "Name", None, None),
+        esc(base),
+        esc(csrf),
+        esc(tab),
+    )
 }
 
 #[derive(Deserialize)]

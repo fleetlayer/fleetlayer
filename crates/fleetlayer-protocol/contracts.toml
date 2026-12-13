@@ -49,6 +49,10 @@ capabilities = [
   # /v1/sessions/model) and reports each session's model (`meta.model`): the plane sends the action only to a node
   # that agreed it (sc-10674).
   { name = "set-model", since = 1 },
+  # The node renames a session's tab for a signed-in person (a session action `rename`, POST /v1/sessions/rename) and
+  # says which sessions it can rename (`capabilities.rename`): the plane sends the action only to a node that agreed it
+  # (sc-12754).
+  { name = "rename", since = 1 },
   # The node answers `link/session_tab`: the tab one of its sessions last had, by ID, so the plane decides a resume of
   # a session it has no tab for under the session's own name (sc-12076). Asked only of a node that agreed it.
   { name = "session-tab", since = 1 },
@@ -113,6 +117,9 @@ capabilities = [
   # GET /v1/todo and POST /v1/todo/<id>/{snooze,note,done} (sc-11405): an app shows Needs you only on a plane that
   # lists this.
   { name = "todo", since = 1 },
+  # POST /v1/sessions/rename (a person renames a session's tab, sc-12754): an app offers Rename only on a plane that
+  # lists this, for a session whose `capabilities.rename` is set.
+  { name = "rename", since = 1 },
 ]
 
 [contract.push-relay]

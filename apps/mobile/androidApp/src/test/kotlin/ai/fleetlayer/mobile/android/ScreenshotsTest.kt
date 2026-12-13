@@ -102,6 +102,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // Then a start still waiting for its answer: Start's spinner.
             "new-session-setup" to Screen(listOf("-demoPage", "new.setup"), "finish setup there"),
             "new-session-starting" to Screen(listOf("-demoPage", "new.starting"), "Usage tier", picture = "Starting"),
+            "rename" to Screen(listOf("-demoExtras", "-place.sessions", "onboarding-1@server", "-demoPage", "rename"), "On server"),
             "prompt-form" to Screen(listOf("-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"), "Inline annotations"),
             "prompt-plan" to Screen(listOf("-demoExtras", "-demoPrompt", "plan", "-place.sessions", "onboarding-1@server"), "Tell Claude what to change"),
             "prompt-permission" to Screen(listOf("-demoExtras", "-demoPrompt", "permission", "-place.sessions", "onboarding-1@server"), "No, and tell Claude what to do differently"),

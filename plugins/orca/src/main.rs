@@ -361,6 +361,8 @@ impl Handler for Shared {
                     own_messages: vec![],
                     groups: false,
                     harnesses: vec![],
+                    // Not yet: Orca names its own terminals (sc-12754).
+                    rename: false,
                 };
                 let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
                 plugin.ensure_watching(peer).await;
