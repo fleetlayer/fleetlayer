@@ -47,7 +47,8 @@ fun RenameSheet(session: Session, rename: suspend (String) -> String?, dismiss: 
             problem?.let { Notice(NoticeKind.ERROR, it, Modifier.padding(horizontal = Measure.cardSide).padding(top = 4.dp, bottom = 8.dp)) }
             FormSection(
                 header = "On ${session.node}",
-                footer = if (tab.isNotEmpty() && !ok) "Up to 64 characters, with no @ or `, not starting with -." else null,
+                // The dashboard's Rename says the same (plugins/dashboard/src/web/act.rs, RENAME_NOTE).
+                footer = if (tab.isNotEmpty() && !ok) "Up to 64 characters, with no @ or `, not starting with -." else "Messages and approvals sent to the old name won't arrive.",
             ) {
                 row { FieldRow(it, "Name", name, { typed -> if (!busy) name = typed }) }
             }

@@ -310,7 +310,7 @@ can't change models yet. `core/Models.kt` (`SessionModel`, `Capabilities.Models`
 ## Renaming a session
 
 A session's menu has **Rename** (sc-12754) when its machine says the session's tab can be renamed
-(`meta.capabilities.rename`: herdr's sessions). It opens a sheet with the name filled in. Save sends `POST
+(`meta.capabilities.rename`: herdr's sessions). It opens a sheet with the name filled in, and a note under the field: messages and approvals sent to the old name won't arrive. Save sends `POST
 /v1/sessions/rename` (`{to, tab}`) as the person and stays busy until the machine has renamed the tab, then closes. The
 session keeps its place on the screen, since the app follows it by its session ID. The sheet checks the name as the
 machine does (up to 64 characters, no `@` or backtick, not starting with `-`), so Save is off for a name that would be

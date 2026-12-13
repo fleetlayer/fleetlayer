@@ -490,13 +490,17 @@ pub(super) fn rename_form(x: &crate::model::Session, base: &str, csrf: &str, can
     }
     let tab = x.meta.tab.as_deref().unwrap_or_default();
     format!(
-        r#"<section aria-labelledby="s-rename" class="restart">{}<p class="hint">Messages and approvals for its old name won't reach it.</p><form class="restart-form" method="post" action="{}/rename"><input type="hidden" name="csrf" value="{}"><label class="field"><span class="label">Name</span><input class="input" name="tab" value="{}" maxlength="64" required autocomplete="off" spellcheck="false"></label><button type="submit" class="btn btn-sm">Rename</button></form></section>"#,
+        r#"<section aria-labelledby="s-rename" class="restart">{}<form class="rename-form" method="post" action="{}/rename"><input type="hidden" name="csrf" value="{}"><input class="input" name="tab" aria-label="Name" value="{}" maxlength="64" required autocomplete="off" spellcheck="false"><button type="submit" class="btn btn-sm">Rename</button></form><p class="hint">{}</p></section>"#,
         views::sec_head("s-rename", "Name", None, None),
         esc(base),
         esc(csrf),
         esc(tab),
+        RENAME_NOTE,
     )
 }
+
+/// What a rename breaks, said the same way on the dashboard and the phones (`ui/RenameSheet.kt`).
+const RENAME_NOTE: &str = "Messages and approvals sent to the old name won't arrive.";
 
 #[derive(Deserialize)]
 pub(super) struct CommandForm {
