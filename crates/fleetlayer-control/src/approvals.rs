@@ -85,6 +85,21 @@ pub async fn withdraw(db: &Db, tenant: &str, who: &str, nonce: &str) -> anyhow::
     Ok(done.rows_affected())
 }
 
+/// A session that went by `subject` (`<tab>@<node>`) was renamed (sc-12754): withdraw the requests still waiting under
+/// that name, since approving one would grant it to whichever session takes the name next. How many it withdrew.
+pub async fn withdraw_renamed(db: &Db, tenant: &str, subject: &str) -> anyhow::Result<u64> {
+    let done = sqlx::query(
+        "UPDATE approvals SET status = 'withdrawn', expires_at = ?1, ended_by = 'its session was renamed'
+         WHERE tenant = ?2 AND subject = ?3 AND status = 'pending'",
+    )
+    .bind(now_ms())
+    .bind(tenant)
+    .bind(subject)
+    .execute(db)
+    .await?;
+    Ok(done.rows_affected())
+}
+
 /// Why request `id` can't be decided any more, when its waiter stopped waiting (withdrawn, now or before): an
 /// approval would grant nothing. None for any other request (deciding it says whether it's pending).
 pub async fn withdrawn(db: &Db, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {

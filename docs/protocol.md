@@ -943,7 +943,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   characters, no `@`, backtick or control character, not starting with `-`, not a reserved name. Only a person,
   checked as their `close` on it and their `start` on the new name, since the policy decides by a session's name;
   never from a page's speak token, and a session share doesn't open it. The node must have agreed the link's `rename`
-  and its names mustn't be sealed. 200 with `done` `renamed` or `unchanged` and `tab`, the name it has now; 400 for a
+  and its names mustn't be sealed. 200 with `done` `renamed` or `unchanged` and `tab`, the name it has now. Approval
+  requests still waiting under the old name are withdrawn, since approving one would grant whichever session takes the
+  name next: `withdrawn` says how many, when any were. 400 for a
   name it can't have; 409 (`data.reason: name_taken`) when another running session on the node has it; 403 when
   refused.
 - `POST /v1/sessions/model` `{to, model}` moves a running session to another model, for that session only (the

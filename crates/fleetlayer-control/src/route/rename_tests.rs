@@ -109,3 +109,25 @@ async fn a_bad_name_a_name_in_use_and_an_old_node_are_refused_before_the_node_is
     assert!(e.message.contains("home runs a Fleetlayer that can't rename sessions"), "{}", e.message);
     assert!(home.served.lock().await.is_empty());
 }
+
+#[tokio::test]
+async fn requests_waiting_under_the_old_name_are_withdrawn_and_nothing_else() {
+    let (app, _home) = fleet().await;
+    sqlx::query(
+        "INSERT INTO approvals (tenant, id, subject, verb, target, status, hold_ms, created_at)
+         VALUES ('default', 'ap_old', 'planning@home', 'use_tool', 'tool:db@home', 'pending', 3600000, 0),
+                ('default', 'ap_granted', 'planning@home', 'start', '-@home', 'approved', 3600000, 0),
+                ('default', 'ap_other', 'review@home', 'use_tool', 'tool:db@home', 'pending', 3600000, 0)",
+    )
+    .execute(&app.db)
+    .await
+    .unwrap();
+    assert_eq!(crate::approvals::withdraw_renamed(&app.db, "default", "planning@home").await.unwrap(), 1);
+    let statuses: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, status FROM approvals ORDER BY id").fetch_all(&app.db).await.unwrap();
+    assert_eq!(
+        statuses,
+        [("ap_granted", "approved"), ("ap_old", "withdrawn"), ("ap_other", "pending")]
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+    );
+}
