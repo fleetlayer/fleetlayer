@@ -65,7 +65,10 @@ plugin types a message in only for agents with no channel of their own (Codex, f
 - **Starting and closing.** `fleetlayer session start` opens a new window in the `session` tmux session (made,
   detached, when it isn't there) with `new-window -d`, so no client switches to it. The agent starts through your
   login shell, so it finds what's on your PATH, with its arguments passed as they are, never spliced into shell text.
-  The plugin waits until the agent is ready (up to a minute), then types the first prompt. Closing a session closes
+  The plugin waits until the agent is ready (up to a minute), then types the first prompt. If Claude Code shows a
+  screen that waits for a person (its first-run setup, its sign-in or the folder trust question), the start stops
+  within a second or two and says which screen it is. The window stays open, so someone at the computer can finish
+  there. Closing a session closes
   its pane, and its window when that was the last pane. Interrupting presses Esc.
 - **Sessions outlive the node.** A restarted node finds the panes still running and lists them again. When the plugin
   has to start tmux's server itself and the node runs as a systemd user service, it starts it in a transient scope of

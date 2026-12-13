@@ -602,7 +602,7 @@ capabilities (`ModelCapabilities`, `ModelOption`) and people's roles (`PeopleRol
 - **A bot rewriting its comment no longer wakes a pull request's subscribers.** A bot's edit of a comment on an issue
   or pull request (a CI or review bot keeping its status comment current) reaches a subscription only with
   `fleetlayer subscribe --bot-edits`; its new comments, and a person editing its comment, come as before. The edit is
-  still stored on the channel ([Events](../events.md)).
+  still stored on the channel ([Events](events.md)).
 - **Builds take turns where they collide.** A machine short of room with two or more sessions working on it, and no
   lease for it, offers **Let them take turns** on its card in the dashboard's Machines page. One tap adds a one-slot
   lease kind named after the machine and tells the sessions working there to run their builds with `fleetlayer lease
@@ -649,7 +649,7 @@ capabilities (`ModelCapabilities`, `ModelOption`) and people's roles (`PeopleRol
   viewer and reads again in the background, so a slow control plane can't hold it up (Needs you took 5 to 10 seconds
   whenever its last read was more than three seconds old). After an action a page waits at most six seconds for the
   read that shows it, and a control plane restart no longer blanks a page: failing reads keep the last good one for 30
-  seconds. Every page answers with a `Server-Timing` header, and a slow one is logged ([Dashboard](../dashboard.md#what-it-reads)).
+  seconds. Every page answers with a `Server-Timing` header, and a slow one is logged ([Dashboard](dashboard.md#what-it-reads)).
 - **The dashboard opens sealed summaries through its own node** (sc-10505). With the two settings that let it read
   sealed conversations (`transcript.read` granted in node.yaml, and the policy naming it in `act_for_people`), a
   signed-in person's sessions show the summaries sealed to the dashboard's machine instead of "Sealed", through the
@@ -830,7 +830,7 @@ capabilities (`ModelCapabilities`, `ModelOption`) and people's roles (`PeopleRol
   `fleetlayer-cells`. A test now checks that the node's list matches the release workflows' and the installer's.
 - **VisualCI's webhooks have a built-in reader:** a project's `build.waiting` and `build.completed` deliveries become
   `visualci.build.*` events about `<project>@<branch>`, and an endpoint with a signing secret checks VisualCI's
-  `X-VisualCI-Signature-256`, refusing unsigned or mismatched deliveries ([Events](../events.md)).
+  `X-VisualCI-Signature-256`, refusing unsigned or mismatched deliveries ([Events](events.md)).
 - **Add a device to your chain with a code.** `fleetlayer plane chain add-device` prints a code. On the new device, `fleetlayer plane chain join` takes that code and shows three numbers, which you type on the first device. That device then shows a confirmation for you to type on the new one. Only then does it sign the link adding the new device's key, and the new device proves the link. The plane relays the messages (Matrix's `m.sas.v1`) and can't put a key of its own on your chain. Off unless `device_chains: true`. See [Device chains](device-chains.md#add-a-device).
 - **A node that the sign-in service keeps refusing is named on its own in the health check.** One node's lookup
   failing on every pass made each node's heartbeat read "hasn't checked the fleet's nodes for N minutes", though every
@@ -889,7 +889,7 @@ capabilities (`ModelCapabilities`, `ModelOption`) and people's roles (`PeopleRol
 - **The hourly failover cap counts moves.** A cell failed over twice in an hour counted once, since each failover
   replaced its timestamp, so a node lost after another could move more cells than `failover.max_cells_per_hour`. The
   watcher now keeps the hour's failovers of each cell (`fleetlayer.dev/auto-failovers`) and counts every one.
-- **Each hosted cell can serve HTTPS itself.** With `tls:` in the cells' settings, every cell gets a certificate of its own for `<cell>.<zone>` and `<cell>.hooks.<zone>`, and `create` adds a Traefik passthrough route (`IngressRouteTCP`) for exactly those names, held to them by an admission policy. The provisioner answers each cell's `api_url`. A few names (`hooks`, `dash`, `www`, `api`…) are reserved and can't be cells' names. See [Many control planes on one cluster](../cells.md#https-in-each-cell).
+- **Each hosted cell can serve HTTPS itself.** With `tls:` in the cells' settings, every cell gets a certificate of its own for `<cell>.<zone>` and `<cell>.hooks.<zone>`, and `create` adds a Traefik passthrough route (`IngressRouteTCP`) for exactly those names, held to them by an admission policy. The provisioner answers each cell's `api_url`. A few names (`hooks`, `dash`, `www`, `api`…) are reserved and can't be cells' names. See [Many control planes on one cluster](cells.md#https-in-each-cell).
 - **Hosted cells' key logs can have witnesses.** The provisioner's `key_log_witnesses` reaches every cell: it writes the
   list into the cell's `plane-settings` Secret when it makes the cell and keeps it in step at each renewal pass, and the
   cell's control plane reads it at start through the new `key_log_witnesses_file` setting (any plane can use it in
@@ -1337,7 +1337,7 @@ capabilities (`ModelCapabilities`, `ModelOption`) and people's roles (`PeopleRol
   in a window one of its owners approves on their phone. Staff sign each read with their own certified key, and every
   read goes into the plane's audit log. Off unless `support.windows` is set (the provisioner's, for a hosted cell). Whether to turn it on is still being
   decided. See [cells](cells.md#support-access-windows).
-- **HTTPS from the control plane: an alert for a missing certificate.** `/healthz` reports the control plane degraded when it has waited three days for its first certificate (a warning from one day), so one that never gets a certificate alerts. See [HTTPS from the control plane itself](../tls.md).
+- **HTTPS from the control plane: an alert for a missing certificate.** `/healthz` reports the control plane degraded when it has waited three days for its first certificate (a warning from one day), so one that never gets a certificate alerts. See [HTTPS from the control plane itself](tls.md).
 - **Needs you on the control plane** (sc-11405). `GET /v1/todo` is one list of everything waiting for a person:
   - **What's in it:** approvals they may decide, questions, `--done` tasks, pages to look at and sessions stopped on a
     harness prompt, in the order asked.
@@ -1404,7 +1404,7 @@ capabilities (`ModelCapabilities`, `ModelOption`) and people's roles (`PeopleRol
   Encrypt (or another ACME CA) with TLS-ALPN-01, renews it when the CA's renewal information says, and serves the API
   and webhooks on HTTPS listeners of their own, so an ingress in front of it only passes connections through by name.
   The private key stays on the machine, never in the database or its backups. See [HTTPS from the control
-  plane](../tls.md).
+  plane](tls.md).
 - **Cell names can't hold two dashes in a row.** `fleetlayer-cells` refuses a name like `xn--80ak6aa92e`, which a
   browser would show as a lookalike in another script once the name is a public host name.
 - **Device chains: the format (sc-9493, first step).** A device chain lists one person's devices and machines. Its

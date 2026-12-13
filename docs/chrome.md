@@ -12,7 +12,14 @@ and a way to give an agent one of your own tabs.
 
 ## Install it
 
-The extension isn't in the Chrome Web Store yet, so Chrome loads it from a folder:
+Add [Fleetlayer for Chrome](https://chromewebstore.google.com/detail/lamdjhdobhfnkjjnodkjlibipgeeafig) from the
+Chrome Web Store. If you have **Playwright Extension** installed, remove it. The store gives the extension an ID of its
+own, so tell your browser tool about it: set `FLEETLAYER_CHROME_EXTENSION` to `lamdjhdobhfnkjjnodkjlibipgeeafig` in
+the tool's `env:` ([Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)). Chrome updates the store's
+copy by itself.
+
+The store's copy can be a release or two behind. For the newest build, load a release into Chrome from a folder
+instead:
 
 1. Download `fleetlayer-chrome-<version>.zip` from the
    [latest release](https://github.com/fleetlayer/fleetlayer/releases/latest). Unzip it into a folder you'll keep,
@@ -37,7 +44,7 @@ Once an agent has connected with the token, the panel stops showing the token fi
 **Browser tool token** at the bottom of the panel, next to **Rotate token**. **Agents using this browser** lists the
 agents that are connected now.
 
-**To update,** unzip the new release over the same folder. Then click the extension's reload button on
+**To update a copy you loaded from a folder,** unzip the new release over the same folder. Then click the extension's reload button on
 `chrome://extensions`, or restart Chrome. The token stays the same.
 
 ## Chat with an agent in the side panel
@@ -78,9 +85,10 @@ that doesn't belong to an agent.
 ## Why it takes the Playwright Extension's place
 
 Playwright MCP finds its extension by a fixed ID that's written into Playwright. Chrome works out an extension's ID
-from the key in the extension's manifest. Fleetlayer for Chrome keeps Microsoft's key, so it gets the same ID, and
+from the key in the extension's manifest. The build you load from a folder keeps Microsoft's key, so it gets the same ID, and
 Playwright MCP connects to it without any patches. That shared ID is also why you can't install both extensions at
-once, and why the Chrome Web Store can't carry this build: the ID belongs to Microsoft's listing there.
+once. The Chrome Web Store's copy can't have that ID, because it belongs to Microsoft's listing there. So the store's
+copy has an ID of its own, and `FLEETLAYER_CHROME_EXTENSION` tells the browser tool to send its connect page there.
 
 Chrome only turns off an unpacked extension if you remove it yourself. Now and then Chrome warns you about Developer
 mode. It's safe to close that warning.
