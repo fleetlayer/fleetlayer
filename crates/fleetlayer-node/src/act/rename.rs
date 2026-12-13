@@ -46,6 +46,18 @@ pub(super) async fn rename(
     let r = json!({"sessionId": session.manager_session_id(), "tab": tab});
     peer.request_within::<_, Value>(ext::method::SESSION_RENAME, &r, Duration::from_secs(15)).await?;
     tracing::info!(session = %session.session_id, from = ?session.tab(), to = %tab, %caller, "renamed a session");
+    // Its harness plugin learns the new tab too (Codex records the tab each thread is for): a plugin that doesn't keep
+    // one answers method not found, and the rename stands either way.
+    if let Some(plugin) = session.harness_plugin.as_deref().and_then(|h| node.plugin(h))
+        && let Some(harness) = plugin.peer().await
+    {
+        let r = json!({"sessionId": session.session_id, "tab": tab});
+        if let Err(e) = harness.request_within::<_, Value>(ext::method::HARNESS_TAB, &r, Duration::from_secs(5)).await
+            && e.code != fleetlayer_protocol::rpc::code::METHOD_NOT_FOUND
+        {
+            tracing::warn!(session = %session.session_id, "its harness plugin didn't take the new tab: {}", e.message);
+        }
+    }
     // The manager says its tabs changed, and the node lists them again: wait for that, so the answer names the session
     // as everyone now sees it.
     let end = Instant::now() + SHOWN_WITHIN;

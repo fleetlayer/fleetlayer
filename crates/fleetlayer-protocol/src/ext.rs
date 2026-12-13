@@ -72,6 +72,9 @@ pub mod method {
     /// by its ID (Codex: a thread made through its daemon, opened with `codex resume <id>`). `HarnessCreate` →
     /// `HarnessCreated`. Asked only of a plugin whose harness role says `create`.
     pub const HARNESS_CREATE: &str = "_fleetlayer.dev/harness/create";
+    /// Node → a session's harness plugin, once its tab was renamed (sc-12754): `{sessionId, tab}` → `{}`. Codex's
+    /// plugin records the new tab, so the thread rejoins it after a restart. A plugin without it says method not found.
+    pub const HARNESS_TAB: &str = "_fleetlayer.dev/harness/tab";
     /// Node → harness plugin: stop the session's running turn through the agent's own API (Codex: `turn/interrupt`).
     /// `{sessionId}` → `{}`; `-32012` (busy) when no turn is running. Asked only of a plugin whose harness role says
     /// `interrupt`.
