@@ -587,6 +587,9 @@ fn open_db(path: &Path) -> rusqlite::Result<Connection> {
              at UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');
          INSERT INTO msgs (msgs, rank) VALUES ('secure-delete', 1);",
     )?;
+    // A node that stopped before a wipe finished (a search held the checkpoint off, then a crash) leaves rewritten
+    // rows' old text in the WAL: wiped here, before anything reads it.
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
     Ok(conn)
 }
 
