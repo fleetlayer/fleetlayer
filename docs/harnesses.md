@@ -47,7 +47,11 @@ offered. When another account has room, the node doesn't wait for anyone: it cou
 the menu down, closes the session and resumes it by its ID on that account, with a line telling it to carry on. It
 moves a session once in 30 minutes; with no account left with room, the menu stays as a question. A menu that first
 showed before the account's limit reset is stale. If a reading taken since shows the account has room again, the node
-doesn't count it spent. It picks "Stop and wait" to take the menu down, and tells the session to carry on where it is. A resumed session
+doesn't count it spent. It picks "Stop and wait" to take the menu down, and tells the session to carry on where it is.
+The node also reads when the menu says its limit resets. A menu whose reset time is none of the session's account's
+reset times was drawn for another account, so the session's account isn't counted spent, and the session moves to the
+account with the most room. A menu already up when the node starts has no known first-shown time: the node doesn't
+take it for one that just appeared. A resumed session
 can also reopen on the menu its last turn ended at, often stale by then: the start picks "Stop and wait", which only
 takes the menu down, and the session takes its first prompt.
 

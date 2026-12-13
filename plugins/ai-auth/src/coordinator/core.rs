@@ -911,32 +911,43 @@ impl<D: Deps> Coordinator<D> {
     /// A turn hit the usage limit on a login: read it now, and where the usage doesn't show it yet, count the window
     /// that limits it full; a session on a model with its own week (`scope`) counts that week.
     pub async fn spent(&self, id: &str, scope: Option<&str>) -> Result<(), HttpError> {
-        self.spent_unless_reset(id, scope, None).await.map(|_| ())
+        self.spent_unless_reset(id, scope, Menu::default()).await.map(|_| ())
     }
 
-    /// [`Self::spent`] for a usage-limit menu first shown at `shown_at`: when the fresh reading shows the login's
-    /// limiting window has started again since, the menu is stale and the login isn't counted spent (a session left on
-    /// the menu over a reset would mark the reset login full again and again). Ok(false) then; Ok(true) when the login
-    /// counts spent.
-    pub async fn spent_unless_reset(
-        &self,
-        id: &str,
-        scope: Option<&str>,
-        shown_at: Option<Ms>,
-    ) -> Result<bool, HttpError> {
+    /// [`Self::spent`] for a usage-limit menu (`menu`: when it first showed and when it says its limit resets, each
+    /// when known), as [`Counted`] says. The fresh reading decides:
+    ///
+    /// - The menu's reset time has passed, or (with no reset time) the login's limiting window has started again
+    ///   since the menu first showed: the menu is stale ([`Counted::Stale`]). A session left on the menu over a reset
+    ///   would mark the reset login full again and again.
+    /// - The menu's reset time is none of the login's windows' while the login has room: the menu was drawn for another
+    ///   account ([`Counted::Elsewhere`]), so it says nothing about this one.
+    /// - Otherwise the login counts spent.
+    pub async fn spent_unless_reset(&self, id: &str, scope: Option<&str>, menu: Menu) -> Result<Counted, HttpError> {
         Self::need(&self.st(), id)?;
         self.check(id, Usage::Fresh).await;
         let now = self.deps().now();
         let mut st = self.st();
         let r = st.readings.get(id).cloned();
+        let spent = is_spent(r.as_ref(), now, scope);
+        let shown_at = match menu.resets_at {
+            Some(resets) if resets <= now => return Ok(Counted::Stale),
+            // The menu names its reset time: that, not when it showed, says whose menu it is.
+            Some(resets) => match menu_is_login(r.as_ref(), resets) {
+                Some(false) if !spent => return Ok(Counted::Elsewhere),
+                Some(_) => None,
+                None => menu.shown_at,
+            },
+            None => menu.shown_at,
+        };
         if shown_at.is_some_and(|at| limit_reset_since(r.as_ref(), now, scope, at)) {
-            return Ok(false);
+            return Ok(Counted::Stale);
         }
-        if matches!(st.health.get(id), Some(Health::LoginNeeded { .. })) || is_spent(r.as_ref(), now, scope) {
-            return Ok(true);
+        if matches!(st.health.get(id), Some(Health::LoginNeeded { .. })) || spent {
+            return Ok(Counted::Spent);
         }
         self.put_reading(&mut st, id, spent_reading(r.as_ref(), now, scope), ReadingSource::Session);
-        Ok(true)
+        Ok(Counted::Spent)
     }
 
     /// A turn's sign-in was rejected on a login.

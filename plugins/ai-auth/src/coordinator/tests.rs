@@ -1283,21 +1283,21 @@ async fn a_session_starts_on_the_account_with_the_most_room_never_a_full_one() {
     // Account 2 at 100% of its week, as the hub's poll says; account 3 has room.
     c.borrow_reading("uuid-2", reading(Some(0.0), Some(100.0), t), super::ReadingSource::Borrowed);
     c.borrow_reading("uuid-3", reading(Some(10.0), Some(30.0), t), super::ReadingSource::Borrowed);
-    let p = c.pick(None, false, None).await.expect("an account with room");
+    let p = c.pick(None, None).await.expect("an account with room");
     assert_eq!((p.id.as_str(), p.slot.as_str()), ("3", SLOT3));
     assert!(p.label.contains("week 30%"), "{}", p.label);
     assert!(!p.same && p.current.is_none());
     // The fuller week of the two loses, whichever it was.
     c.borrow_reading("uuid-2", reading(Some(0.0), Some(20.0), t + 1), super::ReadingSource::Borrowed);
-    assert_eq!(c.pick(None, false, None).await.expect("room").id, "2");
+    assert_eq!(c.pick(None, None).await.expect("room").id, "2");
     // A model's own week counts: account 2's Fable week is nearly gone.
     let fable = Reading { models: models(95.0), ..reading(Some(0.0), Some(20.0), t + 2) };
     c.borrow_reading("uuid-2", fable, super::ReadingSource::Borrowed);
-    assert_eq!(c.pick(None, false, None).await.expect("room").id, "3");
+    assert_eq!(c.pick(None, None).await.expect("room").id, "3");
     // Every account full: no choice, and why.
     c.borrow_reading("uuid-2", reading(Some(0.0), Some(100.0), t + 3), super::ReadingSource::Borrowed);
     c.borrow_reading("uuid-3", reading(Some(0.0), Some(99.0), t + 3), super::ReadingSource::Borrowed);
-    let e = c.pick(None, false, None).await.expect_err("nothing has room");
+    let e = c.pick(None, None).await.expect_err("nothing has room");
     assert!(e.contains("no Claude account here has room") && e.contains("week 100%"), "{e}");
 }
 
@@ -1309,14 +1309,14 @@ async fn an_account_that_cant_sign_in_or_is_held_back_is_never_chosen() {
     c.borrow_reading("uuid-2", reading(Some(0.0), Some(60.0), t), super::ReadingSource::Borrowed);
     c.borrow_reading("uuid-3", reading(Some(0.0), Some(5.0), t), super::ReadingSource::Borrowed);
     c.token_checked("uuid-3", false, Some("401 OAuth access token is invalid"));
-    assert_eq!(c.pick(None, false, None).await.expect("room").id, "2", "account 3's token doesn't work");
+    assert_eq!(c.pick(None, None).await.expect("room").id, "2", "account 3's token doesn't work");
     c.token_checked("uuid-3", true, None);
     c.set_overflow(Some("uuid-3".into()), false);
-    assert_eq!(c.pick(None, false, None).await.expect("room").id, "2", "the overflow account is held back");
+    assert_eq!(c.pick(None, None).await.expect("room").id, "2", "the overflow account is held back");
     // Five-hour window full: left too.
     c.set_overflow(None, false);
     c.borrow_reading("uuid-3", reading(Some(95.0), Some(5.0), t + 1), super::ReadingSource::Borrowed);
-    assert_eq!(c.pick(None, false, None).await.expect("room").id, "2");
+    assert_eq!(c.pick(None, None).await.expect("room").id, "2");
 }
 
 #[tokio::test]
@@ -1329,17 +1329,17 @@ async fn a_session_at_its_limit_menu_moves_off_its_account_whatever_the_readings
     c.borrow_reading("uuid-3", reading(None, Some(10.0), t), super::ReadingSource::Borrowed);
     c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
     // A resume, before any limit: it stays where it is, the account with the most room.
-    let p = c.pick(Some("sess-1"), false, None).await.expect("room");
+    let p = c.pick(Some("sess-1"), None).await.expect("room");
     assert!(p.same && p.id == "3", "{p:?}");
     // At the limit menu: its account counts spent, and the choice is another.
-    let p = c.pick(Some("sess-1"), true, None).await.expect("room");
+    let p = c.pick(Some("sess-1"), Some(Menu::default())).await.expect("room");
     assert_eq!(p.id, "2");
     assert!(!p.same && p.current.as_deref().is_some_and(|l| l.starts_with("account 3")), "{p:?}");
     assert_eq!(week(&c, "3"), Some(100.0), "counted spent, for every other choice too");
-    assert_eq!(c.pick(None, false, None).await.expect("room").id, "2");
+    assert_eq!(c.pick(None, None).await.expect("room").id, "2");
     // Nowhere else with room: it stays on the menu.
     c.borrow_reading("uuid-2", reading(None, Some(100.0), t + 1), super::ReadingSource::Borrowed);
-    assert!(c.pick(Some("sess-1"), true, None).await.is_err());
+    assert!(c.pick(Some("sess-1"), Some(Menu::default())).await.is_err());
 }
 
 #[tokio::test]
@@ -1356,14 +1356,14 @@ async fn a_limit_menu_from_before_the_reset_leaves_the_account_and_the_session_c
     // it's asked, and the session stays on it.
     let shown = parse_iso("2026-11-07T01:00:00Z").expect("a time");
     for _ in 0..2 {
-        let p = c.pick(Some("sess-1"), true, Some(shown)).await.expect("room");
+        let p = c.pick(Some("sess-1"), Some(menu_shown(shown))).await.expect("room");
         assert!(p.same && p.id == "3", "{p:?}");
         assert_eq!(week(&c, "3"), Some(5.0), "not marked full");
     }
     // Account 3 held back (the overflow account while others have room): the session goes where any would, never
     // to it.
     c.set_overflow(Some("uuid-3".into()), false);
-    let p = c.pick(Some("sess-1"), true, Some(shown)).await.expect("room");
+    let p = c.pick(Some("sess-1"), Some(menu_shown(shown))).await.expect("room");
     assert!(!p.same && p.id == "2", "{p:?}");
 }
 
@@ -1376,10 +1376,110 @@ async fn a_limit_menu_shown_since_the_reset_still_counts_the_account_spent() {
     c.borrow_reading("uuid-2", reading(None, Some(50.0), t), super::ReadingSource::Borrowed);
     c.borrow_reading("uuid-3", reading(None, Some(10.0), t), super::ReadingSource::Borrowed);
     c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
-    let p = c.pick(Some("sess-1"), true, Some(t - 60_000)).await.expect("room");
+    let p = c.pick(Some("sess-1"), Some(menu_shown(t - 60_000))).await.expect("room");
     assert!(!p.same && p.id == "2", "{p:?}");
     assert_eq!(week(&c, "3"), Some(100.0));
     // The only other account is the overflow account, held back: nowhere to go, so it stays on the menu.
     c.set_overflow(Some("uuid-2".into()), false);
-    assert!(c.pick(Some("sess-1"), true, Some(t - 60_000)).await.is_err());
+    assert!(c.pick(Some("sess-1"), Some(menu_shown(t - 60_000))).await.is_err());
+}
+
+/// A usage-limit menu first shown at `at`, with no reset time read.
+fn menu_shown(at: Ms) -> Menu {
+    Menu { shown_at: Some(at), resets_at: None }
+}
+
+/// A reading of one week, `pct` full, that resets at `resets`.
+fn week_resetting(pct: f64, resets: &str, at: Ms) -> Reading {
+    Reading { five_hour: None, seven_day: Some(UsageWindow { pct, resets_at: Some(resets.into()) }), models: None, at }
+}
+
+#[tokio::test]
+async fn another_accounts_limit_menu_never_marks_the_sessions_account_spent_and_moves_it_there() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    // Account 3's week reset and the hub reads it at 1%; account 2 is full until the 12th, 14:00.
+    c.borrow_reading("uuid-2", week_resetting(100.0, "2026-11-12T14:00:00Z", t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", week_resetting(1.0, "2026-11-14T12:00:00Z", t), super::ReadingSource::Borrowed);
+    // The session is registered on account 3, but its menu is account 2's ("resets Nov 12, 2pm"), read by a node that
+    // just restarted: the menu's prompt is stamped with the restart.
+    c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
+    let menu = Menu { shown_at: Some(t - 2_000), resets_at: parse_iso("2026-11-12T14:00:00Z") };
+    // Every 30-minute retry: account 3 is never counted spent, and the session moves to it (a real move, so it runs on
+    // a known account whichever one drew the menu).
+    for _ in 0..2 {
+        let p = c.pick(Some("sess-1"), Some(menu)).await.expect("room");
+        assert!(p.id == "3" && !p.same, "{p:?}");
+        assert_eq!(week(&c, "3"), Some(1.0), "never marked full");
+        assert_eq!(c.pick(None, None).await.expect("room").id, "3", "every other choice still sees its room");
+    }
+    // The node couldn't tell when the menu first showed: the same.
+    let p = c.pick(Some("sess-1"), Some(Menu { shown_at: None, ..menu })).await.expect("room");
+    assert!(p.id == "3" && !p.same && week(&c, "3") == Some(1.0), "{p:?}");
+}
+
+#[tokio::test]
+async fn the_account_another_accounts_menu_names_is_never_chosen_even_when_its_reading_is_behind() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    // Account 2's reading is behind (10%), but the menu that resets with its week says it's full.
+    c.borrow_reading("uuid-2", week_resetting(10.0, "2026-11-12T14:00:00Z", t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", week_resetting(60.0, "2026-11-14T12:00:00Z", t), super::ReadingSource::Borrowed);
+    c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
+    // Shown as "Nov 13, 2am" in Auckland: within the hour of the reading's reset, to the minute Claude Code shows.
+    let menu = Menu { shown_at: None, resets_at: parse_iso("2026-11-12T13:30:00Z") };
+    let p = c.pick(Some("sess-1"), Some(menu)).await.expect("room");
+    assert!(p.id == "3" && !p.same, "{p:?}");
+    assert_eq!(week(&c, "3"), Some(60.0));
+}
+
+#[tokio::test]
+async fn a_limit_menu_that_resets_with_the_sessions_account_counts_it_spent() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    // Account 3's reading is behind (10%), but the menu resets with its week: the limit is real.
+    c.borrow_reading("uuid-2", week_resetting(50.0, "2026-11-12T14:00:00Z", t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", week_resetting(10.0, "2026-11-14T12:00:00Z", t), super::ReadingSource::Borrowed);
+    c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
+    // Shown long before (a menu up when the node started has no first-shown time; a wrong one mustn't matter).
+    let menu = Menu { shown_at: Some(t - 3 * 24 * HOUR), resets_at: parse_iso("2026-11-14T12:00:00Z") };
+    let p = c.pick(Some("sess-1"), Some(menu)).await.expect("room");
+    assert!(p.id == "2" && !p.same, "{p:?}");
+    assert_eq!(week(&c, "3"), Some(100.0));
+    // Nowhere else with room: it stays on the menu, and isn't put back on account 3 every half hour.
+    c.borrow_reading("uuid-2", week_resetting(100.0, "2026-11-12T14:00:00Z", t + 1), super::ReadingSource::Borrowed);
+    assert!(c.pick(Some("sess-1"), Some(menu)).await.is_err());
+}
+
+#[tokio::test]
+async fn a_limit_menu_whose_reset_time_has_passed_is_stale() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    c.borrow_reading("uuid-2", week_resetting(0.0, "2026-11-12T14:00:00Z", t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", week_resetting(5.0, "2026-11-16T09:00:00Z", t), super::ReadingSource::Borrowed);
+    c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
+    // "resets Nov 9, 9am": an hour ago. Whatever account drew it, that limit is over.
+    let menu = Menu { shown_at: None, resets_at: parse_iso("2026-11-09T09:00:00Z") };
+    let p = c.pick(Some("sess-1"), Some(menu)).await.expect("room");
+    assert!(p.same && p.id == "3", "{p:?}");
+    assert_eq!(week(&c, "3"), Some(5.0));
+}
+
+#[tokio::test]
+async fn another_accounts_menu_on_a_full_account_still_moves_the_session_off_it() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    // The session's own account is full by its reading, though the menu is another's: it isn't chosen.
+    c.borrow_reading("uuid-2", week_resetting(40.0, "2026-11-15T14:00:00Z", t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", week_resetting(99.0, "2026-11-14T12:00:00Z", t), super::ReadingSource::Borrowed);
+    c.register("sess-1:4242", Some(4242), SLOT3, Some("/w"), true);
+    let menu = Menu { shown_at: None, resets_at: parse_iso("2026-11-12T14:00:00Z") };
+    let p = c.pick(Some("sess-1"), Some(menu)).await.expect("room");
+    assert!(p.id == "2" && !p.same, "{p:?}");
+    assert_eq!(week(&c, "3"), Some(99.0), "its own reading stands");
 }

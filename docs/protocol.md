@@ -1245,14 +1245,17 @@ runs the session then:
    that back (`undo`) if the open fails; for a start a control plane the node doesn't trust asked for
    (`control.untrusted`), it only asks whether the folder is trusted already (`check`) and refuses where it isn't;
    asks the plugin whose `accounts` role names the harness which account the session runs on
-   (`_fleetlayer.dev/harness/account` `{harness, sessionId?, limited?, limitShownAt?}` → `{env?, account?, current?, same?, why?}`;
+   (`_fleetlayer.dev/harness/account` `{harness, sessionId?, limited?, limitShownAt?, limitResetsAt?}` → `{env?, account?, current?, same?, why?}`;
    ai-auth for Claude Code: the account with the most room by the newest `claude.usage` readings), and opens the
    session with that `env` (herdr's `--env`, `env` before the agent in tmux and Rex), so its first request goes to an
    account with room. No answer, or an empty `env`, starts it as before. A session that shows Claude Code's
    usage-limit menu is asked about with `limited: true` (its account counts spent), and when another account has room
    the node takes the menu down, closes the session and resumes it by its ID there, once per session in 30 minutes;
    a menu from before its account's limit reset (`limitShownAt`) answers `same` while that account has room, and the
-   node takes the menu down and tells the session to carry on without closing it;
+   node takes the menu down and tells the session to carry on without closing it. The node also sends the time the
+   menu says its limit resets (`limitResetsAt`, read off its line). A time that has passed makes the menu stale. A
+   time none of the session's account's windows reset at means another account drew the menu: that account isn't
+   counted spent, and the answer is never `same`, so the session moves to the account with the most room;
 6. builds the agent's arguments: its own `harnesses.<harness>.args` from `node.yaml`, then Fleetlayer's
    (`--name <tab>`, `--resume <id>` for Claude Code; `resume <id>` for Codex; `--name <tab>`, `--session <id>` for
    pi; `--resume=<id>` for oh-my-pi; `--session <id>` for OpenCode; `--resume <id>` for Cursor and Gemini CLI). A

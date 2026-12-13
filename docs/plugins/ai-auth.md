@@ -153,8 +153,13 @@ node leaves that alone.
   rotator's `POST /accounts/:id/spent` does, by the rotator's registration of that session, and names another. With
   `limitShownAt` (when the menu first showed), a menu from before the account's limit reset is stale. That's when a
   reading taken since has room and the window that limits the account started after the menu showed. Then the account
-  isn't counted spent, and the answer is the same account (`same: true`) while it has room. The overflow account stays
-  held back either way.
+  isn't counted spent, and the answer is the same account (`same: true`) while it has room. With `limitResetsAt` (when
+  the menu says its limit resets), the menu's own reset time decides instead. A time that has passed makes the menu
+  stale. When the time is within an hour of one of the account's windows' reset times, the menu is the account's, and
+  the account counts spent. When it matches none of them and a fresh reading has room, another account drew the menu
+  (the session was moved since it showed). The session's account isn't counted spent then. The session moves to the
+  account with the most room, which may be its own, and never to the account whose window resets then. The overflow
+  account stays held back either way.
 - It needs the rotator 0.10.2 or later, the first that knows this coordinator by its name (`GET /hello` answers
   `fleetlayer-ai-auth`) and leaves it alone; from 0.7.7 the rotator also hides Sign in, Add and Remove.
 - The hub polls each signed-in account's usage every five minutes and publishes it as `claude.usage` with
