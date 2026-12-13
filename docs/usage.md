@@ -267,7 +267,8 @@ overflow account at a time, and only you set it: it spends money.
 - **The outlook** goes by the pool's pace over the last 3 days. Replaying 10 days of a fleet's history at 55 moments
   before the pool really ran dry, that pace named the run-out with a median error of about 9 hours; the last day's
   pace missed by 18, and the last two hours' by 19. The control plane chooses it, so the dashboard, the phone apps and
-  the warning all say the same thing.
+  the warning all say the same thing. With less than 3 days of history, the outlook names the span it has: "the last
+  5 hours' pace", "the last 2 days' pace".
 - **Tokens.** Each machine's `claude.tokens` reading is a running total per account and model since it started
   counting (`since`): input, output, cache writes and cache reads, from the assistant messages in the transcripts of
   the sessions the account rotator has on that account (a subagent's too). The control plane adds up the rises across
@@ -312,8 +313,8 @@ only the readings of nodes that person may `read`.
 - `runsOutAt` uses the rate now, or the average without one; `beforeReset` says whether that's before `resetsAt`.
   `binding` names the window that runs out first before its reset (`sevenDay`, `fiveHour`, `model:<name>`), if any.
 - A window whose reset has passed shows `pct` 0 and its next reset until a new reading comes.
-- `outlook` is the pool's forecast at `pacePerHour`, which `basis` names in words: `null` when it lasts eight
-  days. Its `apiCost` is the API cost of the gap at the last 3 days' dollars an hour.
+- `outlook` is the pool's forecast at `pacePerHour`, which `basis` names in words, from the hours or days of
+  history it counts (at most 3 days): `null` when it lasts eight days. Its `apiCost` is the API cost of the gap at the last 3 days' dollars an hour.
 - Tokens are an hour's worth (two hours for the rate now, a day for the average); dollars likewise.
   `apiCostToNextReset` is the day's average cost an hour until the pool's next reset.
 - Each series has at most about 300 points.
