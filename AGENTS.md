@@ -144,7 +144,9 @@ pre-push hook runs it on every branch you push (the secret scan over the commits
   where a copy is meant, `scripts/lint dup --update` adds it to the baseline in the same commit.
   **changelog** (`scripts/changelog check`: the fragments in `docs/changelog.d/` are well formed, and nothing sits
   under Unreleased in `docs/changelog.md`). **guides** (each entry in `docs/guides-to-write.d/` is a file of its own, named
-  `<YYYY-MM-DD>-<slug>.md`).
+  `<YYYY-MM-DD>-<slug>.md`). **chrome** (Fleetlayer for Chrome's manifest lists no `web_accessible_resources`: the
+  extension's own-page guard relies on web pages being unable to frame its pages, so adding one needs a security review
+  of `apps/chrome/src/ownedTab.ts` first).
   **Trivy** scans every image before it's signed (`scripts/scan-image`). Dependabot proposes updates after a 7-day
   cooldown, and a tool in `mise.toml` is bumped by hand only to a release at least 7 days old.
 - Each has a config at the root (`_typos.toml`, `.betterleaks.toml`, `.betterleaksignore`, `deny.toml`, `.hadolint.yaml`, `.oxlintrc.json`,

@@ -29,7 +29,10 @@ export function isDebuggableUrl(url: string | undefined): boolean {
   return !NON_DEBUGGABLE_SCHEMES.some(scheme => url?.startsWith(scheme)) && !isOwnPage(url);
 }
 
-// How long a command waits for the page's frame tree before it goes on without it.
+// How long a command waits for the page's frame tree before it goes on without it. Going on without the tree weakens
+// nothing only because manifest.json lists no web_accessible_resources: no web page can frame one of the extension's
+// pages, so a tab whose tree never answers can't hold one in a frame. Adding web_accessible_resources means reviewing
+// this guard again; `scripts/lint chrome` fails until then (sc-12557).
 const FRAME_TREE_WAIT_MS = 1000;
 
 // The promise's answer, or undefined once `ms` have passed without one.
