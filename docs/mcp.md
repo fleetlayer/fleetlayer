@@ -57,6 +57,13 @@ codex mcp add fleetlayer -- fleetlayer mcp serve
 
 To stop the node adding it, set `mcp_server: false` in `node.yaml`.
 
+## The manual comes with the tools
+
+An agent whose harness Fleetlayer doesn't install skills into still gets the manual: the server serves the skills the
+node ships as MCP resources, `fleetlayer://skill/fleetlayer/SKILL.md` first, and as prompts named after each skill
+(`fleetlayer`, `fleetlayer-events`…) for clients that list prompts. The server's instructions tell the agent to read
+it before its first call, and a call with a wrong tool name or argument points back to the part about the tools.
+
 ## How it works
 
 `fleetlayer mcp serve` is a small relay. It runs inside the session's process tree, connects to the node's tools socket,

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc;
 
-use crate::Node;
+use crate::{Node, mcp_skills};
 
 /// The first line that asks for this server.
 #[derive(Debug, Deserialize)]
@@ -102,7 +102,35 @@ where
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         match method.as_str() {
             "initialize" => {
-                let _ = tx.send(ok(id, initialize(&params))).await;
+                let _ = tx.send(ok(id, initialize(&params, crate::skills::shipped().as_deref()))).await;
+            }
+            // The manual: the skills this release ships (sc-11731).
+            "resources/list" => {
+                let _ = tx.send(ok(id, mcp_skills::list(crate::skills::shipped().as_deref()))).await;
+            }
+            "resources/templates/list" => {
+                let _ = tx.send(ok(id, json!({"resourceTemplates": []}))).await;
+            }
+            "resources/read" => {
+                let uri = params["uri"].as_str().unwrap_or_default();
+                let _ = tx
+                    .send(match mcp_skills::read(crate::skills::shipped().as_deref(), uri) {
+                        Ok(r) => ok(id, r),
+                        Err(e) => error(id, -32002, &e),
+                    })
+                    .await;
+            }
+            "prompts/list" => {
+                let _ = tx.send(ok(id, mcp_skills::prompts(crate::skills::shipped().as_deref()))).await;
+            }
+            "prompts/get" => {
+                let name = params["name"].as_str().unwrap_or_default();
+                let _ = tx
+                    .send(match mcp_skills::prompt(crate::skills::shipped().as_deref(), name) {
+                        Ok(r) => ok(id, r),
+                        Err(e) => error(id, -32602, &e),
+                    })
+                    .await;
             }
             "ping" => {
                 let _ = tx.send(ok(id, json!({}))).await;
@@ -173,14 +201,20 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn initialize(params: &Value) -> Value {
+fn initialize(params: &Value, skills: Option<&std::path::Path>) -> Value {
     let asked = params["protocolVersion"].as_str().unwrap_or_default();
     let version = mcp::PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&mcp::PROTOCOL_VERSIONS[0]);
+    let mut capabilities = json!({"tools": {"listChanged": false}});
+    let manual = mcp_skills::instructions(skills);
+    if manual.is_some() {
+        capabilities["resources"] = json!({"listChanged": false});
+        capabilities["prompts"] = json!({"listChanged": false});
+    }
     json!({
         "protocolVersion": version,
-        "capabilities": {"tools": {"listChanged": false}},
+        "capabilities": capabilities,
         "serverInfo": {"name": mcp::SERVER_NAME, "version": env!("CARGO_PKG_VERSION")},
-        "instructions": mcp::INSTRUCTIONS,
+        "instructions": format!("{}{}", mcp::INSTRUCTIONS, manual.unwrap_or_default()),
     })
 }
 
@@ -497,7 +531,10 @@ async fn call(node: &Arc<Node>, caller: &Caller, name: &str, args: &Value) -> Re
         let text = if name == "reply" { "Sent to the guest." } else { "Note kept." };
         return Ok(Answer { text: text.into(), data: v });
     }
-    match plan(name, &Args::new(args), &caller.fields)? {
+    // A call it can't make (no such tool, a missing or bad argument) points to the manual's section on the tools.
+    let planned = plan(name, &Args::new(args), &caller.fields)
+        .map_err(|e| format!("{e}{}", mcp_skills::hint(crate::skills::shipped().as_deref()).unwrap_or_default()));
+    match planned? {
         Plan::Local { method, params, shape } => {
             let v = crate::local::call(node.clone(), method, params).await.map_err(|e| e.message)?;
             Ok(shaped(shape, v))
@@ -1005,10 +1042,21 @@ mod tests {
 
     #[test]
     fn initialize_answers_in_the_version_asked_when_it_can() {
-        assert_eq!(initialize(&json!({"protocolVersion": "2025-06-18"}))["protocolVersion"], "2025-06-18");
-        let v = initialize(&json!({"protocolVersion": "2099-01-01"}));
+        assert_eq!(initialize(&json!({"protocolVersion": "2025-06-18"}), None)["protocolVersion"], "2025-06-18");
+        let v = initialize(&json!({"protocolVersion": "2099-01-01"}), None);
         assert_eq!(v["protocolVersion"], mcp::PROTOCOL_VERSIONS[0]);
         assert_eq!(v["serverInfo"]["name"], "fleetlayer");
         assert!(v["capabilities"]["tools"].is_object());
+        assert!(v["capabilities"]["resources"].is_null(), "no skills in this install: no manual offered");
+        assert_eq!(v["instructions"], mcp::INSTRUCTIONS);
+        // With the skills a release ships: the manual is offered and named.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("fleetlayer")).unwrap();
+        std::fs::write(d.path().join("fleetlayer/SKILL.md"), "# Fleetlayer\n").unwrap();
+        let v = initialize(&json!({}), Some(d.path()));
+        assert!(v["capabilities"]["resources"].is_object() && v["capabilities"]["prompts"].is_object());
+        let text = v["instructions"].as_str().unwrap();
+        assert!(text.starts_with(mcp::INSTRUCTIONS) && text.ends_with("Every skill it names is a resource too."));
+        assert!(text.contains(mcp_skills::CORE) && text.len() <= 4096, "{}", text.len());
     }
 }

@@ -2223,7 +2223,7 @@ Not part of the plugin protocol either: how `fleetlayer mcp serve` reaches the n
   only the node's Unix user can open the socket, and any of its processes could claim them. `leases` only picks the
   lease tools' default authority.
 - The node answers `{"ok": true}` (or `{"error": "…"}`), and the connection then carries MCP: one JSON-RPC message per
-  line, `initialize`, `tools/list`, `tools/call` and `ping` (a batch is answered with an error). Calls run side by
+  line, `initialize`, `tools/list`, `tools/call` and `ping` (a batch is answered with an error), and the manual (below). Calls run side by
   side; `notifications/cancelled` stops one, and hanging up stops them all.
 - Each tool call becomes the local-socket request the same CLI command makes (`node/transcript_read`,
   `_fleetlayer.dev/message/send`...), with that caller. The lease tools open the leases authority's shared tool on the
@@ -2232,6 +2232,13 @@ Not part of the plugin protocol either: how `fleetlayer mcp serve` reaches the n
   node's words; text is cut at 48 KiB.
 - The tool definitions are `crates/fleetlayer-protocol/mcp-tools.json`, generated from the CLI's command definitions
   (`crates/fleetlayer-cli/src/mcp_tools.rs`, whose test fails when they differ).
+- **The manual.** A node installed from a release serves the skills it ships (the files it installs into Claude Code's
+  and Codex's skills folders) and says so in `initialize`: capabilities `resources` and `prompts`, and instructions
+  that end by naming `fleetlayer://skill/fleetlayer/SKILL.md`. `resources/list` gives every Markdown file of every
+  skill as `fleetlayer://skill/<skill>/<file>`, and `resources/read` reads only a URI that list holds (`-32002`
+  otherwise). `prompts/list` has one prompt per skill, named after it, and `prompts/get` gives its SKILL.md as a user
+  message. A call the node can't make (no such tool, a missing or bad argument) ends by pointing to the manual's
+  section on the tools. A node without skills (built from source) offers none of this.
 
 ## 14. Open questions
 

@@ -46,6 +46,7 @@ mod link;
 mod local;
 mod mcp_http;
 mod mcp_server;
+mod mcp_skills;
 mod me;
 mod named_says;
 mod openbao;

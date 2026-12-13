@@ -46,6 +46,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Messages between any two agents, Claude Code or Codex, on any machine](guides/day-to-day.md)
 - [Sessions started, resumed, answered and handed off on any machine](guides/day-to-day.md)
 - [Fleetlayer's messages, sessions, transcripts, watches and leases as MCP tools in every session](mcp.md)
+- [The manual served with the MCP tools, as resources and prompts, so any agent that can use them learns how](mcp.md#the-manual-comes-with-the-tools)
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
 - [A closed session resumed by its ID comes back under its old tab name, so messages to it still arrive](guides/day-to-day.md)
