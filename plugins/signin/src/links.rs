@@ -78,15 +78,25 @@ pub async fn page_get(State(app): State<Arc<App>>, headers: HeaderMap) -> Respon
         .iter()
         .map(|l| {
             let who = l.email.as_deref().map_or_else(|| "no verified email".to_string(), esc);
-            let unlink = if may_change {
-                format!("<button class=\"btn btn-sm\" data-unlink=\"{}\">Unlink</button>", link_id(l))
+            let name = esc(&label(&app, &l.upstream));
+            // Unlink asks in the row first, as Remove does for a passkey; the passkey then confirms it (sc-12723).
+            let (unlink, ask) = if may_change {
+                (
+                    "<button class=\"btn btn-sm\" data-unlink>Unlink</button>".to_string(),
+                    format!(
+                        "<div class=\"pk-confirm\" hidden><p>Unlink {name}? It won't sign you in any more, and the \
+                         browsers it signed in are signed out.</p><div class=\"pk-confirm-tools\"><button \
+                         class=\"btn btn-sm btn-danger\" data-unlink-go=\"{}\">Unlink account</button><button \
+                         type=\"button\" class=\"btn btn-sm btn-ghost\" data-cancel>Keep it</button></div></div>",
+                        link_id(l)
+                    ),
+                )
             } else {
-                String::new()
+                (String::new(), String::new())
             };
             format!(
-                "<li class=\"passkey\"><div><strong>{}</strong><div class=\"muted\">{who}, linked {}</div></div>\
-                 <div class=\"actions\">{unlink}</div></li>",
-                esc(&label(&app, &l.upstream)),
+                "<li class=\"passkey\"><div><strong>{name}</strong><div class=\"muted\">{who}, linked {}</div></div>\
+                 <div class=\"actions\">{unlink}</div>{ask}</li>",
                 when(l.added_at)
             )
         })
@@ -129,16 +139,28 @@ document.querySelectorAll('[data-link]').forEach(b => b.onclick = async () => {
     location.href = go.redirect;
   } catch (e) { busy(b, false); oops(e); }
 });
-document.querySelectorAll('[data-unlink]').forEach(b => b.onclick = async () => {
-  // The passkey is the confirmation: no browser dialog first (sc-12723).
-  msg('info', 'Confirm with a passkey to unlink it. It won\'t sign you in any more, and the browsers it signed in are signed out.');
-  busy(b, true);
-  try {
-    const c = await post('/account/links/confirm', {action: 'unlink', link: b.dataset.unlink});
-    const credential = await assertion(c.options);
-    const done = await post('/account/links/unlink', {id: c.id, credential});
-    showMessageAfter('success', 'Unlinked: that account no longer signs you in.', done.redirect);
-  } catch (e) { busy(b, false); oops(e); }
+// Unlink opens a question in its row; the passkey prompt comes after "Unlink account".
+document.querySelectorAll('.passkey').forEach(row => {
+  const unlink = row.querySelector('[data-unlink]'), ask = row.querySelector('.pk-confirm');
+  if (!unlink || !ask) return;
+  const shut = () => { row.classList.remove('is-confirming'); ask.hidden = true; };
+  unlink.onclick = () => {
+    document.querySelectorAll('.passkey .pk-confirm').forEach(x => { x.hidden = true; x.closest('.passkey').classList.remove('is-confirming'); });
+    msg('info', ''); row.classList.add('is-confirming'); ask.hidden = false;
+    ask.querySelector('[data-unlink-go]').focus();
+  };
+  ask.querySelector('[data-cancel]').onclick = () => { shut(); unlink.focus(); };
+  ask.onkeydown = e => { if (e.key === 'Escape') { shut(); unlink.focus(); } };
+  const go = ask.querySelector('[data-unlink-go]');
+  go.onclick = async () => {
+    busy(go, true);
+    try {
+      const c = await post('/account/links/confirm', {action: 'unlink', link: go.dataset.unlinkGo});
+      const credential = await assertion(c.options);
+      const done = await post('/account/links/unlink', {id: c.id, credential});
+      showMessageAfter('success', 'Unlinked: that account no longer signs you in.', done.redirect);
+    } catch (e) { busy(go, false); oops(e); }
+  };
 });
 "#;
 
