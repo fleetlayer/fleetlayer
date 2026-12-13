@@ -41,6 +41,10 @@ pub struct AccountPick {
     /// that account spent and never answers with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    /// With `limited`: when the menu was first shown. A menu from before the account's limit reset is stale: the
+    /// plugin doesn't count the account spent, and answers with it (`same`) while it has room.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_shown_at: Option<jiff::Timestamp>,
 }
 
 /// `_fleetlayer.dev/harness/account`'s answer.

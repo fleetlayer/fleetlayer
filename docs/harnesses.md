@@ -45,7 +45,9 @@ Claude Code's usage-limit menu ("You've hit your weekly limit · resets …", th
 answered from anywhere like any other. An option that spends money ("Add funds", extra usage, an upgrade) is never
 offered. When another account has room, the node doesn't wait for anyone: it counts the session's account spent, takes
 the menu down, closes the session and resumes it by its ID on that account, with a line telling it to carry on. It
-moves a session once in 30 minutes; with no account left with room, the menu stays as a question. A resumed session
+moves a session once in 30 minutes; with no account left with room, the menu stays as a question. A menu that first
+showed before the account's limit reset is stale. If a reading taken since shows the account has room again, the node
+doesn't count it spent. It picks "Stop and wait" to take the menu down, and tells the session to carry on where it is. A resumed session
 can also reopen on the menu its last turn ended at, often stale by then: the start picks "Stop and wait", which only
 takes the menu down, and the session takes its first prompt.
 

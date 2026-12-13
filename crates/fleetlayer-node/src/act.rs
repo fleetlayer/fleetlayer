@@ -2933,7 +2933,7 @@ pub async fn screen_prompts(node: std::sync::Arc<Node>) {
                 && p.id.starts_with(&format!("{SCREEN_ID}limit-"))
             {
                 let limit = p.warning.as_deref().and_then(|w| w.split(". ").next()).unwrap_or("its usage limit");
-                crate::accounts::limit_shown(&node, &now, limit);
+                crate::accounts::limit_shown(&node, &now, limit, p.at);
             }
         }
     }

@@ -252,7 +252,8 @@ Every session Fleetlayer starts or resumes (`fleetlayer session start|resume`, t
 starts on the account with the most room by those readings, never on one that's spent: the node asks the plugin and
 gives the agent that account as it opens it (`CLAUDE_SECURESTORAGE_CONFIG_DIR`). A session that meets its account's
 limit anyway and stops on Claude Code's usage-limit menu is moved: the node closes it and resumes it on an account with
-room, telling it to carry on. It never answers the menu's "Add funds". Sessions started by hand in a terminal, outside
+room, telling it to carry on. A session left on the menu until its own account resets carries on there. It never
+answers the menu's "Add funds". Sessions started by hand in a terminal, outside
 Fleetlayer, start on Claude Code's own sign-in as before.
 
 For sessions to switch accounts as they fill, install [the many-sessions fork of the Claude account

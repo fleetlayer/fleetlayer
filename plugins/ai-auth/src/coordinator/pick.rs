@@ -5,6 +5,8 @@
 //!
 //! A session that shows Claude Code's usage-limit menu has met its account's limit whatever the readings say yet: its
 //! account is counted spent first (as the rotator's `POST /accounts/:id/spent` does), so the choice is another one.
+//! Unless the menu is stale: first shown before the account's limit reset, with a fresh reading that has room. Then the
+//! account isn't counted spent and the session carries on there (sc-11562).
 
 use super::core::{AccountState, Coordinator, Deps, SessionInfo};
 use super::model::{Health, LEAVE_SEVEN_DAY, Ms, Reading, is_spent, window_pct};
@@ -44,17 +46,20 @@ pub fn session_account<'a>(sessions: &'a [SessionInfo], session: &str) -> Option
     sessions.iter().filter(|s| super::claude_session_id(&s.id) == session).max_by_key(|s| s.last_seen)
 }
 
+/// An account a session may be put on: its token works, it isn't held back (being removed, or the overflow account
+/// before the rest are spent) and it has room.
+fn usable(a: &AccountState, now: Ms) -> bool {
+    matches!(a.health, Health::Ok { .. })
+        && !a.is_retiring
+        && !is_spent(a.reading.as_ref(), now, None)
+        && fullness(a.reading.as_ref(), now).is_none_or(|p| p < LEAVE_SEVEN_DAY)
+}
+
 /// The choice itself: of the accounts that work, aren't held back (being removed, or the overflow account before the
 /// rest are spent) and aren't spent, the one with the least of its week used; one with no reading yet only after every
 /// one with a reading. `avoid` is never chosen. Ties go to the lower 5-hour window, then the lower account number.
 pub fn choose<'a>(accounts: &'a [AccountState], now: Ms, avoid: Option<&str>) -> Option<&'a AccountState> {
-    let usable = accounts.iter().filter(|a| {
-        matches!(a.health, Health::Ok { .. })
-            && !a.is_retiring
-            && Some(a.account.id.as_str()) != avoid
-            && !is_spent(a.reading.as_ref(), now, None)
-            && fullness(a.reading.as_ref(), now).is_none_or(|p| p < LEAVE_SEVEN_DAY)
-    });
+    let usable = accounts.iter().filter(|a| usable(a, now) && Some(a.account.id.as_str()) != avoid);
     let key = |a: &AccountState| {
         let week = fullness(a.reading.as_ref(), now);
         let five = a.reading.as_ref().and_then(|r| window_pct(r.five_hour.as_ref(), now)).unwrap_or(0.0);
@@ -64,23 +69,33 @@ pub fn choose<'a>(accounts: &'a [AccountState], now: Ms, avoid: Option<&str>) ->
 }
 
 impl<D: Deps> Coordinator<D> {
-    /// The account for a session to start, resume or move on. `limited`: the session shows the usage-limit menu, so
-    /// its own account is counted spent and never chosen. Err with why when no account has room.
-    pub async fn pick(&self, session: Option<&str>, limited: bool) -> Result<Pick, String> {
+    /// The account for a session to start, resume or move on. `limited`: the session shows the usage-limit menu
+    /// (first shown at `shown_at`, when known), so its own account is counted spent and never chosen. A menu from
+    /// before the account's limit reset is stale: the account isn't counted spent, and the session stays on it while
+    /// it has room (`same`). Err with why when no account has room.
+    pub async fn pick(&self, session: Option<&str>, limited: bool, shown_at: Option<Ms>) -> Result<Pick, String> {
         let current = {
             let st = self.state();
             session.and_then(|s| session_account(&st.sessions, s)).map(|s| s.account_id.clone())
         };
+        let mut stale = false;
         if limited && let Some(id) = &current {
             // As the rotator reports a turn that met the limit: the window that limits it, full, until a reading
             // says otherwise. Published, so every other node's choice leaves it too.
-            if let Err(e) = self.spent(id, None).await {
-                tracing::info!(account = %id, "couldn't count the account spent: {}", e.message);
+            match self.spent_unless_reset(id, None, shown_at).await {
+                Ok(counted) => stale = !counted,
+                Err(e) => tracing::info!(account = %id, "couldn't count the account spent: {}", e.message),
+            }
+            if stale {
+                tracing::info!(account = %id, "a usage-limit menu from before its account's limit reset: not counted");
             }
         }
         let st = self.state();
-        let avoid = if limited { current.as_deref() } else { None };
-        let chosen = choose(&st.accounts, st.now, avoid).ok_or_else(|| {
+        let avoid = if limited && !stale { current.as_deref() } else { None };
+        // A stale menu's session carries on where it is when its account has room; else it goes where any would.
+        let own = current.as_deref().and_then(|id| st.accounts.iter().find(|a| a.account.id == id));
+        let own = own.filter(|a| stale && usable(a, st.now));
+        let chosen = own.or_else(|| choose(&st.accounts, st.now, avoid)).ok_or_else(|| {
             let full: Vec<String> = st.accounts.iter().map(|a| label(a, st.now)).collect();
             format!(
                 "no Claude account here has room ({})",
