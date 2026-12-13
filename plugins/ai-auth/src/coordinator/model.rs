@@ -315,6 +315,44 @@ pub fn limit_reset_since(r: Option<&Reading>, now: Ms, scope: Option<&str>, show
     }
 }
 
+/// A usage-limit menu a session shows, as the node read it: when it first showed (None when the node can't tell, as
+/// when it saw the menu already up as it started) and when the menu says its limit resets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Menu {
+    pub shown_at: Option<Ms>,
+    pub resets_at: Option<Ms>,
+}
+
+/// What a usage-limit menu came to for the login a session is registered on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Counted {
+    /// The login counts spent: the menu is its limit.
+    Spent,
+    /// The menu is from before the login's limit reset: not counted.
+    Stale,
+    /// The menu is another account's (its reset time is none of the login's windows'), and the login has room: not
+    /// counted.
+    Elsewhere,
+}
+
+/// How far a usage-limit menu's reset time may be from a window's `resets_at` and still be that window's: the menu
+/// shows local time to the minute or the hour ("3am"), and Anthropic's reset times aren't always on the hour.
+pub const MENU_RESET_SLACK: Ms = 60 * 60 * 1000;
+
+/// Whether a usage-limit menu that says its limit resets at `resets_at` can be the login of reading `r`: one of its
+/// windows (the 5-hour window, the week, a model's week) resets then, give or take [`MENU_RESET_SLACK`]. None when the
+/// reading names no reset time at all, so nothing can be told from it. A menu that isn't the login's was drawn for
+/// another account (the session was moved since, or the node knows it by a newer registration).
+pub fn menu_is_login(r: Option<&Reading>, resets_at: Ms) -> Option<bool> {
+    let r = r?;
+    let windows = r.five_hour.iter().chain(r.seven_day.iter()).chain(r.models.iter().flat_map(|m| m.values()));
+    let resets: Vec<Ms> = windows.filter_map(|w| w.resets_at.as_deref().and_then(parse_iso)).collect();
+    if resets.is_empty() {
+        return None;
+    }
+    Some(resets.iter().any(|at| (at - resets_at).abs() <= MENU_RESET_SLACK))
+}
+
 /// A login's reading once a turn hit its usage limit before its usage showed it: the limiting window full.
 pub fn spent_reading(r: Option<&Reading>, now: Ms, scope: Option<&str>) -> Reading {
     let mut out = r.cloned().unwrap_or(Reading { five_hour: None, seven_day: None, models: None, at: now });
@@ -673,6 +711,26 @@ mod tests {
         assert!(!limit_reset_since(Some(&five(Some("2026-12-13T03:00:00Z"))), now, None, menu));
         assert!(limit_reset_since(Some(&five(None)), now, None, menu));
         assert!(!limit_reset_since(Some(&five(None)), now, None, t("2026-12-13T14:00:00Z")));
+    }
+
+    #[test]
+    fn a_limit_menu_is_the_logins_only_when_one_of_its_windows_resets_then() {
+        let t = |s: &str| parse_iso(s).unwrap();
+        let r = Reading {
+            five_hour: Some(UsageWindow { pct: 3.0, resets_at: Some("2026-12-13T21:10:00Z".into()) }),
+            seven_day: Some(UsageWindow { pct: 1.0, resets_at: Some("2026-12-20T12:00:00Z".into()) }),
+            models: None,
+            at: t("2026-12-13T19:10:00Z"),
+        };
+        // Its week, as the menu shows it (rounded to the hour), and its 5-hour window.
+        assert_eq!(menu_is_login(Some(&r), t("2026-12-20T12:00:00Z")), Some(true));
+        assert_eq!(menu_is_login(Some(&r), t("2026-12-13T21:00:00Z")), Some(true));
+        // Another account's week (Dec 19, 3am in Auckland): not this login's menu.
+        assert_eq!(menu_is_login(Some(&r), t("2026-12-18T14:00:00Z")), Some(false));
+        // No reset time known: nothing to tell.
+        let bare = Reading { five_hour: None, seven_day: Some(UsageWindow { pct: 1.0, resets_at: None }), ..r };
+        assert_eq!(menu_is_login(Some(&bare), t("2026-12-18T14:00:00Z")), None);
+        assert_eq!(menu_is_login(None, t("2026-12-18T14:00:00Z")), None);
     }
 
     #[test]

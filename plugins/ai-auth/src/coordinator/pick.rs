@@ -5,11 +5,13 @@
 //!
 //! A session that shows Claude Code's usage-limit menu has met its account's limit whatever the readings say yet: its
 //! account is counted spent first (as the rotator's `POST /accounts/:id/spent` does), so the choice is another one.
-//! Unless the menu is stale: first shown before the account's limit reset, with a fresh reading that has room. Then the
-//! account isn't counted spent and the session carries on there (sc-11562).
+//! Unless the menu is stale: its reset time has passed, or (with no reset time) it was first shown before the account's
+//! limit reset and a fresh reading has room. Then the account isn't counted spent and the session carries on there
+//! (sc-11562). Nor is it when the menu's reset time is none of the account's windows' while a fresh reading has room:
+//! the menu was drawn for another account, and the session is moved to the account with the most room.
 
 use super::core::{AccountState, Coordinator, Deps, SessionInfo};
-use super::model::{Health, LEAVE_SEVEN_DAY, Ms, Reading, is_spent, window_pct};
+use super::model::{Counted, Health, LEAVE_SEVEN_DAY, Menu, Ms, Reading, is_spent, menu_is_login, window_pct};
 
 /// The account chosen, and the one the session runs on now when that's known.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,29 +71,50 @@ pub fn choose<'a>(accounts: &'a [AccountState], now: Ms, avoid: Option<&str>) ->
 }
 
 impl<D: Deps> Coordinator<D> {
-    /// The account for a session to start, resume or move on. `limited`: the session shows the usage-limit menu
-    /// (first shown at `shown_at`, when known), so its own account is counted spent and never chosen. A menu from
-    /// before the account's limit reset is stale: the account isn't counted spent, and the session stays on it while
-    /// it has room (`same`). Err with why when no account has room.
-    pub async fn pick(&self, session: Option<&str>, limited: bool, shown_at: Option<Ms>) -> Result<Pick, String> {
+    /// The account for a session to start, resume or move on. `limit`: the session shows the usage-limit menu, so its
+    /// own account is counted spent and never chosen, unless the menu says otherwise ([`Counted`]):
+    ///
+    /// - A stale menu (from before the account's limit reset) leaves the account, and the session stays on it while
+    ///   it has room (`same`).
+    /// - Another account's menu (its reset time is none of the session's account's windows') leaves the account too,
+    ///   and the session is moved (never `same`) to the account with the most room, which may be its own: the move
+    ///   puts it on a known account whichever one drew the menu. The account whose window does reset then, when one
+    ///   does, isn't chosen.
+    ///
+    /// Err with why when no account has room.
+    pub async fn pick(&self, session: Option<&str>, limit: Option<Menu>) -> Result<Pick, String> {
         let current = {
             let st = self.state();
             session.and_then(|s| session_account(&st.sessions, s)).map(|s| s.account_id.clone())
         };
-        let mut stale = false;
-        if limited && let Some(id) = &current {
+        let mut counted = None;
+        if let (Some(menu), Some(id)) = (limit, &current) {
             // As the rotator reports a turn that met the limit: the window that limits it, full, until a reading
             // says otherwise. Published, so every other node's choice leaves it too.
-            match self.spent_unless_reset(id, None, shown_at).await {
-                Ok(counted) => stale = !counted,
+            match self.spent_unless_reset(id, None, menu).await {
+                Ok(c) => counted = Some(c),
                 Err(e) => tracing::info!(account = %id, "couldn't count the account spent: {}", e.message),
             }
-            if stale {
-                tracing::info!(account = %id, "a usage-limit menu from before its account's limit reset: not counted");
+            match counted {
+                Some(Counted::Stale) => {
+                    tracing::info!(account = %id, "a usage-limit menu from before its account's limit reset: not counted")
+                }
+                Some(Counted::Elsewhere) => tracing::info!(
+                    account = %id,
+                    "a usage-limit menu that resets when none of its account's windows do: another account's, not counted"
+                ),
+                _ => {}
             }
         }
         let st = self.state();
-        let avoid = if limited && !stale { current.as_deref() } else { None };
+        let stale = counted == Some(Counted::Stale);
+        let elsewhere = counted == Some(Counted::Elsewhere);
+        let avoid = match counted {
+            Some(Counted::Elsewhere) => limit.and_then(|m| menu_owner(&st.accounts, m, current.as_deref())),
+            Some(Counted::Stale) => None,
+            _ if limit.is_some() => current.as_deref(),
+            _ => None,
+        };
         // A stale menu's session carries on where it is when its account has room; else it goes where any would.
         let own = current.as_deref().and_then(|id| st.accounts.iter().find(|a| a.account.id == id));
         let own = own.filter(|a| stale && usable(a, st.now));
@@ -108,8 +131,22 @@ impl<D: Deps> Coordinator<D> {
             slot: chosen.account.slot.clone(),
             id: chosen.account.id.clone(),
             label: label(chosen, st.now),
-            same: current.as_deref() == Some(chosen.account.id.as_str()),
+            same: !elsewhere && current.as_deref() == Some(chosen.account.id.as_str()),
             current: current_label,
         })
+    }
+}
+
+/// The one account, other than `current`, that a usage-limit menu can be: one of its windows resets when the menu
+/// says. None when no account or several can be.
+fn menu_owner<'a>(accounts: &'a [AccountState], menu: Menu, current: Option<&str>) -> Option<&'a str> {
+    let resets = menu.resets_at?;
+    let mut owners = accounts
+        .iter()
+        .filter(|a| Some(a.account.id.as_str()) != current)
+        .filter(|a| menu_is_login(a.reading.as_ref(), resets) == Some(true));
+    match (owners.next(), owners.next()) {
+        (Some(a), None) => Some(a.account.id.as_str()),
+        _ => None,
     }
 }

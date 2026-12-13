@@ -41,10 +41,17 @@ pub struct AccountPick {
     /// that account spent and never answers with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
-    /// With `limited`: when the menu was first shown. A menu from before the account's limit reset is stale: the
-    /// plugin doesn't count the account spent, and answers with it (`same`) while it has room.
+    /// With `limited`: when the menu was first shown, when the node knows (not for a menu already up when the node
+    /// started). A menu from before the account's limit reset is stale: the plugin doesn't count the account spent,
+    /// and answers with it (`same`) while it has room.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit_shown_at: Option<jiff::Timestamp>,
+    /// With `limited`: when the menu says its limit resets (`resets Dec 19, 3am`), read off the screen. A time that has
+    /// passed makes the menu stale. A time none of the session's account's windows reset at means the menu is another
+    /// account's: the plugin doesn't count the session's account spent, and moves the session to the account with the
+    /// most room (never `same`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_resets_at: Option<jiff::Timestamp>,
 }
 
 /// `_fleetlayer.dev/harness/account`'s answer.

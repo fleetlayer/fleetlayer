@@ -12,6 +12,12 @@
 //! A menu first shown before its account's limit reset is stale (sc-11562): the plugin doesn't count the account spent,
 //! and while it has room answers with it (`same`). The node then takes the menu down and tells the session to carry
 //! on where it is, without closing it.
+//!
+//! The node sends the menu's own reset time with the question, read off its limit line (`resets Dec 19, 3am
+//! (Pacific/Auckland)`). A menu that resets when none of the session's account's windows do was drawn for another
+//! account: the plugin doesn't count the session's account spent, and the session moves to the account with the most
+//! room. When the menu first showed is sent only when the node saw it appear: a menu already up when the node started
+//! has been up since some time before.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -47,15 +53,18 @@ pub fn carry_on_prompt(limit: &str, account: &str) -> String {
     )
 }
 
+/// A usage-limit menu a session shows: when it first showed, when the node saw that, and when it says its limit
+/// resets, when that can be read.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Limit {
+    pub shown_at: Option<jiff::Timestamp>,
+    pub resets_at: Option<jiff::Timestamp>,
+}
+
 /// The account for a session of `harness` to start, resume (`session`) or move on, from the first plugin that chooses
-/// accounts for it. `limited`: the session shows the usage-limit menu, first shown then. None when no plugin does, or
-/// it doesn't answer: the session starts as before.
-pub async fn pick(
-    node: &Node,
-    harness: &str,
-    session: Option<&str>,
-    limited: Option<jiff::Timestamp>,
-) -> Option<AccountPicked> {
+/// accounts for it. `limited`: the session shows the usage-limit menu. None when no plugin does, or it doesn't answer:
+/// the session starts as before.
+pub async fn pick(node: &Node, harness: &str, session: Option<&str>, limited: Option<Limit>) -> Option<AccountPicked> {
     for p in &node.plugins {
         if !p.roles().await.accounts.is_some_and(|r| r.harnesses.iter().any(|h| h == harness)) {
             continue;
@@ -65,7 +74,8 @@ pub async fn pick(
             harness: harness.into(),
             session_id: session.map(str::to_string),
             limited: limited.is_some(),
-            limit_shown_at: limited,
+            limit_shown_at: limited.and_then(|l| l.shown_at),
+            limit_resets_at: limited.and_then(|l| l.resets_at),
         };
         match peer.request_within::<_, AccountPicked>(ext::method::HARNESS_ACCOUNT, &ask, PICK_WITHIN).await {
             Ok(a) => return Some(a),
@@ -127,10 +137,57 @@ fn step(to: &AccountPicked) -> Step {
     }
 }
 
-/// A Claude session shows the usage-limit menu (`limit`, its line), first shown at `shown_at`: move it to an account
-/// with room, or carry on where it is when the menu is stale, in the background. Nothing for another harness, a
-/// session with no tab or folder to resume it in, or one moved lately.
-pub fn limit_shown(node: &Arc<Node>, session: &Session, limit: &str, shown_at: jiff::Timestamp) {
+/// When a usage-limit menu's line (`You've hit your weekly limit · resets Dec 19, 3am (Pacific/Auckland)`) says the
+/// limit resets, as of `now`. The line gives the time in the zone in brackets (else this machine's, where Claude Code
+/// runs), to the minute at most, without a year, and without a day for a reset within the day (`resets 9pm`): the
+/// reset is the one nearest `now` that fits. None for a line that doesn't say.
+pub fn menu_resets_at(limit: &str, now: jiff::Timestamp) -> Option<jiff::Timestamp> {
+    use jiff::civil::{Date, Time};
+    let rest = limit.split_once("resets ")?.1;
+    let rest = rest.split(" · ").next()?.trim();
+    let (when, tz) = match rest.split_once('(') {
+        Some((when, zone)) => (when.trim(), jiff::tz::TimeZone::get(zone.trim_end_matches(')').trim()).ok()?),
+        None => (rest, jiff::tz::TimeZone::system()),
+    };
+    let (day, time) = match when.rsplit_once(", ") {
+        Some((day, time)) => (Some(day.trim()), time.trim()),
+        None => (None, when),
+    };
+    let time = time.to_ascii_lowercase().replace(' ', "");
+    let (clock, pm) = match (time.strip_suffix("am"), time.strip_suffix("pm")) {
+        (Some(c), _) => (c.to_string(), false),
+        (_, Some(c)) => (c.to_string(), true),
+        _ => return None,
+    };
+    let (h, m) = match clock.split_once(':') {
+        Some((h, m)) => (h.parse::<i8>().ok()?, m.parse::<i8>().ok()?),
+        None => (clock.parse::<i8>().ok()?, 0),
+    };
+    if !(1..=12).contains(&h) {
+        return None;
+    }
+    let time = Time::new(h % 12 + if pm { 12 } else { 0 }, m, 0, 0).ok()?;
+    let today = now.to_zoned_datetime(tz.clone()).date();
+    let days: Vec<Date> = match day {
+        Some(day) => {
+            let (month, d) = day.split_once(' ')?;
+            let month = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+                .iter()
+                .position(|m| month.to_ascii_lowercase().starts_with(m))?;
+            let d = d.trim().parse::<i8>().ok()?;
+            (today.year() - 1..=today.year() + 1).filter_map(|y| Date::new(y, month as i8 + 1, d).ok()).collect()
+        }
+        None => [today.yesterday().ok(), Some(today), today.tomorrow().ok()].into_iter().flatten().collect(),
+    };
+    days.into_iter()
+        .filter_map(|d| d.to_datetime(time).to_zoned_datetime(tz.clone()).ok().map(|z| z.timestamp()))
+        .min_by_key(|t| (t.as_second() - now.as_second()).abs())
+}
+
+/// A Claude session shows the usage-limit menu (`limit`, its line), first shown at `shown_at` when the node knows:
+/// move it to an account with room, or carry on where it is when the menu is stale, in the background. Nothing for
+/// another harness, a session with no tab or folder to resume it in, or one moved lately.
+pub fn limit_shown(node: &Arc<Node>, session: &Session, limit: &str, shown_at: Option<jiff::Timestamp>) {
     if session.meta.harness.as_deref().is_some_and(|h| h != "claude") || !session.running() {
         return;
     }
@@ -138,7 +195,8 @@ pub fn limit_shown(node: &Arc<Node>, session: &Session, limit: &str, shown_at: j
     if !may_move(&session.session_id, Instant::now()) {
         return;
     }
-    tokio::spawn(move_off(node.clone(), session.clone(), tab, cwd, limit.to_string(), shown_at));
+    let menu = Limit { shown_at, resets_at: menu_resets_at(limit, jiff::Timestamp::now()) };
+    tokio::spawn(move_off(node.clone(), session.clone(), tab, cwd, limit.to_string(), menu));
 }
 
 /// Picks the menu's "Stop and wait for limit to reset", which only takes the menu down: the session takes input again.
@@ -153,9 +211,9 @@ async fn take_menu_down(node: &Node, s: &Session) {
     tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
-async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: String, shown_at: jiff::Timestamp) {
+async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: String, menu: Limit) {
     let id = s.session_id.clone();
-    let Some(to) = pick(&node, "claude", Some(&id), Some(shown_at)).await else { return };
+    let Some(to) = pick(&node, "claude", Some(&id), Some(menu)).await else { return };
     let account = match step(&to) {
         Step::Move(a) => a,
         Step::CarryOn(a) => return carry_on(&node, &s, &tab, &limit, &a).await,
@@ -252,6 +310,32 @@ mod tests {
     fn a_session_whose_account_has_room_again_is_told_to_carry_on() {
         let p = carry_on_prompt("You've hit your weekly limit · resets Dec 13", "account 3 (b@example.com, week 0%)");
         assert!(p.contains("has room again: account 3") && p.contains("Carry on"), "{p}");
+    }
+
+    #[test]
+    fn a_limit_menu_says_when_its_limit_resets() {
+        let t = |s: &str| s.parse::<jiff::Timestamp>().expect("a time");
+        let now = t("2026-12-13T19:28:11Z");
+        let at = |line: &str| menu_resets_at(line, now);
+        // Dec 19, 3am in Auckland (UTC+13): the 18th, 14:00 UTC.
+        assert_eq!(
+            at("You've hit your weekly limit · resets Dec 19, 3am (Pacific/Auckland)"),
+            Some(t("2026-12-18T14:00:00Z"))
+        );
+        assert_eq!(at("You've hit your weekly limit · resets Dec 9, 1am (UTC)"), Some(t("2026-12-09T01:00:00Z")));
+        // A reset within the day: the nearest that fits. With what Claude Code adds after it.
+        assert_eq!(
+            at("You've hit your weekly limit · resets 4pm (UTC) · out of usage credits"),
+            Some(t("2026-12-13T16:00:00Z"))
+        );
+        assert_eq!(at("You've hit your 5-hour limit · resets 9:30pm (UTC)"), Some(t("2026-12-13T21:30:00Z")));
+        assert_eq!(at("You've hit your 5-hour limit · resets 12am (UTC)"), Some(t("2026-12-14T00:00:00Z")));
+        // Over the new year.
+        let jan = menu_resets_at("You've hit your weekly limit · resets Jan 2, 1am (UTC)", now);
+        assert_eq!(jan, Some(t("2027-01-02T01:00:00Z")));
+        assert_eq!(at("You've hit your weekly limit"), None);
+        assert_eq!(at("You've hit your weekly limit · resets soon (UTC)"), None);
+        assert_eq!(at("You've hit your weekly limit · resets Dec 19, 3am (Nowhere/Atlantis)"), None);
     }
 
     #[test]

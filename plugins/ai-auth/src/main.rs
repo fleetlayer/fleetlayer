@@ -652,7 +652,11 @@ impl Shared {
         let Some(c) = coordinator::current(&self.0.coordinator) else {
             return none("the account coordinator isn't running here".into());
         };
-        match c.pick(ask.session_id.as_deref(), ask.limited, ask.limit_shown_at.map(|t| t.as_millisecond())).await {
+        let limit = ask.limited.then(|| coordinator::model::Menu {
+            shown_at: ask.limit_shown_at.map(|t| t.as_millisecond()),
+            resets_at: ask.limit_resets_at.map(|t| t.as_millisecond()),
+        });
+        match c.pick(ask.session_id.as_deref(), limit).await {
             Ok(p) => {
                 tracing::info!(session = ?ask.session_id, limited = ask.limited, account = %p.label, "chose an account");
                 ext::AccountPicked {

@@ -2918,6 +2918,7 @@ static SHOWINGS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 /// show no menu while the session isn't blocked.
 pub async fn screen_prompts(node: std::sync::Arc<Node>) {
     let mut watch: std::collections::HashMap<String, ScreenWatch> = Default::default();
+    let started = jiff::Timestamp::now();
     loop {
         tokio::time::sleep(SCREEN_PROMPT_EVERY).await;
         let sessions = node.registry.all().await;
@@ -2933,10 +2934,22 @@ pub async fn screen_prompts(node: std::sync::Arc<Node>) {
                 && p.id.starts_with(&format!("{SCREEN_ID}limit-"))
             {
                 let limit = p.warning.as_deref().and_then(|w| w.split(". ").next()).unwrap_or("its usage limit");
-                crate::accounts::limit_shown(&node, &now, limit, p.at);
+                crate::accounts::limit_shown(&node, &now, limit, limit_first_shown(started, p.at));
             }
         }
     }
+}
+
+/// How long after the node starts a usage-limit menu it reads may have been up already: the first reads of every
+/// session's screen happen in this time.
+const MENU_UP_AT_START: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// When a usage-limit menu prompt stamped `at` first showed, for a node whose screen reading started at `started`: its
+/// `at`, unless the node read it first just after it started. Such a menu may have been up for days, and taking it
+/// for one shown just now would count its account spent again after a reset.
+fn limit_first_shown(started: jiff::Timestamp, at: jiff::Timestamp) -> Option<jiff::Timestamp> {
+    let up = std::time::Duration::try_from(at.duration_since(started)).unwrap_or_default();
+    (up > MENU_UP_AT_START).then_some(at)
 }
 
 /// One read of one session's screen (through its manager, `peer`) for `screen_prompts`.
@@ -3196,6 +3209,15 @@ mod tests {
 
     /// Claude Code 2.1.336's usage-limit menu, as a resumed session showed it (4 December 2026).
     pub(crate) const LIMIT_MENU: &str = "› Message from a session…\n  ⎿  You've hit your weekly limit · resets Dec 9, 1am (UTC)\n▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n  What do you want to do?\n\n  ❯ 1. Stop and wait for limit to reset\n    2. Wait here, then continue automatically at Dec 9, 1am\n\n  Enter to confirm · Esc to cancel\n";
+
+    #[test]
+    fn a_limit_menu_read_as_the_node_starts_has_no_first_shown_time() {
+        let t = |s: &str| s.parse::<jiff::Timestamp>().expect("a time");
+        let started = t("2026-12-13T18:58:07Z");
+        assert_eq!(limit_first_shown(started, t("2026-12-13T18:58:09Z")), None, "up before the node started");
+        let later = t("2026-12-13T20:00:00Z");
+        assert_eq!(limit_first_shown(started, later), Some(later), "seen to appear");
+    }
 
     #[test]
     fn the_usage_limit_menus_add_funds_is_never_offered() {
