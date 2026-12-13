@@ -88,7 +88,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "sharein-over" to Screen(listOf("-demoExtras", "-demoPage", "sharein", "-place.sessions", "api@studio", "-demoTyped", "over"), "Send as a file", picture = "Picture"),
             "sharein-file" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "file"), "Standup.m4a"),
             "sharein-link" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "link"), "docs.example.com/release-checklist"),
-            "sharein-signedout" to Screen(listOf("-fresh", "-demoPage", "sharein"), "Sign in to your fleet in Fleetlayer first."),
+            "sharein-signedout" to Screen(listOf("-fresh", "-demoPage", "sharein"), "Sign in to your fleet in Fleetlayer first.", picture = "Picture"),
             // The question before the system's own about notifications (sc-11101).
             // A lone step with words typed in its box, which is always open (Nathan, 9 Dec): Send and Done beside it.
             "step-note" to Screen(listOf("-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"), "Write to the agent") {
