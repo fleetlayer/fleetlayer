@@ -294,7 +294,7 @@ async function promptAnswered(page, theme, width) {
   await option.waitFor();
   const chose = (await option.textContent()).trim();
   await option.click();
-  await page.waitForFunction(() => /^You answered/.test(document.querySelector("#chat-prompt .prompt-note")?.textContent ?? ""), null, { timeout: 10000 });
+  await page.waitForFunction(() => (document.querySelector("#chat-prompt .prompt-note")?.textContent ?? "").startsWith("You answered"), null, { timeout: 10000 });
   if (await card.locator("form").count()) throw new Error(`prompt answered, ${theme} ${width}px: the form is still on the card`);
   const said = (await card.locator(".prompt-note").textContent()).trim();
   if (said !== `You answered: ${chose}`) throw new Error(`prompt answered, ${theme} ${width}px: the card says "${said}"`);
