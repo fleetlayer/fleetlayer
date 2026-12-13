@@ -19,7 +19,7 @@ really talking to your computer, so `fleetlayer phone --token` refuses there: co
 until they can.
 
 On your phone already, in an SSH app connected to your computer? `fleetlayer phone --json` prints the same code's
-link instead of a QR code: open the `link` on your phone and it pairs as the scan does. The link holds the code, so
+link instead of a QR code. Open the `link` on your phone: it does what the scan does. The link holds the code, so
 it's yours alone too. `--json` also suits scripts. When your phone can't reach the computer yet, `ready` is false and
 `message` says what to do.
 
