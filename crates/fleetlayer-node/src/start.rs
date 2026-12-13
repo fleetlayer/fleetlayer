@@ -344,7 +344,7 @@ fn secs(n: u64) -> Duration {
 static STARTING: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> = std::sync::LazyLock::new(Default::default);
 
 /// A tab held for one start: two starts of the same tab at once would each take the other's session for its own.
-struct Starting(String);
+pub(crate) struct Starting(String);
 
 impl Drop for Starting {
     fn drop(&mut self) {
@@ -357,7 +357,7 @@ pub fn starting_tab(tab: &str) -> bool {
     STARTING.lock().expect("starting").contains(tab)
 }
 
-fn claim_tab(tab: &str) -> Result<Starting, RpcError> {
+pub(crate) fn claim_tab(tab: &str) -> Result<Starting, RpcError> {
     if !STARTING.lock().expect("starting").insert(tab.to_string()) {
         return Err(RpcError::refused(format!("a session is already starting in a tab named {tab}")));
     }

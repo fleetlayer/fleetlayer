@@ -528,11 +528,28 @@ async fn a_session_without_an_address_joins_its_pane_only_when_nothing_else_coul
     let named = |id: &str, name: &str| {
         at(info(id, name, json!({"harness": "codex", "address": null, "deliverable": true, "tab": null})), "/w")
     };
+    // A start is opening its tab, so the name is a tab's.
+    let opening = crate::start::claim_tab("parity 2 (sc-12759)").unwrap();
     let r = Registry::default();
     r.replace("herdr", Role::Manager, vec![tab_pane("w1:pR", "parity 1")]).await;
-    r.replace("codex", Role::Harness, vec![named("t2", "parity 2")]).await;
+    r.replace("codex", Role::Harness, vec![named("t2", "parity 2 (sc-12759)")]).await;
     assert!(r.get("t2").await.unwrap().manager.is_none(), "another tab's pane: apart");
     assert!(r.get("@w1:pR").await.is_some());
+    drop(opening);
+    // Its tab is listed, by an agent herdr hasn't recognised yet: the same.
+    let r = Registry::default();
+    let unknown = at(info("@w1:pS", "parity 2", json!({"address": "w1:pS"})), "/w");
+    r.replace("herdr", Role::Manager, vec![tab_pane("w1:pR", "parity 1"), unknown]).await;
+    r.replace("codex", Role::Harness, vec![named("t2", "parity 2")]).await;
+    assert!(r.get("t2").await.unwrap().manager.is_none(), "another tab's pane, its own listed: apart");
+    // A name Codex gave the thread itself, from its first message, is no tab's: the one pane in its folder is its own
+    // (factgraph, resumed in its tab by hand: sc-12759).
+    let r = Registry::default();
+    r.replace("herdr", Role::Manager, vec![tab_pane("w1:pF", "factgraph")]).await;
+    r.replace("codex", Role::Harness, vec![named("t3", "please check out the research notes…")]).await;
+    let t3 = r.get("t3").await.unwrap();
+    assert_eq!((t3.manager_session_id(), t3.tab()), ("@w1:pF", Some("factgraph")), "its own pane: joined");
+    assert!(r.get("@w1:pF").await.is_none());
     let r = Registry::default();
     r.replace("herdr", Role::Manager, vec![tab_pane("w1:pR", "parity 1")]).await;
     r.replace("codex", Role::Harness, vec![named("t1", "parity 1")]).await;

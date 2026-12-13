@@ -373,8 +373,14 @@ fn only_pane(
         return None;
     }
     // A thread named after its tab (a start names it so) is never another tab's: after a restart of the node, a
-    // start's new thread in the same folder took the pane of a session whose thread wasn't listed (sc-12674).
-    let named = info.title.as_deref().filter(|t| !t.is_empty());
+    // start's new thread in the same folder took the pane of a session whose thread wasn't listed (sc-12674). Its name
+    // counts as a tab only when it is one, a start opening it now or a session's tab here: Codex names a thread
+    // itself from its first message, and that name kept a resumed thread from its own pane (sc-12759).
+    let named = info
+        .title
+        .as_deref()
+        .filter(|t| !t.is_empty())
+        .filter(|t| crate::start::starting_tab(t) || sessions.values().any(|s| s.tab() == Some(*t)));
     let mut panes = sessions.values().filter(|s| {
         s.session_id.starts_with('@')
             && s.meta.harness.as_deref() == Some(harness)
