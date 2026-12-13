@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 
 use fleetlayer_protocol::ext;
 use fleetlayer_protocol::link as l;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 /// `transcript_index:` in node.yaml.
@@ -57,6 +57,10 @@ pub const GENTLE_PAUSE: Duration = Duration::from_secs(5);
 const BUSY_LOAD: f64 = 2.0;
 /// The most it reads in one round, so a first index of a big history doesn't hold the machine.
 const ROUND_BYTES: u64 = 256 << 20;
+/// How long a search's read waits on a lock (a checkpoint) before the search scans instead.
+const READ_WAIT: Duration = Duration::from_secs(2);
+/// How long a round's write waits for searches reading.
+const WRITE_WAIT: Duration = Duration::from_secs(10);
 /// A line longer than this (a huge tool result) is skipped.
 const LINE_MAX: usize = 8 << 20;
 /// No progress for this long while behind, or behind this long after it had caught up, is a problem.
@@ -106,6 +110,8 @@ struct State {
     repaired: Option<Repair>,
     /// Whether the database is open, kept here so the status reading doesn't wait for a round to let go of it.
     open: bool,
+    /// A wipe of rewritten rows that a search's read kept from finishing: the next round does it again.
+    wipe_pending: bool,
 }
 
 pub struct TranscriptIndex {
@@ -227,6 +233,16 @@ impl TranscriptIndex {
         salt
     }
 
+    /// A connection for one search: read-only, waiting at most [`READ_WAIT`] on a lock.
+    fn reader(&self) -> rusqlite::Result<Connection> {
+        let conn = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(READ_WAIT)?;
+        Ok(conn)
+    }
+
     fn is_open(&self) -> bool {
         self.state.lock().expect("index state").open
     }
@@ -326,8 +342,16 @@ impl TranscriptIndex {
         let (done, changed, rescrubbed) = rescrub(conn, generation, scrub, stored_before)
             .map_err(|e| Failure::of(&e, format!("scrubbing stored rows again: {e}")))?;
         all &= done;
-        if wipe || changed {
-            wipe_old(conn).map_err(|e| Failure::of(&e, format!("wiping rewritten rows from the file: {e}")))?;
+        let pending = std::mem::take(&mut self.state.lock().expect("index state").wipe_pending);
+        if wipe || changed || pending {
+            let wiped =
+                wipe_old(conn).map_err(|e| Failure::of(&e, format!("wiping rewritten rows from the file: {e}")))?;
+            if !wiped {
+                tracing::warn!(
+                    "a search kept the transcript index's old rows from being wiped: the next round tries again"
+                );
+                self.state.lock().expect("index state").wipe_pending = true;
+            }
         }
         let rows = conn.query_row("SELECT COUNT(*) FROM msgs", [], |r| r.get::<_, i64>(0)).unwrap_or(0).max(0) as u64;
         let size = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
@@ -372,10 +396,14 @@ impl TranscriptIndex {
         scrub: &dyn Fn(&str) -> String,
     ) -> Result<Vec<Found>, String> {
         let Some(expr) = match_expression(text) else { return Ok(vec![]) };
-        let conn = self.conn.lock().map_err(|_| "the index's lock is poisoned".to_string())?;
-        let Some(conn) = conn.as_ref() else { return Err("the index isn't open".into()) };
+        if !self.is_open() {
+            return Err("the index isn't open".into());
+        }
+        // Its own read-only connection, never the rounds' one: a round holds that for as long as it reads (up to
+        // ROUND_BYTES, and a re-scrub), and searches waited behind it (sc-12752). WAL lets a reader in during a write.
+        let conn = self.reader().map_err(|e| e.to_string())?;
         let now = jiff::Timestamp::now();
-        let mut found = match query(conn, &expr) {
+        let mut found = match query(&conn, &expr) {
             Ok(found) => found,
             Err(e) => {
                 // Found corrupt: the next round rebuilds it, and searches scan the transcripts until it has.
@@ -539,6 +567,8 @@ fn open_db(path: &Path) -> rusqlite::Result<Connection> {
         let _ = std::fs::create_dir_all(dir);
     }
     let conn = Connection::open(path)?;
+    // The checkpoint that wipes rewritten rows waits this long for searches reading (each takes milliseconds).
+    conn.busy_timeout(WRITE_WAIT)?;
     // Only this user reads it: it holds what the agents said.
     #[cfg(unix)]
     {
@@ -743,10 +773,11 @@ fn rescrub(
 }
 
 /// `optimize` merges its segments into one, dropping the old tokens; a checkpoint empties the write-ahead log.
-fn wipe_old(conn: &Connection) -> rusqlite::Result<()> {
+/// Whether the checkpoint finished: a search reading the old pages can keep it from it (the busy column).
+fn wipe_old(conn: &Connection) -> rusqlite::Result<bool> {
     conn.execute("INSERT INTO msgs (msgs) VALUES ('optimize')", [])?;
-    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-    Ok(())
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(busy == 0)
 }
 
 /// Forget the files no harness lists any more (transcripts removed with their retention).
@@ -1206,6 +1237,32 @@ mod tests {
         };
         ix.round(&[a], "", &counting, "after").unwrap();
         assert_eq!(calls.get(), 0, "the stored rows aren't read again for the same secrets");
+    }
+
+    /// A round holds the index's connection while it reads and writes: a search reads through its own and answers
+    /// meanwhile, from what was stored before the round (sc-12752: searches waited minutes behind a long round).
+    #[test]
+    fn a_search_answers_while_a_round_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let ix = TranscriptIndex::open(dir.path(), IndexConfig::default());
+        let a = file(dir.path(), "ffff.jsonl", &[user("rotate the staging certificate", "2026-12-01T10:00:00Z")]);
+        ix.round(&[a], "", &scrub, "g1").unwrap();
+        let mut held = ix.conn.lock().unwrap();
+        let tx = held.as_mut().unwrap().transaction().unwrap();
+        tx.execute(
+            "INSERT INTO msgs (text, session_id, agent_id, path, offset, kind, at) \
+             VALUES ('certificate renewed', 'gggg', '', 'g', 0, 'assistant', '2026-12-01T11:00:00Z')",
+            [],
+        )
+        .unwrap();
+        let t = std::time::Instant::now();
+        let got: Vec<String> =
+            ix.search("certificate", 10, 3, &scrub).unwrap().into_iter().map(|f| f.session_id).collect();
+        assert!(t.elapsed() < Duration::from_secs(1), "waited {:?} for the round", t.elapsed());
+        assert_eq!(got, ["ffff"], "the round's rows aren't in yet");
+        tx.commit().unwrap();
+        drop(held);
+        assert_eq!(found(&ix, "renewed").len(), 1, "and are once it's done");
     }
 
     #[test]

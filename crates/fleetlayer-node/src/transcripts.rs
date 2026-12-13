@@ -1044,8 +1044,9 @@ fn human(n: u64) -> String {
 /// A search text sharing this many characters in a row with a delivered secret finds nothing (see
 /// `Scrubber::overlaps`).
 const SECRET_OVERLAP: usize = 6;
-/// How long one node's search may take before it answers with what it found (`partial`).
-const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(25);
+/// How long one node's search may take before it answers with what it found (`partial`): under the 20 seconds a
+/// caller such as Quietdeck waits before searching on its own (sc-12752).
+const SEARCH_TIME: std::time::Duration = std::time::Duration::from_secs(15);
 /// How much text an excerpt shows on each side of the hit.
 const EXCERPT_SIDE: usize = 160;
 /// How much of a transcript is read at once while searching: lines are never read whole.
@@ -1055,9 +1056,20 @@ const SEARCH_BYTES: usize = 256 * 1024;
 /// How many searches this node runs in a minute, whoever asks (each reads its transcripts).
 const SEARCHES_PER_MINUTE: usize = 30;
 
-/// One search at a time on this node, and at most [`SEARCHES_PER_MINUTE`].
-fn search_slot() -> &'static tokio::sync::Mutex<std::collections::VecDeque<std::time::Instant>> {
-    static S: std::sync::OnceLock<tokio::sync::Mutex<std::collections::VecDeque<std::time::Instant>>> =
+/// How many searches run on this node at once: one slow scan never holds the others (sc-12752).
+const SEARCHES_AT_ONCE: usize = 4;
+/// How long a search waits for one of those before it's refused as busy, rather than queueing past its caller's wait.
+const SEARCH_WAIT: Duration = Duration::from_secs(5);
+
+/// The searches running here ([`SEARCHES_AT_ONCE`]).
+fn search_slots() -> &'static tokio::sync::Semaphore {
+    static S: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    S.get_or_init(|| tokio::sync::Semaphore::new(SEARCHES_AT_ONCE))
+}
+
+/// When the searches of the last minute started, for [`SEARCHES_PER_MINUTE`].
+fn search_times() -> &'static std::sync::Mutex<std::collections::VecDeque<std::time::Instant>> {
+    static S: std::sync::OnceLock<std::sync::Mutex<std::collections::VecDeque<std::time::Instant>>> =
         std::sync::OnceLock::new();
     S.get_or_init(Default::default)
 }
@@ -1090,20 +1102,32 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
     if let Some(why) = l::transcript_query_problem(&text) {
         return Err(RpcError::invalid_params(why));
     }
-    let mut recent = tokio::time::timeout(Duration::from_secs(30), search_slot().lock())
-        .await
-        .map_err(|_| RpcError::refused(format!("{} is busy with another transcript search: try again", node.name)))?;
-    let now = std::time::Instant::now();
-    while recent.front().is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60)) {
-        recent.pop_front();
+    let started = std::time::Instant::now();
+    {
+        let mut recent = search_times().lock().expect("search times");
+        while recent.front().is_some_and(|t| started.duration_since(*t) >= Duration::from_secs(60)) {
+            recent.pop_front();
+        }
+        if recent.len() >= SEARCHES_PER_MINUTE {
+            return Err(RpcError::refused(format!(
+                "{} ran {SEARCHES_PER_MINUTE} transcript searches in the last minute: wait a little",
+                node.name
+            )));
+        }
+        recent.push_back(started);
     }
-    if recent.len() >= SEARCHES_PER_MINUTE {
-        return Err(RpcError::refused(format!(
-            "{} ran {SEARCHES_PER_MINUTE} transcript searches in the last minute: wait a little",
-            node.name
-        )));
-    }
-    recent.push_back(now);
+    let slot = match tokio::time::timeout(SEARCH_WAIT, search_slots().acquire()).await {
+        Ok(Ok(slot)) => slot,
+        _ => {
+            tracing::warn!("a transcript search was refused: {SEARCHES_AT_ONCE} were running already");
+            return Err(RpcError::refused(format!(
+                "{} is busy with {SEARCHES_AT_ONCE} other transcript searches: try again",
+                node.name
+            )));
+        }
+    };
+    // The scan's budget counts from here: listing the transcripts is part of it.
+    let deadline = started + SEARCH_TIME;
     let files = listed_files(node).await;
     let scrubber = node.secrets.scrubber();
     // A text that shares a piece of a delivered secret finds nothing, answered just as a search that found nothing:
@@ -1143,7 +1167,12 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
                 for h in &mut hits {
                     h.tab = tabs.get(&h.session_id).cloned();
                 }
-                drop(recent);
+                drop(slot);
+                tracing::info!(
+                    took_ms = started.elapsed().as_millis() as u64,
+                    hits = hits.len(),
+                    "transcript search (index)"
+                );
                 return Ok(l::TranscriptHits {
                     node: node.name.clone(),
                     hits,
@@ -1156,7 +1185,6 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
         }
     }
     let indexing = !node.transcript_index.ready();
-    let deadline = std::time::Instant::now() + SEARCH_TIME;
     let (mut found, hits) = tokio::task::spawn_blocking(move || {
         let mut hits = vec![];
         let found = search_files(files, &text, limit, per, deadline, &mut |window: &str| {
@@ -1168,7 +1196,14 @@ pub async fn search_here(node: &Node, q: &l::TranscriptQuery) -> Result<l::Trans
     })
     .await
     .map_err(|e| RpcError::internal(e.to_string()))?;
-    drop(recent);
+    drop(slot);
+    tracing::info!(
+        took_ms = started.elapsed().as_millis() as u64,
+        hits = found.hits.len(),
+        partial = found.partial,
+        indexing,
+        "transcript search (scan)"
+    );
     node.secrets.report(&hits, &format!("a transcript search on {}", node.name));
     for h in &mut found.hits {
         h.tab = tabs.get(&h.session_id).cloned();
