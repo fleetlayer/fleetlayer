@@ -243,7 +243,11 @@ final class ShotsTests: XCTestCase {
                         continue
                     }
                     Self.settle(app, Self.find(app, screen.shows))
-                    if let caption = screen.picture { _ = Self.find(app, caption).waitForExistence(timeout: 20) }
+                    if let caption = screen.picture {
+                        _ = Self.find(app, caption).waitForExistence(timeout: 20)
+                        // A conversation's caption shows while its picture still loads (#549's build 5607): wait it out.
+                        _ = Self.find(app, "Loading image").waitForNonExistence(timeout: 20)
+                    }
                     screen.then?(app)
                     // A beat for scrolling and transitions to settle.
                     Thread.sleep(forTimeInterval: 1.5)

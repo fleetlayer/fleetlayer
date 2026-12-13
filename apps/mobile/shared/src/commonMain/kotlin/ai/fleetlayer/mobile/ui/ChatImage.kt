@@ -204,7 +204,8 @@ fun ChatImage(session: Session, agent: String?, item: ItemID, shown: ShownImage)
                         Txt("Can't show this image", Type.footnote, colours.secondary, Modifier.padding(start = 6.dp))
                     }
                 } else {
-                    Spinner()
+                    // Named, so the pictures wait until it's gone: the caption below shows from the start.
+                    Spinner(Modifier.semantics { contentDescription = "Loading image" })
                 }
             }
         }
