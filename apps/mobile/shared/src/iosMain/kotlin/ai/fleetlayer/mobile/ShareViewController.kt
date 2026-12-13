@@ -37,6 +37,13 @@ class SharedItems {
         items += SharedItem(name, data?.toByteArray(), size, image)
     }
 
+    /** Words shared (a link and its title, text), for the message box while the person hasn't typed there. */
+    internal var text by mutableStateOf("")
+
+    fun addText(text: String) {
+        this.text = text
+    }
+
     /** Every item is in. */
     fun finish() {
         loading = false
@@ -66,6 +73,10 @@ fun shareSheet(items: SharedItems, suggested: String?, done: (Boolean) -> Unit):
             page.items = now
             page.loading = loading
         }
+    }
+    scope.launch {
+        // What was shared as words fills the box, unless the person has typed there already.
+        snapshotFlow { items.text }.collect { words -> if (words.isNotEmpty() && page.text.isEmpty()) page.type(words) }
     }
     return ShareSheet(page, scope)
 }
