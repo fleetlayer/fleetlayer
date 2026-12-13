@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.core.DisplayClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -239,14 +240,19 @@ fun TopTitle(title: String) {
     )
 }
 
-/** The system's activity indicator: for loading, never for an agent at work. */
+/**
+ * The system's activity indicator: for loading, never for an agent at work. The pictures of the app (`-frozen`, which
+ * fixes [DisplayClock]) hold it at its first step: a turning one was caught at a different step in each run (main's
+ * iPhone builds 5577 to 5601, new-session-starting).
+ */
 @Composable
 fun Spinner(modifier: Modifier = Modifier, size: Dp = 20.dp, colour: Color = colours.secondary) {
     val turn by rememberInfiniteTransition("spinner").animateFloat(
         0f, 8f, infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Restart), label = "spinner",
     )
+    val still = DisplayClock.fixed != null
     Canvas(modifier.size(size)) {
-        val step = turn.toInt()
+        val step = if (still) 0 else turn.toInt()
         val r = this.size.minDimension / 2
         for (i in 0 until 8) {
             val angle = 2 * PI * i / 8 - PI / 2
