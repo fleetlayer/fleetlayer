@@ -74,6 +74,7 @@ final class ShotsTests: XCTestCase {
             name: "sharein",
             arguments: ["-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "The build fails at the migration step."],
             shows: "studio"),
+        Screen(name: "sharein-file", arguments: ["-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "file"], shows: "Standup.m4a"),
         Screen(name: "sharein-link", arguments: ["-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "link"], shows: "Release checklist"),
         Screen(name: "sharein-over", arguments: ["-demoExtras", "-demoPage", "sharein", "-place.sessions", "api@studio", "-demoTyped", "over"], shows: "Send as a file"),
         Screen(name: "sharein-signedout", arguments: ["-fresh", "-demoPage", "sharein"], shows: "Sign in to your fleet in Fleetlayer first."),
