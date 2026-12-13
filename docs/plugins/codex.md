@@ -101,7 +101,8 @@ Search covers the newest 300 sessions.
   entry back if that start added it (never one a running session relies on), and `install: false` takes back every
   entry it added. A folder you had trusted yourself is never touched. To remove one by hand, delete its table.
 - **The tab** opens Codex's TUI with `--remote unix://`, so it always joins the daemon's thread and never runs on its
-  own. The node reads the TUI's input box (`empty` or `draft`) about every 15 seconds, and a close refuses over a
+  own. The plugin records which tab each thread it made or resumed is for, in `codex-tabs.json` in its state folder
+  (the newest 500), so that after a node restart the thread joins only that tab's pane, even once the tab has closed. The node reads the TUI's input box (`empty` or `draft`) about every 15 seconds, and a close refuses over a
   draft, as it does for Claude Code.
 - **Resuming by ID** opens the existing thread through the daemon, as above, however the session first started. A
   long thread can take the plugin a while to list: until it does, the session shows as its tab, and the two become one

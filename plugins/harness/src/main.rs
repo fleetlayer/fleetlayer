@@ -17,6 +17,7 @@
 
 mod codex;
 mod codex_local;
+mod codex_tabs;
 mod elicit;
 mod files;
 mod hooks;
@@ -216,9 +217,28 @@ struct Plugin {
     codex_restart: Mutex<Option<String>>,
     /// Codex: the sessions that run their agent in-process, outside the daemon (`codex_local`).
     codex_local: Mutex<Vec<codex_local::Local>>,
+    /// Codex: the tab each thread a start made or resumed is for, read from the state folder when first needed.
+    codex_tabs: Mutex<Option<codex_tabs::Tabs>>,
 }
 
 impl Plugin {
+    /// The tab a start made or last resumed Codex thread `id` for.
+    fn codex_tab(&self, id: &str) -> Option<String> {
+        let state = &self.s().ok()?.state;
+        let mut tabs = self.codex_tabs.lock().expect("codex_tabs");
+        tabs.get_or_insert_with(|| codex_tabs::Tabs::load(state)).tab(id).map(str::to_string)
+    }
+
+    /// Thread `id` is for tab `tab` now. A start goes on if it can't be written: the node then joins the thread by its
+    /// folder alone, as before.
+    fn record_codex_tab(&self, id: &str, tab: Option<&str>) {
+        let (Some(tab), Ok(s)) = (tab.filter(|t| !t.is_empty()), self.s()) else { return };
+        let mut tabs = self.codex_tabs.lock().expect("codex_tabs");
+        if let Err(e) = tabs.get_or_insert_with(|| codex_tabs::Tabs::load(&s.state)).record(&s.state, id, tab) {
+            tracing::warn!(thread = %id, "couldn't record the Codex thread's tab: {e}");
+        }
+    }
+
     fn s(&self) -> Result<&Settings, RpcError> {
         self.settings.get().ok_or_else(|| RpcError::refused("initialize first"))
     }
@@ -237,6 +257,7 @@ impl Plugin {
                     prompt: Some(t.waiting.map(|w| w.prompt)),
                     turn: t.turn,
                     model: t.model.as_deref().map(codex_model),
+                    start_tab: self.codex_tab(&id),
                     ..Default::default()
                 };
                 out.push(SessionInfo {
@@ -1734,6 +1755,7 @@ impl Handler for Shared {
                         return Err(RpcError::invalid_params("resume"));
                     }
                     plugin.codex.give_mcp(id, r.mcp.as_ref(), &r.args).await.map_err(RpcError::refused)?;
+                    plugin.record_codex_tab(id, r.name.as_deref());
                     tracing::info!(thread = %id, mcp = r.mcp.is_some(), "gave a resumed Codex thread Fleetlayer's tools");
                     return answer(&ext::HarnessCreated { session_id: id.clone() });
                 }
@@ -1742,6 +1764,7 @@ impl Handler for Shared {
                     .create(&r.cwd, r.name.as_deref(), r.mcp.as_ref(), &r.args)
                     .await
                     .map_err(RpcError::refused)?;
+                plugin.record_codex_tab(&id, r.name.as_deref());
                 tracing::info!(thread = %id, cwd = %r.cwd, mcp = r.mcp.is_some(), "created a Codex thread for a start");
                 answer(&ext::HarnessCreated { session_id: id })
             }
@@ -1825,6 +1848,7 @@ async fn main() {
                 problem: Mutex::default(),
                 codex_restart: Mutex::default(),
                 codex_local: Mutex::default(),
+                codex_tabs: Mutex::default(),
             };
             fleetlayer_plugin::serve_stdio(Arc::new(Shared(Arc::new(plugin)))).await;
         }
@@ -1929,6 +1953,7 @@ mod tests {
             problem: Mutex::default(),
             codex_restart: Mutex::default(),
             codex_local: Mutex::default(),
+            codex_tabs: Mutex::default(),
         };
         let _ = p.settings.set(Settings {
             home: home.into(),

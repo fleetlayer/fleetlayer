@@ -876,6 +876,10 @@ pub struct SessionMeta {
     pub workspace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab: Option<String>,
+    /// The tab a start made or resumed it for, as its harness plugin recorded it (Codex, whose thread doesn't know its
+    /// pane): the node joins it by folder only to that tab's pane (sc-12766).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_tab: Option<String>,
     /// Its place in the session manager's own list, from 0: the order the person sees there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub order: Option<u32>,
