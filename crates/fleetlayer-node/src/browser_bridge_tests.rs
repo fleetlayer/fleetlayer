@@ -311,9 +311,7 @@ fn a_tab_released_while_being_got_back_answers_what_waited() {
         let out = b.on_extension(detach(7, reason));
         let answered: Vec<Value> = out.relay.iter().filter_map(|m| serde_json::from_str(m).ok()).collect();
         assert!(
-            answered
-                .iter()
-                .any(|m| m["id"] == 20 && m["error"].to_string().contains(&format!("let go ({reason})"))),
+            answered.iter().any(|m| m["id"] == 20 && m["error"].to_string().contains(&format!("let go ({reason})"))),
             "{reason}: {:?}",
             out.relay
         );
@@ -1121,6 +1119,11 @@ fn the_connect_page_names_the_bridge_and_keeps_everything_else() {
     assert!(rerouted.contains("token=t0k") && rerouted.contains("127.0.0.1%3A5000"), "{rerouted}");
     assert!(extension_id(store) && !extension_id("abc") && !extension_id("KBFNBCAEPLBCIOAKKPCPGFKOBKGHLHEN"));
     assert!(!extension_id("zbfnbcaeplbcioakkpcpgfkobkghlhen"), "only a to p");
+    // Unset, the connect page goes to the store's copy; a build loaded unpacked is named by its ID.
+    let (store_id, unpacked) = (crate::browser_guard::STORE_EXTENSION_ID, crate::browser_guard::EXTENSION_ID);
+    assert_eq!(extension_setting(None), store_id);
+    assert_eq!(extension_setting(Some(&format!(" {unpacked}\n"))), unpacked);
+    assert_eq!(extension_setting(Some("not an id")), store_id);
     // Not a connect page, or a relay somewhere else: left alone.
     assert_eq!(reroute("https://example.com/", 5000, None, None), None);
     let elsewhere = "chrome-extension://abc/connect.html?mcpRelayUrl=ws%3A%2F%2Fexample.com%2Fx";

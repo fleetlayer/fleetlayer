@@ -70,7 +70,7 @@ tools:
     cwd: ~/.local/state/fleetlayer/tools/browser      # an empty folder: uploads are confined to it
     env:
       PLAYWRIGHT_MCP_EXECUTABLE_PATH: ~/.local/state/fleetlayer/open-chrome   # the node writes it
-      # FLEETLAYER_CHROME_EXTENSION: lamdjhdobhfnkjjnodkjlibipgeeafig   # only for the Chrome Web Store's copy
+      # FLEETLAYER_CHROME_EXTENSION: mmlmfjhmonkocbjadbfplnigmagldckm   # only for a copy loaded from a folder
       PATH: /opt/homebrew/bin:/usr/bin:/bin
     token_file: ~/.config/fleetlayer/browser-token   # the token from step 1
     allow: ["*@server"]                 # which sessions may connect: <tab>@<node> patterns
@@ -95,11 +95,10 @@ What each line is for:
   session the connection is for, so its side panel opens that session's chat. It opens Google Chrome; for another browser set `FLEETLAYER_CHROME` in
   `env:` to its app (`/Applications/Google Chrome Beta.app`). On Linux set both: the opener as
   `PLAYWRIGHT_MCP_EXECUTABLE_PATH` and the browser's program as `FLEETLAYER_CHROME` (`/usr/bin/google-chrome`).
-  If you added Fleetlayer for Chrome from the
-  [Chrome Web Store](https://chromewebstore.google.com/detail/lamdjhdobhfnkjjnodkjlibipgeeafig), its copy has an ID of
-  its own: set `FLEETLAYER_CHROME_EXTENSION` in `env:` to that ID, `lamdjhdobhfnkjjnodkjlibipgeeafig` (on its card on
-  `chrome://extensions`). The opener then sends the connect page there instead of to the ID Playwright MCP has built
-  in, which is the build you load unpacked.
+  The opener sends the connect page to the copy of Fleetlayer for Chrome from the
+  [Chrome Web Store](https://chromewebstore.google.com/detail/lamdjhdobhfnkjjnodkjlibipgeeafig). If you loaded a
+  release from a folder instead, set `FLEETLAYER_CHROME_EXTENSION` in `env:` to its ID,
+  `mmlmfjhmonkocbjadbfplnigmagldckm` (on its card on `chrome://extensions`).
   Tested on Linux under X (Chrome 132): agents' tabs work in the background (they render, take clicks and keys, and
   screenshot while your tab stays in front) and `browser_focus` shows one. One difference from macOS: Chrome on Linux
   ignores `--open-in-background` when the page is handed to the Chrome that's running, so each new connection's
