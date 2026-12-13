@@ -470,6 +470,12 @@ try {
         await quiet(page);
         await stillBox(page, form);
         await steadyShot(form, `${out}/session-share-form-${theme}-${width}.png`);
+        // Rename, in the same Details panel (sc-12754), shot the same way.
+        const rename = page.locator('section[aria-labelledby="s-rename"]');
+        await rename.scrollIntoViewIfNeeded();
+        await quiet(page);
+        await stillBox(page, rename);
+        await steadyShot(rename, `${out}/session-rename-${theme}-${width}.png`);
         if (width === 1440) await selectOpen(page, theme);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
