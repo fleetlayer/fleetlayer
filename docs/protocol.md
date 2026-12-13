@@ -166,6 +166,7 @@ the agent's own API, so neither needs a session manager that types:
 | `_fleetlayer.dev/harness/say` | `{sessionId, address?, text, images: [{path, mediaType}], messageId?}` | `{done: "said" \| "steered"}` |
 | `_fleetlayer.dev/harness/answer` | `{sessionId, address?, prompt, answers}` | `{}`; `-32015` when that prompt isn't showing any more |
 | `_fleetlayer.dev/harness/create` | `{harness, cwd, name?, mcp?: {command, args, env}, resume?}` | `{sessionId}`: the session a start then opens by its ID (for a resume, the same one) |
+| `_fleetlayer.dev/harness/tab` | `{sessionId, tab}`, after a person renamed the session's tab | `{}`. Codex's plugin records the new tab, so the thread rejoins its pane after a restart; any other answers method not found |
 | `_fleetlayer.dev/harness/interrupt` | `{sessionId}` | `{}`; `-32012` when no turn is running |
 | `_fleetlayer.dev/harness/send_now` | `{sessionId, address?}` | `{}`: what was queued is in the running turn, or starts the next one when it ended meanwhile |
 | `_fleetlayer.dev/harness/withdraw` | `{sessionId, messageId}` | `{done: "withdrawn", text}` with the message taken back out of the queue the plugin keeps itself, or `{done: "nothing"}` when it isn't queued |
