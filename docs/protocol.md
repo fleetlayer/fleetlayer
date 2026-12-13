@@ -1354,10 +1354,12 @@ The scan: the node lists every transcript its harness plugins know (`_fleetlayer
 → `{transcripts: [{sessionId, agentId?, path, format}]}`, from a plugin whose harness role says `list`; Claude Code's
 include each session's subagents) and reads them newest first, a megabyte at a time (never a line whole), for the text
 whatever its case: one hit a line, at most `perSession` in one transcript (3), `limit` in all (50, at most 500), 256 KB
-of excerpts, for 25 seconds, then answers with `partial`. Each excerpt is cut from a window around the hit after that
+of excerpts, for 15 seconds counted from when the search started, then answers with `partial`. Each excerpt is cut from a window around the hit after that
 window is redacted and its encoded data left out; a hit found only inside encoded data isn't one. A text sharing six characters in a row with a delivered secret (any case, or JSON-escaped) finds
 nothing, answered exactly as a search that found nothing, so hits can't recover a secret a character at a time. A node
-runs one search at a time and 30 a minute.
+runs four searches at once and 30 a minute; a search that finds four running waits five seconds for one to end,
+then is refused as busy. The index answers each search through its own read-only connection, so a round of indexing
+never holds a search up.
 
 Another node's search goes through the control plane (`link/transcript_search` → `link/transcript_search_serve`), 10 a
 minute per caller. It asks the node for its most hits, keeps only those in sessions the caller may read without asking,
