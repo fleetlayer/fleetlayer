@@ -2,7 +2,7 @@
 // - fleetlayer-chrome-<version>.zip, for "Load unpacked": its manifest keeps the key, so Chrome gives it the ID
 //   Playwright MCP opens;
 // - fleetlayer-chrome-store-<version>.zip, for the Chrome Web Store, which takes no key and gives the extension an ID
-//   of its own (the browser tool's FLEETLAYER_CHROME_EXTENSION, docs/chrome.md).
+//   of its own (the browser tool's default; FLEETLAYER_CHROME_EXTENSION names the unpacked one, docs/chrome.md).
 // The version is Fleetlayer's (the workspace's Cargo.toml), so a release's extension carries the release's number.
 // Written with Node's own zlib (no zip tool needed), files in name order and every time set to the same moment, so one
 // build always zips to the same bytes.

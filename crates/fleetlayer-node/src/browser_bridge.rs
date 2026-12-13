@@ -85,10 +85,16 @@ pub const HIDE_PASSWORD_MANAGERS_ENV: &str = "FLEETLAYER_BROWSER_HIDE_PASSWORD_M
 /// Set by the node when the browser tool has `fill_secret`: every attached tab gets the bridge's isolated world
 /// ([`WORLD`]) even with password managers' menus allowed, since that's where a value is typed ([`fill_marker`]).
 pub const FILL_ENV: &str = "FLEETLAYER_BROWSER_FILL";
-/// The ID of the Fleetlayer for Chrome to connect to, when it isn't the one Playwright MCP opens: the Chrome Web
-/// Store's build has an ID of its own (sc-12065). Unset, the connect page goes where Playwright sent it (the build
-/// loaded unpacked, whose manifest's key gives it that ID).
+/// The ID of the Fleetlayer for Chrome to connect to. Unset, it's the Chrome Web Store's copy
+/// ([`crate::browser_guard::STORE_EXTENSION_ID`], sc-12065). A build loaded unpacked has the ID Playwright MCP opens
+/// ([`crate::browser_guard::EXTENSION_ID`], from its manifest's key), so a person who loads one sets that ID here.
 pub const EXTENSION_ENV: &str = "FLEETLAYER_CHROME_EXTENSION";
+
+/// The extension the connect page goes to: the ID set in [`EXTENSION_ENV`] when it's an extension's ID, otherwise the
+/// Chrome Web Store's copy.
+pub fn extension_setting(set: Option<&str>) -> String {
+    set.map(str::trim).filter(|v| extension_id(v)).unwrap_or(crate::browser_guard::STORE_EXTENSION_ID).to_string()
+}
 
 /// Whether `id` is a Chrome extension's ID: 32 letters from a to p.
 pub fn extension_id(id: &str) -> bool {
@@ -1740,7 +1746,7 @@ pub struct Settings {
     pub view: Option<std::path::PathBuf>,
     /// [`SESSION_ENV`].
     pub session: Option<String>,
-    /// [`EXTENSION_ENV`], when it's an extension's ID.
+    /// [`EXTENSION_ENV`] ([`extension_setting`]).
     pub extension: Option<String>,
     /// [`CLOSE_IDLE_ENV`].
     pub close_idle: Option<Duration>,
@@ -1763,7 +1769,7 @@ impl Settings {
             fill: var(FILL_ENV).is_some_and(|v| v == "1"),
             view: var(VIEW_ENV).map(Into::into),
             session: var(SESSION_ENV),
-            extension: var(EXTENSION_ENV).map(|v| v.trim().to_string()).filter(|v| extension_id(v)),
+            extension: Some(extension_setting(var(EXTENSION_ENV).as_deref())),
             close_idle: idle::close_idle(var(CLOSE_IDLE_ENV).as_deref()),
         }
     }

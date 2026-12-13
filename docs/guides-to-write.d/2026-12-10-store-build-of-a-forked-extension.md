@@ -10,7 +10,7 @@ names the extension (a `frame-ancestors` header, a `postMessage` target origin) 
 - One build, two zips: the same files, one manifest with the `key` (loaded unpacked), one without (for the store).
   Both are zipped with sorted names and fixed times, so a tag always gives the same bytes.
 - The program that opens the connect page for the tool (Fleetlayer's opener) rewrites the page's extension ID to the
-  one set in `FLEETLAYER_CHROME_EXTENSION`.
+  store's ID, or to the one set in `FLEETLAYER_CHROME_EXTENSION` for a build loaded unpacked.
 - The dashboard lists every ID the extension has. `frame-ancestors` names them all. Its script sends `postMessage` to
   `location.ancestorOrigins[0]` only when that's one of them, since a target origin names one origin. A test keeps the
   Rust and JavaScript lists the same.
