@@ -28,6 +28,8 @@ scripts. They may be deferred: look one up by name before its first use.
 - `lease_acquire` ties the lease to your session. A script's lease (tied to a process) still needs `fleetlayer lease
   acquire --pid`.
 - Without them (a session you started yourself), add them: `claude mcp add fleetlayer -- fleetlayer mcp serve`.
+- The same server serves this skill and the others as resources (`fleetlayer://skill/<skill>/SKILL.md`) and prompts:
+  point an agent that has the tools but not the skills there.
 
 ## Names
 
