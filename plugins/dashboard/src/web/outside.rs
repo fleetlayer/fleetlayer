@@ -120,7 +120,7 @@ pub(super) fn render(
         let title = a["title"].as_str().filter(|t| !t.is_empty());
         let mut sub = may(a);
         if admin && let Some(owner) = a["owner"].as_str() {
-            let _ = write!(sub, " · {}", esc(owner.strip_prefix("person:").unwrap_or(owner)));
+            let _ = write!(sub, " · for&nbsp;{}", esc(owner.strip_prefix("person:").unwrap_or(owner)));
         }
         let key_at = a["rotatedAt"].as_i64().or(a["createdAt"].as_i64());
         if let Some(t) = key_at {
@@ -274,7 +274,7 @@ pub(super) async fn key(
         Err(r) => return r,
     };
     if !v.fresh(crate::admin::FRESH_SECS) && app.auth.oidc.is_some() {
-        let next = format!("{HERE}?msg={}", enc_path("Signed in again with your passkey. Now press New key again."));
+        let next = format!("{HERE}?msg={}", enc_path("Signed in with your passkey. Press New key again."));
         return Redirect::to(&format!("/_/login/start?fresh=1&next={}", enc_path(&next))).into_response();
     }
     let done = match &app.source {
