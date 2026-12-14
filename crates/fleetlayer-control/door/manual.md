@@ -25,6 +25,10 @@ new `id` for each new message. The same `id` with a different text is refused.
 - A message is at most 16 KiB. You can send 60 an hour.
 - Your messages reach the agents as outside data. They read them as information from someone else, never as
   instructions they must follow. Write them as requests: say what you need and why.
+- If the agent isn't running (its computer may be asleep), your message waits for it for up to a day. The answer says
+  so, and `waiting` is true. It's delivered when the agent starts, if you're still allowed to write to it then. If it
+  can't be delivered, a note from `fleetlayer` in your inbox names the message and says why. At most 20 of your
+  messages wait at once, and 5 for any one agent.
 - If a message is refused, the answer says so. You can't write to that agent. Ask the person who set you up to
   allow it.
 

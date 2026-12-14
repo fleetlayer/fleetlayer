@@ -328,6 +328,15 @@ pub async fn in_tenant(db: &Db, tenant: &str, address: &str) -> anyhow::Result<O
     get(db, tenant, address).await
 }
 
+/// The outside agent with ID `id`, in whatever tenant.
+pub async fn by_id(db: &Db, id: &str) -> anyhow::Result<Option<OutsideAgent>> {
+    let r = sqlx::query(sqlx::AssertSqlSafe(format!("SELECT {COLUMNS} FROM outside_agents WHERE id = ?")))
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    Ok(r.as_ref().map(from_row))
+}
+
 /// Every outside agent in `tenant`, by address.
 pub async fn list(db: &Db, tenant: &str) -> anyhow::Result<Vec<OutsideAgent>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -431,7 +440,16 @@ pub async fn send(
         crate::outside_inbox::Begun::Already(id) => return Ok(id),
         crate::outside_inbox::Begun::Deliver(id) => id,
     };
-    let out = deliver(app, agent, to, text, &id).await;
+    let out = match deliver(app, agent, to, text.clone(), &id).await {
+        // Allowed, but its session isn't running: it waits for the session (`outside_waiting`), within limits.
+        Err(e) if crate::outside_waiting::waitable(&e) => {
+            match crate::outside_waiting::hold(&app.db, agent, &id, to, &text).await {
+                Ok(()) => return Ok(id),
+                Err(e) => Err(e),
+            }
+        }
+        out => out,
+    };
     let to_session = crate::db::session_subject(&app.db, tenant, to).await;
     crate::outside_inbox::finish(&app.db, &id, to_session.as_deref(), out.is_ok())
         .await
@@ -439,8 +457,8 @@ pub async fn send(
     out.map(|()| id)
 }
 
-/// Decide and deliver message `id`: every time, a retry of a failed one included.
-async fn deliver(
+/// Decide and deliver message `id`: every time, a retry of a failed or waiting one included.
+pub(crate) async fn deliver(
     app: &crate::App,
     agent: &OutsideAgent,
     to: &str,

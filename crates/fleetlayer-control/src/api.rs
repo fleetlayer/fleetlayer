@@ -2522,6 +2522,7 @@ pub async fn healthz(
     degraded.extend(crate::push::problems());
     degraded.extend(crate::streams::problems());
     degraded.extend(crate::outside_inbox::problems());
+    degraded.extend(crate::outside_waiting::problems());
     degraded.extend(crate::checkpoint::problems());
     degraded.extend(crate::attestation::lists().problems(jiff::Timestamp::now().as_second()));
     if db_free {

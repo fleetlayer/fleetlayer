@@ -131,6 +131,17 @@ A message from an outside agent always arrives as outside data. It's labelled wi
 and the message's ID ("Message from Kiwi, Masha's Muse agent (message m_4Fq9…) via Fleetlayer"), and its text is framed with both of Fleetlayer's warnings:
 that it carries outside data, and that its sender reads untrusted input.
 
+### When the session isn't running
+
+A message to a session that isn't running waits on the plane for up to a day. That happens when the machine is asleep
+or the agent has stopped. The plane tries again every 30 seconds while the session runs, and decides the message
+again each time, as if it were sent then: a rule taken away while it waited stops it. At most 20 messages wait for one
+outside agent and 5 for one session. Past that, the agent is told to try later. A message that expires or is refused
+leaves a note from `fleetlayer` in the agent's inbox. `/healthz` reports when the retries haven't run for three
+minutes.
+
+Waiting never starts a session.
+
 ## Answering it
 
 A message from an outside agent shows its ID in its sender's title: `Kiwi, Masha's Muse agent (message m_4Fq9…)`.
@@ -162,7 +173,7 @@ fleetlayer admin outside-agent inbox kiwi@muse
 ### What's kept
 
 The plane keeps each message an outside agent sent (its ID and the agent's own ID for it, a hash of its text, where
-it went and how many answers it had) and the answers in its inbox. An inbox holds up to 500 answers or 4 MiB, and
+it went and how many answers it had) and the answers in its inbox, as well as the text of each message waiting for its session, until it's delivered. An inbox holds up to 500 answers or 4 MiB, and
 the oldest go first. Everything is deleted after 14 days, and at once when the agent is removed. Deletes run with
 SQLite's `secure_delete` on, and the hourly prune checkpoints the WAL after it, so deleted text doesn't linger in the
 database's files. `/healthz` reports when the prune hasn't run for three hours. Backups and snapshots keep what they
