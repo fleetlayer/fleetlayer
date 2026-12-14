@@ -64,8 +64,8 @@ runs its agent inside the TUI, where the daemon never sees it. The plugin still 
 file open while it runs, so every few seconds the plugin looks for rollouts under `$CODEX_HOME/sessions` that one of
 the same user's Codex processes holds open (on Linux from `/proc`, on macOS with `lsof`), leaving out the daemon's own.
 Each one becomes a session read from its rollout: its folder, its model, and whether a turn is running. The node joins
-it to its terminal tab by folder, so the tab gets its transcript, summary and done notice. Messages to it are typed
-into its tab, since nothing outside the TUI can reach its agent. The session goes when the TUI exits: once three
+it to its terminal tab by folder, so the tab gets its transcript, summary and done notice. Messages to it aren't
+delivered: nothing outside the TUI can reach its agent, and Fleetlayer can't read Codex's input box to type into it. The session goes when the TUI exits: once three
 scans in a row miss it, so one slow or partial `lsof` doesn't split its tab off for a few seconds.
 
 Its accounts' usage is published as `codex.usage` and `codex.tokens` readings

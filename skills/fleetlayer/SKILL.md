@@ -154,6 +154,9 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
   until its next turn ends: to reach agy at any time, start it as an ACP agent (`agy-acp`) instead.
 - It's also **held** when the message has to be typed into the session's terminal and its input box can't take it
   now: its person has unsent text there, or a menu covers it. It goes in once the box is empty. Don't send it again.
+  Only Claude Code's and the Antigravity CLI's boxes can be read. A message that would have to be typed into Gemini
+  CLI, Cursor's CLI, oh-my-pi, OpenCode (its first message), or Codex without its daemon is
+  "not delivered", with why: reach those another way.
 - A message from another session names its sender once, as `<tab> (<node>)`: in Claude Code, the message's sender;
   elsewhere, a first line `Message from <tab> (<node>) via Fleetlayer:`. Reply with `fleetlayer msg send --to
   '<tab>@<node>' "…"`. You may always answer a session that wrote to you in the last 24 hours.

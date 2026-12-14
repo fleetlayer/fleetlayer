@@ -1,9 +1,9 @@
 # Cursor
 
 The harness plugin for Cursor's command-line agent (`cursor-agent`): its sessions in your fleet with their status,
-through its hooks, and transcripts in Fleetlayer's shape. Messages to a Cursor session are typed into its pane by the
-session manager (herdr). It's `fleetlayer-harness cursor`, which ships with Fleetlayer. What Cursor can do with
-Fleetlayer, beside the other harnesses, is in [Harnesses](../harnesses.md).
+through its hooks, and transcripts in Fleetlayer's shape. Messages don't reach a Cursor session yet: Fleetlayer can't
+read its input box, so it doesn't type into it, and the sender is told. It's `fleetlayer-harness cursor`, which ships
+with Fleetlayer. What Cursor can do with Fleetlayer, beside the other harnesses, is in [Harnesses](../harnesses.md).
 
 ```yaml
 plugins:

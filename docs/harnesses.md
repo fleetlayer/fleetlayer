@@ -30,7 +30,7 @@ Code, pi and Codex, and for OpenCode's permission prompts; for the others you se
 terminal, or from anywhere with `fleetlayer attach`.
 
 A start-up screen that waits for a person shows as blocked, with a `startup` prompt answered in the terminal: Claude
-Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted), its folder access
+Code's first-run setup, its sign-in and its folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted), its folder access
 question, its sign-in and its "Update available" prompt, and
 Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
 leaving the tab open for it. A start passes Codex `-c check_for_update_on_startup=false`, so Codex's own update

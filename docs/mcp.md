@@ -86,5 +86,6 @@ server's notifications to the model.
 
 ## Cloud agents
 
-Agents that run in someone else's cloud (ChatGPT, Grok and the like) can't run `fleetlayer mcp serve`. A public MCP
-server with sign-in for them, serving the same tools, is planned.
+Agents that run in someone else's cloud (ChatGPT, Grok and the like) can't run `fleetlayer mcp serve`. Add such an
+agent as an [outside agent](outside-agents.md): it signs in with a key of its own to the door, an MCP server on the
+control plane with two tools, `agents` and `msg_send`. The rest of these tools aren't served to cloud agents yet.
