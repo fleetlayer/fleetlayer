@@ -229,3 +229,60 @@ async fn a_removed_agent_takes_its_inbox_and_old_answers_go() {
     assert_eq!(crate::outside_inbox::prune(&app.db).await.unwrap(), 2);
     assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_inbox").await, 0);
 }
+
+/// Outside agents belong to a tenant: another tenant's machine may have the same name as one's label (hosted audit).
+/// A message to `kiwi@muse` from a tenant whose machine is called muse reaches that machine's session, the other
+/// tenant's outside agent gets nothing, and the reply window there works as for any session.
+#[tokio::test]
+async fn another_tenants_machine_named_like_a_label_keeps_its_messages() {
+    let (app, _home) = fleet().await;
+    crate::db::enrol(&app.db, "default", "muse").await.unwrap();
+    crate::people::agent_admit(&app.db, "default", "*@muse", "admin").await.unwrap();
+    let muse = super::start::link(&app, "muse").await;
+    let other = crate::people::tenant_add(&app.db, "other", "Other", "admin").await.unwrap().id;
+    crate::people::person_add(&app.db, &other, "mira", Some("Mira"), "admin").await.unwrap();
+    let (theirs, _) =
+        crate::outside_agents::add(&app.db, &other, "kiwi@muse", "person:mira", None, "admin").await.unwrap();
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+
+    send(&app, "default", "home", answer("review", "kiwi@muse", None, "for the session")).await.unwrap();
+    assert_eq!(deliveries(&muse).await.len(), 1, "the session on the machine muse");
+    assert!(crate::outside_inbox::read(&app.db, &theirs.id, 0).await.unwrap().is_empty());
+    crate::acl::log_message(&app.db, "default", "kiwi@muse", "review@home").await.unwrap();
+    assert!(crate::acl::replying(&app.db, "default", "review@home", "kiwi@muse").await.unwrap());
+}
+
+/// Rules for single sessions decide an answer: a session whose `only` list leaves the outside agent out can't answer
+/// it, with a good `--reply-to` (hosted audit).
+#[tokio::test]
+async fn a_session_whose_only_list_leaves_the_agent_out_cant_answer() {
+    let (app, _home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    let id = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "hi", None).await.unwrap();
+    let only = format!("{KIWI_TO_REVIEW}only:\n  - {{ who: review@home, can: message, to: [planning@laptop] }}\n");
+    crate::authz::store(&app.db, "default", &only).await.unwrap();
+    assert!(send(&app, "default", "home", answer("review", "kiwi@muse", Some(&id), "yes")).await.is_err());
+    assert!(crate::outside_inbox::read(&app.db, &kiwi.id, 0).await.unwrap().is_empty());
+}
+
+/// A send under the agent's own ID that never finished (its request dropped) blocks a retry only for a couple of
+/// minutes: after that the retry is decided and delivered again (hosted audit).
+#[tokio::test]
+async fn a_send_that_never_finished_can_be_retried() {
+    let (app, home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    let id = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "hi", Some("s1")).await.unwrap();
+    sqlx::query("UPDATE outside_sent SET state = 'sending', at = ?")
+        .bind(crate::db::now_ms())
+        .execute(&app.db)
+        .await
+        .unwrap();
+    let e = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "hi", Some("s1")).await.unwrap_err();
+    assert!(e.contains("being sent"), "{e}");
+    let old = crate::db::now_ms() - crate::outside_inbox::STUCK_MS - 1000;
+    sqlx::query("UPDATE outside_sent SET at = ?").bind(old).execute(&app.db).await.unwrap();
+    assert_eq!(crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "hi", Some("s1")).await.unwrap(), id);
+    assert_eq!(deliveries(&home).await.len(), 2, "decided and handed over again, under the same delivery ID");
+}

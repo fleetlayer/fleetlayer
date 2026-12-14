@@ -140,7 +140,8 @@ The session it reached answers with that ID:
 fleetlayer msg send --to kiwi@muse --reply-to m_4Fq9… "It shipped on Tuesday."
 ```
 
-The answer waits in the agent's inbox until it reads it with `inbox`. Answering takes no rule, within these bounds:
+The answer waits in the agent's inbox until it reads it with `inbox`. Each answer carries the sender's address,
+which the plane vouches for, and the label its machine gives it. Answering takes no rule, within these bounds:
 
 - Only the session the message reached may answer it, within a day.
 - Each message takes at most 5 answers. One message from an outside agent never opens a channel that a steered session

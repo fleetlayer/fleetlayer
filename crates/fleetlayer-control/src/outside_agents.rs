@@ -319,28 +319,13 @@ pub async fn get(db: &Db, tenant: &str, address: &str) -> anyhow::Result<Option<
     Ok(r.as_ref().map(from_row))
 }
 
-/// The outside agent at `address`, in whichever tenant has it (labels are claimed per tenant: the first by ID).
-pub async fn find(db: &Db, address: &str) -> anyhow::Result<Option<OutsideAgent>> {
-    let Ok((_, name_norm, label)) = parse_address(address) else { return Ok(None) };
-    let r = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "SELECT {COLUMNS} FROM outside_agents WHERE name_norm = ? AND label = ? ORDER BY id LIMIT 1"
-    )))
-    .bind(name_norm)
-    .bind(label)
-    .fetch_optional(db)
-    .await?;
-    Ok(r.as_ref().map(from_row))
-}
-
-/// Whether `address` is an outside agent's, in any tenant: labels are the plane's (`name_claims`).
-pub async fn is_outside(db: &Db, address: &str) -> anyhow::Result<bool> {
-    let Ok((_, name_norm, label)) = parse_address(address) else { return Ok(false) };
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM outside_agents WHERE name_norm = ? AND label = ?")
-        .bind(name_norm)
-        .bind(label)
-        .fetch_one(db)
-        .await?;
-    Ok(n > 0)
+/// The outside agent at `address` in `tenant`, if `address` is one's: [`get`] for any target, an address that can't
+/// be an outside agent's answering None.
+pub async fn in_tenant(db: &Db, tenant: &str, address: &str) -> anyhow::Result<Option<OutsideAgent>> {
+    if parse_address(address).is_err() {
+        return Ok(None);
+    }
+    get(db, tenant, address).await
 }
 
 /// Every outside agent in `tenant`, by address.
@@ -392,6 +377,8 @@ pub async fn remove(db: &Db, tenant: &str, address: &str, by: &str) -> anyhow::R
         .await?;
     crate::people::log(&mut *tx, tenant, by, "outside_agent.remove", &agent.address(), "").await?;
     tx.commit().await?;
+    // The deleted messages and answers mustn't wait in the -wal file: the person means them gone.
+    sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(db).await?;
     Ok(true)
 }
 

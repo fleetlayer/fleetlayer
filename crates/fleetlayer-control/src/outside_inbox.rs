@@ -7,7 +7,7 @@
 //!   [`REPLIES_PER_MESSAGE`] answers: one message mustn't open a channel a steered session could stream anything down.
 //!   A rule naming the agent allows any message, as before.
 //! - **The inbox** is keyed by the agent's ID, never its address, so a removed and re-added agent starts empty. Each row
-//!   carries the sender's address and the plane's own title for it, never one the sender chose.
+//!   carries the sender's address, which the plane vouches for, and the label its node gives it.
 //! - **Both are kept [`KEEP_DAYS`] days**, deleted with `secure_delete` on, then the WAL is checkpointed, so deleted text
 //!   isn't left in free pages or the -wal file. Backups keep what they copied.
 
@@ -31,6 +31,8 @@ pub const INBOX_BYTES: i64 = 4 * 1024 * 1024;
 pub const PAGE: i64 = 50;
 /// Messages from one outside agent kept at once (in [`KEEP_DAYS`] days).
 pub const SENT_MAX: i64 = 10_000;
+/// How long a send may stay unfinished before a retry under its ID is decided again.
+pub const STUCK_MS: i64 = 2 * 60 * 1000;
 /// The longest ID an outside agent may give its own message.
 pub const CLIENT_ID_MAX: usize = 64;
 
@@ -84,18 +86,28 @@ pub async fn begin(
                     "conflict: the ID {c} was used for another message; give this one a new ID"
                 )));
             }
+            let stuck: bool = sqlx::query_scalar("SELECT state = 'sending' AND at < ? FROM outside_sent WHERE id = ?")
+                .bind(now_ms() - STUCK_MS)
+                .bind(&id)
+                .fetch_one(db)
+                .await
+                .map_err(RpcError::internal)?;
             return match state.as_str() {
                 "sent" => Ok(Begun::Already(id)),
-                "sending" => Err(RpcError::new(
+                "sending" if !stuck => Err(RpcError::new(
                     fleetlayer_protocol::rpc::code::BUSY,
                     format!("the message {c} is being sent now: try again in a moment"),
                 )),
                 _ => {
+                    // A send that never finished (its request dropped, the plane restarted) counts as failed after
+                    // STUCK_MS, so its ID isn't blocked until the prune.
                     let r = sqlx::query(
-                        "UPDATE outside_sent SET state = 'sending', at = ? WHERE id = ? AND state = 'failed'",
+                        "UPDATE outside_sent SET state = 'sending', at = ?1 WHERE id = ?2
+                         AND (state = 'failed' OR (state = 'sending' AND at < ?1 - ?3))",
                     )
                     .bind(now_ms())
                     .bind(&id)
+                    .bind(STUCK_MS)
                     .execute(db)
                     .await
                     .map_err(RpcError::internal)?;
@@ -164,13 +176,13 @@ pub async fn finish(db: &Db, id: &str, to_session: Option<&str>, sent: bool) -> 
 /// Send `text` from the session `from` (`<tab>@<node>`, in `home`) to the outside agent at `to`. With `reply_to`, an
 /// answer to that message: allowed by default when the message went to this session within the reply window and has
 /// had fewer than [`REPLIES_PER_MESSAGE`] answers, forbids and limits still deciding. Without one, only a rule that
-/// names the agent allows it. Either way it lands in the agent's inbox, under the plane's title for `from`.
+/// names the agent allows it. Either way it lands in the agent's inbox, under `from` and its node's `title` for it.
 pub async fn answer(
     app: &crate::App,
     home: &str,
     from: &str,
     title: &str,
-    to: &str,
+    agent: &OutsideAgent,
     reply_to: Option<&str>,
     text: &str,
 ) -> Result<(), RpcError> {
@@ -180,14 +192,10 @@ pub async fn answer(
             crate::outside_agents::OUTSIDE_AGENT_MAX_TEXT / 1024
         )));
     }
-    let agent = crate::outside_agents::find(&app.db, to)
-        .await
-        .map_err(RpcError::internal)?
-        .ok_or_else(|| RpcError::no_such(&format!("no outside agent at {to}"), vec![]))?;
     let to = agent.address();
     let counted = match reply_to {
         Some(id) => {
-            if !answerable(&app.db, home, &agent, from, id).await.map_err(RpcError::internal)? {
+            if !answerable(&app.db, home, agent, from, id).await.map_err(RpcError::internal)? {
                 return Err(RpcError::refused(format!(
                     "{id} isn't a message {to} sent you in the last day that may still be answered (each takes at \
                      most {REPLIES_PER_MESSAGE} answers): writing to {to} otherwise takes a rule that names it"
@@ -202,7 +210,7 @@ pub async fn answer(
         }
     };
     crate::authz::within_limits(app, home, from, &to).await?;
-    store(&app.db, &agent, from, title, counted, text).await.map_err(RpcError::internal)?;
+    store(&app.db, agent, from, title, counted, text).await.map_err(RpcError::internal)?;
     if let Some(id) = counted {
         let e = crate::audit::Entry {
             decision: "allowed".into(),

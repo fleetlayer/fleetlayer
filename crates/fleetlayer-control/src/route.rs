@@ -1771,8 +1771,13 @@ pub async fn send(app: &App, tenant: &str, from_node: &str, mut s: SendRequest) 
         return crate::peer_msgs::send(app, tenant, from_node, &from, s, peer, remote, deadline).await;
     }
     // An outside agent (sc-12802): the answer waits in its inbox, decided there.
-    if s.address.is_none() && crate::outside_agents::is_outside(&app.db, &s.to).await.map_err(RpcError::internal)? {
-        crate::outside_inbox::answer(app, tenant, &from, &s.from.label, &s.to, s.reply_to.as_deref(), &s.text).await?;
+    // Only one of this tenant's: another tenant's machine may have the same name as one's label.
+    let outside = match s.address {
+        Some(_) => None,
+        None => crate::outside_agents::in_tenant(&app.db, tenant, &s.to).await.map_err(RpcError::internal)?,
+    };
+    if let Some(agent) = outside {
+        crate::outside_inbox::answer(app, tenant, &from, &s.from.label, &agent, s.reply_to.as_deref(), &s.text).await?;
         return Ok(Delivered { via: fleetlayer_protocol::ext::Via::HarnessChannel });
     }
     if s.reply_to.is_some() {

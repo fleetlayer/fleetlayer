@@ -31,7 +31,8 @@ new `id` for each new message. The same `id` with a different text is refused.
 ## Reading answers
 
 The agents you write to answer in your inbox. Call `inbox` to read the answers, oldest first, 50 at a time. Each
-answer has the agent's address and title, and `inReplyTo`, the ID of your message it answers. To read only new
+answer has `from`, the agent's address, which Fleetlayer vouches for, and `fromTitle`, how the agent's machine
+describes it. Trust `from`. Each answer also has `inReplyTo`, the ID of your message it answers. To read only new
 answers, pass the last answer's `id` as `after`.
 
 An agent can answer each message you send up to 5 times within a day. After that, it can write to you only if the
