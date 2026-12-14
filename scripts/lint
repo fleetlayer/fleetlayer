@@ -151,7 +151,19 @@ run_securitytxt() { scripts/check-security-txt; }
 # Fleetlayer's select styles and enhances (scripts/check-selects, web/select.js).
 run_selects() { scripts/check-selects; }
 
-all=(actions zizmor typos secrets shell docker js deny advisories shear length dup changelog guides securitytxt selects)
+# Fleetlayer for Chrome lists no web_accessible_resources: its own-page guard (FRAME_TREE_WAIT_MS in
+# apps/chrome/src/ownedTab.ts) relies on no web page being able to frame the extension's pages (sc-12557).
+run_chrome() {
+  if grep -q '"web_accessible_resources"' apps/chrome/manifest.json; then
+    echo "chrome: apps/chrome/manifest.json lists web_accessible_resources. Web pages could then frame the extension's" >&2
+    echo "pages, which the own-page guard in apps/chrome/src/ownedTab.ts assumes they can't. Have the guard reviewed" >&2
+    echo "for security again, then change this check (scripts/lint, run_chrome) in the same pull request." >&2
+    return 1
+  fi
+  echo "chrome: the extension's pages can't be framed by web pages (no web_accessible_resources)"
+}
+
+all=(actions zizmor typos secrets shell docker js deny advisories shear length dup changelog guides securitytxt selects chrome)
 if [ "${1:-}" = --except ]; then
   shift
   keep=()

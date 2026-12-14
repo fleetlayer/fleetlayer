@@ -13,10 +13,8 @@ and a way to give an agent one of your own tabs.
 ## Install it
 
 Add [Fleetlayer for Chrome](https://chromewebstore.google.com/detail/lamdjhdobhfnkjjnodkjlibipgeeafig) from the
-Chrome Web Store. If you have **Playwright Extension** installed, remove it. The store gives the extension an ID of its
-own, so tell your browser tool about it: set `FLEETLAYER_CHROME_EXTENSION` to `lamdjhdobhfnkjjnodkjlibipgeeafig` in
-the tool's `env:` ([Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)). Chrome updates the store's
-copy by itself.
+Chrome Web Store. If you have **Playwright Extension** installed, remove it. Chrome updates the store's copy by
+itself.
 
 The store's copy can be a release or two behind. For the newest build, load a release into Chrome from a folder
 instead:
@@ -27,6 +25,9 @@ instead:
 2. In Chrome, open `chrome://extensions` and turn on **Developer mode** (top right). If you have **Playwright
    Extension** installed, remove it.
 3. Click **Load unpacked** and pick the folder.
+4. Tell your browser tool which copy you use: set `FLEETLAYER_CHROME_EXTENSION` to `mmlmfjhmonkocbjadbfplnigmagldckm`
+   in the tool's `env:` ([Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)). Without it, agents
+   connect to the store's copy.
 
 Then click the extension's icon in the toolbar. You can pin it from the puzzle-piece menu. Chrome's side panel opens
 on **Set up Fleetlayer for Chrome**, which has two steps:
@@ -88,7 +89,8 @@ Playwright MCP finds its extension by a fixed ID that's written into Playwright.
 from the key in the extension's manifest. The build you load from a folder keeps Microsoft's key, so it gets the same ID, and
 Playwright MCP connects to it without any patches. That shared ID is also why you can't install both extensions at
 once. The Chrome Web Store's copy can't have that ID, because it belongs to Microsoft's listing there. So the store's
-copy has an ID of its own, and `FLEETLAYER_CHROME_EXTENSION` tells the browser tool to send its connect page there.
+copy has an ID of its own. The browser tool sends its connect page to the store's copy, unless
+`FLEETLAYER_CHROME_EXTENSION` names the build you loaded from a folder.
 
 Chrome only turns off an unpacked extension if you remove it yourself. Now and then Chrome warns you about Developer
 mode. It's safe to close that warning.
@@ -144,8 +146,8 @@ npm run package        # builds dist/, and zips it twice (below)
 
 - `fleetlayer-chrome-<version>.zip` to load unpacked.
 - `fleetlayer-chrome-store-<version>.zip` for the Chrome Web Store. It has the same files, minus the `key` in the
-  manifest, because the store doesn't accept one. The store gives that build an ID of its own.
-  `FLEETLAYER_CHROME_EXTENSION` in the [browser guide](guides/browser.md) points agents at it.
+  manifest, because the store doesn't accept one. The store gives that build an ID of its own, and the browser tool
+  connects to that ID unless `FLEETLAYER_CHROME_EXTENSION` in the [browser guide](guides/browser.md) says otherwise.
 
 Both zips carry Fleetlayer's version number, and the same source always produces the same bytes. Every release
 attaches both. What the extension does with your data is on [its privacy page](chrome-privacy.md).

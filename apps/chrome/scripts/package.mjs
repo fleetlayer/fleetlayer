@@ -2,7 +2,7 @@
 // - fleetlayer-chrome-<version>.zip, for "Load unpacked": its manifest keeps the key, so Chrome gives it the ID
 //   Playwright MCP opens;
 // - fleetlayer-chrome-store-<version>.zip, for the Chrome Web Store, which takes no key and gives the extension an ID
-//   of its own (the browser tool's FLEETLAYER_CHROME_EXTENSION, docs/chrome.md).
+//   of its own (the browser tool's default; FLEETLAYER_CHROME_EXTENSION names the unpacked one, docs/chrome.md).
 // The version is Fleetlayer's (the workspace's Cargo.toml), so a release's extension carries the release's number.
 // Written with Node's own zlib (no zip tool needed), files in name order and every time set to the same moment, so one
 // build always zips to the same bytes.
@@ -17,6 +17,9 @@ const version = readFileSync(resolve(root, '../../Cargo.toml'), 'utf8').match(/^
 if (!version) throw new Error("couldn't read the workspace's version from Cargo.toml");
 const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
 manifest.version = version;
+// The built manifest too, so a build plugin can't add them behind `scripts/lint chrome`'s back (sc-12557).
+if ('web_accessible_resources' in manifest)
+  throw new Error('dist/manifest.json lists web_accessible_resources: the own-page guard (FRAME_TREE_WAIT_MS in src/ownedTab.ts) needs a security review first');
 
 function files(dir) {
   return readdirSync(dir).sort().flatMap(name => {

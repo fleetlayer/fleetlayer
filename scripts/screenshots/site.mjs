@@ -17,6 +17,9 @@ const widths = [
   [1440, 900],
   [390, 844],
 ];
+// The hero's product picture and the links under it, at every width people read the page at: the phone once sat on
+// top of "Try the live demo" and "View screenshots" on an iPhone (Nathan, 14 Dec 2026).
+const showcaseWidths = [360, 390, 430, 768, 1024, 1440];
 // The part of the page, and what to shoot.
 const parts = [
   ["hero-field", "[data-field=top]"],
@@ -60,6 +63,29 @@ try {
         }
         await el.screenshot({ path: `${out}/site-${name}-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
       }
+      await context.close();
+    }
+    for (const width of showcaseWidths) {
+      const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme: theme, deviceScaleFactor: 1 });
+      const page = await context.newPage();
+      await page.goto(base + "/", { waitUntil: "networkidle" });
+      await page.evaluate(() => document.fonts.ready);
+      await page.evaluate(() => {
+        for (const img of document.images) if (img.currentSrc.includes("app.visualci.com/g/")) img.style.visibility = "hidden";
+      });
+      const el = page.locator(".showcase").first();
+      await el.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      // Nothing in the picture may cover a link under it.
+      const covered = await page.evaluate(() => {
+        const hit = (a, b) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        const pictures = [...document.querySelectorAll(".showcase .window, .showcase .handset")].map((e) => e.getBoundingClientRect());
+        return [...document.querySelectorAll(".showcase .links a")]
+          .filter((a) => pictures.some((p) => hit(p, a.getBoundingClientRect())))
+          .map((a) => a.textContent.trim());
+      });
+      if (covered.length) throw new Error(`site, showcase ${theme} ${width}px: the picture covers ${covered.join(" and ")}`);
+      await el.screenshot({ path: `${out}/site-showcase-${theme}-${width}.png`, animations: "disabled", caret: "hide" });
       await context.close();
     }
   }
