@@ -217,6 +217,24 @@ async fn a_made_up_harness_files_nothing_and_a_made_up_currency_is_left_out() {
     assert!(!detail.contains("approve it") && detail.contains("25.00 an hour"), "{detail}");
 }
 
+/// With no presence source nobody is seen back, so taking `away_cap` out of the settings is how a "carry on" (or a cap)
+/// ends; putting it back starts afresh.
+#[tokio::test]
+async fn turning_the_cap_off_ends_a_carry_on() {
+    let app = app().await;
+    fleet(&app).await;
+    let now = now_ms();
+    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &[]).await.unwrap();
+    let (_, id) = row(&app).await.unwrap();
+    crate::approvals::decide(&app.db, "default", &id, true, None, "person:alice").await.unwrap().unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &[]).await.unwrap();
+    assert_eq!(row(&app).await.unwrap().0, "carry_on");
+    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, None, &[]).await.unwrap();
+    assert_eq!(row(&app).await, None);
+    try_check(&app, "default", "claude", &spending(25.0), now + 180_000, Some(10.0), &[]).await.unwrap();
+    assert_eq!(row(&app).await.unwrap().0, "capped", "back on, it caps again");
+}
+
 #[test]
 fn the_cap_goes_by_the_faster_rate() {
     assert_eq!(rate(&json!({"recentPerHour": 12.0, "perHour": 4.0})), Some(12.0));

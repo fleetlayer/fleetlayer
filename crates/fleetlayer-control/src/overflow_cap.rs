@@ -106,7 +106,9 @@ async fn try_check(
             .bind(harness)
             .fetch_optional(&app.db)
             .await?;
-    if someone_at_desk(app, tenant, presence_from, now).await? {
+    // Back at the desk, or the cap taken out of the settings: the episode ends.
+    let back = someone_at_desk(app, tenant, presence_from, now).await?;
+    if back || cap.is_none() {
         let Some((state, approval)) = row else { return Ok(()) };
         sqlx::query("DELETE FROM overflow_caps WHERE tenant = ? AND harness = ?")
             .bind(tenant)
@@ -114,12 +116,11 @@ async fn try_check(
             .execute(&app.db)
             .await?;
         if state == "capped" {
-            crate::approvals::decide(&app.db, tenant, &approval, false, None, "fleetlayer (back at the desk)").await?;
+            let by = if back { "fleetlayer (back at the desk)" } else { "fleetlayer (the cap was turned off)" };
+            crate::approvals::decide(&app.db, tenant, &approval, false, None, by).await?;
             tell_nodes(app, tenant).await;
-            let summary = format!(
-                "You're back at your desk, so the {harness} overflow account is open again to the \
-                 sessions you chose."
-            );
+            let why = if back { "You're back at your desk" } else { "The cap is turned off" };
+            let summary = format!("{why}, so the {harness} overflow account is open again to the sessions you chose.");
             publish(app, tenant, "usage.overflow_uncapped", harness, summary, overflow).await;
         }
         return Ok(());

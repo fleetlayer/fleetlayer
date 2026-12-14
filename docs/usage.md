@@ -290,8 +290,10 @@ usage:
     presence_from: [hub]   # the machine the presence authority runs on
 ```
 
-With no machine named, or no fresh reading from one, Fleetlayer can't tell you're there, so the cap applies. Then
-nobody is ever seen back at the desk: a "carry on" lasts until you deny it, and a cap you never answer stays closed.
+Name a machine where no agents run as the presence authority's Unix user: any process of that user can report
+presence. With no machine named, or no fresh reading from one, Fleetlayer can't tell you're there, so the cap applies.
+Then nobody is ever seen back at the desk, so a "carry on", or a cap you never answer, lasts until you take `away_cap`
+out of the settings.
 
 Past the cap, the overflow account closes to every session, and Needs you asks whether to carry on (your phone too).
 Approve, and the sessions you chose carry on with no cap until you're back at your desk. Deny, or leave it, and they
