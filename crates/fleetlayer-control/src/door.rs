@@ -37,8 +37,16 @@ pub const BAD_KEYS_PER_MINUTE: usize = 10;
 pub const CALLS_PER_MINUTE: usize = 120;
 /// Requests one outside agent may have in progress at once.
 pub const AT_ONCE: usize = 2;
-/// The most sessions `agents` considers.
+/// The most live sessions `agents` considers.
 const AGENTS_MAX: usize = 500;
+/// Times one outside agent may call `agents` in a minute: each call decides the policy once per session.
+pub const AGENTS_PER_MINUTE: usize = 6;
+/// Bad keys recorded one by one in a minute, across every client; the rest of that minute are summed up in one row.
+pub const BAD_KEY_ROWS_PER_MINUTE: usize = 100;
+/// Client addresses the door keeps a count of bad keys for. Past this, a new address's bad key gets 429.
+const ADDRESSES_MAX: usize = 10_000;
+/// The longest `to` the door reads: longer than any address can be.
+const TO_MAX: usize = 256;
 
 /// The MCP protocol versions the door speaks, newest first.
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26"];
@@ -59,13 +67,25 @@ struct Door {
     bad: Mutex<HashMap<String, Vec<i64>>>,
     /// Requests by agent ID, in the last minute.
     calls: Mutex<HashMap<String, Vec<i64>>>,
+    /// Calls of `agents` by agent ID, in the last minute.
+    lists: Mutex<HashMap<String, Vec<i64>>>,
+    /// Bad keys recorded in the audit this minute: (the minute, how many).
+    audited: Mutex<(i64, usize)>,
     /// Requests in progress, by agent ID.
     busy: Mutex<HashMap<String, usize>>,
 }
 
 /// The door's router, for its own listener.
 pub fn router(app: Arc<App>, trusted: Vec<(IpAddr, u8)>) -> Router {
-    let door = Arc::new(Door { app, trusted, bad: Mutex::default(), calls: Mutex::default(), busy: Mutex::default() });
+    let door = Arc::new(Door {
+        app,
+        trusted,
+        bad: Mutex::default(),
+        calls: Mutex::default(),
+        lists: Mutex::default(),
+        audited: Mutex::default(),
+        busy: Mutex::default(),
+    });
     Router::new()
         .route("/door/mcp", post(mcp).get(no_stream).delete(no_stream))
         .route("/door/healthz", get(healthz))
@@ -100,6 +120,9 @@ fn take(map: &Mutex<HashMap<String, Vec<i64>>>, key: &str, max: usize) -> bool {
         v.retain(|t| now - t < 60_000);
         !v.is_empty()
     });
+    if !m.contains_key(key) && m.len() >= ADDRESSES_MAX {
+        return false;
+    }
     let v = m.entry(key.to_string()).or_default();
     if v.len() >= max {
         return false;
@@ -110,6 +133,7 @@ fn take(map: &Mutex<HashMap<String, Vec<i64>>>, key: &str, max: usize) -> bool {
 
 impl Door {
     /// The client's address: CF-Connecting-IP when the connection comes from a trusted proxy, else the peer's own.
+    /// An IPv6 address counts as its /64 ([`bucket`]).
     fn client(&self, peer: IpAddr, headers: &HeaderMap) -> String {
         if self.trusted.iter().any(|r| crate::node_tokens::in_range(peer, *r))
             && let Some(ip) = headers
@@ -117,9 +141,9 @@ impl Door {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.trim().parse::<IpAddr>().ok())
         {
-            return ip.to_string();
+            return bucket(ip);
         }
-        peer.to_string()
+        bucket(peer)
     }
 
     /// The agent `key` belongs to, or a refusal. A bad key counts against `client`, and is recorded (repeats within a
@@ -136,15 +160,50 @@ impl Door {
             ));
         }
         let id = key.and_then(outside_agents::key_id).unwrap_or("none");
+        let (subject, reason) = {
+            let minute = now_ms() / 60_000;
+            let mut a = self.audited.lock().unwrap_or_else(|e| e.into_inner());
+            if a.0 != minute {
+                *a = (minute, 0);
+            }
+            a.1 += 1;
+            match a.1 {
+                n if n <= BAD_KEY_ROWS_PER_MINUTE => {
+                    (format!("door client {client}"), format!("no outside agent has this key (key ID {id})"))
+                }
+                // One row for the rest of the minute, whatever their addresses (repeats fold into it).
+                _ => (
+                    "door clients".to_string(),
+                    format!(
+                        "more than {BAD_KEY_ROWS_PER_MINUTE} bad keys this minute; the rest aren't recorded one by one"
+                    ),
+                ),
+            }
+        };
         let e = crate::audit::Entry {
             decision: "denied".into(),
-            subject: format!("door client {client}"),
+            subject,
             verb: "outside_agent.key".into(),
             target: "door".into(),
-            reason: format!("no outside agent has this key (key ID {id})"),
+            reason,
         };
         let _ = self.app.audit.record(&self.app.db, crate::db::DEFAULT_TENANT, e).await;
         Err(Box::new((StatusCode::UNAUTHORIZED, "This key doesn't open the door.\n").into_response()))
+    }
+}
+
+/// A client's address as the door counts it: an IPv4 address as it is, an IPv6 address as its /64, which one client
+/// can rotate through freely.
+fn bucket(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(a) => a.to_string(),
+        IpAddr::V6(a) => match a.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = a.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
     }
 }
 
@@ -212,7 +271,7 @@ async fn mcp(
         "initialize" => Ok(initialize(&params)),
         "ping" => Ok(json!({})),
         "tools/list" => Ok(json!({"tools": tools()})),
-        "tools/call" => Ok(call(&door.app, &agent, &client, &params).await),
+        "tools/call" => Ok(call(&door, &agent, &client, &params).await),
         "resources/list" => Ok(json!({"resources": [{
             "uri": MANUAL_URI,
             "name": "manual",
@@ -282,10 +341,17 @@ fn tool_result(text: String, error: bool) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": error})
 }
 
-async fn call(app: &Arc<App>, agent: &OutsideAgent, client: &str, params: &Value) -> Value {
+async fn call(door: &Door, agent: &OutsideAgent, client: &str, params: &Value) -> Value {
+    let app = &door.app;
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
     match params.get("name").and_then(Value::as_str) {
         Some("agents") => {
+            if !take(&door.lists, &agent.id, AGENTS_PER_MINUTE) {
+                return tool_result(
+                    "You've asked for the list several times this minute: ask again later.".into(),
+                    true,
+                );
+            }
             let list = agents(app, agent).await;
             let text = if list.is_empty() {
                 "You can't send messages to anyone yet. Ask the person who set you up.".to_string()
@@ -323,6 +389,9 @@ pub async fn send(app: &Arc<App>, agent: &OutsideAgent, client: &str, to: &str, 
     if text.len() > outside_agents::OUTSIDE_AGENT_MAX_TEXT {
         return Err(format!("A message is at most {} KiB.", outside_agents::OUTSIDE_AGENT_MAX_TEXT / 1024));
     }
+    if to.len() > TO_MAX || crate::route::split_target(to).is_none() {
+        return Err("That isn't an agent's address: use one that `agents` lists.".to_string());
+    }
     let from = agent.address();
     let may = crate::authz::may_quietly(app, &agent.tenant, &from, "message", to).await;
     let out = outside_agents::send(app, agent, to, text.to_string()).await;
@@ -349,12 +418,13 @@ pub async fn agents(app: &Arc<App>, agent: &OutsideAgent) -> Vec<Value> {
     let Ok(sessions) = crate::db::sessions(&app.db, tenant).await else { return vec![] };
     let mut seen = std::collections::BTreeSet::new();
     let mut out = vec![];
-    for (node, data) in sessions.into_iter().take(AGENTS_MAX) {
-        if !data.get("ended").is_none_or(Value::is_null) {
-            continue;
-        }
-        let Some(tab) = data.pointer("/meta/tab").and_then(Value::as_str).filter(|t| !t.is_empty()) else { continue };
-        let address = format!("{tab}@{node}");
+    // Live sessions with a tab first, then the first [`AGENTS_MAX`] of them: old ones never crowd out live ones.
+    let live = sessions.into_iter().filter_map(|(node, data)| {
+        let ended = !data.get("ended").is_none_or(Value::is_null);
+        let tab = data.pointer("/meta/tab").and_then(Value::as_str).filter(|t| !t.is_empty())?;
+        (!ended).then(|| format!("{tab}@{node}"))
+    });
+    for address in live.take(AGENTS_MAX) {
         if !seen.insert(address.clone()) || !crate::authz::may_quietly(app, tenant, &from, "message", &address).await {
             continue;
         }

@@ -198,3 +198,79 @@ async fn an_outside_agent_sends_sixty_messages_an_hour() {
     // The plane's own agents keep no limit by default.
     crate::authz::within_limits(&app, T, "planning@server", "finances@server").await.unwrap();
 }
+
+#[test]
+fn an_ipv6_client_counts_as_its_64() {
+    let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+    assert_eq!(bucket(ip("2001:db8:1:2:aaaa::1")), "2001:db8:1:2::/64");
+    assert_eq!(bucket(ip("2001:db8:1:2:ffff::9")), "2001:db8:1:2::/64");
+    assert_eq!(bucket(ip("203.0.113.7")), "203.0.113.7");
+    assert_eq!(bucket(ip("::ffff:203.0.113.7")), "203.0.113.7");
+}
+
+#[tokio::test]
+async fn rotating_through_a_64_gets_no_new_bucket() {
+    let (url, key) = door(app().await, &["127.0.0.1"]).await;
+    let bad = format!("{}x", &key[..key.len() - 1]);
+    for i in 0..BAD_KEYS_PER_MINUTE {
+        let ip = format!("2001:db8:1:2::{i:x}");
+        assert_eq!(post(&url, Some(&bad), rpc("ping", json!({})), &[("cf-connecting-ip", &ip)]).await.0, 401);
+    }
+    let (status, _) =
+        post(&url, Some(&bad), rpc("ping", json!({})), &[("cf-connecting-ip", "2001:db8:1:2::ffff")]).await;
+    assert_eq!(status, 429);
+}
+
+#[tokio::test]
+async fn bad_keys_from_many_addresses_make_a_bounded_number_of_audit_rows() {
+    let app = app().await;
+    let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
+    let bad = format!("{}x", &key[..key.len() - 1]);
+    for i in 0..BAD_KEY_ROWS_PER_MINUTE + 20 {
+        let ip = format!("198.51.{}.{}", i / 200, i % 200);
+        assert_eq!(post(&url, Some(&bad), rpc("ping", json!({})), &[("cf-connecting-ip", &ip)]).await.0, 401);
+    }
+    let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE verb = 'outside_agent.key'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(rows, BAD_KEY_ROWS_PER_MINUTE as i64 + 1, "one row each, then one for the rest of the minute");
+}
+
+#[tokio::test]
+async fn agents_counts_live_sessions_only_and_is_limited() {
+    let app = app().await;
+    for i in 0..600 {
+        let s = json!({"sessionId": format!("old{i}"), "meta": {"tab": format!("old{i}")}, "ended": 1});
+        crate::db::upsert_session(&app.db, T, "server", &s).await.unwrap();
+    }
+    let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
+    crate::authz::store(
+        &app.db,
+        T,
+        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: \"*@server\" }\n",
+    )
+    .await
+    .unwrap();
+    let list = tool(&url, &key, "agents", json!({})).await;
+    let names: Vec<&str> = list["structuredContent"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["finances@server", "planning@server"], "ended sessions never crowd out live ones");
+    for _ in 1..AGENTS_PER_MINUTE {
+        assert_eq!(tool(&url, &key, "agents", json!({})).await["isError"], false);
+    }
+    assert_eq!(tool(&url, &key, "agents", json!({})).await["isError"], true, "so many a minute");
+}
+
+#[tokio::test]
+async fn a_long_to_is_refused_without_being_repeated() {
+    let (url, key) = door(app().await, &["127.0.0.1"]).await;
+    let to = format!("{}@server", "a".repeat(400));
+    let r = tool(&url, &key, "msg_send", json!({"to": to, "text": "hi"})).await;
+    assert_eq!(r["isError"], true);
+    assert!(!r["content"][0]["text"].as_str().unwrap().contains(&to));
+}
