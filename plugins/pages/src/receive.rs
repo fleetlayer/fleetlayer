@@ -24,6 +24,10 @@ pub const MAX_FILES: usize = 200;
 /// A page's whole size, so a 250 MB film fits with its notes. No file is held in memory on its way here: each is
 /// copied to disk 64 KB at a time as it arrives, so this bounds the disk a push takes, never memory.
 pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+/// A push is refused when the space's disk would have less than this free after it, as an upload to a shared folder
+/// is. The limit above bounds one push; this stops a run of them filling the node's disk. Pushes running at the same
+/// time each check before any writes, so the margin is what absorbs them.
+pub const MIN_FREE: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Entry {
@@ -219,6 +223,9 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
             want.push(path.clone());
         }
     }
+    let needed = want.iter().fold(0u64, |t, p| t.saturating_add(entries[p].size));
+    let free = rustix::fs::statvfs(&root).map(|v| v.f_bavail.saturating_mul(v.f_frsize))?;
+    room(needed, free).map_err(|e| anyhow::anyhow!(e))?;
     // Before asking for anything: a space the service can't write refuses here.
     let staging = root.join(format!(".{folder}.incoming"));
     if staging.exists() {
@@ -324,6 +331,21 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
 }
 
 /// Removes folders left empty under `dir` (not `dir` itself), skipping hidden ones (and `_` ones unless `site`).
+/// Whether `needed` bytes fit on a disk with `free` bytes free, leaving [`MIN_FREE`].
+fn room(needed: u64, free: u64) -> Result<(), String> {
+    if free >= needed.saturating_add(MIN_FREE) {
+        return Ok(());
+    }
+    let mb = |n: u64| n.div_ceil(1 << 20);
+    Err(format!(
+        "the disk this space is on has {} MB free, and this push needs {} MB plus {} MB kept free: free some space on \
+         the node that hosts it",
+        free >> 20,
+        mb(needed),
+        MIN_FREE >> 20
+    ))
+}
+
 fn remove_empty_dirs(dir: &Path, site: bool) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else { return false };
     let mut empty = true;
@@ -507,6 +529,20 @@ mod tests {
         assert!(!valid_page_name("2026-11-27-qa"));
         assert!(!valid_page_name("Q A"));
         assert!(valid_page_name("signing-flow-qa"));
+    }
+
+    /// Room is counted for the files asked for, and 1 GB stays free on the disk, as for shared folders' uploads.
+    #[test]
+    fn a_push_needs_room_for_its_files_and_a_gigabyte_to_spare() {
+        assert_eq!(room(0, MIN_FREE), Ok(()));
+        assert_eq!(room(100 << 20, MIN_FREE + (100 << 20)), Ok(()));
+        assert_eq!(
+            room(100 << 20, MIN_FREE + (99 << 20)).unwrap_err(),
+            "the disk this space is on has 1123 MB free, and this push needs 100 MB plus 1024 MB kept free: free some \
+             space on the node that hosts it"
+        );
+        // A size near u64::MAX saturates rather than wrapping round to something small that fits.
+        assert!(room(u64::MAX - 1, u64::MAX - 1).is_err());
     }
 
     fn req(cfg: &SpaceConfig) -> Request<'_> {

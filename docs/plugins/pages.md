@@ -582,7 +582,8 @@ control plane can push, whether or not it has the vault.
   (`signing-qa`), or `--name`. A first push makes `<today>-<name>/`. `--new` starts a fresh dated folder.
 - **Left out:** hidden (`.`) and private (`_`) files, `node_modules`, and symbolic links. Up to 200 files and 512 MB
   in all, so a 250 MB film fits with its notes. Every machine on the way passes the bytes on as they arrive, so a big
-  push takes disk on the pages node but no extra memory anywhere.
+  push takes disk on the pages node but no extra memory anywhere. A push is refused when the files it sends wouldn't
+  leave 1 GB free on that node's disk.
   A [static site](#a-static-site) (a `.nojekyll` at its top) sends that file and its `_` files too.
 - **It prints the page's problems** (a missing image, no title), the same ones the page shows.
 - **Who may push:** it's a `write` on `page:<space>/<name>`, checked by the control plane and recorded in the audit
