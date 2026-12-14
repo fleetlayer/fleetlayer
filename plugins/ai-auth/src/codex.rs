@@ -235,8 +235,10 @@ pub fn problems(
             .as_str()
             .and_then(|t| t.parse::<Timestamp>().ok())
             .is_some_and(|t| now.duration_since(t) < SignedDuration::from_hours(HEALTH_FRESH_HOURS));
-        if managed && fresh && h["ok"] == false {
-            let why = clean(h["error"].as_str().unwrap_or("no reason given"));
+        // An account out of usage ("You've hit your usage limit … try again at …") still has a working sign-in:
+        // it's a quota that ends by itself, so it doesn't fail the heartbeat for days.
+        let why = clean(h["error"].as_str().unwrap_or("no reason given"));
+        if managed && fresh && h["ok"] == false && !crate::health::usage_limit(&why) {
             out.push(format!("Codex on {node} doesn't work with its sign-in: {why}"));
         }
     }
@@ -715,6 +717,13 @@ mod tests {
             json!({"ok": false, "at": (now - SignedDuration::from_hours(80)).to_string()}),
         )]);
         assert_eq!(problems(&BTreeMap::new(), &seen, &old, now).len(), 0);
+        // Out of usage isn't a broken sign-in.
+        let limited = BTreeMap::from([(
+            "server".to_string(),
+            json!({"ok": false, "at": at, "error": "codex exec failed: ERROR: You've hit your usage limit. Visit \
+                https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 19th, 2026 5:01 PM."}),
+        )]);
+        assert_eq!(problems(&BTreeMap::new(), &seen, &limited, now).len(), 0);
     }
 
     /// A fake `codex` that records each run's arguments and stdin, and fails a login when told to.
