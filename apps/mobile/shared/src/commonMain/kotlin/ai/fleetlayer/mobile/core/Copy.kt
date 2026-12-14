@@ -116,6 +116,10 @@ object Copy {
     object Session {
         fun everyOnMachine(machine: String): String = "every session on ${machine}"
         fun onMachine(name: String, machine: String): String = "${name} on ${machine}"
+        object Moved {
+            fun by(who: String): String = "Moved to another account by ${who}"
+            const val byRotation: String = "Moved to another account by the account rotation"
+        }
     }
     object Status {
         const val finished: String = "Finished"

@@ -88,6 +88,9 @@ pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
     }
 }
 
+#[path = "api_outside.rs"]
+pub(crate) mod outside;
+
 pub(crate) type ApiResult = Result<Json<Value>, (StatusCode, String)>;
 
 /// Who a read of the fleet or events is for (sc-7961).

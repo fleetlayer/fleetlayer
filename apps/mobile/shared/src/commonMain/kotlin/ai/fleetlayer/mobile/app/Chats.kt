@@ -114,6 +114,9 @@ data class ChatEntry(val id: String, val kind: Kind) {
         /** Under a finished turn: when it ended. */
         data class Done(val at: Instant) : Kind
 
+        /** Where the session moved to another Claude account (sc-12967): by whom, as the control plane says, and when. */
+        data class Moved(val by: String?, val at: Instant) : Kind
+
         data object Older : Kind
     }
 
@@ -914,15 +917,34 @@ class Chats(
         val now = clock()
         val mine = sent.filter { it.to == session.address }
         val pairs = pair(mine, items)
+        // A move goes before the first thing that came after it. One older than everything loaded waits for older pages.
+        val move = session.moved?.let { m -> m.date?.let { ChatEntry("moved-${m.at}", ChatEntry.Kind.Moved(m.by, it)) } }
+        val firstAt = items.firstNotNullOfOrNull { it.date }
+        var moving = move?.takeIf { m -> !conversation.timeline.hasOlder || (firstAt != null && firstAt <= (m.kind as ChatEntry.Kind.Moved).at) }
+        fun before(at: Instant?) {
+            val m = moving ?: return
+            if (at != null && at > (m.kind as ChatEntry.Kind.Moved).at) {
+                out += m
+                moving = null
+            }
+        }
         for (row in conversationRows(items, open, all)) {
             // A turn that finished before this message gets its time, as Claude Code's "done 12:25 PM".
-            (row as? TimelineRow.Item)?.let { ends.before[it.item.id] }?.let { out += done(it) }
+            (row as? TimelineRow.Item)?.let { ends.before[it.item.id] }?.let {
+                before(it.at)
+                out += done(it)
+            }
+            before(row.at)
             // The session's copy of a message sent from here keeps that message's place in the list.
             val id = (row as? TimelineRow.Item)?.let { pairs[it.item.id] }
             out += ChatEntry(if (id != null) "sent-$id" else row.id, ChatEntry.Kind.Row(row))
         }
         // The newest turn is done once the session has stopped.
-        if (session.status == Status.IDLE || session.status == Status.DONE) ends.last?.let { out += done(it) }
+        if (session.status == Status.IDLE || session.status == Status.DONE) ends.last?.let {
+            before(it.at)
+            out += done(it)
+        }
+        moving?.let { out += it }
         val shown = pairs.values.toSet()
         val pending = outbox.pending(session.address)
         val waiting = LinkedHashMap<String, OutboxMessage>()

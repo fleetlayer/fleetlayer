@@ -31,6 +31,23 @@ fleetlayer admin outside-agent remove kiwi@muse  # its key stops working at once
 
 Each change goes in the audit log.
 
+### From the API
+
+The person an outside agent acts for can manage it from their own device, or through the dashboard, without the
+admin commands. The tenant's admins can manage every person's.
+
+| Request | What it does |
+| --- | --- |
+| `GET /v1/outside-agents` | The caller's outside agents (an admin's: everyone's), with who each may message and how many answers wait |
+| `POST /v1/outside-agents` `{address, title?, owner?}` | Adds one and answers with its key, shown once. Only an admin may name another `owner` |
+| `POST /v1/outside-agents/<address>/key` | A new key, shown once. The old one stops working at once |
+| `DELETE /v1/outside-agents/<address>` | Removes it, with its inbox |
+| `GET /v1/outside-agents/<address>/inbox?after=` | Its answers, as the agent reads them |
+| `DELETE /v1/outside-agents/<address>/inbox` | Empties the inbox. Answers to its messages still arrive afterwards |
+
+Another person's agent answers 404, as if it weren't there. Who an agent may message comes from the allow rules that
+name it, and only the policy changes those. A page's chat token can't use these routes.
+
 ## Open the door
 
 The door is closed until you give it an address in `control.yaml`:

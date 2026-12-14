@@ -112,7 +112,7 @@ async fn it_speaks_mcp() {
 #[tokio::test]
 async fn a_bad_key_is_refused_and_limited_by_address_but_never_a_good_one() {
     let (url, key) = door(app().await, &["127.0.0.1"]).await;
-    let bad = format!("{}x", &key[..key.len() - 1]);
+    let bad = wrong(&key);
     let from = |ip: &'static str| [("cf-connecting-ip", ip)];
     for _ in 0..BAD_KEYS_PER_MINUTE {
         assert_eq!(post(&url, Some(&bad), rpc("ping", json!({})), &from("203.0.113.7")).await.0, 401);
@@ -127,7 +127,7 @@ async fn a_bad_key_is_refused_and_limited_by_address_but_never_a_good_one() {
 #[tokio::test]
 async fn cf_connecting_ip_is_believed_only_from_a_trusted_proxy() {
     let (url, key) = door(app().await, &["10.9.9.9"]).await;
-    let bad = format!("{}x", &key[..key.len() - 1]);
+    let bad = wrong(&key);
     for i in 0..BAD_KEYS_PER_MINUTE {
         // Each claims another address, but loopback isn't trusted here: they all count against 127.0.0.1.
         let ip = format!("203.0.113.{i}");
@@ -211,7 +211,7 @@ fn an_ipv6_client_counts_as_its_64() {
 #[tokio::test]
 async fn rotating_through_a_64_gets_no_new_bucket() {
     let (url, key) = door(app().await, &["127.0.0.1"]).await;
-    let bad = format!("{}x", &key[..key.len() - 1]);
+    let bad = wrong(&key);
     for i in 0..BAD_KEYS_PER_MINUTE {
         let ip = format!("2001:db8:1:2::{i:x}");
         assert_eq!(post(&url, Some(&bad), rpc("ping", json!({})), &[("cf-connecting-ip", &ip)]).await.0, 401);
@@ -225,7 +225,7 @@ async fn rotating_through_a_64_gets_no_new_bucket() {
 async fn bad_keys_from_many_addresses_make_a_bounded_number_of_audit_rows() {
     let app = app().await;
     let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
-    let bad = format!("{}x", &key[..key.len() - 1]);
+    let bad = wrong(&key);
     for i in 0..BAD_KEY_ROWS_PER_MINUTE + 20 {
         let ip = format!("198.51.{}.{}", i / 200, i % 200);
         assert_eq!(post(&url, Some(&bad), rpc("ping", json!({})), &[("cf-connecting-ip", &ip)]).await.0, 401);
@@ -273,4 +273,17 @@ async fn a_long_to_is_refused_without_being_repeated() {
     let r = tool(&url, &key, "msg_send", json!({"to": to, "text": "hi"})).await;
     assert_eq!(r["isError"], true);
     assert!(!r["content"][0]["text"].as_str().unwrap().contains(&to));
+}
+
+/// `key` with its last character changed to another one, so it's never the real key (a random key ending in `x` made
+/// the old `{}x` the real key about once in 64 runs, #586's CI).
+fn wrong(key: &str) -> String {
+    let (head, last) = key.split_at(key.len() - 1);
+    format!("{head}{}", if last == "x" { "y" } else { "x" })
+}
+
+#[test]
+fn a_wrong_key_always_differs() {
+    assert_eq!(wrong("flk_out_abcx"), "flk_out_abcy");
+    assert_eq!(wrong("flk_out_abcd"), "flk_out_abcx");
 }

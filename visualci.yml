@@ -12,8 +12,10 @@ threshold:
   "**": 0.05
   # The iPhone app's shots come from a simulator, which renders a little differently from run to run.
   "ios/**": 0.1
-# The homepage hero's phone redraws its rounded corners a few pixels differently from run to run, even with every
-# picture loaded (5 to 22 pixels, builds 5747, 5751 and 5757): those shots don't count anti-aliased pixels.
+# The homepage hero's phone redrew its rounded corners a few pixels differently from run to run (5 to 22 pixels,
+# builds 5747, 5751, 5757 and 6041), stalling merge queue builds. The cause was the blurred glow under it, now drawn
+# on a layer of its own (site/src/styles/front.css): 12 runs in a row came out the same. These shots still don't
+# count anti-aliased pixels.
 anti_aliasing:
   "site-showcase-*": ignore
 uploads:

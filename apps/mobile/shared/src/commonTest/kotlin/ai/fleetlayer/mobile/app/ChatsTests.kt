@@ -29,6 +29,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -198,6 +199,51 @@ class ChatsTests {
         val ids = chats.entries(planning).map { it.id }
         assertEquals(ids.size, ids.toSet().size)
     }
+
+    @Test
+    /** sc-12967: the account rotation's move, at its place in time. */
+    fun theMoveSitsBetweenWhatCameBeforeItAndAfter() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        chats.refresh(planning)
+        val entries = chats.entries(planning)
+        val moves = entries.filter { it.kind is ChatEntry.Kind.Moved }
+        assertEquals(1, moves.size)
+        val move = moves.single().kind as ChatEntry.Kind.Moved
+        assertEquals("account rotation", move.by)
+        // Everything above it is older, everything under it newer: here, under the last turn's time and above the next ask.
+        val at = entries.indexOf(moves.single())
+        assertTrue(entries[at - 1].kind is ChatEntry.Kind.Done)
+        val next = ((entries[at + 1].kind as ChatEntry.Kind.Row).row as TimelineRow.Item).item
+        assertEquals(TimelineItem.Kind.USER, next.kind)
+        assertTrue(next.date!! > move.at)
+        assertTrue(entries.take(at).mapNotNull { it.rowAt() }.all { it <= move.at })
+        assertTrue(entries.drop(at + 1).mapNotNull { it.rowAt() }.all { it > move.at })
+    }
+
+    @Test
+    fun aMoveAfterEverythingComesLastAndOneOlderThanThePageWaits() = runTest {
+        val model = model()
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        chats.refresh(planning)
+        val items = chats.conversation(planning).timeline.items
+        val newest = items.mapNotNull { it.date }.max()
+        val late = planning.copy(moved = Session.Move((newest + 1.hours).toString(), "account rotation"))
+        val lateEntries = chats.entries(late)
+        val after = lateEntries.indexOfFirst { it.kind is ChatEntry.Kind.Moved }
+        assertTrue(after > 0)
+        assertTrue(lateEntries.take(after).mapNotNull { it.rowAt() }.all { it < newest + 1.hours })
+        // Older than the oldest loaded item while older pages remain: it shows once they're loaded, never at the top.
+        if (chats.conversation(planning).timeline.hasOlder) {
+            val oldest = items.mapNotNull { it.date }.min()
+            val early = planning.copy(moved = Session.Move((oldest - 1.hours).toString(), "account rotation"))
+            assertTrue(chats.entries(early).none { it.kind is ChatEntry.Kind.Moved })
+        }
+    }
+
+    private fun ChatEntry.rowAt(): kotlin.time.Instant? = (kind as? ChatEntry.Kind.Row)?.row?.at
 
     @Test
     fun theEntriesAreMadeOnceUntilSomethingTheyShowChanges() = runTest {

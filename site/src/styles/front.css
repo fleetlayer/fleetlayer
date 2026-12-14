@@ -230,6 +230,9 @@
   z-index: -1;
   background: radial-gradient(50% 55% at 50% 50%, oklch(62% 0.2 258 / 0.28), transparent 75%);
   filter: blur(40px);
+  /* The glow gets a layer of its own. Blurred in place, the glow came out slightly differently on each load in
+     Chromium, which changed the phone's corners drawn over the glow (VisualCI's site-showcase shots, 14 Dec 2026). */
+  will-change: transform;
 }
 .front .showcase .links {
   display: flex;
