@@ -12,15 +12,31 @@
 //!
 //! A tab the bridge closes is noted ([`Note::Closed`]), and the node tells the agent in its next tool answer.
 //!
-//! A tab let go of that way is still attached to the session in the extension, so the bridge refuses every later
-//! command that names it ([`Bridge::let_go`]): the agent was told it let go, and the person may be signing in there.
-//! It's the session's again only when the extension gives it back (the person hands it over again).
+//! A tab let go of that way is let go of in the extension too (`Fleetlayer.releaseTab`, sc-12203): it's no longer the
+//! session's there, its debugger detaches and it leaves the agent's group, so a restarted bridge, which has forgotten
+//! it let go, can't use it. (One the person holds from their phone is never let go of: the view refuses Playwright's
+//! close while they hold it.) An older extension that doesn't know the command keeps the tab attached, so the bridge
+//! also refuses every later command that names it ([`Bridge::let_go`]): the agent was told it let go, and the person
+//! may be signing in there. It's the session's again only when the extension gives it back (the person hands it over
+//! again).
 
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use super::{Bridge, Note, ON_CREATED, ON_DETACH, ON_REMOVED, Out, Own, event};
+
+/// The extension's command that lets go of a tab the session holds (protocolV2.ts, clientSession.ts).
+const RELEASE_TAB: &str = "Fleetlayer.releaseTab";
+
+/// How far the extension is in letting go of a tab the bridge left open for the person.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Release {
+    /// Asked, not answered yet.
+    Asked,
+    /// Answered: let go of, or refused by an extension too old to know the command.
+    Answered,
+}
 
 /// What a command for a tab the bridge let go of gets.
 const LET_GO: &str = "Fleetlayer: this tab is the person's now: you showed it to them and then closed it, so it was \
@@ -137,11 +153,38 @@ impl Bridge {
         self.tabs.remove(&tab);
         self.sent.retain(|_, t| *t != tab);
         self.guard.forget(tab);
-        self.let_go.insert(tab);
+        self.let_go.insert(tab, Release::Asked);
+        self.next += 1;
+        self.own.insert(self.next, Own::LetGo { tab });
         let mut out = Out::default();
         out.relay.push(json!({"id": id, "result": {}}).to_string());
         out.relay.push(json!({"method": ON_DETACH, "params": [{"tabId": tab}, "released"]}).to_string());
+        out.extension.push(json!({"id": self.next, "method": RELEASE_TAB, "params": [{"tabId": tab}]}).to_string());
         Some(out)
+    }
+
+    /// The extension's answer to [`RELEASE_TAB`]. A failure (an older extension, or the tab already gone) leaves only
+    /// the bridge's refusal; it isn't asked again.
+    pub(super) fn released(&mut self, tab: i64, failed: bool) {
+        if let Some(r) = self.let_go.get_mut(&tab) {
+            *r = Release::Answered;
+        }
+        self.events.push(if failed {
+            format!("the extension didn't let go of tab {tab}: the bridge still refuses its commands")
+        } else {
+            format!("the extension let go of tab {tab}")
+        });
+    }
+
+    /// The extension's detach of a tab the bridge let go of (its own `released`, or the tab closing): Playwright heard
+    /// the tab went when it closed it, so it doesn't hear again. The tab, for the person's view to let go of too.
+    pub(super) fn let_go_detach(&self, text: &str) -> Option<i64> {
+        if self.let_go.is_empty() {
+            return None;
+        }
+        event(text, ON_DETACH)
+            .and_then(|p| p.first().and_then(|t| t["tabId"].as_i64()))
+            .filter(|tab| self.let_go.contains_key(tab))
     }
 
     /// A relay command naming a tab the bridge let go of (any `chrome.*` command, a debugger attach included, which
@@ -151,7 +194,7 @@ impl Bridge {
             return None;
         }
         let v = serde_json::from_str::<Value>(text).ok()?;
-        let tab = named_tabs(&v).into_iter().find(|tab| self.let_go.contains(tab))?;
+        let tab = named_tabs(&v).into_iter().find(|tab| self.let_go.contains_key(tab))?;
         self.events.push(format!("refused a command for tab {tab}: it was left open for the person"));
         let mut out = Out::default();
         if let Some(id) = v.get("id").filter(|id| !id.is_null()) {
@@ -170,7 +213,7 @@ impl Bridge {
             .and_then(|p| p.first().and_then(|t| t["id"].as_i64()))
             .or_else(|| event(text, ON_REMOVED).and_then(|p| p.first().and_then(Value::as_i64)));
         if let Some(tab) = tab
-            && self.let_go.remove(&tab)
+            && self.let_go.remove(&tab).is_some()
         {
             self.events.push(format!("tab {tab} is no longer refused: the extension gave it back, or it closed"));
         }
@@ -256,7 +299,7 @@ mod tests {
         let mut b = attached_to_7();
         b.shown(7, Instant::now());
         let out = b.on_relay(json!({"id": 30, "method": "chrome.tabs.remove", "params": [7]}).to_string());
-        assert!(out.extension.is_empty(), "not closed: {out:?}");
+        assert_eq!(methods(&out), [RELEASE_TAB], "let go of, not closed: {out:?}");
         assert_eq!(out.relay[0], json!({"id": 30, "result": {}}).to_string());
         assert!(out.relay[1].contains(ON_DETACH) && out.relay[1].contains("released"), "{out:?}");
         // From then on the tab is the person's: a command the agent crafts for it, and an attach (how a detached tab is
@@ -284,6 +327,45 @@ mod tests {
         b.on_relay(command(31, 7, "Runtime.evaluate", json!({"expression": "1"})));
         let close = json!({"id": 32, "method": "chrome.tabs.remove", "params": [7]}).to_string();
         assert_eq!(b.on_relay(close.clone()).extension, vec![close]);
+    }
+
+    fn methods(out: &Out) -> Vec<String> {
+        sent(out).iter().map(|m| m["method"].as_str().unwrap_or_default().to_string()).collect()
+    }
+
+    fn close(id: u64, tab: i64) -> String {
+        json!({"id": id, "method": "chrome.tabs.remove", "params": [tab]}).to_string()
+    }
+
+    /// A tab left open for the person is let go of in the extension too (sc-12203), so a restarted bridge can't use it.
+    /// The extension's detach and answer don't reach Playwright again, and the bridge goes on refusing the tab.
+    #[test]
+    fn the_extension_lets_go_of_a_tab_left_open() {
+        let mut b = attached_to_7();
+        b.shown(7, Instant::now());
+        let out = b.on_relay(close(30, 7));
+        let asked = sent(&out);
+        assert_eq!(asked.len(), 1, "{out:?}");
+        assert_eq!(asked[0]["method"], RELEASE_TAB);
+        assert_eq!(asked[0]["params"], json!([{"tabId": 7}]));
+        let detached = b.on_extension(detach(7, "released"));
+        assert!(detached.relay.is_empty() && detached.extension.is_empty(), "heard once already: {detached:?}");
+        let answered = b.on_extension(answer(&asked[0]["id"], json!({})));
+        assert!(answered.relay.is_empty(), "the bridge's own answer: {answered:?}");
+        assert_eq!(b.let_go[&7], Release::Answered);
+        let crafted = b.on_relay(command(33, 7, "Runtime.evaluate", json!({"expression": "1"})));
+        assert!(crafted.extension.is_empty() && crafted.relay[0].contains("the person's now"), "{crafted:?}");
+        assert!(methods(&b.expire(Instant::now())).is_empty(), "nothing more to ask");
+
+        // An extension too old to know the command: the bridge's refusal is all there is, and it isn't asked again.
+        let mut b = attached_to_7();
+        b.shown(7, Instant::now());
+        let id = sent(&b.on_relay(close(30, 7)))[0]["id"].clone();
+        let refused = b.on_extension(json!({"id": id, "error": "Unknown method: Fleetlayer.releaseTab"}).to_string());
+        assert!(refused.relay.is_empty(), "{refused:?}");
+        assert!(b.events.iter().any(|e| e.contains("didn't let go of tab 7")), "{:?}", b.events);
+        assert!(b.on_relay(command(34, 7, "Runtime.evaluate", json!({"expression": "1"}))).extension.is_empty());
+        assert!(methods(&b.expire(Instant::now())).is_empty(), "asked once");
     }
 
     /// A close the extension refuses leaves the tab as it was, tried again only after another idle spell.
