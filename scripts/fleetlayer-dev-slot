@@ -23,7 +23,11 @@ priority=()
 [ "${FLEETLAYER_DEV_SLOT_PRIORITY:-}" = 1 ] && priority=(--priority)
 # Pool members this caller can't use (on-dev: no .dev-host line for them), left out of the pool.
 exclude=()
-for x in ${FLEETLAYER_DEV_SLOT_EXCLUDE:-}; do exclude+=(--exclude "$x"); done
+# A light slot's pool names its members `<host>-light`, so a host named here is left out of both pools.
+for x in ${FLEETLAYER_DEV_SLOT_EXCLUDE:-}; do
+  exclude+=(--exclude "$x")
+  case $kind in *-light) case $x in *-light) ;; *) exclude+=(--exclude "$x-light") ;; esac ;; esac
+done
 case "${1:-}" in
   # Whether `run` works here: the fleetlayer CLI is on PATH.
   can-run) exec fleetlayer lease run --help > /dev/null 2>&1 ;;
