@@ -114,7 +114,7 @@ class OutsideAgentsStateTests {
         }
         assertFalse(s.newKey("kiwi@muse"))
         assertEquals("v1/outside-agents/kiwi@muse/key", asked.single().path)
-        assertTrue(s.failed!!.contains("passkey"), s.failed)
+        assertTrue(s.failed!!.contains("from the dashboard"), s.failed)
         assertNull(s.made)
     }
 

@@ -91,7 +91,13 @@ class OutsideAgentsState(private val client: Client<out Transport>) {
 
     /** Gives it a new key, [made]; the old one stops working. */
     suspend fun newKey(address: String): Boolean = change {
-        made = MadeKey(address, client.newOutsideKey(address), added = false)
+        made = try {
+            MadeKey(address, client.newOutsideKey(address), added = false)
+        } catch (e: APIError.Refused) {
+            // A phone's passkey counts for ten minutes after it signed in, so later the plane refuses: say where it works.
+            if (!e.reason.contains("passkey")) throw e
+            throw APIError.Refused(PASSKEY_ELSEWHERE)
+        }
         done = null
     }
 
@@ -159,6 +165,9 @@ class OutsideAgentsState(private val client: Client<out Transport>) {
     }
 
     companion object {
+        /** A new key refused for want of a recent passkey, which the dashboard asks for. */
+        const val PASSKEY_ELSEWHERE = "A new key needs a passkey from the last ten minutes. Make it from the dashboard: People, then Outside agents."
+
         /** A name or an app, as the control plane takes them. */
         private val PART = Regex("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 
