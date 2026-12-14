@@ -144,7 +144,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // Outside agents (sc-12803): an admin's list, none yet, a key just made (shown once), and Kiwi's answers.
             "outside-agents" to Screen(listOf("-demoPage", "outside"), "answers waiting"),
             "outside-agents-empty" to Screen(listOf("-demoPage", "outside.none"), "Agents in other apps show up here"),
-            "outside-agents-key" to Screen(listOf("-demoPage", "outside.key"), "Key for fig@muse."),
+            "outside-agents-key" to Screen(listOf("-demoPage", "outside.key"), "Key for fig@muse"),
             "outside-agent-answers" to Screen(listOf("-demoPage", "outside.answers"), "watch strap"),
             // The fleet's recovery kit (sc-11335): before it's made, the kit just made, and the screen once it is.
             "recovery-kit-new" to Screen(listOf("-demoPage", "planeroot.new"), "Make the recovery kit"),

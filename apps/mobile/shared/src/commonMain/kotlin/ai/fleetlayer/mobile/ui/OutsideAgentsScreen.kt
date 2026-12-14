@@ -97,7 +97,7 @@ private fun AgentRow(place: Place, agent: OutsideAgent, admin: Boolean, open: ()
                     Txt(agent.address, Type.body, colours.secondary, maxLines = 1)
                 }
             }
-            val line = listOfNotNull(agent.reachWords, agent.ownerHandle.takeIf { admin && it.isNotEmpty() }, agent.answerWords)
+            val line = listOfNotNull(agent.reachWords, agent.ownerHandle.takeIf { admin && it.isNotEmpty() }?.let { "for\u00A0$it" }, agent.answerWords)
             Txt(line.joinToString(" · "), Type.footnote, colours.secondary)
         }
         Spacer(Modifier.width(10.dp))
@@ -142,7 +142,7 @@ private fun KeyOnce(made: MadeKey) {
         row {
             FormRow(it) {
                 Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Txt("Key for ${made.address}.", Type.body.weight(FontWeight.SemiBold))
+                    Txt("Key for ${made.address}", Type.body.weight(FontWeight.SemiBold))
                     SelectionContainer { Txt(made.key, Type.footnote.mono(), colours.secondary) }
                 }
                 Spacer(Modifier.width(10.dp))
