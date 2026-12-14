@@ -215,9 +215,10 @@ async fn receive(
         return StatusCode::OK.into_response();
     }
     let place = app.hook_limits.handling.take(&id);
-    if place.is_none() && !run_event {
-        let n = queue::HANDLING_PER_ENDPOINT;
-        tracing::warn!(endpoint = %endpoint.label, "{n} deliveries still being handled; refused with a 503");
+    if place.is_none() && !(signed && queue::always_taken(&headers)) {
+        let (n, kind) = (queue::HANDLING_PER_ENDPOINT, queue::kind(&headers));
+        let delivery = header(&headers, "x-github-delivery").unwrap_or("none");
+        tracing::warn!(endpoint = %endpoint.label, %kind, %delivery, "{n} deliveries still being handled; refused with a 503");
         return busy("too many of this endpoint's deliveries were still being handled");
     }
     let running = circleci::job_delivery(&endpoint, &headers, &query, &body);

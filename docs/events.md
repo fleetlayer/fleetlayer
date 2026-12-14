@@ -238,11 +238,14 @@ commit's runs from them. Give a GitHub organisation's endpoint its secret.
 
 **A busy database.** A delivery is answered at once and read in the background. If the control plane's database is
 too busy to find the endpoint within 5 seconds (well inside GitHub's 10), the sender gets a 503 that says so, with
-`Retry-After`: senders that retry send it again, and a GitHub delivery that failed can be sent again from the
-webhook's Recent Deliveries (or by a job that redelivers failed ones).
+`Retry-After`. Senders that retry send it again. GitHub doesn't retry: send a failed delivery again from the
+webhook's Recent Deliveries.
 
 **A backlog.** An endpoint has at most 64 deliveries being handled at once. Past that, the next gets the same 503
-instead of waiting in memory, except a CI run's own event, which is always taken.
+instead of waiting in memory, and the control plane's log names its delivery ID and event type so you can send it again.
+An endpoint with a signing secret still takes every CI run's own event, pull request and merge group. An
+organisation's webhook is one endpoint for every repository in it, so one busy repository can fill the places for the
+others.
 
 ## People: mentions and shares
 

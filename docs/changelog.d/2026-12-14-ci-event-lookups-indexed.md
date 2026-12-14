@@ -5,4 +5,5 @@
 - A CircleCI status for a commit nobody waits on no longer waits for the commits lock. A burst of statuses for one
   commit runs one check for its approval job, not one per status.
 - An endpoint handles at most 64 deliveries at once. The next one gets a 503 that says why, so it isn't held in memory
-  ([events](events.md)). A CI run's own event is always taken.
+  ([events](events.md)). The log names the refused delivery's ID and event type. An endpoint with a signing secret
+  still takes every CI run's own event, pull request and merge group.
