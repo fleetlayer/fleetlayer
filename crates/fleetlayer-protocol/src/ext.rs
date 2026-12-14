@@ -1483,6 +1483,10 @@ pub fn frame_ends(token: &str) -> String {
     format!("[outside data {token} ends]")
 }
 
+/// `_meta` key of a delivery the node may type in itself: a harness that could only hold it for later (an idle agy)
+/// declines it with `NO_CHANNEL`, so the node types it in and wakes the session.
+pub const MAY_TYPE_META: &str = "fleetlayer.dev/mayType";
+
 /// `_meta` for a delivery whose text holds outside data framed with `token`.
 pub fn outside_meta(token: &str) -> serde_json::Value {
     serde_json::json!({"fleetlayer.dev/outsideData": {

@@ -1,6 +1,6 @@
 # ACP agents with no terminal
 
-Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) over stdio (Gemini CLI, Zed's
+Any agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com) over stdio (the Antigravity CLI, Gemini CLI, Zed's
 claude-code-acp, codex-acp, goose, OpenCode) can run as a Fleetlayer session with no terminal at all: started by the
 node, driven from the dashboard, the phone app and other sessions, with its permission prompts answered from wherever
 you are. It's a choice you make per start or per machine; sessions in herdr, tmux or Rex stay exactly as they are.
@@ -20,6 +20,7 @@ plugins:
     command: fleetlayer-acp
     config:
       agents:
+        agy-acp: { program: agy, args: [acp] }
         gemini-acp: { program: gemini, args: [--experimental-acp] }
         codex-acp: { program: codex-acp }
         claude-acp: { program: claude-code-acp, mode: default }

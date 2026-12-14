@@ -1961,7 +1961,7 @@ fn offers_interrupt(shown: &str, harness: &str) -> bool {
 fn interrupt_keys(harness: &str) -> (&'static [&'static str], Vec<KeyStep>) {
     let esc = || KeyStep::Key("esc".into());
     match harness {
-        "gemini" => (&["esc to cancel"], vec![esc()]),
+        "gemini" | "agy" => (&["esc to cancel"], vec![esc()]),
         "opencode" => (&["esc interrupt", "esc again to interrupt"], vec![esc(), esc()]),
         _ => (&["esc to interrupt"], vec![esc()]),
     }
@@ -3324,6 +3324,7 @@ mod tests {
         // Codex: the hint is enough, its input box isn't read. Each harness has its own hint.
         assert_eq!(stoppable("• Working (3s • esc to interrupt)\n› \n", "codex"), Ok(()));
         assert_eq!(stoppable("⠋ Thinking (esc to cancel, 12s)\n> \n", "gemini"), Ok(()));
+        assert_eq!(stoppable("⠋ Working (esc to cancel)\n", "agy"), Ok(()));
         assert!(stoppable("⠋ Thinking (esc to cancel, 12s)\n> \n", "pi").is_err());
         assert_eq!(stoppable("working · esc interrupt\n", "opencode"), Ok(()));
         assert_eq!(interrupt_keys("opencode").1.len(), 2);

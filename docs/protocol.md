@@ -1701,6 +1701,10 @@ A message from another session, a webhook or the runner reaches a session throug
   line, and other control characters show as U+FFFD. Names shown as Fleetlayer's own words (a sender's label, a
   channel, a kind, a source) are one line each: `link/send` refuses a sender label or name with a control character
   or a line break, or longer than 128 characters, and the node shows any other name with those characters replaced.
+- **`fleetlayer.dev/mayType`** is `true` in `_meta` when the node may type the message into the session's terminal
+  itself (the harness's `typing` in `node.yaml`, else the node's `typing_fallback`, and a session manager runs the
+  session). A harness that could only hold the message for later (the Antigravity CLI while it's idle) answers
+  `NO_CHANNEL` instead, so the node types it in and wakes the session. Without the key, it holds the message.
 - **The node builds the text for each route.** `text` is what a channel that doesn't name the sender shows (typed
   into a terminal, a shim's channel): for a message it starts with "Message from planning (laptop) via Fleetlayer:", so
   the words can't pass for the person's. There's no line saying how to reply: the label `<tab> (<node>)` names the

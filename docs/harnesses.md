@@ -1,4 +1,4 @@
-# Harnesses: Claude Code, Codex, pi, OpenCode, Gemini CLI, Cursor, Aider
+# Harnesses: Claude Code, Codex, pi, OpenCode, Antigravity CLI, Gemini CLI, Cursor, Aider
 
 A harness is the agent program in a session: Claude Code, Codex, pi and the rest. Fleetlayer works with a session in
 two layers:
@@ -18,7 +18,8 @@ two layers:
 | **Codex** | its own API, through its app-server daemon, steered into a running turn | yes | approvals and questions, with their choices, answered from anywhere | yes (its rollout), with subagents | yes, `--model`, `--effort` | `fleetlayer-harness codex`, Codex's app-server daemon |
 | **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialogs (select, confirm, input), answered from anywhere | yes: the branch it's on, with its compactions | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
 | **OpenCode** | its own API (`session.promptAsync`), shown in the TUI | yes | permissions (answered from anywhere, through its plugin API: allow once, always allow, reject) and questions (answered in its terminal), with the command | yes | yes, `--model` | `fleetlayer-harness opencode`, an OpenCode plugin |
-| **Gemini CLI** | typed in, where herdr recognises it ([below](#how-each-is-reached)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
+| **Antigravity CLI** | through its Stop hook while it works; an idle session is typed into where the node allows typing, and otherwise keeps the message for its next turn; `agy-acp` takes messages at any time ([below](#how-each-is-reached)) | yes | from the screen | yes | yes, `--model`, `--effort` | `fleetlayer-harness agy`, agy's hooks |
+| **Gemini CLI** (replaced by the Antigravity CLI) | typed in, where herdr recognises it ([below](#how-each-is-reached)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
 | **Cursor's CLI** | typed in | yes | from the screen | yes | yes, `--model` | `fleetlayer-harness cursor`, Cursor's hooks |
 | **oh-my-pi** | typed in | yes | from the screen | no | yes, `--model`, `--effort` | the session manager |
 | **Aider** | not yet | not yet | not yet | not yet | not yet | see [below](#aider) |
@@ -85,6 +86,7 @@ message isn't held up; text someone typed in the terminal is left alone, and the
 | **Codex** | steered into the running turn through its daemon (`turn/steer`), as its Enter does | through its daemon (`turn/interrupt`), with or without a pane; without the plugin, Esc (`esc to interrupt`) | steers what waits in its daemon's queue into the running turn (`thread/queue/delete`, then `turn/steer`; a new turn if it ended meanwhile) | what other clients (the Codex app) put in its daemon's queue (`thread/queue/list`, `meta.queued`); never its TUI's Tab queue, which only the TUI holds | no: a say steers, so none of a person's Fleetlayer messages waits there |
 | **pi** | its own API steers it, a person's message too: taken in after the tool calls running now | Esc (`esc to interrupt`); queued messages go back to its editor | none | yes, from its extension (`meta.queued`) | no: pi's extension API can't change its queue |
 | **OpenCode** | its own API (messages from sessions); a person's waits until idle | Esc twice (`esc interrupt`); queued prompts stay parked | none (Enter on an empty prompt steers the first queued one) | yes, from its plugin (`meta.queued`): the messages that came while it worked, until the next answer takes them in | no |
+| **Antigravity CLI** | kept, and handed over by its Stop hook when the turn ends | Esc (`esc to cancel`) | none | yes, from its plugin (`meta.queued`): what waits for the Stop hook | no |
 | **Gemini CLI** | waits until idle (in its terminal, Enter queues) | Esc (`esc to cancel`); the queue is kept and sent when idle | none | no: it shows only in its terminal ("Queued (press ↑ to edit)"); no hook or file has it until it runs | no |
 | **Cursor, oh-my-pi** | waits until idle | Esc, where its screen offers it | none | no | no |
 
@@ -110,6 +112,7 @@ person's own servers and never written into their config.
 | **OpenCode** | not yet | it takes servers from the `OPENCODE_CONFIG_CONTENT` environment variable, which a start can't set yet |
 | **pi** | yes | `-e` with a small extension the node writes (`~/.local/state/fleetlayer/harness/pi-mcp.ts`) that calls `registerMcpServer` and passes on the session's address and the node's socket (pi gives a server only a minimal environment), on every start and resume |
 | **oh-my-pi** | not yet | a plugin folder with a `.mcp.json` (`omp --plugin-dir <folder>`) |
+| **Antigravity CLI** | no | no flag adds a server for one session; add `fleetlayer mcp serve` to `~/.gemini/config/mcp_config.json` yourself |
 | **Gemini CLI** | no | no flag or variable adds a server for one session; add `fleetlayer mcp serve` to its settings yourself |
 | **Cursor's CLI** | no | no flag or variable adds a server for one session |
 
@@ -136,6 +139,10 @@ plugins:
   - name: opencode
     command: fleetlayer-harness
     args: [opencode]
+  - name: agy
+    command: fleetlayer-harness
+    args: [agy]
+    grants: [reading.publish]   # its account's usage
   - name: gemini
     command: fleetlayer-harness
     args: [gemini]
@@ -149,7 +156,7 @@ its plugin says so: its health names the missing plugin, so the Machines page sh
 explains it in the phone app and on the dashboard. Without the plugin, Fleetlayer can't read the session's transcript,
 get messages to it through the agent's own channel, or answer its approvals from elsewhere. What each one installs, and how to take it out
 again, is on each one's page: [pi](plugins/pi.md), [Codex](plugins/codex.md), [OpenCode](plugins/opencode.md),
-[Gemini CLI](plugins/gemini.md) and [Cursor](plugins/cursor.md). Start a session with one:
+[Antigravity CLI](plugins/agy.md), [Gemini CLI](plugins/gemini.md) and [Cursor](plugins/cursor.md). Start a session with one:
 
 ```sh
 fleetlayer session start --tab review --cwd ~/src/app --harness opencode --model anthropic/claude-sonnet-5-5 --prompt "…"
@@ -291,7 +298,17 @@ yet is typed in (where the node's `typing_fallback` allows it); every message af
 SQLite; the plugin reads them with `opencode export`. Tested with OpenCode 1.19; OpenCode 2 (in beta) has a new plugin
 API that the shim doesn't speak yet.
 
-**Gemini CLI.** Gemini CLI has hooks like Claude Code's, and the plugin adds a few to `~/.gemini/settings.json`:
+**Antigravity CLI.** agy is Google's agent CLI, and it replaces Gemini CLI. The plugin adds a set of hooks to
+`~/.gemini/config/hooks.json`: they report each conversation, its folder, its turns and its transcript. agy takes no
+message from outside its terminal, but its Stop hook can tell it to carry on. So a message that comes while it works
+is kept and handed over when the turn ends, and agy answers it in the same turn. A message to an idle session is typed
+in to wake it where the node allows typing for agy; where it doesn't, the message is kept for that session's next
+turn, and the sender is told so. For sessions that must take messages at
+any time, run agy through the [ACP plugin](plugins/acp.md) (`agy-acp`, below): `agy --conversation <id>` opens such a
+conversation in agy's terminal later. The plugin also reads agy's quotas (`agy usage`) into an `agy.usage` reading.
+
+**Gemini CLI.** Google is replacing Gemini CLI with the Antigravity CLI. The plugin keeps working for people still on
+it. Gemini CLI has hooks like Claude Code's, and the plugin adds a few to `~/.gemini/settings.json`:
 they report each session, its transcript and its permission prompts. Gemini CLI takes no message into a running
 session from outside, so the node types messages in. herdr doesn't recognise Gemini CLI's process on every system
 (it runs as `node`), and then shows no agent in that pane at all. For such a pane the hooks report the session's state
@@ -307,13 +324,13 @@ documented hooks and the files it documents.
 ### ACP
 
 Fleetlayer's plugin protocol is built on the [Agent Client Protocol](https://agentclientprotocol.com), and OpenCode
-(`opencode acp`), Gemini CLI (`gemini --acp`), Cursor's CLI (`agent acp`) and oh-my-pi (`omp acp`) all speak it as
+(`opencode acp`), the Antigravity CLI (`agy acp`), Gemini CLI (`gemini --acp`), Cursor's CLI (`agent acp`) and oh-my-pi (`omp acp`) all speak it as
 agents. ACP gives a session to the program that started it, over that program's stdin: it can't reach a session a
 person runs in their terminal. So ACP fits sessions with no terminal at all, started and driven by the node itself:
 that's the [ACP plugin](plugins/acp.md), which runs any such agent as a session (`--harness gemini-acp`), in a host
 that outlives the node, with messages, a queue, Stop, Send now, permission prompts and a transcript. It's a choice per
 start or per machine; the agents' terminal sessions keep working through their own plugins. Sessions stored that way
-stay the harness's own: Gemini CLI and OpenCode resume them in their TUI.
+stay the harness's own: the Antigravity CLI, Gemini CLI and OpenCode resume them in their TUI.
 
 ### Aider
 
@@ -326,5 +343,5 @@ Not planned until someone asks.
 ## Licences
 
 Fleetlayer's plugins use each harness's public interfaces only: its CLI flags, hooks, plugin or extension API and the
-files it documents. pi, OpenCode and oh-my-pi are MIT, Gemini CLI and Aider Apache-2.0, Codex Apache-2.0; Claude
-Code and Cursor's CLI are closed source.
+files it documents. pi, OpenCode and oh-my-pi are MIT, Gemini CLI and Aider Apache-2.0, Codex Apache-2.0; the Antigravity
+CLI, Claude Code and Cursor's CLI are closed source.

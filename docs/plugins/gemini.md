@@ -1,5 +1,8 @@
 # Gemini CLI
 
+Google is replacing Gemini CLI with the [Antigravity CLI](agy.md), which has a plugin of its own. This one keeps
+working for people still on Gemini CLI.
+
 The harness plugin for [Gemini CLI](https://github.com/google-gemini/gemini-cli): Gemini CLI's sessions in your fleet
 with their status and prompts, through its hooks, and transcripts in Fleetlayer's shape. Messages to a Gemini CLI
 session are typed into its pane by the session manager (herdr). It's `fleetlayer-harness gemini`, which ships with
