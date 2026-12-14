@@ -1490,6 +1490,11 @@ pub fn frame_ends(token: &str) -> String {
 /// declines it with `NO_CHANNEL`, so the node types it in and wakes the session.
 pub const MAY_TYPE_META: &str = "fleetlayer.dev/mayType";
 
+/// `_meta` key beside [`MAY_TYPE_META`]: when the session's terminal shows it waiting for input (idle or done), the
+/// time it started waiting. A harness that follows turns by hooks (agy) sees from it a turn that ended without its
+/// end hook (an interrupt), and declines the message so the node types it in.
+pub const IDLE_SINCE_META: &str = "fleetlayer.dev/idleSince";
+
 /// `_meta` for a delivery whose text holds outside data framed with `token`.
 pub fn outside_meta(token: &str) -> serde_json::Value {
     serde_json::json!({"fleetlayer.dev/outsideData": {

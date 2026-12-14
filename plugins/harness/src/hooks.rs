@@ -296,6 +296,10 @@ pub struct Tracked {
     /// The Antigravity CLI: whether a turn is running (from its first model call to its Stop hook).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub working: bool,
+    /// The Antigravity CLI: its latest model call (`PreInvocation`). A terminal that shows the session waiting for
+    /// input since a later time means its turn ended without a Stop hook: an interrupt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoked_at: Option<Timestamp>,
     /// The Antigravity CLI: messages waiting for the end of the turn, when its Stop hook takes them in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending: Vec<Pending>,
@@ -395,7 +399,10 @@ impl Tracker {
         s.pid = fl["pid"].as_u64().and_then(|p| u32::try_from(p).ok()).or(s.pid);
         s.address = fl["address"].as_str().map(str::to_string).or(s.address.take());
         match event {
-            "PreInvocation" => s.working = true,
+            "PreInvocation" => {
+                s.working = true;
+                s.invoked_at = Some(now);
+            }
             "Stop" => s.working = false,
             _ => {}
         }
