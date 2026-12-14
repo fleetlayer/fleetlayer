@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 // Modified by Fleetlayer (2026): a tab Chrome detached attaches again as the same tab (sc-11973), and onDetach carries
-// the real reason.
+// the real reason; the client can let go of a tab (sc-12203).
 
 
 import type { Channel, ClientChannel } from './channel';
@@ -113,6 +113,12 @@ export class ProtocolV2Channel implements ClientChannel {
           }
         }
         this._tab(params[0]);
+        return;
+      }
+      case 'Fleetlayer.releaseTab': {
+        // Fleetlayer (sc-12203): the node's browser bridge lets go of a tab it left open for the person. The session
+        // checks the tab is the client's; its detach (`released`) reaches the client as chrome.debugger.onDetach.
+        await this._sendCdp('Fleetlayer.releaseTab', { tabId: params[0]?.tabId });
         return;
       }
       case 'chrome.debugger.sendCommand': {

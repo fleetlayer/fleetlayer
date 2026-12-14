@@ -547,6 +547,18 @@ opener_.proc.kill();
   check(!back.error, `once it has gone, the client attaches the same tab (${back.error ?? 'ok'})`);
   const read = await call('chrome.debugger.sendCommand', [{ tabId }, 'Runtime.evaluate', { expression: 'location.pathname', returnByValue: true }]);
   check(read.result?.result?.value === '/shop/fill', `and reads its page (${JSON.stringify(read.result ?? read.error)})`);
+  // The bridge lets go of a tab it left open for the person (sc-12203): the extension lets go of it too, so it stays
+  // open, out of the agent's group and no agent's, and the client can't attach it again.
+  const released = await call('Fleetlayer.releaseTab', [{ tabId }]);
+  check(!released.error, `the client lets go of its tab (${released.error ?? 'ok'})`);
+  await until('the release', () => events.find(e => e.method === 'chrome.debugger.onDetach' && e.params[0]?.tabId === tabId && e.params[1] === 'released'));
+  const kept = await manage.evaluate(id => chrome.tabs.get(id), tabId);
+  const keptContext = await ask(tabId);
+  check(kept.groupId < 0 && !keptContext.session, `the tab stays open, in no group and no agent's (${kept.groupId} ${JSON.stringify(keptContext)})`);
+  const again = await call('chrome.debugger.attach', [{ tabId }, '1.3']);
+  check(!!again.error, `the client can't attach it again (${again.error ?? 'attached'})`);
+  const notMine = await call('Fleetlayer.releaseTab', [{ tabId: manageTab.id }]);
+  check(!!notMine.error, `nor let go of a tab that isn't its own (${notMine.error ?? 'let go'})`);
   ws.close();
   relay.close();
 }
