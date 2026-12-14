@@ -1,13 +1,15 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.NewSessionForm
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.clickable
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.layout.Arrangement
 import ai.fleetlayer.mobile.core.Copy
 import ai.fleetlayer.mobile.app.Waits
 import androidx.compose.foundation.layout.Box
@@ -250,12 +252,18 @@ private fun WaitsAt(waits: Waits) {
             append(waits.words, at + waits.command.length, waits.words.length)
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val copy = {
+        clipboard.setText(AnnotatedString(waits.command))
+        copied = true
+    }
+    Column {
         BasicText(text, style = Type.footnote.copy(color = colours.secondary))
-        MiniButton(if (copied) Copy.Common.copied else Copy.Common.copy) {
-            clipboard.setText(AnnotatedString(waits.command))
-            copied = true
-        }
+        // The pill is small; the space a finger can hit around it is 48 by 48 (craftsman, 14 Dec).
+        Box(
+            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = copy),
+            contentAlignment = Alignment.CenterStart,
+        ) { MiniButton(if (copied) Copy.Common.copied else Copy.Common.copy, action = copy) }
     }
 }
 
