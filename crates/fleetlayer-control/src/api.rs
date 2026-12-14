@@ -507,6 +507,17 @@ pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Res
     crate::parents::link_sessions(&mut sessions, &crate::parents::all(app, tenant).await?);
     crate::pausing::mark_sessions(app, tenant, &mut sessions).await?;
     crate::icon_rules::apply(&app.db, tenant, &mut sessions).await?;
+    // The account rotation's latest move of each session, while its event is kept (sc-12966).
+    let moves = crate::status::latest_moves(&app.db, tenant).await?;
+    for s in sessions.iter_mut().filter(|_| !moves.is_empty()) {
+        let key = (
+            s["node"].as_str().unwrap_or_default().to_string(),
+            s["sessionId"].as_str().unwrap_or_default().to_string(),
+        );
+        if let Some(m) = moves.get(&key) {
+            s["moved"] = m.clone();
+        }
+    }
     let mut out = json!({"nodes": nodes, "sessions": sessions});
     if crate::summaries::sealed() {
         // Nodes seal summaries while this is on (docs/envelopes.md).
