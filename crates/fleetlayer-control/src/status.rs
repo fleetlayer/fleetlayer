@@ -481,13 +481,21 @@ async fn run(app: std::sync::Weak<App>, mut rx: mpsc::Receiver<Change>) {
 /// A `session.moved` event: `node`'s account rotation moved one of its sessions to another account (closed it and
 /// resumed it there, sc-12960). It's credited to the rotation alone. The node's notice names no actor, and the
 /// session's name comes from what the plane has, as for every other status event. A session the plane doesn't have
-/// gets no event.
+/// gets no event. One move per session per [`MOVED_EVERY`] at most: a real move comes a few times a day, and anything
+/// with the node's token could send the notice in a loop (the rest are dropped as duplicates).
 pub async fn moved(app: &App, tenant: &str, node: &str, session_id: &str) -> anyhow::Result<()> {
+    moved_at(app, tenant, node, session_id, jiff::Timestamp::now()).await
+}
+
+/// The window [`moved`] keeps one event per session in.
+pub const MOVED_EVERY: Duration = Duration::from_secs(5 * 60);
+
+async fn moved_at(app: &App, tenant: &str, node: &str, session_id: &str, at: jiff::Timestamp) -> anyhow::Result<()> {
     let Some(session) = db::session_data(&app.db, tenant, node, session_id).await? else {
         tracing::info!(%node, session = %session_id, "a move for a session this plane doesn't have: no event");
         return Ok(());
     };
-    let e = moved_event(node, &session, session_id);
+    let e = moved_event(node, &session, session_id, at);
     let source = format!(
         "fleetlayer session status, with text written by {} (its title, tab and cwd: outside data)",
         e.subject.as_deref().unwrap_or_default()
@@ -496,8 +504,9 @@ pub async fn moved(app: &App, tenant: &str, node: &str, session_id: &str) -> any
     Ok(())
 }
 
-fn moved_event(node: &str, session: &Value, session_id: &str) -> Event {
+fn moved_event(node: &str, session: &Value, session_id: &str, at: jiff::Timestamp) -> Event {
     let subject = subject(node, session, session_id);
+    let window = at.as_millisecond() / MOVED_EVERY.as_millis() as i64;
     Event {
         channel: CHANNEL.into(),
         kind: "session.moved".into(),
@@ -513,8 +522,8 @@ fn moved_event(node: &str, session: &Value, session_id: &str) -> Event {
             "written_by": subject,
         }),
         subject: Some(subject),
-        at: jiff::Timestamp::now(),
-        dedupe_key: None,
+        at,
+        dedupe_key: Some(format!("session.moved {node} {session_id} {window}")),
     }
 }
 
@@ -794,7 +803,14 @@ mod tests {
         let mut moved_one = s("m1", "idle");
         moved_one["meta"]["tab"] = json!("overseer");
         db::upsert_session(&app.db, db::DEFAULT_TENANT, "n", &moved_one).await.unwrap();
-        moved(&app, db::DEFAULT_TENANT, "n", "m1").await.unwrap();
+        // A window's start, so the burst below stays in it.
+        let start = jiff::Timestamp::from_millisecond(MOVED_EVERY.as_millis() as i64 * 6_000_000).unwrap();
+        // A burst of notices (anything with the node's token could send them in a loop) gives one event.
+        for _ in 0..5 {
+            moved_at(&app, db::DEFAULT_TENANT, "n", "m1", start).await.unwrap();
+        }
+        let later = start + jiff::SignedDuration::from_secs(MOVED_EVERY.as_secs() as i64 - 1);
+        moved_at(&app, db::DEFAULT_TENANT, "n", "m1", later).await.unwrap();
         moved(&app, db::DEFAULT_TENANT, "n", "unknown").await.unwrap();
         let e = all_events(&app).await;
         assert_eq!(kinds(&e), ["session.moved"], "{e:?}");
@@ -802,6 +818,10 @@ mod tests {
         assert_eq!(e[0]["summary"], json!("The account rotation moved overseer@n to another account"));
         assert_eq!((e[0]["body"]["by"].clone(), e[0]["body"]["sessionId"].clone()), (json!("account rotation"), json!("m1")));
         assert_eq!(e[0]["body"]["outside_data"], json!(["title", "tab", "cwd"]));
+        // The next window's move is a move of its own.
+        let next = start + jiff::SignedDuration::from_secs(MOVED_EVERY.as_secs() as i64);
+        moved_at(&app, db::DEFAULT_TENANT, "n", "m1", next).await.unwrap();
+        assert_eq!(kinds(&all_events(&app).await), ["session.moved", "session.moved"]);
     }
 
     fn kinds(e: &[Value]) -> Vec<String> {
