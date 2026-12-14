@@ -65,6 +65,7 @@ pub(super) static SECTIONS: &[Section] = &[
             tab(Page::People, "People", "/people"),
             tab(Page::Teams, "Teams", "/teams"),
             tab(Page::Guests, "Guests", "/guests"),
+            tab(Page::Outside, "Outside agents", "/outside-agents"),
             tab(Page::Rules, "Rules", "/rules"),
             tab(Page::Access, "Access", "/access"),
         ],

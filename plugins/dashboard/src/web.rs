@@ -22,6 +22,7 @@ use crate::waiting::{Counts, with_counts};
 
 pub(crate) mod act;
 mod approve;
+mod outside;
 mod sections;
 mod signin;
 mod timing;
@@ -529,7 +530,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/people", get(page_people))
         .route("/teams", get(page_teams))
         .route("/rules", get(page_rules))
-        .route("/guests", get(page_guests));
+        .route("/guests", get(page_guests))
+        .route(outside::HERE, get(page_outside));
     // Everything that changes something, and the pages that exist only to do that. A view-only dashboard doesn't
     // serve them at all: they answer 404 (or 405 where a page of the same path is read).
     let writes = Router::new()
@@ -564,7 +566,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/start", post(start_session))
         .route("/_/people/{action}", post(people_change))
         .route("/_/guests/{name}/decline", post(guest_decline))
-        .route("/_/guests/{name}/promote", post(guest_promote));
+        .route("/_/guests/{name}/promote", post(guest_promote))
+        .route("/_/outside-agents/add", post(outside::add))
+        .route("/_/outside-agents/{address}/key", post(outside::key))
+        .route("/_/outside-agents/{address}/remove", post(outside::remove))
+        .route("/_/outside-agents/{address}/clear", post(outside::clear));
     let routes = if app.view_only { reads } else { reads.merge(writes) };
     routes
         .fallback(not_found)
@@ -703,6 +709,7 @@ pub(crate) enum Page {
     Teams,
     Rules,
     Guests,
+    Outside,
 }
 
 const NAV: &[(Page, &str, &str)] = &[
@@ -724,6 +731,7 @@ const NAV: &[(Page, &str, &str)] = &[
     (Page::Teams, "/teams", "Teams"),
     (Page::Rules, "/rules", "Rules"),
     (Page::Guests, "/guests", "Guests"),
+    (Page::Outside, outside::HERE, "Outside agents"),
 ];
 
 #[derive(Deserialize, Default)]
@@ -786,6 +794,9 @@ struct PageQuery {
     /// The Guests page with this guest's notes unfolded.
     #[serde(default)]
     notes: Option<String>,
+    /// Outside agents with this agent's answers open.
+    #[serde(default)]
+    inbox: Option<String>,
 }
 
 pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
@@ -1083,6 +1094,10 @@ async fn page_guests(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Guests).await
 }
 
+async fn page_outside(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Outside).await
+}
+
 async fn page_readings(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Readings).await
 }
@@ -1264,6 +1279,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
                 if which == Page::People && q.fragment.is_none() { app.take_flash(&v.csrf).await } else { None };
             admin_page(&app, &v, which, invite.as_deref(), path, q.notes.as_deref()).await
         }
+        Page::Outside => outside::page(&app, &v, q.inbox.as_deref()).await,
     };
     // The note about hidden machines belongs to the pages that list machines, not to Usage.
     let hidden = hidden.filter(|h| which != Page::Usage || !h.contains("machine"));
