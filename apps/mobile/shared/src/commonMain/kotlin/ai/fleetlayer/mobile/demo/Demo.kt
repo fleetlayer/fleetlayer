@@ -1198,6 +1198,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             ).also { m -> DEMO_DOING[tab]?.let { m["summary"] = JsonPrimitive(it) } }
         }
         val sessions = mutableListOf(session("server", "planning", if (working) "working" else "idle", 1, 60.seconds))
+        // The account rotation moved it to another account (sc-12967) between its last two turns ([history] has an item
+        // every 4 minutes, the last 4 minutes before launch).
+        sessions[0]["moved"] = obj("at" to time(launched - 1080.seconds), "by" to "account rotation")
         val names = listOf("billing", "search", "docs", "release", "onboarding", "api", "mobile", "infra", "support", "design")
         for ((i, name) in names.withIndex()) {
             sessions += session(if (i % 2 == 0) "server" else "studio", name, listOf("done", "idle", "working")[i % 3], i + 2, (i * 900 + 240).seconds, unread = i % 4 == 0)

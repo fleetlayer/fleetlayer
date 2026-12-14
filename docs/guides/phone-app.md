@@ -330,6 +330,16 @@ refused. A refusal (another session has the name, the person may not start a ses
 sheet in the fleet's words. `ui/RenameSheet.kt`, `Chats.rename`; the made-up onboarding session renames, and refuses
 `docs` and `api`.
 
+## A session the account rotation moved
+
+When the account rotation moves a session to another Claude account (sc-12967), the conversation says so where it
+happened: "Moved to another account by the account rotation", then the time. The line sits between what came before
+the move and what came after, as a finished turn's time does. The app reads the session's `moved` field in `/v1/fleet`
+(`{at, by}`, the latest move only, kept for the 7 days the control plane keeps `session.status` events). A move older
+than everything loaded waits until older messages load, so the line never sits at the top by mistake. The words are in
+the copy deck (`[session.moved]`), shared with the dashboard. `Chats.makeEntries`, `ChatEntry.Kind.Moved`; the made-up
+planning session was moved between its last two turns.
+
 ## Running a session's slash commands
 
 A session's menu has **Commands** (sc-10689) when its node lists the slash commands that can be typed into it

@@ -113,6 +113,10 @@ public enum Copy {
     public enum Session {
         public static func everyOnMachine(machine: String) -> String { "every session on \(machine)" }
         public static func onMachine(name: String, machine: String) -> String { "\(name) on \(machine)" }
+        public enum Moved {
+            public static func by(who: String) -> String { "Moved to another account by \(who)" }
+            public static let byRotation = "Moved to another account by the account rotation"
+        }
     }
     public enum Status {
         public static let finished = "Finished"

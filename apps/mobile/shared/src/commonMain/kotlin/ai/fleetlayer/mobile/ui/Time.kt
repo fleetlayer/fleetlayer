@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.core.Copy
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Session
 import kotlin.math.abs
@@ -63,6 +64,25 @@ fun doneAt(at: Instant, now: Instant = DisplayClock.now): String {
 /** How long ago a turn ended, as Claude Code writes it: "just now", "2h ago". */
 internal fun doneAgo(at: Instant, now: Instant): String =
     if (abs((now - at).inWholeSeconds) < 60) "just now" else englishRelativeShort(at, now)
+
+/**
+ * Where a session moved to another Claude account (sc-12967): who moved it and when, the time as a finished turn's.
+ * The account rotation is the only mover today, so a move that names nobody is its.
+ */
+fun movedLine(by: String?, at: Instant, now: Instant = DisplayClock.now): String {
+    val time = when {
+        sameDay(at, now) -> clockTime(at, weekday = false)
+        now - at < 6.days -> clockTime(at, weekday = true)
+        else -> dateAndTime(at)
+    }
+    return "${movedBy(by)} · $time"
+}
+
+/** Who moved a session, in words: the account rotation unless the move names someone else. */
+fun movedBy(by: String?): String = if (by == null || by == ACCOUNT_ROTATION) Copy.Session.Moved.byRotation else Copy.Session.Moved.by(by)
+
+/** The control plane's name for the account rotation, in a move's `by`. */
+const val ACCOUNT_ROTATION = "account rotation"
 
 /** A paused session's line: that usage ran low, and when it carries on if the fleet can tell. */
 fun paused(pause: Session.UsagePause, now: Instant = DisplayClock.now): String {
