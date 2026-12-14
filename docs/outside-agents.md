@@ -166,7 +166,9 @@ answers.
 
 On a fleet with sealed session names, the plane sends each node its outside agents' addresses when the node links,
 and again within 30 seconds of a change. A node sends a message to one of them unsealed, since there's no node to seal
-it to. The sender still goes by its session ID, never its name.
+it to, so the plane can read messages to outside agents (it keeps them in the agent's inbox). The sender still goes
+by its session ID, never its name. A node never sends unsealed to an address on itself or on any node whose keys it
+holds, whatever the plane lists.
 
 The person can read the inbox too:
 

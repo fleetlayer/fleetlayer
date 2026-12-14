@@ -25,7 +25,6 @@ CREATE TABLE outside_waiting (
     to_address TEXT NOT NULL,
     text TEXT NOT NULL,
     until INTEGER NOT NULL,
-    woken INTEGER NOT NULL DEFAULT 0,
     at INTEGER NOT NULL
 );
 CREATE INDEX outside_waiting_agent ON outside_waiting (agent_id);
