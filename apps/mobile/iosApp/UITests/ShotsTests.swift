@@ -101,7 +101,8 @@ final class ShotsTests: XCTestCase {
         // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
         // Then a start still waiting for its answer: Start's spinner.
         Screen(name: "new-session-setup", arguments: ["-demoPage", "new.setup"], shows: "finish setup there"),
-        Screen(name: "new-session-starting", arguments: ["-demoPage", "new.starting"], shows: "Starting"),
+        // "Starting" is the spinner's label, never drawn: the picture is checked for the sheet's own words.
+        Screen(name: "new-session-starting", arguments: ["-demoPage", "new.starting"], shows: "Starting", reads: ["New Session"]),
         Screen(name: "rename", arguments: ["-demoExtras", "-place.sessions", "onboarding-1@server", "-demoPage", "rename"], shows: "On server"),
         Screen(
             name: "prompt-form", arguments: ["-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"],
@@ -203,7 +204,11 @@ final class ShotsTests: XCTestCase {
         guard (try? VNImageRequestHandler(data: png).perform([request])) != nil else { return true }
         let squash = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
         let seen = squash((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " "))
-        return seen.contains(squash(text))
+        if seen.contains(squash(text)) { return true }
+        // Missed in its part: the whole picture before refusing it. An element's frame can be its card's or a moment
+        // old, and a short read of grey words misses (#543's first full run: needs-you-ended-dark). Only a miss pays
+        // for the whole read.
+        return request.regionOfInterest != CGRect(x: 0, y: 0, width: 1, height: 1) && pictured(png, text, at: .zero, on: .zero)
     }
 
     /** Whether `text` is on the screen now. */
