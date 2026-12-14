@@ -427,6 +427,17 @@ plugins. With an access policy, a rule must let `-@<node>` `publish` to `channel
 Subscribe the session that looks after your machines to it, or route
 it to your alerts room.
 
+## Sessions a move left closed: `accounts`
+
+A node moves a Claude Code session off a full account by closing it and resuming it on another
+([Harnesses](harnesses.md)). When the resume fails twice, the node publishes `accounts.resume_failed` on `accounts`,
+marked as trouble (`severity: error`), so it reaches a subscriber, or the channel's fallback, or the fleet's trouble
+fallback. The subject is `<session id>@<node>`. The body has `node`, `sessionId`, `tab`, `error` and `command`, the
+command that resumes it (`fleetlayer session resume <id>`). With [session names sealed](envelopes.md#sealed-session-names),
+`tab` and `error` are left out, since the error can name the tab. The node publishes as itself (`-@<node>`): with an
+access policy, a rule must let it `publish` to `channel:accounts`. Subscribe the session that looks after your
+machines (`fleetlayer subscribe accounts`).
+
 ## Tokens kept from agents: `browser`
 
 When a shared browser's node redacts text shaped like a credential from what a page showed an agent

@@ -44,8 +44,14 @@ Claude Code's usage-limit menu ("You've hit your weekly limit · resets …", th
 "Wait here, then continue automatically") shows as a question with those two options and the limit as its warning,
 answered from anywhere like any other. An option that spends money ("Add funds", extra usage, an upgrade) is never
 offered. When another account has room, the node doesn't wait for anyone: it counts the session's account spent, takes
-the menu down, closes the session and resumes it by its ID on that account, with a line telling it to carry on. It
-moves a session once in 30 minutes; with no account left with room, the menu stays as a question. A menu that first
+the menu down, closes the session and resumes it by its ID on that account, with a line telling it to carry on. A
+resume that fails is tried once more 15 seconds later. If that fails too, the session stays closed, and the node
+publishes `accounts.resume_failed` on the `accounts` channel as trouble, so a subscriber or the fleet's trouble
+fallback hears it. It names the session and gives the command that resumes it (`fleetlayer session resume <id>`). It
+moves a session once in 30 minutes; with no account left with room, the menu stays as a question. Just after the node
+restarts, the account plugin doesn't know which account each session is on until the session registers again. A menu
+that was already up then waits up to three minutes for that before the session moves, because without its account the
+node can't tell a stale menu from a fresh one. A menu that first
 showed before the account's limit reset is stale. If a reading taken since shows the account has room again, the node
 doesn't count it spent. It picks "Stop and wait" to take the menu down, and tells the session to carry on where it is.
 The node also reads when the menu says its limit resets. A menu whose reset time is none of the session's account's

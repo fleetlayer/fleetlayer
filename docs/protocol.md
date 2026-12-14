@@ -1270,7 +1270,8 @@ runs the session then:
    session with that `env` (herdr's `--env`, `env` before the agent in tmux and Rex), so its first request goes to an
    account with room. No answer, or an empty `env`, starts it as before. A session that shows Claude Code's
    usage-limit menu is asked about with `limited: true` (its account counts spent), and when another account has room
-   the node takes the menu down, closes the session and resumes it by its ID there, once per session in 30 minutes;
+   the node takes the menu down, closes the session and resumes it by its ID there, once per session in 30 minutes
+   (a resume that fails twice is published as `accounts.resume_failed`, [Events](events.md#sessions-a-move-left-closed-accounts));
    a menu from before its account's limit reset (`limitShownAt`) answers `same` while that account has room, and the
    node takes the menu down and tells the session to carry on without closing it. The node also sends the time the
    menu says its limit resets (`limitResetsAt`, read off its line). A time that has passed makes the menu stale. A
