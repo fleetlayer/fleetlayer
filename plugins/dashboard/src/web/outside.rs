@@ -11,12 +11,17 @@ use crate::views::{ago, sec_head, tile};
 /// The page's address.
 pub(super) const HERE: &str = "/outside-agents";
 
+/// The flash slot a new key waits in until the full page shows it.
+const FLASH: &str = "outside-key";
+
 fn enc_path(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
 /// The page: a key just made, the agents, the one open inbox, and the form to add one.
-pub(super) async fn page(app: &App, v: &Viewer, inbox: Option<&str>) -> String {
+/// `whole`: the full page, not a live refresh of part of it. Only the full page takes the key, so a refresh can't take
+/// it first or wipe it while the person copies it (hosted audit).
+pub(super) async fn page(app: &App, v: &Viewer, inbox: Option<&str>, whole: bool) -> String {
     let got = match &app.source {
         Source::Demo(_) => Ok(crate::demo::outside_agents()),
         Source::Control(c) => c.get_for("/v1/outside-agents", app.acting_as(v)).await,
@@ -27,8 +32,8 @@ pub(super) async fn page(app: &App, v: &Viewer, inbox: Option<&str>) -> String {
         Err(e) => return crate::admin::refused("Outside agents", &format!("The control plane didn't answer: {e}.")),
     };
     // A key made a moment ago, kept for this session and shown once: "<address>\n<key>".
-    let made =
-        app.take_flash(&v.csrf).await.and_then(|f| f.split_once('\n').map(|(a, k)| (a.to_string(), k.to_string())));
+    let made = if whole { app.take_flash(FLASH, &v.csrf).await } else { None };
+    let made = made.and_then(|f| f.split_once('\n').map(|(a, k)| (a.to_string(), k.to_string())));
     let open = match inbox {
         Some(a) => Some((a.to_string(), answers(app, v, a).await)),
         None => None,
@@ -222,7 +227,7 @@ async fn show_key(app: &App, v: &Viewer, address: &str, r: &Value) -> Response {
     let Some(key) = r["key"].as_str() else {
         return back_bad(&HeaderMap::new(), Some(HERE), "The control plane made no key: try again.");
     };
-    app.set_flash(&v.csrf, &format!("{address}\n{key}")).await;
+    app.set_flash(FLASH, &v.csrf, &format!("{address}\n{key}")).await;
     Redirect::to(HERE).into_response()
 }
 
@@ -361,5 +366,18 @@ mod tests {
         assert!(o.contains("Answers for kiwi@muse") && o.contains("/kiwi%40muse/clear"), "{o}");
         let none = ("fig@muse".to_string(), Ok(serde_json::json!({"answers": []})));
         assert!(render(&mine(), "tok", 0, None, Some(&none)).contains("No answers waiting."));
+    }
+
+    /// A live refresh of the page never takes a key waiting to be shown, and the key's slot isn't an invite's.
+    #[tokio::test]
+    async fn a_refresh_leaves_the_key_for_the_full_page() {
+        let (app, cookie, csrf, _) = super::super::tests::signed_in_person("delegate").await;
+        app.set_flash(FLASH, &csrf, "kiwi@muse\nflk_out_abc").await;
+        app.set_flash("invite", &csrf, "c0de").await;
+        let _ = super::super::tests::get_page(&app, "/outside-agents?fragment=1", &cookie).await;
+        let page = super::super::tests::get_page(&app, "/outside-agents", &cookie).await;
+        assert!(page.contains(r#"data-copy="flk_out_abc""#), "the full page shows it: {page}");
+        assert_eq!(app.take_flash(FLASH, &csrf).await, None, "once");
+        assert_eq!(app.take_flash("invite", &csrf).await.as_deref(), Some("c0de"), "Outside agents left the invite");
     }
 }
