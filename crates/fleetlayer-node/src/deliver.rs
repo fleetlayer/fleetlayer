@@ -1022,7 +1022,7 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
             other => return other,
         }
     }
-    if !node.typing_fallback {
+    if !may_type(node.typing_fallback, &node.harnesses, session.meta.harness.as_deref()) {
         return Err(RpcError::not_here(format!(
             "session {} has no messaging channel now, and typing into its terminal is off on {} (typing_fallback)",
             session.session_id, node.name
@@ -1040,6 +1040,16 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
     try_plugin(node, m, d, within).await
 }
 
+/// Whether a message may be typed into a session of `harness`: its `harnesses:` entry's `typing`, else the node's
+/// `typing_fallback`.
+fn may_type(
+    fallback: bool,
+    harnesses: &std::collections::BTreeMap<String, crate::config::HarnessConfig>,
+    harness: Option<&str>,
+) -> bool {
+    harness.and_then(|h| harnesses.get(h)).and_then(|h| h.typing).unwrap_or(fallback)
+}
+
 async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) -> Result<Delivered, RpcError> {
     let p = node
         .plugin(plugin)
@@ -1052,6 +1062,23 @@ async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A harness's own `typing` wins over the node's `typing_fallback`, either way; without one, the node's applies.
+    #[test]
+    fn a_harness_can_turn_typing_on_or_off_for_its_sessions() {
+        let entry = |typing| crate::config::HarnessConfig { typing, ..Default::default() };
+        let harnesses: std::collections::BTreeMap<_, _> = [
+            ("agy".to_string(), entry(Some(true))),
+            ("pi".to_string(), entry(Some(false))),
+            ("x".to_string(), entry(None)),
+        ]
+        .into();
+        assert!(may_type(false, &harnesses, Some("agy")));
+        assert!(!may_type(true, &harnesses, Some("pi")));
+        assert!(!may_type(false, &harnesses, Some("x")));
+        assert!(may_type(true, &harnesses, Some("claude")));
+        assert!(!may_type(false, &harnesses, None));
+    }
 
     /// A send by tab name to a session that ended moments ago waits for one running in that tab again (a close and a
     /// resume, sc-8584), and one that ended a while ago is refused at once, saying how and when (sc-8584).

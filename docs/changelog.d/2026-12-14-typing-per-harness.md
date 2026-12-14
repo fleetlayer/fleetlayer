@@ -1,0 +1,1 @@
+- **Typing per harness.** A harness's entry in `harnesses:` can turn typing into its sessions' terminals on or off (`typing: true`), whatever the node's `typing_fallback` says. A machine that keeps typing off can still reach a harness that has no messaging channel yet.

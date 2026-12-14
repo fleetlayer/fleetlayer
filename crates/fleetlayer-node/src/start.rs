@@ -1736,7 +1736,7 @@ mod tests {
             let mut args =
                 vec!["--dangerously-skip-permissions".to_string(), "--permission-mode".into(), "auto".into()];
             args.extend(extra.iter().map(|s| s.to_string()));
-            crate::config::HarnessConfig { args, models: None }
+            crate::config::HarnessConfig { args, models: None, typing: None }
         };
         std::sync::Arc::get_mut(&mut node)
             .expect("only this test holds it")
@@ -1842,8 +1842,11 @@ mod tests {
         std::fs::write(d.path().join(".config/fleetlayer/interviewer-api-key"), "sk-ant-test").unwrap();
         {
             let n = Arc::get_mut(&mut node).unwrap();
-            let bypass =
-                crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()], models: None };
+            let bypass = crate::config::HarnessConfig {
+                args: vec!["--dangerously-skip-permissions".into()],
+                models: None,
+                typing: None,
+            };
             n.harnesses.insert("claude".into(), bypass);
         }
         let e = super::plan(&node, &spec(None)).await.err().unwrap();
