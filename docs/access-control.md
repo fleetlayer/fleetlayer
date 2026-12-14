@@ -516,7 +516,9 @@ before each agent's first `use_tool`, `sync`, `admin`, `write`, `connect` or `pu
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:
 the person sees the program and the arguments it will run, and an approval holds for exactly those. So does each
 session an agent lets spend extra usage on the overflow account (`spend`, `for: once`). It's money, so it's asked even
-when your own `ask:` rules leave `spend` out; a rule of yours that names `spend` decides instead. A message to a
+when your own `ask:` rules leave `spend` out: for any agent and session no rule of yours covers, it's asked each time,
+and a rule that covers them only sets how long an approval holds. An open [role window](#the-admin-window-a-role-thats-off-until-you-start-a-timed-window) skips it like
+any other ask, so a window you open covers turning the overflow account on too. A message to a
 session on another node asks once for each pair of nodes (`message` to `another-machine`, `for: 30d`, renewed while
 it's used): the person reads "Messages from laptop to server", with "planning on laptop wants to message review on
 server" below it, and Allow lets every session on laptop message every session on server, now and later, until it

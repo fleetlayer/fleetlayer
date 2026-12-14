@@ -70,9 +70,10 @@ async fn turning_the_overflow_account_on_is_asked_and_off_is_a_sessions_own() {
     assert_eq!(reading(&app).await, Some(json!({"all": false, "sessions": []})));
 }
 
-/// Another session's off is `close` on it; a rule that names `spend` decides instead of the built-in ask.
+/// Another session's off is `close` on it; a rule covering the caller sets the ask's hold, and one about other agents
+/// never drops it.
 #[tokio::test]
-async fn a_rule_naming_spend_decides_and_off_for_another_is_close() {
+async fn a_rule_about_other_agents_never_drops_the_spend_ask_and_off_for_another_is_close() {
     let app = app().await;
     crate::authz::store(
         &app.db,
@@ -81,24 +82,27 @@ async fn a_rule_naming_spend_decides_and_off_for_another_is_close() {
     )
     .await
     .unwrap();
-    // An allow rule doesn't stop the built-in ask: only an `ask:` rule naming `spend` does.
+    // An allow rule doesn't stop the built-in ask.
     session(&app, "s1", "review").await;
     session(&app, "s2", "worker").await;
     let e = set(&app, "default", "server", ask("review", true, "worker", "s2")).await.unwrap_err();
     assert!(e.message.contains("waiting for the person to approve"), "{e:?}");
     let e = set(&app, "default", "server", ask("review", false, "worker", "s2")).await.unwrap_err();
     assert!(e.message.contains("may not close"), "{e:?}");
-    crate::authz::store(
-        &app.db,
-        "default",
-        "version: 2\ndefault: allow\nask:\n  - { who: \"review@server\", can: spend, for: once }\n",
-    )
-    .await
-    .unwrap();
-    // Their own rule asks only of review: worker's spend goes through.
-    let on = set(&app, "default", "server", ask("review", true, "worker", "s2")).await.unwrap();
-    assert!(on.on);
-    assert!(chosen(&app, "default").await.unwrap().has("server", "s1"));
+    // A rule about one agent's spending, or about everyone's other verbs, leaves the ask for every other spend (hosted
+    // audit's review). (`can: "*"` isn't a verb a policy takes.)
+    for rule in ["{ who: \"review@server\", can: spend, for: 30d }", "{ who: \"*\", can: [start, close], for: 1h }"] {
+        let text = format!("version: 2\ndefault: allow\nask:\n  - {rule}\n");
+        crate::authz::store(&app.db, "default", &text).await.unwrap();
+        let e = set(&app, "default", "server", ask("review", true, "worker", "s2")).await.unwrap_err();
+        assert!(e.message.contains("waiting for the person to approve"), "{rule}: {e:?}");
+        let p = crate::policy::Compiled::parse(&text).unwrap();
+        assert_eq!(p.ask_for("worker@server", "spend", "review@server"), Some(crate::policy::ONCE), "{rule}");
+        if rule.contains("spend") {
+            assert!(p.ask_for("review@server", "spend", "worker@server").is_some_and(|h| h > 0), "theirs decides");
+        }
+        assert_eq!(p.ask_for("worker@server", "read", "review@server"), None, "only spending");
+    }
 }
 
 /// A node never publishes the control plane's choice, and a node hears only its own.

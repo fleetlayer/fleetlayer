@@ -237,7 +237,8 @@ fleetlayer session overflow review@laptop off   # back to waiting for a reset
 ```
 
 An agent can run `on` for any session, its own included, but it's `spend` on that session, so you're asked each time
-(Approvals, your phone). `off` is a session's own to give up, and another's needs `close` on it. To let every session
+(Approvals, your phone), whatever your own `ask:` rules say about other things. A role window you open skips the
+asking for that role, this included. `off` is a session's own to give up, and another's needs `close` on it. To let every session
 use it, set it for the whole fleet in the control plane's `control.yaml`:
 
 ```yaml

@@ -299,9 +299,9 @@ pub fn default_ask() -> Vec<AskRule> {
     ]
 }
 
-/// Asking the person each time an agent lets a session spend extra usage (sc-12809). It stays when a policy's own
-/// `ask:` rules name nothing for `spend`: money is the person's to spend, so leaving the verb out of a list written
-/// before it existed never stops the asking. A rule of theirs that names `spend` (or every verb) decides instead.
+/// Asking the person each time an agent lets a session spend extra usage (sc-12809). [`Compiled::ask_for_in`] asks it
+/// too whenever no rule of the policy's own covers the caller and target, so an `ask:` list written before the verb
+/// existed, or one about other agents, never stops the asking; a rule of theirs that covers it decides its hold.
 fn spend_ask() -> AskRule {
     AskRule {
         who: OneOrMany::One("*".into()),
@@ -1690,12 +1690,7 @@ impl Compiled {
 
     pub fn ask_for_in(&self, scope: Option<Scope>, who: &str, verb: &str, target: &str) -> Option<i64> {
         let defaults;
-        let with_spend;
         let rules = match &self.file.ask {
-            Some(r) if !r.iter().any(|r| r.can.items().iter().any(|c| c == "spend" || c == "*")) => {
-                with_spend = [r.clone(), vec![spend_ask()]].concat();
-                &with_spend
-            }
             Some(r) => r,
             None => {
                 defaults = [default_ask(), default_machine_asks(&self.file.provisioners)].concat();
@@ -1707,6 +1702,9 @@ impl Compiled {
             .filter(|r| self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target)))
             .filter_map(|r| parse_duration_ms(&r.hold).ok())
             .min()
+            // Spending is asked of the person whenever no rule of theirs covers this very caller and target: a rule
+            // about other agents or other verbs never drops it (sc-12809).
+            .or((verb == "spend").then_some(ONCE))
     }
 
     /// Whether the `ask:` rule that asks about `who` messaging `target` asks once per pair of nodes: one naming
