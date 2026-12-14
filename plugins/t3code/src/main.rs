@@ -207,6 +207,13 @@ fn thread_of(pid: u32, home: &Path) -> Option<String> {
     (claude && ours).then_some(thread).flatten()
 }
 
+/// Whether T3 Code itself runs this Claude Code (`entrypoint: t3-code`), by the same rule the Claude Code plugin
+/// leaves it out by. A `claude` the thread's agent starts (from its shell, or a terminal it opens) inherits the
+/// thread's variables but registers as `cli`: it's a session of its own, never the thread.
+fn t3_runs(r: &fleetlayer_plugin::claude::Registration) -> bool {
+    r.entrypoint.as_deref() == Some("t3-code")
+}
+
 fn is_claude(argv0: &str) -> bool {
     argv0.rsplit('/').next() == Some("claude")
 }
@@ -216,7 +223,7 @@ async fn claude_sessions(claude_dir: &Path, home: &Path) -> HashMap<String, Stri
     let regs = fleetlayer_plugin::claude::registrations(&claude_dir.join("sessions")).await;
     let known: Vec<String> = regs.iter().map(|r| r.session_id.clone()).collect();
     let mut found = HashMap::new();
-    for r in &regs {
+    for r in regs.iter().filter(|r| t3_runs(r)) {
         if let Some(thread) = thread_of(r.pid, home) {
             let shown = fleetlayer_plugin::claude::shown_session(
                 &r.session_id,
@@ -307,9 +314,7 @@ impl Plugin {
         }
         // T3 Code needs a first message to start a thread: a start with no prompt is refused.
         let Some(prompt) = open.prompt.as_deref().filter(|p| !p.trim().is_empty()) else {
-            return Err(RpcError::refused(
-                "T3 Code starts a thread with its first message: give the session a prompt",
-            ));
+            return Err(RpcError::refused("T3 Code starts a thread with its first message: give the session a prompt"));
         };
         // Another agent's plugin makes its threads itself (Codex's daemon) before the manager is asked: only Claude
         // Code starts in T3 Code from the fleet for now.
@@ -336,10 +341,8 @@ impl Plugin {
         }
         args["message"] = json!(prompt);
         let launched = s.t3.tool("t3_thread_launch", args).await.map_err(failure)?;
-        let thread = launched["threadId"]
-            .as_str()
-            .ok_or_else(|| RpcError::refused("T3 Code started no thread"))?
-            .to_string();
+        let thread =
+            launched["threadId"].as_str().ok_or_else(|| RpcError::refused("T3 Code started no thread"))?.to_string();
         if !open.label.is_empty() {
             let mut names = self.names.lock().await;
             names.insert(thread.clone(), open.label.clone());
@@ -351,7 +354,8 @@ impl Plugin {
         while tokio::time::Instant::now() < deadline {
             if let Ok(snap) = self.look().await
                 && let Some(a) = snap.agents.iter().find(|a| a.thread.thread_id == thread)
-                && (a.claude_session.is_some() || t3::harness(a.thread.provider_instance_id.as_deref()).as_deref() != Some("claude"))
+                && (a.claude_session.is_some()
+                    || t3::harness(a.thread.provider_instance_id.as_deref()).as_deref() != Some("claude"))
             {
                 session_id = a.claude_session.clone();
                 break;
@@ -429,9 +433,7 @@ impl Handler for Shared {
                 };
                 let access = config.access.unwrap_or_else(|| "full-access".into());
                 if !matches!(access.as_str(), "full-access" | "approval-required") {
-                    return Err(RpcError::refused(format!(
-                        "access is full-access or approval-required, not {access}"
-                    )));
+                    return Err(RpcError::refused(format!("access is full-access or approval-required, not {access}")));
                 }
                 let state = config.state_dir.map(expand).unwrap_or_else(|| home.join(".local/state/fleetlayer/t3code"));
                 let t3_home = config.t3_home.map(expand).unwrap_or_else(|| t3::t3_home(&home));
@@ -479,7 +481,10 @@ impl Handler for Shared {
             ext::method::PING => Ok(json!({})),
             acp::method::SESSION_LIST => {
                 let snap = plugin.look().await.map_err(failure)?;
-                answer(&ListSessionsResponse { sessions: snap.agents.iter().map(session_info).collect(), next_cursor: None })
+                answer(&ListSessionsResponse {
+                    sessions: snap.agents.iter().map(session_info).collect(),
+                    next_cursor: None,
+                })
             }
             acp::method::SESSION_CLOSE => {
                 // Settled, the way T3 Code's own "done" works: it leaves the fleet and stays in T3 Code's history.
@@ -545,7 +550,9 @@ fn diff(before: &HashMap<String, Agent>, now: &[Agent]) -> Changes {
                 if session_id(old) != session_id(a) && a.claude_session.is_some() {
                     c.renamed.push((session_id(old), session_id(a)));
                 }
-                if old.tab != a.tab || old.thread.provider_instance_id != a.thread.provider_instance_id || old.cwd != a.cwd
+                if old.tab != a.tab
+                    || old.thread.provider_instance_id != a.thread.provider_instance_id
+                    || old.cwd != a.cwd
                 {
                     c.relist = true;
                 }
@@ -729,11 +736,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_claude_code_t3_runs_is_the_threads() {
+        let reg = |entrypoint: Option<&str>| -> fleetlayer_plugin::claude::Registration {
+            serde_json::from_value(json!({"pid": 1, "sessionId": "s", "entrypoint": entrypoint})).unwrap()
+        };
+        assert!(t3_runs(&reg(Some("t3-code"))));
+        assert!(!t3_runs(&reg(Some("cli"))), "a claude the thread's agent started from its shell");
+        assert!(!t3_runs(&reg(None)));
+    }
+
+    #[test]
     fn a_start_takes_a_model_and_nothing_else() {
         assert_eq!(model_arg(&[]).unwrap(), None);
-        assert_eq!(model_arg(&["--model".into(), "claude-haiku-5-5".into()]).unwrap().as_deref(), Some("claude-haiku-5-5"));
+        assert_eq!(
+            model_arg(&["--model".into(), "claude-haiku-5-5".into()]).unwrap().as_deref(),
+            Some("claude-haiku-5-5")
+        );
         assert_eq!(model_arg(&["--model=x".into()]).unwrap().as_deref(), Some("x"));
-        let node = ["--dangerously-skip-permissions", "--name", "api review", "--mcp-config", "{}", "--permission-mode=auto"];
+        let node =
+            ["--dangerously-skip-permissions", "--name", "api review", "--mcp-config", "{}", "--permission-mode=auto"];
         assert_eq!(model_arg(&node.map(String::from)).unwrap(), None, "the node's own arguments go unused");
         assert!(model_arg(&["--disallowedTools".into(), "Bash".into()]).unwrap_err().contains("not --disallowedTools"));
         assert!(model_arg(&["--name".into(), "--model".into(), "x".into()]).is_err());

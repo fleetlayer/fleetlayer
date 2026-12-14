@@ -110,7 +110,13 @@ impl T3 {
             .map_err(|_| Failure::NotRunning(format!("T3 Code isn't running ({} isn't there)", path.display())))?;
         let rt: RuntimeFile = serde_json::from_slice(&bytes)
             .map_err(|e| Failure::Other(format!("can't read {}: {e}", path.display())))?;
-        Ok(rt.origin.trim_end_matches('/').to_string())
+        let origin = rt.origin.trim_end_matches('/').to_string();
+        if !safe_origin(&origin) {
+            return Err(Failure::Other(format!(
+                "T3 Code's server is at {origin}: the plugin sends its sign-in only to this machine (http on a loopback address) or over https"
+            )));
+        }
+        Ok(origin)
     }
 
     /// A sign-in that's good for a while yet: the kept one, or a new one.
@@ -321,6 +327,17 @@ pub fn tool_answer(name: &str, r: &Value) -> Result<Value, Failure> {
     }
 }
 
+/// Whether the sign-in may go to `origin`: https anywhere, plain http only to this machine.
+fn safe_origin(origin: &str) -> bool {
+    let Ok(u) = reqwest::Url::parse(origin) else { return false };
+    let host = u.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']');
+    match u.scheme() {
+        "https" => !host.is_empty(),
+        "http" => host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback()),
+        _ => false,
+    }
+}
+
 fn other(m: &str) -> Failure {
     Failure::Other(m.to_string())
 }
@@ -351,7 +368,12 @@ fn save_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     let tmp = path.with_extension("tmp");
-    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    // A file left there from before would keep its own mode: start from none.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
@@ -584,5 +606,22 @@ mod tests {
         let p = d.path().join("state/token.json");
         save_private(&p, b"{}").unwrap();
         assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        // A temporary file left readable by others doesn't pass its mode on.
+        let tmp = p.with_extension("tmp");
+        std::fs::write(&tmp, b"old").unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_private(&p, b"{}").unwrap();
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn the_sign_in_goes_only_to_this_machine_or_over_https() {
+        assert!(safe_origin("http://127.0.0.1:3773"));
+        assert!(safe_origin("http://localhost:3773"));
+        assert!(safe_origin("http://[::1]:3773"));
+        assert!(safe_origin("https://t3.example.com"));
+        assert!(!safe_origin("http://10.0.0.5:3773"));
+        assert!(!safe_origin("http://t3.example.com"));
+        assert!(!safe_origin("not a url"));
     }
 }
