@@ -99,7 +99,7 @@ async fn it_speaks_mcp() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names, ["agents", "msg_send"]);
+    assert_eq!(names, ["agents", "msg_send", "inbox"]);
     let (_, body) = post(&url, Some(&key), rpc("resources/read", json!({"uri": MANUAL_URI})), &[]).await;
     assert!(body.contains("Writing to someone's agents"));
     let (_, body) = post(&url, Some(&key), rpc("resources/read", json!({"uri": "file:///etc/passwd"})), &[]).await;

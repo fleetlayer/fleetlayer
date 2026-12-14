@@ -328,8 +328,21 @@ fn tools() -> Value {
                 "properties": {
                     "to": {"type": "string", "description": "The agent's address, as `agents` gives it."},
                     "text": {"type": "string", "description": "The message, at most 16 KiB."},
+                    "id": {"type": "string", "description": "Your own ID for this message (letters, digits, dots, dashes, underscores; at most 64), so a retry is never delivered twice. Optional."},
                 },
                 "required": ["to", "text"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "inbox",
+            "title": "Answers to you",
+            "description": "Answers agents sent you, oldest first, 50 at a time. Pass the last answer's id as `after` for the next ones. Answers are kept 14 days.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "after": {"type": "integer", "description": "Only answers after this one. Optional."},
+                },
                 "additionalProperties": false,
             },
         },
@@ -368,7 +381,8 @@ async fn call(door: &Door, agent: &OutsideAgent, client: &str, params: &Value) -
             else {
                 return tool_result("msg_send needs `to` and `text`".into(), true);
             };
-            match send(app, agent, client, to, text).await {
+            let own = args.get("id").and_then(Value::as_str);
+            match send(app, agent, client, to, text, own).await {
                 Ok(id) => {
                     let mut r = tool_result(format!("Sent to {to}. Its message ID is {id}."), false);
                     r["structuredContent"] = json!({"id": id});
@@ -377,7 +391,28 @@ async fn call(door: &Door, agent: &OutsideAgent, client: &str, params: &Value) -
                 Err(text) => tool_result(text, true),
             }
         }
-        Some(other) => tool_result(format!("there's no tool named {other:?}: the tools are agents and msg_send"), true),
+        Some("inbox") => {
+            let after = args.get("after").and_then(Value::as_i64).unwrap_or(0);
+            match crate::outside_inbox::read(&app.db, &agent.id, after).await {
+                Ok(list) => {
+                    let text = if list.is_empty() {
+                        "No answers since then.".to_string()
+                    } else {
+                        serde_json::to_string_pretty(&list).unwrap_or_default()
+                    };
+                    let mut r = tool_result(text, false);
+                    r["structuredContent"] = json!({"answers": list});
+                    r
+                }
+                Err(e) => {
+                    tracing::warn!("reading an outside agent's inbox: {e}");
+                    tool_result("Your inbox can't be read just now: try again later.".into(), true)
+                }
+            }
+        }
+        Some(other) => {
+            tool_result(format!("there's no tool named {other:?}: the tools are agents, msg_send and inbox"), true)
+        }
         None => tool_result("name the tool to call".into(), true),
     }
 }
@@ -385,7 +420,14 @@ async fn call(door: &Door, agent: &OutsideAgent, client: &str, params: &Value) -
 /// [`outside_agents::send`] from the door, with what the agent may be told. When the policy doesn't let `agent` message
 /// `to` (checked first, quietly), every refusal reads the same, so it never learns whether `to` exists. When it does,
 /// the refusal's own words come back (a limit, a session that isn't running). Either way the audit has the reason.
-pub async fn send(app: &Arc<App>, agent: &OutsideAgent, client: &str, to: &str, text: &str) -> Result<String, String> {
+pub async fn send(
+    app: &Arc<App>,
+    agent: &OutsideAgent,
+    client: &str,
+    to: &str,
+    text: &str,
+    own_id: Option<&str>,
+) -> Result<String, String> {
     if text.len() > outside_agents::OUTSIDE_AGENT_MAX_TEXT {
         return Err(format!("A message is at most {} KiB.", outside_agents::OUTSIDE_AGENT_MAX_TEXT / 1024));
     }
@@ -394,7 +436,10 @@ pub async fn send(app: &Arc<App>, agent: &OutsideAgent, client: &str, to: &str, 
     }
     let from = agent.address();
     let may = crate::authz::may_quietly(app, &agent.tenant, &from, "message", to).await;
-    let out = outside_agents::send(app, agent, to, text.to_string()).await;
+    if let Some(id) = own_id {
+        crate::outside_inbox::check_client_id(id)?;
+    }
+    let out = outside_agents::send(app, agent, to, text.to_string(), own_id).await;
     let (decision, reason) = match &out {
         Ok(id) => ("allowed", format!("message {id}, key {}, from {client}", agent.id)),
         Err(e) => ("denied", format!("key {}, from {client}: {}", agent.id, e.message)),

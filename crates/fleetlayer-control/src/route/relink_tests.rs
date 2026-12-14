@@ -106,6 +106,7 @@ async fn a_sealed_send_on_a_short_deadline_doesnt_wait_past_it() {
         queue: false,
         repeat_key: None,
         address: Some(serde_json::json!({"fake": "review"})),
+        reply_to: None,
     };
     let at = std::time::Instant::now();
     let e = send(&app, "default", "laptop", msg).await.err().unwrap();

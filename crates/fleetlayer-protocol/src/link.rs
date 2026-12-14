@@ -818,6 +818,10 @@ pub struct SendRequest {
     /// `@<node>`. The control plane asks that node to resolve it ([`method::RESOLVE`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<serde_json::Value>,
+    /// The ID of the message from an outside agent this answers (`m_...`, sc-12802): the plane allows the answer by
+    /// default only when that message came to the sender within a day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
 }
 
 /// [`method::RESOLVE`]: a sealed address, as the sender sealed it.

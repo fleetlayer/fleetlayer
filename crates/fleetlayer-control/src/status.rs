@@ -387,6 +387,7 @@ pub fn keep_events_for(days: u32) {
 /// `session.status` and GitHub's per-check kinds ([`db::SHORT_KINDS`]); and closed tool connections past
 /// [`crate::streams::KEEP_CLOSED`].
 pub async fn prune_events(app: Arc<App>) {
+    crate::outside_inbox::watch();
     loop {
         let days = i64::from(*EVENT_DAYS.get().unwrap_or(&DEFAULT_EVENT_DAYS));
         let all = days * 24 * 3600 * 1000;
@@ -405,6 +406,9 @@ pub async fn prune_events(app: Arc<App>) {
         }
         if let Err(e) = crate::readings::prune_history(&app.db).await {
             tracing::warn!("thinning the readings' history: {e}");
+        }
+        if let Err(e) = crate::outside_inbox::prune(&app.db).await {
+            tracing::warn!("pruning answers to outside agents: {e}");
         }
         tokio::time::sleep(Duration::from_secs(3600)).await;
     }

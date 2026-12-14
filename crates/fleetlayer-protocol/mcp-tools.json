@@ -11,6 +11,10 @@
           "description": "Send it even if the session is waiting on its person (a question, a permission prompt): it waits in the session's queue instead of being refused",
           "type": "boolean"
         },
+        "reply_to": {
+          "description": "Answer an outside agent's message by its ID (m_…): allowed within a day of it, up to 5 answers each",
+          "type": "string"
+        },
         "text": {
           "description": "The message. Say who you are and what you need: the receiver has none of your context",
           "type": "string"

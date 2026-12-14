@@ -428,6 +428,8 @@ pub struct Marks {
     pub queue: bool,
     /// Held for a session paused for usage, a newer message with the same key replaces an older one.
     pub repeat_key: Option<String>,
+    /// The outside agent's message this answers (sc-12802): the control plane decides it.
+    pub reply_to: Option<String>,
 }
 
 /// How a delivery may pass a usage hold (`hold.rs`).
@@ -587,6 +589,7 @@ async fn send_as(
             queue: marks.queue,
             repeat_key: marks.repeat_key,
             address,
+            reply_to: marks.reply_to,
         };
         let out = send_on(&peer, &req, deadline).await;
         if out.is_ok()
@@ -595,6 +598,11 @@ async fn send_as(
             crate::replies::note(node, session, target, name);
         }
         return out;
+    }
+    if marks.reply_to.is_some() {
+        return Err(RpcError::invalid_params(
+            "--reply-to answers an outside agent, and this message is to a session here",
+        ));
     }
     let session = match resolve_within(node, name, deadline).await {
         Ok(s) => s,
@@ -621,6 +629,7 @@ async fn send_as(
                 queue: marks.queue,
                 repeat_key: marks.repeat_key.clone(),
                 address: None,
+                reply_to: None,
             };
             return match send_on(&peer, &req, deadline).await {
                 Err(far) if far.code == code::NO_SUCH => {
@@ -1440,7 +1449,7 @@ mod tests {
         let from = From { label: "ci (laptop)".into(), ..Default::default() };
         let w = ext::Warnings { outside_data: true, untrusted_sender: false };
         let body = ext::message_body("green", w, "abc123");
-        let marks = Marks { untrusted: true, subkind: None, queue: false, repeat_key: None };
+        let marks = Marks { untrusted: true, subkind: None, queue: false, repeat_key: None, reply_to: None };
         let meta = Some(ext::outside_meta("abc123"));
         let d = build(&session(), "d1".into(), DeliveryKind::Message, marks, from.clone(), body.clone(), meta);
         // A channel that names the sender itself gets the body without the sender line: the sender appears once.

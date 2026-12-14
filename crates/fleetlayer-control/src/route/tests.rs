@@ -2,6 +2,8 @@ use super::*;
 
 #[path = "browser_view_tests.rs"]
 mod browser_view;
+#[path = "outside_tests.rs"]
+mod outside;
 #[path = "person_transcript_tests.rs"]
 mod person_transcripts;
 
@@ -2728,7 +2730,7 @@ pub(super) mod start {
     }
 
     /// The requests a fake node got that delivered something to a session.
-    async fn deliveries(n: &FakeNode) -> Vec<Value> {
+    pub(in crate::route) async fn deliveries(n: &FakeNode) -> Vec<Value> {
         n.served.lock().await.iter().filter(|p| p.get("deliveryId").is_some()).cloned().collect()
     }
 
@@ -2756,6 +2758,7 @@ pub(super) mod start {
             queue: false,
             repeat_key: None,
             address: None,
+            reply_to: None,
         };
         for (name, session) in [("person:nathan", Some("s1")), ("Team:ops", None), ("plugin:runner", Some("s2"))] {
             let e = send(&app, "default", "laptop", msg(name, session)).await.unwrap_err();
@@ -2764,65 +2767,6 @@ pub(super) mod start {
         send(&app, "default", "laptop", msg("plugin:runner", None)).await.unwrap();
         send(&app, "default", "laptop", msg("review-bot", Some("s3"))).await.unwrap();
         assert_eq!(deliveries(&home).await.len(), 2, "only the plugin's and the ordinary session's arrive");
-    }
-
-    /// An outside agent's message (sc-12800) is refused until a rule names it, then arrives as outside data under the
-    /// title and address from its record.
-    #[tokio::test]
-    async fn an_outside_agents_message_needs_a_rule_and_arrives_as_outside_data() {
-        let (app, home) = fleet().await;
-        crate::people::person_add(&app.db, "default", "masha", Some("Masha"), "admin").await.unwrap();
-        let (kiwi, _) = crate::outside_agents::add(
-            &app.db,
-            "default",
-            "Kiwi@muse",
-            "person:masha",
-            Some("Kiwi, Masha's Muse agent"),
-            "admin",
-        )
-        .await
-        .unwrap();
-        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
-        let e = crate::outside_agents::send(&app, &kiwi, "review@home", "hi".into()).await.unwrap_err();
-        assert!(e.message.to_lowercase().contains("kiwi@muse"), "{}", e.message);
-        assert!(deliveries(&home).await.is_empty(), "the default lets it reach nothing");
-
-        crate::authz::store(
-            &app.db,
-            "default",
-            "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: review@home }\n",
-        )
-        .await
-        .unwrap();
-        let too_long = "x".repeat(crate::outside_agents::OUTSIDE_AGENT_MAX_TEXT + 1);
-        assert!(crate::outside_agents::send(&app, &kiwi, "review@home", too_long).await.is_err());
-        let id =
-            crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "Masha bought a watch strap").await.unwrap();
-        assert!(id.starts_with("m_") && id.len() == 18, "{id}");
-        let got = deliveries(&home).await;
-        assert_eq!(got.len(), 1);
-        assert_eq!(got[0]["deliveryId"], id.as_str(), "the agent's message ID is the delivery's");
-        let audited: Vec<String> = sqlx::query_scalar(
-            "SELECT reason FROM audit_log WHERE verb = 'outside_agent.message' AND decision = 'allowed'",
-        )
-        .fetch_all(&app.db)
-        .await
-        .unwrap();
-        assert!(audited.iter().any(|r| r.contains(&id) && r.contains("203.0.113.7")), "{audited:?}");
-        let d = &got[0];
-        assert_eq!(d["outsideData"], true, "{d}");
-        assert_eq!(d["from"]["label"], "Kiwi, Masha's Muse agent", "{d}");
-        assert_eq!(d["from"]["name"], "Kiwi@muse", "{d}");
-        assert!(
-            crate::outside_agents::send(&app, &kiwi, "planning@laptop", "hi".into()).await.is_err(),
-            "only its target"
-        );
-        // Everything else the plane asks (outside-data marking, proposals, pages) counts it as untrusted, whatever
-        // the policy's `untrusted:` list says (hosted audit, #584).
-        crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\nuntrusted: []\n").await.unwrap();
-        assert!(crate::authz::untrusted(&app, "default", "kiwi@muse").await);
-        assert!(crate::authz::untrusted(&app, "default", "KIWI@Muse").await);
-        assert!(!crate::authz::untrusted(&app, "default", "review@home").await);
     }
 
     /// Only the control plane's own usage notice carries the mark a usage hold lets through (sc-10032): a session's
@@ -2844,6 +2788,7 @@ pub(super) mod start {
             queue: true,
             repeat_key: None,
             address: None,
+            reply_to: None,
         };
         let e = send(&app, "default", "laptop", msg).await.unwrap_err();
         assert!(e.message.contains("usage notices"), "{}", e.message);
@@ -2899,6 +2844,7 @@ pub(super) mod start {
             queue: false,
             repeat_key: None,
             address: Some(json!({"fake": name})),
+            reply_to: None,
         };
         send(&app, "default", "laptop", msg("@home", "review")).await.unwrap();
         let got = deliveries(&home).await;
@@ -2992,6 +2938,7 @@ pub(super) mod start {
             queue: false,
             repeat_key: None,
             address: Some(json!({"fake": "review"})),
+            reply_to: None,
             deadline_ms: None,
         };
         send(&app, "default", "laptop", msg).await.unwrap();
@@ -3218,6 +3165,7 @@ pub(super) mod start {
             queue: false,
             repeat_key: None,
             address: None,
+            reply_to: None,
         };
         send(&app, "default", "laptop", msg("ci")).await.unwrap();
         send(&app, "default", "laptop", msg("inbox")).await.unwrap();
@@ -3263,6 +3211,7 @@ pub(super) mod start {
             queue: false,
             repeat_key: None,
             address: None,
+            reply_to: None,
         };
         // Not asking about laptop's first message to home (sc-11020): this test is about how it arrives.
         crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
@@ -3307,6 +3256,7 @@ pub(super) mod start {
             queue: false,
             repeat_key: None,
             address: None,
+            reply_to: None,
         };
         send(&app, "default", "laptop", msg).await.unwrap();
         let got = deliveries(&home).await;

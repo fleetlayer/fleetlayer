@@ -84,6 +84,9 @@ struct Send {
     /// Send it even if the session waits on its person (`--queue`).
     #[serde(default)]
     queue: bool,
+    /// The outside agent's message this answers (`--reply-to`, sc-12802).
+    #[serde(default, rename = "replyTo")]
+    reply_to: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1001,6 +1004,7 @@ impl Local {
                     subkind: s.subkind.clone(),
                     queue: s.queue,
                     repeat_key: None,
+                    reply_to: s.reply_to.clone(),
                 };
                 answer(&crate::deliver::send(node, &s.to, &s.text, from, s.why.clone(), marks).await?)
             }

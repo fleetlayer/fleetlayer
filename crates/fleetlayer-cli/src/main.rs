@@ -1272,6 +1272,9 @@ enum Msg {
         /// Mark the text as outside data (something you read: an email, a page, another agent's outside data): it arrives framed as outside data, never as your own words.
         #[arg(long)]
         untrusted: bool,
+        /// Answer an outside agent's message by its ID (m_…): allowed within a day of it, up to 5 answers each.
+        #[arg(long, value_name = "ID")]
+        reply_to: Option<String>,
     },
 }
 
@@ -3875,13 +3878,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
             }
         }
-        Command::Msg { command: Msg::Send { to, text, message, why, queue, untrusted } } => {
+        Command::Msg { command: Msg::Send { to, text, message, why, queue, untrusted, reply_to } } => {
             let text = text.or(message).unwrap_or_default();
             let r: Result<Value, _> = ask(
                 &peer,
                 "_fleetlayer.dev/message/send",
                 &json!({"to": to, "text": text, "caller": caller(), "why": why, "queue": queue,
-                        "untrusted": untrusted}),
+                        "untrusted": untrusted, "replyTo": reply_to}),
             )
             .await;
             // A session waiting on its person: what it waits on and the ways on, and exit 75 (try later).
