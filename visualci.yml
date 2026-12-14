@@ -15,6 +15,10 @@ threshold:
   # The AI auth hub's sign-in steps flip between two anti-aliasings of the step heading run to run (0.15% of the
   # page, approved both ways on 7 Dec), so this one shot allows a little more.
   "hub-signin-light-1440": 0.25
+# The homepage hero's phone redraws its rounded corners a few pixels differently from run to run, even with every
+# picture loaded (5 to 22 pixels, builds 5747, 5751 and 5757): those shots don't count anti-aliased pixels.
+anti_aliasing:
+  "site-showcase-*": ignore
 uploads:
   - path: screenshots
 # The iPhone app's tab bar is the shared app's own (sc-11874), drawn the same on every run, so every iPhone shot is
