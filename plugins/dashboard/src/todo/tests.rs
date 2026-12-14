@@ -277,7 +277,10 @@ fn a_machine_whose_questions_cant_be_read_gets_a_quiet_line() {
     // A machine that went quiet: when, in the page's own words.
     let silent = vec![("mac".to_string(), forms::Unreadable::Silent { since_ms: now - 12 * 60_000 })];
     let html = page(&[], &silent, None, None, Filter::default(), Ok(()), &c);
-    assert!(html.contains("mac last reported <time datetime=") && html.contains(">12 min ago</time>."), "{html}");
+    assert!(
+        html.contains("mac last reported <time datetime=") && html.contains(">12\u{a0}min\u{a0}ago</time>."),
+        "{html}"
+    );
     // Not "All caught up" while a machine is unread: what is known, its squares grey.
     assert!(html.contains("Nothing waiting from your other machines") && !html.contains("All caught up"), "{html}");
     assert!(html.contains(r#"<div class="todo is-caught-up is-partial">"#), "{html}");
