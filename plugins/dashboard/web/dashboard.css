@@ -542,6 +542,10 @@ main.wrap:has(> .session-top) {
 .session-title { flex: 1; min-width: 0; display: grid; gap: 0.125rem; }
 .session-title h1 { font-size: var(--text-xl); line-height: 1.25; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .session-title .summary { font-size: var(--text-sm); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* What it waits on (a prompt's question, a question's title) stays on one line, cut short, so the status never wraps
+   round it in a narrow window or the side panel; the whole text is its tooltip. Its box fits in the line's 19.5px, so it
+   never makes the line taller than the side panel's loading skeleton draws it. */
+.session-title .summary .tag { max-width: min(28ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; line-height: 1.0625rem; }
 .session-details { flex: none; }
 .session-details > summary { list-style: none; }
 .session-details > summary::-webkit-details-marker { display: none; }
@@ -578,6 +582,9 @@ main.wrap:has(> .session-top) {
 .framed main.wrap:has(> .session-top) { height: 100dvh; min-height: 0; overflow: hidden; }
 /* Its breadcrumbs lead out of the panel and say what the head says: the panel leaves them out. */
 .framed .crumbs { display: none; }
+/* In the side panel the status is one line, cut short at the end: the panel's loading skeleton draws one line there,
+   and what the session waits on is in the chat below it. */
+.framed .session-title .summary { -webkit-line-clamp: 1; }
 .framed .session-top { flex: none; }
 .framed .chat { min-height: 0; }
 .framed .chat-scroll {

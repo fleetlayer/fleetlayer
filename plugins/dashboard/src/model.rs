@@ -205,7 +205,13 @@ impl Session {
         if self.meta.prompt.as_ref().is_some_and(|p| !p.is_null()) {
             return "blocked";
         }
-        self.meta.status.as_deref().unwrap_or("unknown")
+        let status = self.meta.status.as_deref().unwrap_or("unknown");
+        // Waiting for nothing but the person's answer to a question it asked (`fleetlayer ask`): it needs them, not
+        // idle (sc-12390). One still working on something else is working.
+        if matches!(status, "idle" | "done") && !self.forms().is_empty() {
+            return "blocked";
+        }
+        status
     }
 
     /// When its current turn started, while it works: the working line counts from it.
@@ -276,7 +282,14 @@ impl Session {
 
     /// What it's blocked on, in a few words.
     pub fn prompt_line(&self) -> Option<String> {
-        let p = self.meta.prompt.as_ref().filter(|p| !p.is_null())?;
+        let Some(p) = self.meta.prompt.as_ref().filter(|p| !p.is_null()) else {
+            // A question it asked, while that's all it waits on: its title, or its first question.
+            if self.status() != "blocked" {
+                return None;
+            }
+            let f = self.forms().into_iter().next()?;
+            return f.title.or_else(|| Some(f.questions.first()?.question.clone()));
+        };
         use fleetlayer_protocol::copy::prompt;
         Some(match p["kind"].as_str() {
             Some("permission") => prompt::wants_to_run(p["tool"]["name"].as_str().unwrap_or("a tool")),
@@ -1260,6 +1273,33 @@ impl Cache {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A session waiting for nothing but the person's answer to a question it asked needs them: "Needs you", with the
+    /// question, never "Idle" under it (sc-12390). One still working stays working; one with no question stays idle.
+    #[test]
+    fn a_session_waiting_on_its_question_needs_the_person() {
+        let form = json!([{"id": "q_dk3p", "version": 1, "plugin": "questions", "title": "Add a deploy key for edge",
+            "askedAt": "2026-12-15T09:00:00Z", "questions": [{"header": "Deploy key", "kind": "done",
+            "question": "Create a deploy key", "options": [{"label": "Done"}]}]}]);
+        let session = |status: &str, forms: Option<Value>| -> Session {
+            let mut v = json!({"sessionId": "f4e2", "meta": {"status": status, "tab": "deploy"}});
+            if let Some(f) = forms {
+                v["meta"]["forms"] = f;
+            }
+            serde_json::from_value(v).unwrap()
+        };
+        for status in ["idle", "done"] {
+            let x = session(status, Some(form.clone()));
+            assert_eq!(x.status(), "blocked", "{status}");
+            assert_eq!(x.prompt_line().as_deref(), Some("Add a deploy key for edge"));
+        }
+        let mut untitled = form.clone();
+        untitled[0]["title"] = Value::Null;
+        assert_eq!(session("idle", Some(untitled)).prompt_line().as_deref(), Some("Create a deploy key"));
+        let working = session("working", Some(form));
+        assert_eq!((working.status(), working.prompt_line()), ("working", None));
+        assert_eq!(session("idle", None).status(), "idle");
+    }
 
     /// An action goes on what's kept while a read of the control plane is in progress, and a stale snapshot is kept
     /// for it up to a minute (sc-10605).
