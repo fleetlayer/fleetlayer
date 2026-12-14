@@ -75,7 +75,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.app == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: macos-15
-    timeout-minutes: 45
+    # The pictures alone take 34 to 36 minutes (about 11 to build, then about 14 s a shot for 98 shots), and a run
+    # that reached 45 was cancelled at shot 96 (sc-12731). Making the shots faster is that story's.
+    timeout-minutes: 60
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
