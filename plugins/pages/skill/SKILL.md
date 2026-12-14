@@ -146,6 +146,9 @@ the same). `--new` starts a fresh dated folder instead of updating the page with
 for approval, tell your person the request it names and push again once they've approved it: one approval covers the
 space.
 
+A page can be up to 200 files and 512 MB in all. That's enough for a film of about 250 MB plus its notes. A bigger
+page is refused before anything is sent.
+
 ## The page's chat
 
 The person can chat with you from your page: they select text, ask for something, and it's typed into your session as

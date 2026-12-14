@@ -7,9 +7,22 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-/// The receiver's limits, checked here first for a clearer message.
+/// The receiver's limits (`fleetlayer-pages receive`), checked here first for a clearer message. 512 MB holds a
+/// 250 MB film with room to spare: every hop streams the bytes, so a page's size never sits in anyone's memory.
 pub const MAX_FILES: usize = 200;
-pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// `Err` when a page of `total` bytes is over [`MAX_BYTES`], in the receiver's words: sizes in MB of 2^20 bytes,
+/// rounded up, so a page just over never reads as the limit itself.
+pub fn check_total(total: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        total <= MAX_BYTES,
+        "the page is {} MB; the limit is {} MB",
+        total.div_ceil(1 << 20),
+        MAX_BYTES >> 20
+    );
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct File {
@@ -47,12 +60,12 @@ pub fn collect(dir: &Path) -> anyhow::Result<(Vec<File>, Vec<String>)> {
                 stack.push(r);
             } else if t.is_file() {
                 let rel = r.to_str().ok_or_else(|| anyhow::anyhow!("{}: the name isn't UTF-8", r.display()))?;
-                let full = dir.join(&r);
+                // Hashed below, once the page is known to fit: a page over the limit is refused without reading it.
                 files.push(File {
                     rel: rel.replace('\\', "/"),
                     size: e.metadata()?.len(),
-                    sha256: sha256(&full)?,
-                    full,
+                    sha256: String::new(),
+                    full: dir.join(&r),
                 });
             }
             anyhow::ensure!(files.len() <= MAX_FILES, "the page has more than {MAX_FILES} files");
@@ -65,13 +78,10 @@ pub fn collect(dir: &Path) -> anyhow::Result<(Vec<File>, Vec<String>)> {
         "{} has no index.md (or index.html for a mock-up)",
         dir.display()
     );
-    let total: u64 = files.iter().map(|f| f.size).sum();
-    anyhow::ensure!(
-        total <= MAX_BYTES,
-        "the page is {} MB; the limit is {} MB",
-        total / 1_000_000,
-        MAX_BYTES / 1_000_000
-    );
+    check_total(files.iter().map(|f| f.size).sum())?;
+    for f in &mut files {
+        f.sha256 = sha256(&f.full)?;
+    }
     Ok((files, links))
 }
 
@@ -432,6 +442,29 @@ mod tests {
         std::fs::write(p.join("post/.nojekyll"), "").unwrap();
         let names: Vec<String> = collect(&p).unwrap().0.into_iter().map(|f| f.rel).collect();
         assert_eq!(names, [".nojekyll", "_astro/a.css", "index.html", "post/index.html"]);
+    }
+
+    /// A 191,640,452-byte film with a 1.24 MB ZIP and notes (14 Dec 2026) now fits; a page past 512 MB is refused
+    /// before any of it is read, its size rounded up so it never reads as the limit itself.
+    #[test]
+    fn a_page_up_to_512_mb_fits_and_a_bigger_one_is_refused_unread() {
+        check_total(191_640_452 + 1_240_000 + 20_000).unwrap();
+        check_total(MAX_BYTES).unwrap();
+        let e = check_total(MAX_BYTES + 1).unwrap_err().to_string();
+        assert_eq!(e, "the page is 513 MB; the limit is 512 MB");
+        // Sparse files: their sizes count, and collect refuses without hashing (reading) half a gigabyte.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("index.md"), "# Cut\n\nThe film.\n").unwrap();
+        let film = std::fs::File::create(d.path().join("film.mp4")).unwrap();
+        film.set_len(MAX_BYTES).unwrap();
+        let started = std::time::Instant::now();
+        let e = collect(d.path()).unwrap_err().to_string();
+        assert_eq!(e, "the page is 513 MB; the limit is 512 MB");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "refused without reading the film");
+        film.set_len(60 << 20).unwrap();
+        let (files, _) = collect(d.path()).unwrap();
+        assert_eq!(files.iter().map(|f| f.size).sum::<u64>(), (60 << 20) + 17);
+        assert!(files.iter().all(|f| f.sha256.len() == 64));
     }
 
     #[test]
