@@ -1321,7 +1321,10 @@ socket.
 
 `fleetlayer transcript-search <text> [--on <nodes> | --all]` asks its node `node/transcript_search` `{text, limit?,
 perSession?, on?, caller?}` → `{node, hits: [{sessionId, agentId?, tab?, offset, kind?, timestamp?, excerpt, score?}],
-searched, partial?, indexing?}`.
+searched, partial?, indexing?, readableOnly?}`. For another node's transcripts, `readableOnly` is true and
+`searched` counts only the transcripts behind the hits the caller may read (the CLI says "N transcripts you may read
+had hits"): an answer never says how much was left out. The index holds what was said (below), never the JSONL's
+own fields, so a search for a field such as `"promptSource":"typed"` finds nothing once a node has caught up.
 
 Each node keeps a full-text index of its own transcripts (`transcript-index.db` in its state folder, SQLite FTS5, mode
 0600), and answers from it once it has caught up: the best hits first (`score`, in thousandths: FTS5's bm25 with a
