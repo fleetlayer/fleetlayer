@@ -373,8 +373,8 @@ enum NotReady {
     /// It exited, or didn't take input within the minute.
     Failed(String),
     /// Claude Code shows a screen that waits for a person (its first-run setup, its login screen, the folder trust
-    /// question): said as soon as it shows, not after the minute (sc-12519).
-    WaitsForPerson(String),
+    /// question): said as soon as it shows, not after the minute (sc-12519), with which kind of screen it is.
+    WaitsForPerson(String, &'static str),
 }
 
 /// Wait until a new agent takes input: Claude Code's registry says it's idle, or (for an agent with no registry
@@ -404,8 +404,11 @@ async fn wait_ready(s: &Settings, pane: &str, harness: &str) -> Result<Option<St
             // Claude Code registers its session only once past these screens, so without this the start would wait
             // out the minute and then the node's own wait for the listing (76 s in all, on a computer where it had
             // never run).
-            if let Some(why) = fleetlayer_plugin::claude::waits_for_person(&screen) {
-                return Err(NotReady::WaitsForPerson(why));
+            if let (Some(why), Some(kind)) = (
+                fleetlayer_plugin::claude::waits_for_person(&screen),
+                fleetlayer_plugin::claude::waiting_screen(&screen),
+            ) {
+                return Err(NotReady::WaitsForPerson(why, kind));
             }
             let regs = tmux::claude_registrations(&s.claude_sessions).await;
             if let Some(r) = regs.iter().find(|r| r.pid == agent.pid) {
@@ -508,11 +511,11 @@ impl Handler for Shared {
                 let pane = s.tmux.open(&s.session, &open.label, &open.cwd, &command).await.map_err(failure)?;
                 let ready = match wait_ready(&s, &pane, &open.harness).await {
                     // The window stays open for the person to answer in, as herdr leaves its tab.
-                    Err(NotReady::WaitsForPerson(why)) => {
+                    Err(NotReady::WaitsForPerson(why, kind)) => {
                         let mut e = RpcError::refused(format!(
                             "{why}. The tmux window stays open, so someone at the computer can finish setup there"
                         ));
-                        e.data = Some(json!({"mayHaveArrived": true, "address": tmux::address(&pane)}));
+                        e.data = Some(json!({"mayHaveArrived": true, "address": tmux::address(&pane), "screen": kind}));
                         return Err(e);
                     }
                     Err(NotReady::Failed(e)) => Err(e),
