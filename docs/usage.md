@@ -110,7 +110,6 @@ usage:
     forecast: [1]                     # tiers that also pause on the forecast
     resume_margin: 5                  # points above the threshold before carrying on
     interrupt_after: 10m              # or off: never cut a turn
-    overflow_spends: []               # tiers that keep running on the overflow account (it spends money)
     switch: {to: codex, tiers: [1]}   # ask these tiers to switch to Codex instead of pausing (off when absent)
 ```
 
@@ -231,14 +230,35 @@ it pays for that with Claude's extra usage, up to the monthly limit you set on c
 account there first, then choose it on the AI auth hub's page (its menu, "Use as overflow…"). Only one account is the
 overflow account at a time, and only you set it: it spends money.
 
+No session uses it until you choose which may. Choose one at a time:
+
+```sh
+fleetlayer session overflow review@laptop on    # may carry on on the overflow account once the rest are spent
+fleetlayer session overflow review@laptop off   # back to waiting for a reset
+```
+
+An agent can run `on` for any session, its own included, but it's `spend` on that session, so you're asked each time
+(Approvals, your phone), whatever your own `ask:` rules say about other things. A role window you open skips the
+asking for that role, this included. `off` is a session's own to give up, and another's needs `close` on it. To let every session
+use it, set it for the whole fleet in the control plane's `control.yaml`:
+
+```yaml
+usage:
+  overflow:
+    sessions: all     # or none, the default: only the sessions chosen one by one
+```
+
 - **One decision for the fleet.** The hub, which polls every account, releases the overflow account once every other
   account is spent by the account rotator's own marks (98% of the week, or 90% of a 5-hour window), and holds it back
   again once any of them is 3 points clear of those (a reset). It publishes that as `claude.overflow`, and every
-  machine's rotator coordinator applies it: held back, the account shows to rotators as being retired, so sessions
-  neither move to it nor stay on it; released, it's where they go as each fills.
+  machine's rotator coordinator applies it. Held back, the account shows to rotators as being retired, so sessions
+  neither move to it nor stay on it. Released, it opens only to the sessions you chose: each machine hears its own
+  choice from the control plane (`claude.overflow_sessions`, which no node can publish), and its coordinator tells each
+  chosen session's rotator that the account has room whatever its own week says, since extra usage pays. Every other
+  session still sees it held back. A chosen session goes to it only when no other account has room.
 - **The pool leaves it out.** The share of the week left (the Usage page, the forecast, pausing) counts only the
-  subscriptions. Optional sessions pause at their thresholds as before, so by default they never spend money; name the
-  tiers that may keep running on the overflow account with `usage.pause.overflow_spends: [2]`.
+  subscriptions. Optional sessions pause at their thresholds as before, unless you chose them for the overflow account:
+  those keep running on it while it's in use.
 - **What it costs.** The hub reads the account's extra usage from Claude with each poll (`extraUsage` in its
   `claude.usage` readings, as Claude answers it: amounts in the currency's smallest unit). The trend's `overflow` has
   what was spent this month and the monthly limit, dollars an hour now and over the last day (from the rises in what

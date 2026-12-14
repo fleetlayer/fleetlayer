@@ -55,6 +55,7 @@ mod node_statements;
 mod node_tokens;
 mod notifications;
 mod notify;
+mod overflow;
 mod pages;
 mod pair_asks;
 mod pairing;
@@ -1108,6 +1109,7 @@ async fn main() -> anyhow::Result<()> {
     support::configure(settings.support.clone());
     api::other_names_are(settings.other_names.clone());
     pausing::configure(settings.pausing.clone());
+    overflow::configure(settings.overflow.clone());
     reconnecting::configure(settings.reconnect_minutes);
     plane::configure(settings.plane_signer.clone());
     push::configure(settings.push_relays.clone());

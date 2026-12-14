@@ -78,6 +78,9 @@ pub const VERBS: &[&str] = &[
     "put_secret",
     // Emailing a page to a person who turned pages by email on (`pages::email`), on `page:<space>/<folder>`.
     "email",
+    // Letting a session carry on on the overflow account, paid with extra usage (`overflow::set`, sc-12809), on the
+    // session. Asked of the person each time unless their `ask:` rules say otherwise for `spend`.
+    "spend",
 ];
 
 /// One string or a list of them.
@@ -285,6 +288,8 @@ pub fn default_ask() -> Vec<AskRule> {
         rule(&["run"], "once"),
         // Each page an agent opens to a person, with the page and the person in front of the person asked.
         rule(&["share"], "once"),
+        // Each session an agent lets spend extra usage on the overflow account (sc-12809): it's the person's money.
+        spend_ask(),
         // A message to a session on another node (sc-11020): asked once for each pair of nodes, in each direction, and
         // held while it's used; replies and a child's word to its parent never ask (`authz::decide_in`).
         AskRule { to: Some(OneOrMany::One(ANOTHER_MACHINE.into())), ..rule(&["message"], "30d") },
@@ -292,6 +297,20 @@ pub fn default_ask() -> Vec<AskRule> {
         // it reads; the shortest hold of the rules that match wins).
         AskRule { to: Some(OneOrMany::One("sync:cookies-from-browser/*".into())), ..rule(&["sync"], "once") },
     ]
+}
+
+/// Asking the person each time an agent lets a session spend extra usage (sc-12809). [`Compiled::ask_for_in`] asks it
+/// too whenever no rule of the policy's own covers the caller and target, so an `ask:` list written before the verb
+/// existed, or one about other agents, never stops the asking; a rule of theirs that covers it decides its hold.
+fn spend_ask() -> AskRule {
+    AskRule {
+        who: OneOrMany::One("*".into()),
+        can: OneOrMany::One("spend".into()),
+        to: None,
+        except: None,
+        hold: "once".into(),
+        approvers: None,
+    }
 }
 
 /// Fleetlayer's default `ask:` rules for machines (sc-9206), one pair per provisioner's tool (`machines` unless its
@@ -1054,7 +1073,7 @@ impl Compiled {
             )?;
         }
         // A session that reads untrusted input never puts a secret on a node (sc-10117): a crafted email mustn't be able
-        // to plant a value in another role's environment.
+        // to plant a value in another role's environment. Nor does it spend the person's money (sc-12809).
         if !file.untrusted.is_empty() {
             let who = any("principal", &file.untrusted, g)?;
             add(
@@ -1063,6 +1082,13 @@ impl Compiled {
                 "deny[put_secret]".into(),
                 Some("sessions that read untrusted input can't put secrets on nodes"),
                 format!("forbid(principal, action in [Action::\"put_secret\"], resource) when {{ {who} }};"),
+            )?;
+            add(
+                &mut enforced,
+                &mut notes,
+                "deny[spend]".into(),
+                Some("sessions that read untrusted input can't let a session spend extra usage"),
+                format!("forbid(principal, action in [Action::\"spend\"], resource) when {{ {who} }};"),
             )?;
         }
         for (i, r) in file.allow.iter().enumerate() {
@@ -1676,6 +1702,9 @@ impl Compiled {
             .filter(|r| self.covers(scope, (&r.who, &r.except, &r.can, &r.to), (who, verb, target)))
             .filter_map(|r| parse_duration_ms(&r.hold).ok())
             .min()
+            // Spending is asked of the person whenever no rule of theirs covers this very caller and target: a rule
+            // about other agents or other verbs never drops it (sc-12809).
+            .or((verb == "spend").then_some(ONCE))
     }
 
     /// Whether the `ask:` rule that asks about `who` messaging `target` asks once per pair of nodes: one naming

@@ -407,6 +407,15 @@ fleetlayer session tier worker-1@server 2        # none: never paused (every ses
 fleetlayer session unpause worker-2@server       # only when the person asks: it spends their last usage
 ```
 
+**The overflow account** (when the person has one) is paid with extra usage, so no session uses it unless the person
+chose it. Turning it on for a session is `spend`, asked of the person each time: run it only when they asked for that
+session, never to keep your own work going. Turning your own off is always yours:
+
+```sh
+fleetlayer session overflow review@laptop on --why "Nathan asked to finish the release tonight"
+fleetlayer session overflow review@laptop off
+```
+
 To hand your work to another agent in your own tab (Codex when Claude runs low, or back), write a handoff note to a
 file and switch; then end your turn, and the switch happens once you're idle:
 

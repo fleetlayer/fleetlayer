@@ -190,6 +190,15 @@ fn default_signer_plugin() -> String {
 #[serde(deny_unknown_fields)]
 struct UsageFile {
     pause: Option<PauseFile>,
+    overflow: Option<OverflowFile>,
+}
+
+/// `usage.overflow` (`docs/usage.md`, "An overflow account").
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OverflowFile {
+    /// `none` (the default) or `all`.
+    sessions: Option<String>,
 }
 
 /// `usage.pause` (`docs/usage.md`, "Pausing").
@@ -203,7 +212,6 @@ struct PauseFile {
     resume_margin: Option<f64>,
     /// `10m`, `90s`, `1h`, or `off`.
     interrupt_after: Option<String>,
-    overflow_spends: Option<Vec<u8>>,
     switch: Option<SwitchFile>,
 }
 
@@ -261,6 +269,8 @@ pub struct Settings {
     pub other_names: Vec<String>,
     /// `usage.pause`: tiers' thresholds and when a paused session's turn is interrupted.
     pub pausing: crate::pausing::Pausing,
+    /// `usage.overflow`: which sessions may carry on on the overflow account (sc-12809).
+    pub overflow: crate::overflow::Overflow,
     /// `plane_signer: {node, plugin, id}`: the node and plugin holding the plane's federation key, and the plane's ID
     /// (`crate::plane`).
     pub plane_signer: Option<(String, String, String)>,
@@ -390,7 +400,18 @@ impl Settings {
         }
         let signin = address("signin", "the sign-in service's", f.signin.as_deref())?;
         let dashboard = address("dashboard", "the dashboard's", f.dashboard.as_deref())?;
-        let pausing = pausing(f.usage.and_then(|u| u.pause))?;
+        let (pause, overflow) = f.usage.map(|u| (u.pause, u.overflow)).unwrap_or_default();
+        let pausing = pausing(pause)?;
+        let overflow = crate::overflow::Overflow {
+            all: match overflow.and_then(|o| o.sessions).as_deref().map(str::trim) {
+                None | Some("none") => false,
+                Some("all") => true,
+                Some(other) => anyhow::bail!(
+                    "usage.overflow.sessions: {other:?} isn't none or all (choose sessions one by one with \
+                     `fleetlayer session overflow`)"
+                ),
+            },
+        };
         Ok(Settings {
             db: f.db.as_deref().map(expand),
             listen: f.listen,
@@ -443,6 +464,7 @@ impl Settings {
                 })
                 .collect::<anyhow::Result<_>>()?,
             pausing,
+            overflow,
             tls: f.tls.map(|t| t.resolve(expand)).transpose()?,
             plane_signer: f
                 .plane_signer
@@ -567,9 +589,6 @@ fn pausing(f: Option<PauseFile>) -> anyhow::Result<crate::pausing::Pausing> {
     p.harnesses = f.harnesses;
     if let Some(fc) = f.forecast {
         p.forecast = fc;
-    }
-    if let Some(o) = f.overflow_spends {
-        p.overflow_spends = o;
     }
     if let Some(sw) = f.switch {
         anyhow::ensure!(!sw.to.trim().is_empty(), "usage.pause.switch.to: name the harness to switch to (codex)");
@@ -741,6 +760,7 @@ mod tests {
     fn usage_pause_settings_override_the_defaults_and_bad_ones_are_named() {
         let s = Settings::parse("").unwrap();
         assert_eq!(s.pausing, crate::pausing::Pausing::default());
+        assert!(!s.overflow.all, "no session spends money by default");
         let s = Settings::parse(
             "usage:\n  pause:\n    tiers: {1: 40, 2: 20}\n    harnesses: {codex: {1: 50}}\n    forecast: []\n    resume_margin: 10\n    interrupt_after: off\n",
         )
@@ -756,6 +776,12 @@ mod tests {
         let e = Settings::parse("usage:\n  pause:\n    tiers: {1: 140}\n").unwrap_err().to_string();
         assert!(e.contains("isn't a share of the week"), "{e}");
         assert!(Settings::parse("usage:\n  pause:\n    interrupt_after: soon\n").is_err());
+        assert!(Settings::parse("usage:\n  overflow:\n    sessions: all\n").unwrap().overflow.all);
+        assert!(!Settings::parse("usage:\n  overflow:\n    sessions: none\n").unwrap().overflow.all);
+        let e = Settings::parse("usage:\n  overflow:\n    sessions: some\n").unwrap_err().to_string();
+        assert!(e.contains("isn't none or all"), "{e}");
+        // The old per-tier list went with sc-12809: the choice is per session now.
+        assert!(Settings::parse("usage:\n  pause:\n    overflow_spends: [2]\n").is_err());
     }
 
     #[test]

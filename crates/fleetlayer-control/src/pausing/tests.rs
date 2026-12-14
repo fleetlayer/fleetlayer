@@ -22,17 +22,21 @@ fn pool(left_pct: f64, dry: bool) -> Pool {
 fn each_tier_pauses_below_its_threshold_and_carries_on_past_the_margin() {
     let p = Pausing::default();
     // 30 / 15 / 5, margin 5; tier 1 also on the forecast.
-    assert_eq!(decide(&p, "claude", 1, &pool(29.0, false)), (true, false));
-    assert_eq!(decide(&p, "claude", 2, &pool(29.0, false)), (false, true));
-    assert_eq!(decide(&p, "claude", 1, &pool(32.0, false)), (false, false), "between: neither");
-    assert_eq!(decide(&p, "claude", 1, &pool(36.0, false)), (false, true));
-    assert_eq!(decide(&p, "claude", 1, &pool(80.0, true)), (true, false), "the forecast pauses tier 1");
-    assert_eq!(decide(&p, "claude", 2, &pool(80.0, true)), (false, true), "but not tier 2");
-    assert_eq!(decide(&p, "claude", 7, &pool(1.0, true)), (false, true), "a tier without a threshold never pauses");
+    assert_eq!(decide(&p, "claude", 1, &pool(29.0, false), false), (true, false));
+    assert_eq!(decide(&p, "claude", 2, &pool(29.0, false), false), (false, true));
+    assert_eq!(decide(&p, "claude", 1, &pool(32.0, false), false), (false, false), "between: neither");
+    assert_eq!(decide(&p, "claude", 1, &pool(36.0, false), false), (false, true));
+    assert_eq!(decide(&p, "claude", 1, &pool(80.0, true), false), (true, false), "the forecast pauses tier 1");
+    assert_eq!(decide(&p, "claude", 2, &pool(80.0, true), false), (false, true), "but not tier 2");
+    assert_eq!(
+        decide(&p, "claude", 7, &pool(1.0, true), false),
+        (false, true),
+        "a tier without a threshold never pauses"
+    );
     let mut p = p;
     p.harnesses.insert("codex".into(), BTreeMap::from([(1, 60.0)]));
-    assert!(decide(&p, "codex", 1, &pool(50.0, false)).0);
-    assert!(!decide(&p, "codex", 2, &pool(1.0, false)).0, "codex's own list has no tier 2");
+    assert!(decide(&p, "codex", 1, &pool(50.0, false), false).0);
+    assert!(!decide(&p, "codex", 2, &pool(1.0, false), false).0, "codex's own list has no tier 2");
 }
 
 #[test]
@@ -209,14 +213,14 @@ async fn dropped_messages_are_said_on_the_usage_channel() {
 }
 
 #[test]
-fn only_the_tiers_the_person_names_keep_running_on_the_overflow_account() {
-    let mut p = Pausing::default();
+fn only_the_sessions_the_person_chose_keep_running_on_the_overflow_account() {
+    let p = Pausing::default();
     let mut spent = pool(0.0, true);
+    assert!(decide(&p, "claude", 2, &spent, true).0, "the overflow account isn't in use");
     spent.overflow_in_use = true;
-    assert_eq!(decide(&p, "claude", 2, &spent), (true, false), "by default no tier spends money");
-    p.overflow_spends = vec![2];
-    assert_eq!(decide(&p, "claude", 2, &spent), (false, true));
-    assert!(decide(&p, "claude", 1, &spent).0);
+    assert_eq!(decide(&p, "claude", 2, &spent, false), (true, false), "by default no session spends money");
+    assert_eq!(decide(&p, "claude", 2, &spent, true), (false, true));
+    assert_eq!(decide(&p, "claude", 1, &spent, true), (false, true), "whatever its tier");
 }
 
 #[tokio::test]

@@ -749,6 +749,18 @@ enum SessionCommand {
         #[arg(long, env = "FLEETLAYER_WHY")]
         why: Option<String>,
     },
+    /// Let a session spend extra usage once every account is spent. With `on` it carries on on the overflow account,
+    /// paid with extra usage, once every other Claude account is spent; `off` stops it. None may by default. `on` is `spend` on the session, asked of your person by default;
+    /// `off` is a session's own to give up, another's needs `close` on it.
+    Overflow {
+        /// `<tab>@<node>`, a tab on this node, or a session ID.
+        to: String,
+        /// `on` or `off`.
+        #[arg(value_parser = ["on", "off"])]
+        on: String,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
+    },
     /// Put a session under a project in grouped lists (the dashboard, herdr's headings), whatever its folder says:
     /// `fleetlayer session project review VisualCI`. `--clear` puts it back under the project its tab or folder gives
     /// it. A session on this node only, on a node with `projects:` in its node.yaml; a project picked later in the
@@ -2097,7 +2109,10 @@ fn print_hits(v: &Value) {
         println!("{who}@{node}{agent} --offset {}{when}{kind}", h["offset"].as_u64().unwrap_or(0));
         println!("    {}", h["excerpt"].as_str().unwrap_or(""));
     }
-    let mut notes = vec![format!("{} transcripts searched", v["searched"].as_u64().unwrap_or(0))];
+    // Another node says nothing of what the caller may not read, so not how many it searched.
+    let (n, mine) = (v["searched"].as_u64().unwrap_or(0), v["readableOnly"].as_bool() == Some(true));
+    let mut notes =
+        vec![if mine { format!("{n} transcripts you may read had hits") } else { format!("{n} transcripts searched") }];
     if v["partial"].as_bool() == Some(true) {
         notes.push("stopped early: raise --limit or narrow the text".into());
     }
@@ -3669,6 +3684,11 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let v: Value = peer.request_within("node/session_tier", &req, NODE_WAIT).await?;
             print_tiered(&v, cli.json);
         }
+        Command::Session { command: SessionCommand::Overflow { to, on, why } } => {
+            let req = json!({"to": to, "on": on == "on", "why": why, "caller": caller()});
+            let v: Value = peer.request_within("node/session_overflow", &req, NODE_WAIT).await?;
+            settings_cmd::print_overflow(&v, cli.json);
+        }
         Command::Session { command: SessionCommand::Project { to, project, clear } } => {
             let req = json!({"to": to, "project": if clear { None } else { project }});
             let v: Value =
@@ -3750,7 +3770,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Session { command } => {
             let req = match command {
-                SessionCommand::Tier { .. } | SessionCommand::Unpause { .. } | SessionCommand::Project { .. } => {
+                SessionCommand::Tier { .. }
+                | SessionCommand::Overflow { .. }
+                | SessionCommand::Unpause { .. }
+                | SessionCommand::Project { .. } => {
                     unreachable!("handled above")
                 }
                 SessionCommand::Answer { .. }

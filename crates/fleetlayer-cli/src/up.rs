@@ -759,7 +759,10 @@ fn orca_has_run(home: &Path) -> bool {
 /// Whether T3 Code has run for this user: its home (`$T3CODE_HOME`, else `~/.t3`, as in plugins/t3code) holds the
 /// `userdata` folder its server makes.
 fn t3code_has_run(home: &Path) -> bool {
-    let t3 = std::env::var_os("T3CODE_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).unwrap_or_else(|| home.join(".t3"));
+    let t3 = std::env::var_os("T3CODE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".t3"));
     t3.join("userdata").is_dir()
 }
 

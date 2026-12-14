@@ -710,7 +710,14 @@ impl Local {
                 if p["all"].as_bool() == Some(true) {
                     return answer(&crate::transcripts::search_all(node, query, caller).await?);
                 }
-                answer(&crate::transcripts::search(node, p["on"].as_str(), query, caller).await?)
+                let on = p["on"].as_str().filter(|n| *n != node.name);
+                let mut v = serde_json::to_value(crate::transcripts::search(node, on, query, caller).await?)
+                    .map_err(RpcError::internal)?;
+                // Another node's `searched` counts only the transcripts behind the hits the caller may read.
+                if on.is_some() {
+                    v["readableOnly"] = json!(true);
+                }
+                answer(&v)
             }
             "node/transcript_read" => {
                 let c =
@@ -806,13 +813,25 @@ impl Local {
                 let now = node.registry.get(&s.session_id).await.and_then(|s| s.meta.project);
                 answer(&json!({"sessionId": s.session_id, "project": now, "projects": projects.names()}))
             }
-            "node/session_tier" => {
+            "node/session_tier" | "node/session_overflow" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
                 let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
                 let peer = node.link.peer_or_wait(&node.name).await?;
                 let to = p["to"].as_str().ok_or_else(|| RpcError::invalid_params("to"))?;
                 let (to, address) = crate::sealed_names::address_of(node, to).await?;
+                if method == "node/session_overflow" {
+                    let on = p["on"].as_bool().ok_or_else(|| RpcError::invalid_params("on: true or false"))?;
+                    let req = l::SessionOverflow {
+                        to,
+                        on,
+                        caller,
+                        caller_session_id: c.as_ref().map(|s| s.session_id.clone()),
+                        justification: p["why"].as_str().map(str::to_string),
+                        address,
+                    };
+                    return peer.request::<_, Value>(l::method::SESSION_OVERFLOW, &req).await;
+                }
                 let req = l::SessionTier {
                     to,
                     tier: p["tier"].as_u64().map(|t| t.min(255) as u8),

@@ -555,11 +555,7 @@ mod tests {
             entrypoint: None,
         };
         assert!(matches!(send(home.path(), &reg, "x", "y").await, Err(SendError::NoChannel(_))));
-        let t3 = Registration {
-            peer_protocol: Some(PEER_PROTOCOL),
-            entrypoint: Some("t3-code".into()),
-            ..reg
-        };
+        let t3 = Registration { peer_protocol: Some(PEER_PROTOCOL), entrypoint: Some("t3-code".into()), ..reg };
         assert!(!usable(&t3), "a T3 Code thread takes messages through T3 Code, never its socket");
     }
 }

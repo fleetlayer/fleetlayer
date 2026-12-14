@@ -132,6 +132,8 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SESSION_SEND_NOW, Some("interrupt")),
     // Its own tier freely; another session's needs `close` on it (`pausing::set_tier`).
     (m::SESSION_TIER, Some("close")),
+    // On is `spend` on the session, whoever asks; off its own freely, another's `close` (`overflow::set`).
+    (m::SESSION_OVERFLOW, Some("spend")),
     (m::NOTIFY, None), // its own rules, for a person (notify::from_agent)
     (m::ICON, Some("close")),
     (m::TOOLS, None),
@@ -700,6 +702,7 @@ pub(crate) fn plain_verb(verb: &str) -> &str {
         "admin" => v::ADMIN,
         "write" => v::WRITE,
         "put_secret" => v::PUT_SECRET,
+        "spend" => v::SPEND,
         "share" => v::SHARE,
         "email" => v::EMAIL,
         "use_tool" => v::USE_TOOL,

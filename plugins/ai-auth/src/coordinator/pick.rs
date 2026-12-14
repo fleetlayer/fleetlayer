@@ -49,23 +49,26 @@ pub fn session_account<'a>(sessions: &'a [SessionInfo], session: &str) -> Option
 }
 
 /// An account a session may be put on: its token works, it isn't held back (being removed, or the overflow account
-/// before the rest are spent) and it has room.
+/// before the rest are spent, or not open to this session) and it has room. The overflow account open to the session
+/// has room whatever its own week reads: extra usage pays for it (sc-12809).
 fn usable(a: &AccountState, now: Ms) -> bool {
     matches!(a.health, Health::Ok { .. })
         && !a.is_retiring
-        && !is_spent(a.reading.as_ref(), now, None)
-        && fullness(a.reading.as_ref(), now).is_none_or(|p| p < LEAVE_SEVEN_DAY)
+        && (a.overflow_open
+            || (!is_spent(a.reading.as_ref(), now, None)
+                && fullness(a.reading.as_ref(), now).is_none_or(|p| p < LEAVE_SEVEN_DAY)))
 }
 
 /// The choice itself: of the accounts that work, aren't held back (being removed, or the overflow account before the
 /// rest are spent) and aren't spent, the one with the least of its week used; one with no reading yet only after every
-/// one with a reading. `avoid` is never chosen. Ties go to the lower 5-hour window, then the lower account number.
+/// one with a reading, and the overflow account (open to this session) after every other: it spends money. `avoid`
+/// is never chosen. Ties go to the lower 5-hour window, then the lower account number.
 pub fn choose<'a>(accounts: &'a [AccountState], now: Ms, avoid: Option<&str>) -> Option<&'a AccountState> {
     let usable = accounts.iter().filter(|a| usable(a, now) && Some(a.account.id.as_str()) != avoid);
     let key = |a: &AccountState| {
         let week = fullness(a.reading.as_ref(), now);
         let five = a.reading.as_ref().and_then(|r| window_pct(r.five_hour.as_ref(), now)).unwrap_or(0.0);
-        (week.is_none(), week.unwrap_or(0.0), five, a.account.id.parse::<u64>().unwrap_or(u64::MAX))
+        (a.overflow_open, week.is_none(), week.unwrap_or(0.0), five, a.account.id.parse::<u64>().unwrap_or(u64::MAX))
     };
     usable.min_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal))
 }
@@ -106,7 +109,8 @@ impl<D: Deps> Coordinator<D> {
                 _ => {}
             }
         }
-        let st = self.state();
+        // As this session's rotator sees it: the overflow account open to it if the person chose it.
+        let st = self.state_for(session);
         let stale = counted == Some(Counted::Stale);
         let elsewhere = counted == Some(Counted::Elsewhere);
         let avoid = match counted {

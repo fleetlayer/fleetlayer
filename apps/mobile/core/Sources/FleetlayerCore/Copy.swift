@@ -94,6 +94,7 @@ public enum Copy {
             public static let run = "run"
             public static let share = "share"
             public static let signIn = "use"
+            public static let spend = "spend extra usage on"
             public static let start = "start a session on"
             public static let subscribe = "follow"
             public static let useTool = "use"

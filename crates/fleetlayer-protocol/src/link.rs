@@ -236,6 +236,9 @@ pub mod method {
     /// Node → control plane: set a session's usage tier, or carry a paused one on by hand (`fleetlayer session tier`,
     /// `fleetlayer session unpause`). `SessionTier` → `SessionTiered`.
     pub const SESSION_TIER: &str = "link/session_tier";
+    /// Node → control plane: let a session carry on on the overflow account once every other is spent, or stop it
+    /// (`fleetlayer session overflow`; sc-12809). `SessionOverflow` → `SessionOverflowed`.
+    pub const SESSION_OVERFLOW: &str = "link/session_overflow";
     pub const NOTIFY: &str = "link/notify";
     pub const ICON: &str = "link/icon";
     /// Control plane → node: close, answer, interrupt or type into one of its sessions for a caller. `SessionActServe` → `SessionActed`.
@@ -943,6 +946,39 @@ pub struct SessionTiered {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<u8>,
     pub paused: bool,
+}
+
+/// `link/session_overflow`: `on` lets the session carry on on the overflow account, paid with extra usage, once every
+/// other account is spent (`spend` on it, asked of the person by default); off stops it (the session itself, or
+/// `close` on it).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOverflow {
+    /// `<tab>@<node>`, or a tab or session ID on the caller's node.
+    pub to: String,
+    pub on: bool,
+    /// As [`SessionTier`]'s.
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<serde_json::Value>,
+}
+
+/// What `link/session_overflow` did. `all`: every session on its node may use the overflow account anyway
+/// (`usage.overflow.sessions: all`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionOverflowed {
+    pub node: String,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<String>,
+    pub on: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
 }
 
 /// A session asks for a tool on another node.
