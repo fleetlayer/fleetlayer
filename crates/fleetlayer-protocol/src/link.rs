@@ -206,6 +206,9 @@ pub mod method {
     /// Node → control plane (notification): a session this node started or resumed itself for one of its sessions or
     /// its shell, to record as that caller's child. `SessionParent`.
     pub const SESSION_PARENT: &str = "link/session_parent";
+    /// Node → control plane (notification): the node's account rotation moved one of its sessions to another account
+    /// (closed it, then resumed it there). `SessionMoved`.
+    pub const SESSION_MOVED: &str = "link/session_moved";
     /// Node → control plane: close a session on another node, after `close` on `<session>@<node>`.
     /// `SessionActRequest` (action `close`) → `SessionActed`.
     pub const SESSION_CLOSE: &str = "link/session_close";
@@ -1773,6 +1776,15 @@ pub struct SessionParent {
     /// It started with a first prompt from the caller (which the child may answer, as any message).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompted: bool,
+}
+
+/// `link/session_moved` (node → control plane, notification): the node's account rotation moved session
+/// `session_id` to another account, so the control plane credits the move to the rotation (`session.moved` on
+/// `session.status`, sc-12960). It names no actor: the node's own rotation is the only sender.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMoved {
+    pub session_id: String,
 }
 
 /// `link/session_start`

@@ -1793,6 +1793,10 @@ impl Handler for FromNode {
                 Ok(sp) => crate::parents::from_node(&self.app, tenant, node, sp).await,
                 Err(e) => Err(e.into()),
             },
+            l::method::SESSION_MOVED => match serde_json::from_value::<l::SessionMoved>(p) {
+                Ok(m) => crate::status::moved(&self.app, tenant, node, &m.session_id).await,
+                Err(e) => Err(e.into()),
+            },
             l::method::READINGS => {
                 let mut readings = p["readings"].as_array().cloned().unwrap_or_default();
                 // Only the control plane says which sessions may spend on the overflow account (sc-12809).
