@@ -469,7 +469,9 @@ Stop and Send now buttons, `POST /v1/sessions/interrupt` and `/send-now`), and `
 the [egress plugin](egress.md) for a role's node: `-@<node>`), and `share` (open one page to a named person, or one session to a person or a team, below), `email` (email a page,
 `page:<space>/<folder>`, to a person who turned pages by email on: [sending a page as an email](plugins/pages.md#sending-a-page-as-an-email)), and `put_secret` (hand a node a
 secret sealed on the person's device, on `secret:<name>@<node>`: [handing a secret to a session](credentials.md#handing-a-secret-to-a-session);
-an agent's first put to a node asks, like `sync`; sessions listed in `untrusted:` never get it). Give an overseer that answers for the person `answer` by name, never
+an agent's first put to a node asks, like `sync`; sessions listed in `untrusted:` never get it), and `spend` (let a
+session carry on on the [overflow account](usage.md#an-overflow-account), paid with extra usage, on the session:
+asked each time, sessions listed in `untrusted:` never get it). Give an overseer that answers for the person `answer` by name, never
 through a broad rule: `allow: [{ who: "plugin:runner@<node>", can: answer }]` with `answer` denied to everyone else.
 
 **Limits.** `messages_per_hour` and `distinct_recipients_per_hour` count messages; `starts_per_hour` and
@@ -512,7 +514,9 @@ session), and
 before each agent's first `use_tool`, `sync`, `admin`, `write`, `connect` or `put_secret` to a target (it holds 30 days; one for
 `use_tool`, `sync` or `connect` renews while it's used, so it lapses only after 30 days unused), the safe start for a
 fleet you don't know yet. Each run of a [shared command](guides/shared-commands.md) (`run`) asks too, `for: once`:
-the person sees the program and the arguments it will run, and an approval holds for exactly those. A message to a
+the person sees the program and the arguments it will run, and an approval holds for exactly those. So does each
+session an agent lets spend extra usage on the overflow account (`spend`, `for: once`). It's money, so it's asked even
+when your own `ask:` rules leave `spend` out; a rule of yours that names `spend` decides instead. A message to a
 session on another node asks once for each pair of nodes (`message` to `another-machine`, `for: 30d`, renewed while
 it's used): the person reads "Messages from laptop to server", with "planning on laptop wants to message review on
 server" below it, and Allow lets every session on laptop message every session on server, now and later, until it

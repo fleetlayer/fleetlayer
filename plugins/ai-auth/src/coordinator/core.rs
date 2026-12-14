@@ -178,6 +178,10 @@ pub struct AccountState {
     /// The fleet's overflow account (`overflow.rs`): held back (`isRetiring`) until every other is spent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_overflow: bool,
+    /// The overflow account, released and open to the session that asked (`/state?session=`): the person chose that
+    /// session to spend extra usage (sc-12809). Its own figures don't stop the session using it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub overflow_open: bool,
     pub session_count: usize,
 }
 
@@ -255,6 +259,9 @@ struct St {
     retiring: Vec<String>,
     /// The overflow account's UUID, and whether the hub has released it (`claude.overflow`).
     overflow: Option<(String, bool)>,
+    /// The sessions here the person chose to carry on on the overflow account (`claude.overflow_sessions`): every one,
+    /// or these session IDs. None by default.
+    overflow_sessions: (bool, BTreeSet<String>),
     settings: Option<Settings>,
     chrome: Chrome,
     /// In the order they registered.
@@ -287,9 +294,13 @@ impl St {
         self.overflow.as_ref().is_some_and(|(u, _)| a.account_uuid.as_deref() == Some(u.as_str()))
     }
 
-    /// Whether `a` is the overflow account and the hub hasn't released it.
-    fn held_back(&self, a: &Account) -> bool {
-        self.is_overflow(a) && self.overflow.as_ref().is_some_and(|(_, released)| !released)
+    /// Whether `a` is the overflow account, released, and open to the session whose rotator key is `session`
+    /// (`<session ID>:<pid>`): one the person chose. Every other session sees it held back, as before it's released.
+    fn open_to(&self, a: &Account, session: Option<&str>) -> bool {
+        let released = self.is_overflow(a) && self.overflow.as_ref().is_some_and(|(_, released)| *released);
+        let id = session.map(|k| k.split_once(':').map_or(k, |(id, _)| id)).filter(|id| !id.is_empty());
+        let (all, ids) = &self.overflow_sessions;
+        released && id.is_some_and(|id| *all || ids.contains(id))
     }
 
     fn find(&self, id: &str) -> Option<&Account> {
@@ -501,7 +512,14 @@ impl<D: Deps> Coordinator<D> {
         });
     }
 
+    /// What every session shares, as a session that wasn't chosen for the overflow account sees it.
     pub fn state(&self) -> SharedState {
+        self.state_for(None)
+    }
+
+    /// What `GET /state?session=<key>` answers: the shared state, with the overflow account open to that session if
+    /// the person chose it, and held back otherwise.
+    pub fn state_for(&self, session: Option<&str>) -> SharedState {
         let now = self.deps().now();
         let st = self.st();
         let accounts = st
@@ -514,8 +532,10 @@ impl<D: Deps> Coordinator<D> {
                 holder: st.holders.get(&a.id).cloned(),
                 expires_at: st.expires_at.get(&a.id).copied(),
                 weight: weight_of(a.tier.as_deref()),
-                is_retiring: st.retiring.contains(&a.id) || st.held_back(a),
+                // Held back, or released but not to this session: it neither moves to it nor stays on it.
+                is_retiring: st.retiring.contains(&a.id) || (st.is_overflow(a) && !st.open_to(a, session)),
                 is_overflow: st.is_overflow(a),
+                overflow_open: st.open_to(a, session),
                 session_count: st.session_count(&a.id),
             })
             .collect();
@@ -1236,6 +1256,17 @@ impl<D: Deps> Coordinator<D> {
         }
     }
 
+    /// The sessions here the person chose for the overflow account (`claude.overflow_sessions`): every one (`all`),
+    /// or these session IDs.
+    pub fn set_overflow_sessions(&self, all: bool, ids: BTreeSet<String>) {
+        let mut st = self.st();
+        let new = (all, ids);
+        if st.overflow_sessions != new {
+            st.overflow_sessions = new;
+            self.changed(&mut st);
+        }
+    }
+
     pub fn borrow_reading(&self, account_uuid: &str, given: Reading, source: ReadingSource) -> bool {
         let mut st = self.st();
         let Some(id) = Self::id_of_uuid(&st, account_uuid) else {
@@ -1610,8 +1641,8 @@ impl<D: Deps> Coordinator<D> {
                 Ok(Response { status: 200, body, shutdown: false })
             }
             "GET /state" => {
+                let session = req.query.get("session").map(String::as_str);
                 if let Some(since) = req.query.get("since") {
-                    let session = req.query.get("session").map(String::as_str);
                     // `since=undefined` from a session counts as a stale version, so repeating it waits too.
                     let since = match js_number(since) {
                         n if n.is_finite() => Some(n),
@@ -1625,7 +1656,7 @@ impl<D: Deps> Coordinator<D> {
                 }
                 Ok(Response {
                     status: 200,
-                    body: serde_json::to_value(self.state()).unwrap_or(Value::Null),
+                    body: serde_json::to_value(self.state_for(session)).unwrap_or(Value::Null),
                     shutdown: false,
                 })
             }

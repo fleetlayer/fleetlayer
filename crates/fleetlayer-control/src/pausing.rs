@@ -44,8 +44,6 @@ pub struct Pausing {
     pub resume_margin: f64,
     /// How long a paused session that's still working gets before its turn is interrupted; None never.
     pub interrupt_after: Option<i64>,
-    /// Tiers that keep running on the overflow account once it's in use (it spends money): none by default.
-    pub overflow_spends: Vec<u8>,
     /// Switch instead of pausing: these tiers are asked to move to another harness that has room (it spends that
     /// provider's allowance, so off by default).
     pub switch: Option<Switch>,
@@ -70,7 +68,6 @@ impl Default for Pausing {
             forecast: vec![1],
             resume_margin: 5.0,
             interrupt_after: Some(10 * MIN),
-            overflow_spends: vec![],
             switch: None,
         }
     }
@@ -128,11 +125,12 @@ pub fn pools(trend: &Value) -> BTreeMap<String, Pool> {
     out
 }
 
-/// Whether a tier pauses, and whether it may carry on, at a pool's state.
-pub fn decide(p: &Pausing, harness: &str, tier: u8, pool: &Pool) -> (bool, bool) {
+/// Whether a tier pauses, and whether it may carry on, at a pool's state. `spends`: the person chose the session to
+/// carry on on the overflow account (`fleetlayer session overflow`, `usage.overflow.sessions`; sc-12809).
+pub fn decide(p: &Pausing, harness: &str, tier: u8, pool: &Pool, spends: bool) -> (bool, bool) {
     let Some(t) = p.threshold(harness, tier) else { return (false, true) };
-    // A tier the person lets spend money keeps running on the overflow account while it's in use.
-    if pool.overflow_in_use && p.overflow_spends.contains(&tier) {
+    // A session the person lets spend money keeps running on the overflow account while it's in use.
+    if pool.overflow_in_use && spends {
         return (false, true);
     }
     let by_forecast = p.forecast.contains(&tier) && pool.dry;
@@ -231,6 +229,7 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
         .filter_map(|(node, s)| Some(((node, s["sessionId"].as_str()?.to_string()), s)))
         .collect();
     let paused = paused_now(app, tenant).await?;
+    let chosen = crate::overflow::chosen(app, tenant).await?;
     let is_paused = |node: &str, id: &str| paused.iter().any(|x| x.node == node && x.session_id == id);
     let mut touched: Vec<String> = vec![];
     // Carry on: the pool is back, or the session is no longer tiered.
@@ -240,7 +239,7 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
         let back = match (still, pools.get(&x.harness)) {
             (None, _) => true,
             (Some(t), _) if t.unpaused => true,
-            (Some(t), Some(pool)) => decide(p, &x.harness, t.tier, pool).1,
+            (Some(t), Some(pool)) => decide(p, &x.harness, t.tier, pool, chosen.has(&x.node, &x.session_id)).1,
             // No figures for the pool any more: carry on rather than hold it blind.
             (Some(_), None) => true,
         };
@@ -255,7 +254,7 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
         let Some(s) = sessions.get(&(t.node.clone(), t.session_id.clone())) else { continue };
         let Some(harness) = harness_of(s) else { continue };
         let Some(pool) = pools.get(&harness) else { continue };
-        let (pause, _) = decide(p, &harness, t.tier, pool);
+        let (pause, _) = decide(p, &harness, t.tier, pool, chosen.has(&t.node, &t.session_id));
         if t.unpaused {
             // Carried on by hand until usage next crosses: the crossing has ended once it wouldn't pause.
             if !pause {
@@ -593,38 +592,57 @@ pub async fn send_set(app: &App, tenant: &str, node: &str) {
     }
 }
 
-/// `link/session_tier`: set a session's tier, or carry a paused one on by hand. A session may set its own; another
-/// needs `close` on it.
-pub async fn set_tier(
+/// A running session a node's caller names for `link/session_tier` or `link/session_overflow`, as the control plane
+/// knows it.
+pub(crate) struct Named {
+    pub node: String,
+    pub id: String,
+    pub tab: Option<String>,
+    /// `<caller>@<from node>`.
+    pub caller: String,
+    /// The caller is this very session, by session ID, never by tab name: two sessions on a node can share a tab, and one
+    /// naming the other isn't acting on itself (sc-9859).
+    pub itself: bool,
+    /// `<tab or ID>@<node>`, for access control.
+    pub target: String,
+    /// In what it answers: by ID when it was named by sealed address, so a caller allowed `close` but not `read` learns
+    /// no tab.
+    pub shown: String,
+    pub sealed: bool,
+}
+
+/// The running session `to` names (`<tab or ID>@<node>`, a tab or ID on the caller's node, or `@<node>` with a sealed
+/// `address`, sc-9581).
+pub(crate) async fn named(
     app: &App,
     tenant: &str,
     from_node: &str,
-    r: l::SessionTier,
-) -> Result<l::SessionTiered, RpcError> {
+    caller: &str,
+    caller_session_id: Option<&str>,
+    to: &str,
+    address: Option<Value>,
+) -> Result<Named, RpcError> {
     let plain = |c: &str| !c.is_empty() && !c.contains([':', '@']);
-    if !r.caller.strip_prefix("plugin:").map_or(plain(&r.caller), plain) {
-        return Err(RpcError::invalid_params(format!("{} isn't a caller a node can name", r.caller)));
+    if !caller.strip_prefix("plugin:").map_or(plain(caller), plain) {
+        return Err(RpcError::invalid_params(format!("{caller} isn't a caller a node can name")));
     }
-    if r.tier.is_some_and(|t| !(1..=9).contains(&t)) {
-        return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
-    }
+    let mut to = to.to_string();
     // A session on another node named by sealed address (sc-9581): from here on, by the ID its node answers.
-    let mut r = r;
-    let sealed = match r.address.take() {
+    let sealed = match address {
         Some(address) => {
-            let node = r.to.strip_prefix('@').filter(|n| !n.is_empty() && !n.contains('@'));
+            let node = to.strip_prefix('@').filter(|n| !n.is_empty() && !n.contains('@'));
             let node = node.ok_or_else(|| RpcError::invalid_params("a sealed address goes to @<node>"))?.to_string();
             let mut id = String::new();
-            let caller = format!("{}@{from_node}", r.caller);
+            let caller = format!("{caller}@{from_node}");
             crate::route::unseal_target(app, tenant, &caller, &node, &mut id, Some(&address)).await?;
-            r.to = format!("{id}@{node}");
+            to = format!("{id}@{node}");
             true
         }
         None => false,
     };
-    let (name, node) = match r.to.rsplit_once('@') {
+    let (name, node) = match to.rsplit_once('@') {
         Some((n, node)) if !n.is_empty() => (n.to_string(), node.to_string()),
-        _ => (r.to.clone(), from_node.to_string()),
+        _ => (to.clone(), from_node.to_string()),
     };
     let sessions = crate::db::node_sessions(&app.db, tenant, &node).await.map_err(RpcError::internal)?;
     let found: Vec<&Value> = sessions
@@ -641,15 +659,26 @@ pub async fn set_tier(
     };
     let id = s["sessionId"].as_str().unwrap_or_default().to_string();
     let tab = s["meta"]["tab"].as_str().map(str::to_string);
-    let caller = format!("{}@{from_node}", r.caller);
-    // By session ID, never by tab name: two sessions on a node can share a tab, and one naming the other isn't acting on
-    // itself (sc-9859).
-    let itself = node == from_node
-        && crate::authz::caller_session(&r.caller, r.caller_session_id.as_deref()) == Some(id.as_str());
+    let caller_at = format!("{caller}@{from_node}");
+    let itself = node == from_node && crate::authz::caller_session(caller, caller_session_id) == Some(id.as_str());
     let target = format!("{}@{node}", tab.as_deref().unwrap_or(&id));
-    // In what it answers: by ID when it was named by sealed address, so a caller allowed `close` but not `read` learns
-    // no tab.
     let shown = if sealed { format!("{id}@{node}") } else { target.clone() };
+    Ok(Named { node, id, tab, caller: caller_at, itself, target, shown, sealed })
+}
+
+/// `link/session_tier`: set a session's tier, or carry a paused one on by hand. A session may set its own; another
+/// needs `close` on it.
+pub async fn set_tier(
+    app: &App,
+    tenant: &str,
+    from_node: &str,
+    mut r: l::SessionTier,
+) -> Result<l::SessionTiered, RpcError> {
+    if r.tier.is_some_and(|t| !(1..=9).contains(&t)) {
+        return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
+    }
+    let Named { node, id, tab, caller, itself, target, shown, sealed } =
+        named(app, tenant, from_node, &r.caller, r.caller_session_id.as_deref(), &r.to, r.address.take()).await?;
     // A session may make itself pause sooner, never later: raising its own tier (or taking it away, which means it never
     // pauses) or unpausing itself is checked like anyone else's change, as `close` on it (sc-9655). Otherwise an agent in
     // a session approved at tier 2 could make itself tier 9 at once.

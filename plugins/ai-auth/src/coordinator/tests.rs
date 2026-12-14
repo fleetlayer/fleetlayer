@@ -1255,12 +1255,68 @@ async fn the_overflow_account_is_held_back_from_rotators_until_the_hub_releases_
     assert!(!account(&c, "2").is_retiring);
     super::take_readings(&c, "laptop", &[ext_reading(json!({"account": "uuid-3", "released": true}))]);
     let three = account(&c, "3");
-    assert!(!three.is_retiring && three.is_overflow, "released: every other account is spent");
+    assert!(
+        three.is_retiring && three.is_overflow && !three.overflow_open,
+        "released, but no session was chosen for it"
+    );
     // No overflow account any more: nothing held back.
     super::take_readings(&c, "laptop", &[ext_reading(json!({"account": null, "released": false}))]);
     assert!(!account(&c, "3").is_retiring && !account(&c, "3").is_overflow);
     // Held back only ever as overflow: it isn't removed like a retiring account.
     assert_eq!(c.state().accounts.len(), before);
+}
+
+/// sc-12809: released, the overflow account opens only to the sessions the person chose (this node's
+/// `claude.overflow_sessions`), and comes after every other account with room; every other session still sees it
+/// held back.
+#[tokio::test]
+async fn the_released_overflow_account_opens_only_to_the_sessions_the_person_chose() {
+    let w = World::new();
+    let c = borrowed(&w).await;
+    let t = w.now();
+    let three_for = |c: &Coordinator<World>, session: &str| {
+        c.state_for(Some(session)).accounts.into_iter().find(|a| a.account.id == "3").expect("account 3")
+    };
+    // Every account spent, the overflow account's own week too: it pays with extra usage.
+    c.borrow_reading("uuid-2", reading(Some(0.0), Some(99.0), t), super::ReadingSource::Borrowed);
+    c.borrow_reading("uuid-3", reading(Some(0.0), Some(99.0), t), super::ReadingSource::Borrowed);
+    super::take_readings(&c, "laptop", &[ext_reading(json!({"account": "uuid-3", "released": true}))]);
+    assert!(three_for(&c, "s-chosen:41").is_retiring, "nobody chosen yet");
+    // The control plane's choice for this node: one session. Another node's reading is ignored here.
+    let from = |source: &str, node: &str, data: Value| fleetlayer_protocol::ext::Reading {
+        kind: crate::overflow::SESSIONS_KIND.into(),
+        key: node.into(),
+        at: jiff::Timestamp::now(),
+        node: Some(source.into()),
+        data,
+    };
+    let chosen = |node: &str, data: Value| from("control-plane", node, data);
+    super::take_readings(&c, "laptop", &[chosen("box", json!({"all": true}))]);
+    assert!(three_for(&c, "s-chosen:41").is_retiring, "another node's choice");
+    super::take_readings(&c, "laptop", &[from("laptop", "laptop", json!({"all": true}))]);
+    assert!(three_for(&c, "s-chosen:41").is_retiring, "a node's own word, which the control plane never passes on");
+    super::take_readings(&c, "laptop", &[chosen("laptop", json!({"all": false, "sessions": ["s-chosen"]}))]);
+    let open = three_for(&c, "s-chosen:41");
+    assert!(open.overflow_open && !open.is_retiring && open.is_overflow, "open to the chosen session, by its ID");
+    let other = three_for(&c, "s-other:42");
+    assert!(other.is_retiring && !other.overflow_open, "held back from the rest");
+    assert!(!account(&c, "3").overflow_open, "and from a caller that names no session");
+    // A chosen session stuck on the usage-limit menu, or starting, gets it; another gets nothing.
+    assert_eq!(c.pick(Some("s-chosen"), None).await.expect("the overflow account").id, "3");
+    assert_ne!(
+        c.pick(Some("s-other"), None).await.map(|p| p.id).ok().as_deref(),
+        Some("3"),
+        "never for an unchosen one"
+    );
+    // Another account with room comes first, even for a chosen session.
+    c.borrow_reading("uuid-2", reading(Some(0.0), Some(60.0), t + 1), super::ReadingSource::Borrowed);
+    assert_eq!(c.pick(Some("s-chosen"), None).await.expect("room").id, "2");
+    // All of this node's sessions.
+    super::take_readings(&c, "laptop", &[chosen("laptop", json!({"all": true}))]);
+    assert!(three_for(&c, "s-other:42").overflow_open);
+    // Held back again by the hub: closed to everyone.
+    super::take_readings(&c, "laptop", &[ext_reading(json!({"account": "uuid-3", "released": false}))]);
+    assert!(three_for(&c, "s-chosen:41").is_retiring && !three_for(&c, "s-chosen:41").overflow_open);
 }
 
 fn ext_reading(data: Value) -> fleetlayer_protocol::ext::Reading {

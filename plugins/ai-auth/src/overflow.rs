@@ -9,6 +9,11 @@
 use crate::coordinator::model::{Ms, Reading, UsageWindow};
 
 pub const KIND: &str = "claude.overflow";
+/// The control plane's reading, one per node keyed by its name: which of its sessions the person chose to carry on on
+/// the overflow account (`{all, sessions: [session ID]}`; sc-12809). A session not in it never uses the account.
+pub const SESSIONS_KIND: &str = "claude.overflow_sessions";
+/// The source the control plane publishes its own readings as.
+pub const SESSIONS_SOURCE: &str = "control-plane";
 const LEAVE_FIVE_HOUR: f64 = 90.0;
 const LEAVE_SEVEN_DAY: f64 = 98.0;
 const RETURN_MARGIN: f64 = 3.0;

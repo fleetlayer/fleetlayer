@@ -172,3 +172,27 @@ pub async fn icon(peer: &fleetlayer_plugin::Peer, c: IconCommand, as_json: bool)
     }
     Ok(())
 }
+
+/// What `fleetlayer session overflow` did.
+pub fn print_overflow(v: &Value, json: bool) {
+    if json {
+        println!("{v}");
+        return;
+    }
+    let who = format!(
+        "{}@{}",
+        v["tab"].as_str().or(v["sessionId"].as_str()).unwrap_or("?"),
+        v["node"].as_str().unwrap_or("?")
+    );
+    match (v["on"].as_bool() == Some(true), v["all"].as_bool() == Some(true)) {
+        (true, _) => println!(
+            "{who} may carry on on the overflow account once every other Claude account is spent. It's paid with extra \
+             usage: `fleetlayer session overflow {who} off` stops it."
+        ),
+        (false, false) => println!("{who} won't use the overflow account."),
+        (false, true) => println!(
+            "{who} isn't chosen by name now, but the control plane's usage.overflow.sessions: all still lets every \
+             session use the overflow account."
+        ),
+    }
+}

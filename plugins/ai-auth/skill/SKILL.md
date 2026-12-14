@@ -43,7 +43,10 @@ One line per account and node: its kind, account ID, node, time and data.
 - `claude.sessions`: the Claude session IDs on each account on that node now.
 - `claude.overflow` (key `fleet`): which account is the overflow account and whether it's in use (`released`: every
   other account is spent). Choosing it spends money, so it's only ever the person's choice, on the hub's page: never
-  set or change it yourself.
+  set or change it yourself. Released, it's open only to the sessions the person chose (`fleetlayer session overflow
+  <session> on`, asked of them each time): a session they didn't choose waits for a reset as before.
+- `claude.overflow_sessions` (key: the node's name, from `control-plane`): which of that node's sessions may use the
+  overflow account (`{all, sessions}`). Only the control plane publishes it.
 - `claude.tokens`: running totals of the tokens this machine's sessions used per account and model since `since`.
   Rates, costs and when the accounts run out are worked out by the control plane (the dashboard's Usage page); to
   hear when they'll all run dry, subscribe to the `usage` channel (`usage.forecast`, then `usage.ok`).

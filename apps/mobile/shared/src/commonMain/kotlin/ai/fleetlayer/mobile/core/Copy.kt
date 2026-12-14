@@ -70,6 +70,7 @@ object Copy {
             const val run: String = "run"
             const val share: String = "share"
             const val signIn: String = "use"
+            const val spend: String = "spend extra usage on"
             const val start: String = "start a session on"
             const val subscribe: String = "follow"
             const val useTool: String = "use"

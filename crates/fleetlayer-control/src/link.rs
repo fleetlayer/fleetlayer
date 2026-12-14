@@ -461,6 +461,8 @@ async fn run(app: Arc<App>, (tenant, name): (String, String), token_hash: String
     crate::plane::linked(&tenant, &name);
     // Its sessions paused for usage, which replace the set it kept while away.
     crate::pausing::send_set(&app, &tenant, &name).await;
+    // Which of its sessions may carry on on the overflow account (sc-12809).
+    crate::overflow::publish(&app, &tenant, &name).await;
     // Says to it whose answer never came (a link that closed mid-say): it may know what became of them (sc-10593).
     tokio::spawn(crate::say_outcomes::on_link(app.clone(), tenant.clone(), name.clone()));
 
@@ -1276,7 +1278,12 @@ impl Handler for FromNode {
                 let mut out = vec![];
                 for r in crate::readings::latest(&app.db, tenant, &kinds).await.map_err(RpcError::internal)? {
                     let src = r["node"].as_str().unwrap_or_default().to_string();
-                    if src == self.node || crate::authz::may_read(app, tenant, &me, &format!("-@{src}")).await {
+                    // The control plane's own readings for a node go to that node alone.
+                    if src == crate::overflow::SOURCE && r["kind"] == crate::overflow::KIND {
+                        if crate::overflow::for_node(&r, &self.node) {
+                            out.push(r);
+                        }
+                    } else if src == self.node || crate::authz::may_read(app, tenant, &me, &format!("-@{src}")).await {
                         out.push(r);
                     }
                 }
@@ -1428,6 +1435,12 @@ impl Handler for FromNode {
                 let t: l::SessionTier = params(p)?;
                 let (caller, id) = (t.caller.clone(), t.caller_session_id.clone());
                 let set = crate::pausing::set_tier(app, tenant, &self.node, t);
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
+            }
+            l::method::SESSION_OVERFLOW => {
+                let o: l::SessionOverflow = params(p)?;
+                let (caller, id) = (o.caller.clone(), o.caller_session_id.clone());
+                let set = crate::overflow::set(app, tenant, &self.node, o);
                 answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
             }
             l::method::NOTIFY => {
@@ -1781,7 +1794,9 @@ impl Handler for FromNode {
                 Err(e) => Err(e.into()),
             },
             l::method::READINGS => {
-                let readings = p["readings"].as_array().cloned().unwrap_or_default();
+                let mut readings = p["readings"].as_array().cloned().unwrap_or_default();
+                // Only the control plane says which sessions may spend on the overflow account (sc-12809).
+                readings.retain(|r| !r["kind"].as_str().is_some_and(crate::overflow::plane_only));
                 crate::readings::publish(&self.app, tenant, node, readings).await
             }
             l::method::TOOLS => match serde_json::from_value::<l::Tools>(p) {

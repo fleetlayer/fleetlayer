@@ -149,6 +149,15 @@ pub fn take_readings<D: core::Deps>(c: &Coordinator<D>, own_node: &str, readings
     for r in readings.iter().filter(|r| r.kind == crate::overflow::KIND) {
         c.set_overflow(r.data["account"].as_str().map(str::to_string), r.data["released"].as_bool() == Some(true));
     }
+    // The sessions here the person chose for it, from the control plane: this node's, keyed by its name.
+    // Only the control plane's own (it refuses the kind from nodes, so none can choose itself).
+    let from_plane = |r: &&ext::Reading| r.node.as_deref() == Some(crate::overflow::SESSIONS_SOURCE);
+    for r in
+        readings.iter().filter(|r| r.kind == crate::overflow::SESSIONS_KIND && r.key == own_node).filter(from_plane)
+    {
+        let ids = r.data["sessions"].as_array().into_iter().flatten().filter_map(|s| s.as_str()).map(str::to_string);
+        c.set_overflow_sessions(r.data["all"].as_bool() == Some(true), ids.collect());
+    }
     readings
         .iter()
         .filter(|r| r.kind == USAGE_KIND && r.node.as_deref() != Some(own_node))
@@ -343,7 +352,7 @@ async fn serve(peer: &Peer, env: &NodeEnv, layout: &Layout, mut applied: watch::
                 let asked = peer
                     .request_within::<_, ext::Readings>(
                         ext::method::READING_SUBSCRIBE,
-                        &json!({ "kinds": ([USAGE_KIND.to_string(), crate::overflow::KIND.to_string()].into_iter().chain(also.iter().cloned()).collect::<Vec<_>>()) }),
+                        &json!({ "kinds": ([USAGE_KIND.to_string(), crate::overflow::KIND.to_string(), crate::overflow::SESSIONS_KIND.to_string()].into_iter().chain(also.iter().cloned()).collect::<Vec<_>>()) }),
                         Duration::from_secs(30),
                     )
                     .await;
