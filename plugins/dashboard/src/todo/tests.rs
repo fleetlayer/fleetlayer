@@ -322,7 +322,7 @@ fn each_row_and_the_open_one_say_how_long_ago_it_was_asked() {
     let approvals = vec![&a];
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now, stepup: &none, here: "/needs-you" };
-    let o = page(&entries(&[], &approvals, &sessions), None, None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &sessions), &[], None, None, Filter::default(), Ok(()), &c);
     assert!(
         o.contains(r#"<span class="todo-age" data-asked=""#) && o.contains(r#"">2h ago</span></span>"#),
         "the row: {o}"
