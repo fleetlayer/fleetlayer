@@ -96,6 +96,8 @@ change.
 
 - HTML and CSS only: no `<script>`, no `on…=` attributes, no `javascript:` links. The frame has no `allow-scripts`
   and the file is served with a policy that forbids scripts, so nothing would run anyway.
+- No `rel="opener"` on a link. A link opens a new tab without a way back to the page unless it asks for one, and with
+  it the site it opens could replace the mock-up in its frame.
 - Its own files (CSS, images, fonts) by relative path from the page's folder. Nothing from other sites.
 - A `<title>`: it's the page's title in the list. `<meta name="description" content="…">` is its summary.
 - `<meta name="fleetlayer-session" content="review@server">` names who made it, for its chat. A mock-up's
@@ -127,7 +129,8 @@ the page:
   pushed it, so nobody can chat about the page (unless it says `chat: off`);
 - an image or link to a file that isn't in the folder, or a path that points outside the space's folder;
 - raw HTML in Markdown (shown as text);
-- in `index.html`: a script, an `on…=` attribute, a `javascript:` link, or a file from another site;
+- in `index.html`: a script, an `on…=` attribute, a `javascript:` link, a `rel="opener"` link, or a file from another
+  site;
 - an image over 5 MB (audio and video have no cap);
 - neither `index.md` nor `index.html` in the folder.
 
