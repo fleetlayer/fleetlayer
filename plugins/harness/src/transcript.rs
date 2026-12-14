@@ -21,7 +21,7 @@ pub const FORMAT: &str = "fleetlayer-jsonl";
 /// The most of one tool result kept, in bytes: the copy is for reading the conversation, not replaying it.
 const RESULT_MAX: usize = 16 * 1024;
 
-fn line(kind: &str, session: &str, timestamp: Option<Value>, content: Vec<Value>) -> Value {
+pub(crate) fn line(kind: &str, session: &str, timestamp: Option<Value>, content: Vec<Value>) -> Value {
     let mut v = json!({"type": kind, "sessionId": session, "message": {"role": kind, "content": content}});
     if let Some(t) = timestamp.filter(|t| !t.is_null()) {
         v["timestamp"] = t;
@@ -29,11 +29,11 @@ fn line(kind: &str, session: &str, timestamp: Option<Value>, content: Vec<Value>
     v
 }
 
-fn text(t: &str) -> Value {
+pub(crate) fn text(t: &str) -> Value {
     json!({"type": "text", "text": t})
 }
 
-fn cut(s: String) -> String {
+pub(crate) fn cut(s: String) -> String {
     if s.len() <= RESULT_MAX {
         return s;
     }
@@ -67,7 +67,7 @@ fn ms_to_iso(ms: &Value) -> Option<Value> {
 
 /// A notice in the copy: something that happened to the session (it was compacted, it went back to an earlier point,
 /// an extension said something), shown as such.
-fn notice(session: &str, timestamp: Option<Value>, text: &str) -> Value {
+pub(crate) fn notice(session: &str, timestamp: Option<Value>, text: &str) -> Value {
     let mut v = json!({"type": "system", "subtype": "notice", "sessionId": session, "content": text});
     if let Some(t) = timestamp.filter(|t| !t.is_null()) {
         v["timestamp"] = t;

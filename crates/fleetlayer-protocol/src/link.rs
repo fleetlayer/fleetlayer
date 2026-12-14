@@ -2311,6 +2311,10 @@ pub enum SessionAction {
     /// is typing in it. Only from the control plane, for a signed-in person (`POST /v1/sessions/model`), checked as
     /// their `attach`. `done`: `model_set` or `unchanged` (it was on that model), with `model`: the one it uses now.
     SetModel { model: String },
+    /// Rename its tab in its session manager (sc-12754), so it becomes `<tab>@<node>`: only from the control plane, for a
+    /// signed-in person (`POST /v1/sessions/rename`), checked as their `close` on it and their `start` on the new name.
+    /// `tab` passes [`crate::ext::rename_problem`]. `done`: `renamed` or `unchanged`, with `tab` the name it has now.
+    Rename { tab: String },
     /// Type `text` into it and submit it, as the person's own input, at an empty prompt: while it's idle, or (Claude
     /// Code) while it works, where Claude Code queues it until it can take it in (`meta.queued`). Only
     /// a signed-in person can say something (the control plane's `POST /v1/sessions/say`, checked as their `attach`):

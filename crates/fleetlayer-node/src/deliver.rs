@@ -1012,8 +1012,10 @@ pub fn turn_of(d: &Deliver, at: jiff::Timestamp) -> ext::Turn {
 }
 
 async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Duration) -> Result<Delivered, RpcError> {
+    let may = may_type(node.typing_fallback, &node.harnesses, session.meta.harness.as_deref());
+    let typing = may && session.manager.is_some();
     if let Some(h) = &session.harness_plugin {
-        match try_plugin(node, h, d, within).await {
+        match try_plugin(node, h, &marked(d, typing), within).await {
             // Only a running session without a usable channel is typed into. A harness that says the session has
             // gone (NOT_HERE) means its terminal may be a plain shell now, where typed text would run as commands.
             Err(e) if e.code == code::NO_CHANNEL => {
@@ -1022,7 +1024,7 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
             other => return other,
         }
     }
-    if !node.typing_fallback {
+    if !may {
         return Err(RpcError::not_here(format!(
             "session {} has no messaging channel now, and typing into its terminal is off on {} (typing_fallback)",
             session.session_id, node.name
@@ -1040,6 +1042,35 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
     try_plugin(node, m, d, within).await
 }
 
+/// `d` as its harness plugin gets it: marked when the node may type it in instead ([`ext::MAY_TYPE_META`]).
+/// A key the request already carried is taken out where the node may not type it in.
+fn marked(d: &Deliver, typing: bool) -> std::borrow::Cow<'_, Deliver> {
+    let carried = d.meta.as_ref().is_some_and(|m| m.get(ext::MAY_TYPE_META).is_some());
+    if !typing && !carried {
+        return std::borrow::Cow::Borrowed(d);
+    }
+    let mut d = d.clone();
+    let meta = d.meta.get_or_insert_with(|| serde_json::json!({}));
+    if let Some(m) = meta.as_object_mut() {
+        if typing {
+            m.insert(ext::MAY_TYPE_META.into(), true.into());
+        } else {
+            m.remove(ext::MAY_TYPE_META);
+        }
+    }
+    std::borrow::Cow::Owned(d)
+}
+
+/// Whether a message may be typed into a session of `harness`: its `harnesses:` entry's `typing`, else the node's
+/// `typing_fallback`.
+fn may_type(
+    fallback: bool,
+    harnesses: &std::collections::BTreeMap<String, crate::config::HarnessConfig>,
+    harness: Option<&str>,
+) -> bool {
+    harness.and_then(|h| harnesses.get(h)).and_then(|h| h.typing).unwrap_or(fallback)
+}
+
 async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) -> Result<Delivered, RpcError> {
     let p = node
         .plugin(plugin)
@@ -1052,6 +1083,39 @@ async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A harness's own `typing` wins over the node's `typing_fallback`, either way; without one, the node's applies.
+    #[test]
+    fn a_harness_can_turn_typing_on_or_off_for_its_sessions() {
+        let entry = |typing| crate::config::HarnessConfig { typing, ..Default::default() };
+        let harnesses: std::collections::BTreeMap<_, _> = [
+            ("agy".to_string(), entry(Some(true))),
+            ("pi".to_string(), entry(Some(false))),
+            ("x".to_string(), entry(None)),
+        ]
+        .into();
+        assert!(may_type(false, &harnesses, Some("agy")));
+        let d: Deliver = serde_json::from_value(serde_json::json!({"sessionId": "s", "address": "", "deliveryId": "d",
+            "kind": "message", "from": {"label": "a@n"}, "text": "hi",
+            "_meta": {"fleetlayer.dev/outsideData": {"token": "t"}}}))
+        .unwrap();
+        assert!(
+            marked(&d, false).meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(),
+            "unmarked where it may not"
+        );
+        let m = marked(&d, true);
+        assert_eq!(m.meta.as_ref().unwrap()[ext::MAY_TYPE_META], true, "marked where it may");
+        assert_eq!(m.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t", "keeping its other _meta");
+        let mut forged = d.clone();
+        forged.meta.as_mut().unwrap()[ext::MAY_TYPE_META] = true.into();
+        let cleaned = marked(&forged, false);
+        assert!(cleaned.meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(), "a carried key is taken out");
+        assert_eq!(cleaned.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t");
+        assert!(!may_type(true, &harnesses, Some("pi")));
+        assert!(!may_type(false, &harnesses, Some("x")));
+        assert!(may_type(true, &harnesses, Some("claude")));
+        assert!(!may_type(false, &harnesses, None));
+    }
 
     /// A send by tab name to a session that ended moments ago waits for one running in that tab again (a close and a
     /// resume, sc-8584), and one that ended a while ago is refused at once, saying how and when (sc-8584).

@@ -180,6 +180,10 @@ class APIRequest(
         fun setModel(to: String, model: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/model", body = requestBody(jsonObjectOf("to" to to.json, "model" to model.json)))
 
+        /** Renames a session's tab, as its person (sc-12754). */
+        fun rename(to: String, tab: String): APIRequest =
+            APIRequest(method = "POST", path = "v1/sessions/rename", body = requestBody(jsonObjectOf("to" to to.json, "tab" to tab.json)))
+
         /** Types one of a session's slash commands into it, as its person (sc-10689). */
         fun sessionCommand(to: String, command: String): APIRequest =
             APIRequest(method = "POST", path = "v1/sessions/command", body = requestBody(jsonObjectOf("to" to to.json, "command" to command.json)))
@@ -674,6 +678,14 @@ class Client<T : Transport>(val transport: T) {
      */
     suspend fun setModel(to: String, model: String): SessionModel? = get(APIRequest.setModel(to, model)) { json ->
         lenient { json.asObject().optional("model") { SessionModel.fromJson(it) } }
+    }
+
+    /**
+     * Renames a session's tab: the name it has now, when the answer says. `Conflict` when another session has that name;
+     * `Refused` when the person may not, or its machine can't; `NotFound` from a control plane that can't do this yet.
+     */
+    suspend fun rename(to: String, tab: String): String? = get(APIRequest.rename(to, tab)) { json ->
+        lenient { json.asObject().optional("tab") { it.asString() } }
     }
 
     /**

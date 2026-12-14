@@ -27,6 +27,9 @@ pub struct Registration {
     /// The background job this session parked its conversation as (the first characters of the job's session ID).
     #[serde(default)]
     pub parked_job_id: Option<String>,
+    /// What started it: `cli` for a terminal, `t3-code` for a T3 Code thread, and so on.
+    #[serde(default)]
+    pub entrypoint: Option<String>,
 }
 
 /// Every registration in `dir` (`<claude dir>/sessions`); files that aren't one are skipped.

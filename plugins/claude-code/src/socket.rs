@@ -37,6 +37,9 @@ pub struct Registration {
     /// The Claude Code version the process runs.
     #[serde(default)]
     pub version: Option<String>,
+    /// What started it: `cli` for a terminal, `t3-code` for a T3 Code thread, and so on.
+    #[serde(default)]
+    pub entrypoint: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -65,8 +68,14 @@ pub fn pid_alive(pid: u32) -> bool {
     }
 }
 
+/// Whether a session takes messages through its socket. Not one T3 Code runs: T3 Code ends the process when its turn
+/// ends, and a message the socket took meanwhile is lost with it. The T3 Code plugin lists those threads and messages
+/// them through T3 Code.
 pub fn usable(reg: &Registration) -> bool {
-    reg.peer_protocol == Some(PEER_PROTOCOL) && reg.messaging_socket_path.is_some() && pid_alive(reg.pid)
+    reg.peer_protocol == Some(PEER_PROTOCOL)
+        && reg.messaging_socket_path.is_some()
+        && reg.entrypoint.as_deref() != Some("t3-code")
+        && pid_alive(reg.pid)
 }
 
 /// Every interactive session's registry file.
@@ -543,7 +552,10 @@ mod tests {
             messaging_socket_path: Some("/x".into()),
             started_at: None,
             version: None,
+            entrypoint: None,
         };
         assert!(matches!(send(home.path(), &reg, "x", "y").await, Err(SendError::NoChannel(_))));
+        let t3 = Registration { peer_protocol: Some(PEER_PROTOCOL), entrypoint: Some("t3-code".into()), ..reg };
+        assert!(!usable(&t3), "a T3 Code thread takes messages through T3 Code, never its socket");
     }
 }

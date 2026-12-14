@@ -419,6 +419,10 @@ enum Own {
     Close {
         tab: i64,
     },
+    /// The extension letting go of a tab the bridge left open for the person (`browser_bridge_idle.rs`).
+    LetGo {
+        tab: i64,
+    },
     /// Where a tab the guard couldn't place is now, asked again for a command that came for it: the command is held
     /// until the answer, then goes through the guard again.
     Relook {
@@ -506,8 +510,9 @@ pub struct Bridge {
     view: view::Views,
     /// How long a tab can go unused before the bridge closes it; None never ([`CLOSE_IDLE_ENV`]).
     pub close_idle: Option<Duration>,
-    /// Tabs handed to the person that Playwright closed and the bridge left open: refused (`browser_bridge_idle.rs`).
-    let_go: std::collections::BTreeSet<i64>,
+    /// Tabs handed to the person that Playwright closed and the bridge left open: refused, and let go of in the
+    /// extension (`browser_bridge_idle.rs`).
+    let_go: std::collections::BTreeMap<i64, idle::Release>,
 }
 
 /// One attached tab.
@@ -1197,6 +1202,10 @@ impl Bridge {
             text = filtered;
         }
         self.let_go_ends(&text);
+        if let Some(tab) = self.let_go_detach(&text) {
+            self.view_tab_gone(tab, &mut out);
+            return out;
+        }
         if self.guard.reads_extension(&text)
             && let Ok(v) = serde_json::from_str::<Value>(&text)
         {
@@ -1461,6 +1470,7 @@ impl Bridge {
                 }
                 Own::Release => {}
                 Own::Close { tab } => self.closed(tab, failed),
+                Own::LetGo { tab } => self.released(tab, failed),
                 Own::Replay { tab, script } => {
                     let answer = serde_json::from_str::<Value>(&text).unwrap_or_default();
                     if let Some(old) = script

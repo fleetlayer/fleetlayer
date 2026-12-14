@@ -65,7 +65,30 @@ data class StartNode(
     val presets: List<StartPreset> = emptyList(),
     /** Whose it is: `yours`, `team:<name>` (the team reads its sessions), `tenant`, or null for nobody. */
     val owner: String? = null,
+    /** The name a start with none typed gets, per harness (`{"claude": "claude-3"}`, sc-12518). */
+    val defaultTabs: Map<String, String> = emptyMap(),
+    /**
+     * Where a start with no folder works: `<folderRoot>/<its name, made safe>`, made by the computer (`~/fleetlayer`).
+     * Null from a control plane older than sc-12518, which needs a name and a folder for every start.
+     */
+    val folderRoot: String? = null,
 ) {
+    /** Whether a start may leave its name and folder to the computer. */
+    val namesItself: Boolean get() = folderRoot != null
+
+    /**
+     * The folder a start named `tab` with no folder works in: the control plane's rule (`scratch::folder`), so the
+     * placeholder says what the computer will make.
+     */
+    fun folderFor(tab: String): String {
+        val name = StringBuilder()
+        for (c in tab.trim().lowercase()) {
+            if (c.isLetterOrDigit() || c == '-' || c == '_' || c == '.') name.append(c) else if (!name.endsWith("-")) name.append('-')
+        }
+        val safe = name.toString().trimStart('.', '-').trimEnd('-').take(64)
+        return "${folderRoot ?: "~/fleetlayer"}/${safe.ifEmpty { "session" }}"
+    }
+
     /**
      * Who else reads the sessions started here, in words: a team's name, or "everyone" on the organisation's own
      * machine. Null on the person's own machine, and on one nobody owns (only admins read it once there are several
@@ -99,6 +122,8 @@ data class StartNode(
                 } ?: emptyMap(),
                 presets = lenient { o.optional("presets") { list -> list.asList { StartPreset.fromJson(it) } } } ?: emptyList(),
                 owner = lenient { o.optional("owner") { it.asString() } }?.takeIf { it.isNotBlank() },
+                defaultTabs = lenient { o.optional("defaultTabs") { m -> m.asObject().mapValues { (_, t) -> t.asString() } } } ?: emptyMap(),
+                folderRoot = lenient { o.optional("folderRoot") { it.asString() } }?.takeIf { it.isNotBlank() },
             )
         }
     }

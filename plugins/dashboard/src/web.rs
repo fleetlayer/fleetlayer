@@ -548,6 +548,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/{node}/{session}/send-now", post(session_send_now))
         .route("/_/sessions/{node}/{session}/restart", post(session_restart))
         .route("/_/sessions/{node}/{session}/model", post(session_model))
+        .route("/_/sessions/{node}/{session}/rename", post(act::session_rename))
         .route("/_/sessions/{node}/{session}/command", post(session_command))
         .route("/_/sessions/settings", post(act::sessions_settings))
         .route("/_/nodes/{node}/restart", post(node_restart::node_restart))
@@ -1592,7 +1593,10 @@ async fn page_session(
     let sharing = if crate::panel::framed() {
         String::new()
     } else {
-        sharing + &act::model_form(x, &base, &v.csrf, can.is_ok()) + &act::restart_form(x, &base, &v.csrf, can.is_ok())
+        sharing
+            + &act::model_form(x, &base, &v.csrf, can.is_ok())
+            + &act::rename_form(x, &base, &v.csrf, can.is_ok())
+            + &act::restart_form(x, &base, &v.csrf, can.is_ok())
     };
     let mut main = views::session_page(
         x,
@@ -2862,6 +2866,7 @@ mod tests {
             ("/_/sessions/workers/d1f0/send-now", "csrf=demo"),
             ("/_/sessions/workers/d1f0/restart", "csrf=demo"),
             ("/_/sessions/workers/d1f0/model", "csrf=demo&model=opus"),
+            ("/_/sessions/workers/d1f0/rename", "csrf=demo&tab=deploy"),
             ("/_/sessions/workers/d1f0/command", "csrf=demo&command=%2Fcompact"),
             ("/_/sessions/settings", "csrf=demo&model=fable&s=workers%2Fd1f0"),
             ("/_/sessions/workers/d1f0/answer", "csrf=demo"),

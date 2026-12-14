@@ -407,6 +407,8 @@ pub struct SessionPlugins {
     /// Orca, the agent IDE, has run here for this user (its profile folder holds Electron's `Local State`, or its
     /// runtime file while it runs).
     pub orca: bool,
+    /// T3 Code, the agent GUI, has run here for this user (its home holds its `userdata` folder).
+    pub t3code: bool,
     pub claude_code: bool,
     pub harnesses: Vec<(&'static str, PathBuf)>,
     pub summaries: Option<PathBuf>,
@@ -417,7 +419,12 @@ const HARNESSES: &[(&str, &[&str], &str)] = &[
     ("pi", &["pi"], "pi: messages through pi's own API, its transcripts and dialogs"),
     ("codex", &["codex"], "Codex: through its app-server daemon, its status, approvals, messages and transcripts"),
     ("opencode", &["opencode"], "OpenCode: messages through its own API, its transcripts, permissions and questions"),
-    ("gemini", &["gemini"], "Gemini CLI: its transcripts and permission prompts, from its hooks"),
+    ("agy", &["agy"], "Antigravity CLI: its status, transcripts and messages while it works, from its hooks"),
+    (
+        "gemini",
+        &["gemini"],
+        "Gemini CLI (replaced by the Antigravity CLI): its transcripts and permission prompts, from its hooks",
+    ),
     ("cursor", &["cursor-agent", "agent"], "Cursor's CLI: its transcripts, from its hooks"),
 ];
 
@@ -563,6 +570,9 @@ fn session_blocks(sessions: &SessionPlugins) -> Vec<(&'static str, String)> {
     if sessions.orca {
         out.push(("orca", "  # Your Orca agents, so the fleet sees and reaches the agents in Orca's terminals.\n  - name: orca\n    command: fleetlayer-orca\n".into()));
     }
+    if sessions.t3code {
+        out.push(("t3code", "  # Your T3 Code threads, so the fleet sees and reaches the agents T3 Code runs.\n  - name: t3code\n    command: fleetlayer-t3code\n".into()));
+    }
     if sessions.claude_code {
         out.push(("claude-code", "  # Claude Code's own view of each session (status, transcript), and starting sessions.\n  - name: claude-code\n    command: fleetlayer-claude-code\n".into()));
     }
@@ -597,7 +607,7 @@ fn add_session_plugins(
     blocks: &[(&'static str, String)],
     skipped: &[String],
 ) -> anyhow::Result<(String, Vec<String>)> {
-    let known: Vec<&str> = ["herdr", "rex", "tmux", "orca", "claude-code", "summaries"]
+    let known: Vec<&str> = ["herdr", "rex", "tmux", "orca", "t3code", "claude-code", "summaries"]
         .into_iter()
         .chain(HARNESSES.iter().map(|h| h.0))
         .collect();
@@ -684,6 +694,11 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
     if orca_here && !orca {
         skipped.push("orca: fleetlayer-orca isn't installed next to fleetlayer".to_string());
     }
+    let t3code_here = t3code_has_run(&account_home());
+    let t3code = t3code_here && find_bin("fleetlayer-t3code").is_ok();
+    if t3code_here && !t3code {
+        skipped.push("t3code: fleetlayer-t3code isn't installed next to fleetlayer".to_string());
+    }
     let claude_bin = on_path("claude").or_else(|| {
         let local = account_home().join(".claude/local/claude");
         local.is_file().then_some(local)
@@ -716,7 +731,7 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
             None => {}
         }
     }
-    (SessionPlugins { herdr, rex, tmux, orca, claude_code, harnesses, summaries }, skipped)
+    (SessionPlugins { herdr, rex, tmux, orca, t3code, claude_code, harnesses, summaries }, skipped)
 }
 
 /// The closing line for a machine with no agent to start (sc-12514): the skip line above the pairing code is easy
@@ -739,6 +754,16 @@ fn orca_has_run(home: &Path) -> bool {
         },
     };
     profile.join("orca-runtime.json").is_file() || profile.join("Local State").is_file()
+}
+
+/// Whether T3 Code has run for this user: its home (`$T3CODE_HOME`, else `~/.t3`, as in plugins/t3code) holds the
+/// `userdata` folder its server makes.
+fn t3code_has_run(home: &Path) -> bool {
+    let t3 = std::env::var_os("T3CODE_HOME")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join(".t3"));
+    t3.join("userdata").is_dir()
 }
 
 /// Where Rex.app keeps its CLI: inside the Rex server bundle it installs (and updates) in the user's Application
@@ -939,6 +964,7 @@ pub async fn up(mut a: UpArgs) -> anyhow::Result<()> {
             ("rex", sessions.rex.is_some()),
             ("tmux", sessions.tmux.is_some()),
             ("orca", sessions.orca),
+            ("t3code", sessions.t3code),
             ("claude-code", sessions.claude_code),
             ("summaries", sessions.summaries.is_some()),
         ]
@@ -1286,6 +1312,7 @@ mod tests {
             rex: None,
             tmux: None,
             orca: false,
+            t3code: false,
             claude_code: false,
             harnesses: vec![],
             summaries: None,
@@ -1294,6 +1321,17 @@ mod tests {
         let codex = SessionPlugins { harnesses: vec![("codex", PathBuf::from("/bin/codex"))], ..none.clone() };
         assert!(no_agent_note(&codex).is_none());
         assert!(no_agent_note(&SessionPlugins { claude_code: true, ..none }).is_none());
+    }
+
+    #[test]
+    fn t3code_is_found_by_its_home() {
+        let home = tempfile::tempdir().unwrap();
+        if std::env::var_os("T3CODE_HOME").is_some() {
+            return;
+        }
+        assert!(!t3code_has_run(home.path()));
+        std::fs::create_dir_all(home.path().join(".t3/userdata")).unwrap();
+        assert!(t3code_has_run(home.path()));
     }
 
     #[test]
@@ -1325,6 +1363,7 @@ mod tests {
             rex: None,
             tmux: None,
             orca: true,
+            t3code: false,
             claude_code: false,
             harnesses: vec![],
             summaries: None,
@@ -1381,6 +1420,7 @@ mod tests {
                 rex: Some(rex_app_cli(Path::new("/h"))),
                 tmux: Some("/usr/bin/tmux".into()),
                 orca: true,
+                t3code: false,
                 claude_code: true,
                 harnesses: vec![("pi", "/h/.npm/bin/pi".into()), ("opencode", "/h/.npm/bin/opencode".into())],
                 summaries: None,

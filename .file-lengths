@@ -10,7 +10,7 @@
 2800 crates/fleetlayer-control/src/devices.rs
 2600 crates/fleetlayer-control/src/guests.rs
 3200 crates/fleetlayer-control/src/hooks.rs
-3460 crates/fleetlayer-control/src/main.rs
+3600 crates/fleetlayer-control/src/main.rs
 2100 crates/fleetlayer-control/src/peers.rs
 2200 crates/fleetlayer-control/src/people.rs
 3400 crates/fleetlayer-control/src/policy.rs
@@ -26,7 +26,7 @@
 2500 crates/fleetlayer-sync/tests/integration/sync_props.rs
 2600 plugins/ai-auth/src/hub.rs
 4700 plugins/dashboard/src/web.rs
-2200 plugins/harness/src/main.rs
+2300 plugins/harness/src/main.rs
 2100 plugins/leases/src/runner.rs
 2400 plugins/leases/src/tests.rs
 3500 plugins/machines/src/engine.rs

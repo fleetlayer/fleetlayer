@@ -833,11 +833,13 @@ async fn start_error(herdr: &str, harness: &str, stderr: &[u8]) -> String {
 
 /// Open a tab running the agent: answers once the agent takes input, with the new pane and the session ID if the
 /// agent reported it already, or with herdr's own message for a start-up screen or a failed start (or what the pane
-/// shows, when that says why: a first-run setup, a login screen). A herdr with no workspace gets one first.
+/// shows, when that says why: a first-run setup, a login screen). A herdr with no workspace gets one first. When herdr
+/// stops waiting while the agent is still starting, the start waits on ([`ready_after_slow_start`]).
 pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Option<String>), String> {
     use std::sync::atomic::Ordering;
+    let began = tokio::time::Instant::now();
     if AGENT_FLAG.load(Ordering::Relaxed) == 2 {
-        return create_tab_then_start(herdr, open).await;
+        return create_tab_then_start(herdr, open, began).await;
     }
     let mut out = herdr_output(herdr, &tab_create(open)).await?;
     if !out.status.success() && no_workspace(&out.stderr) {
@@ -854,12 +856,13 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
     }
     if !out.status.success() && unknown_agent_option(&out.stderr) {
         AGENT_FLAG.store(2, Ordering::Relaxed);
-        return create_tab_then_start(herdr, open).await;
+        return create_tab_then_start(herdr, open, began).await;
     }
     AGENT_FLAG.store(1, Ordering::Relaxed);
     if !out.status.success()
         && let Some(tab) = timed_out(&out.stderr)
-        && let Some(ready) = ready_anyway(herdr, &open.harness, Some(&tab), None).await
+        && let Some(ready) =
+            ready_after_slow_start(herdr, &open.harness, Some(&tab), error_pane(&out.stderr).as_deref(), began).await
     {
         return Ok(ready);
     }
@@ -891,7 +894,11 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
 
 /// For a herdr whose `tab create` has no `--agent`: a plain tab (and a workspace for it when herdr has none yet),
 /// then `herdr agent start` in its pane, which answers once the agent takes input. A failed start closes the tab.
-async fn create_tab_then_start(herdr: &str, open: &OpenSession) -> Result<(String, Option<String>), String> {
+async fn create_tab_then_start(
+    herdr: &str,
+    open: &OpenSession,
+    began: tokio::time::Instant,
+) -> Result<(String, Option<String>), String> {
     let mut out = herdr_output(herdr, &plain_tab_create(open)).await?;
     // A herdr older than `tab create --env` starts the session without its variables (its account): on Claude Code's
     // own sign-in, as before they were passed.
@@ -925,7 +932,7 @@ async fn create_tab_then_start(herdr: &str, open: &OpenSession) -> Result<(Strin
     let out = herdr_output(herdr, &agent_start(open, &pane)).await?;
     if !out.status.success()
         && timed_out(&out.stderr).is_some()
-        && let Some(ready) = ready_anyway(herdr, &open.harness, None, Some(&pane)).await
+        && let Some(ready) = ready_after_slow_start(herdr, &open.harness, Some(&tab), Some(&pane), began).await
     {
         return Ok(ready);
     }
@@ -1034,6 +1041,82 @@ async fn ready_anyway(
     })
 }
 
+/// How long a start may take in all, herdr's own wait included, before it counts as failed: inside the 140 seconds
+/// the node gives an open. herdr's `tab create --agent` gives up after 30 seconds, and a Claude Code resume of a long
+/// transcript, or one started just after the machine or herdr restarted, can still be drawing its first screen then
+/// (sc-12836).
+const STARTING_WITHIN: std::time::Duration = std::time::Duration::from_secs(115);
+
+/// [`ready_anyway`], and while the agent still looks like it's starting ([`still_starting`]), again every second until
+/// [`STARTING_WITHIN`] after the start `began`. A start that has plainly failed (the agent exited back to the shell, or
+/// stopped at a menu) answers None at once, as before, so the caller fails it without waiting.
+async fn ready_after_slow_start(
+    herdr: &str,
+    harness: &str,
+    tab: Option<&str>,
+    pane: Option<&str>,
+    began: tokio::time::Instant,
+) -> Option<(String, Option<String>)> {
+    let until = began + STARTING_WITHIN;
+    let mut waited = false;
+    loop {
+        if let Some(ready) = ready_anyway(herdr, harness, tab, pane).await {
+            return Some(ready);
+        }
+        if tokio::time::Instant::now() >= until {
+            if waited {
+                tracing::warn!(
+                    ?tab,
+                    ?pane,
+                    "{harness} was still starting after {}s: giving up",
+                    STARTING_WITHIN.as_secs()
+                );
+            }
+            return None;
+        }
+        let listed = snapshot(herdr, Path::new(""), &mut Checked::new()).await.ok().and_then(|sessions| {
+            sessions.into_iter().find(|s| {
+                pane.is_some_and(|p| s.pane == p)
+                    || tab.is_some_and(|t| !t.is_empty() && s.tab_id.as_deref() == Some(t))
+            })
+        });
+        let pane = listed.as_ref().map(|s| s.pane.clone()).or_else(|| pane.map(str::to_string));
+        let shown = match &pane {
+            Some(p) => screen(herdr, p, 60, false).await.ok(),
+            None => None,
+        };
+        if !still_starting(listed.as_ref(), harness, shown.as_deref()) {
+            return None;
+        }
+        if !waited {
+            tracing::info!(?tab, ?pane, "herdr stopped waiting, but {harness} is still starting: waiting longer");
+            waited = true;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
+/// Whether an agent herdr gave up on is still starting rather than failed: herdr still lists the harness's agent in
+/// the pane, working or not yet readable (`listed`), or the pane shows nothing but the frame of a screen being drawn
+/// ([`frame_only`]). An agent that exited (its shell's prompt is back, with what it said), or one blocked at a menu,
+/// isn't.
+pub fn still_starting(listed: Option<&Session>, harness: &str, shown: Option<&str>) -> bool {
+    let running = listed.is_some_and(|s| s.harness == harness && matches!(s.status, Status::Working | Status::Unknown));
+    running || shown.is_some_and(frame_only)
+}
+
+/// A screen with no words on it: blank, or only the lines and corners of a box Claude Code draws before it fills it
+/// in. Any letter or digit (a shell prompt, an error, the agent's own text) means it isn't.
+pub fn frame_only(screen: &str) -> bool {
+    !screen.chars().any(char::is_alphanumeric)
+}
+
+/// The pane a failed start's error names, if any.
+fn error_pane(stderr: &[u8]) -> Option<String> {
+    let v: Value = serde_json::from_slice(stderr).ok()?;
+    v.pointer("/error/pane_id").and_then(Value::as_str).map(str::to_string)
+}
+
 fn ready_state(s: &Session, harness: &str) -> bool {
     s.harness == harness && matches!(s.status, Status::Idle | Status::Done)
 }
@@ -1115,6 +1198,21 @@ fn screen_args(pane: &str, lines: u64, ansi: bool) -> Vec<String> {
     ["agent", "read", pane, "--source", "visible", "--lines", &lines.to_string(), "--format", format]
         .map(String::from)
         .to_vec()
+}
+
+/// Rename a tab (sc-12754). `label` has passed `ext::rename_problem`, so it can't be read as an option.
+pub async fn rename_tab(herdr: &str, tab_id: &str, label: &str) -> Result<(), Failure> {
+    run_plain(herdr, &["tab", "rename", tab_id, label]).await
+}
+
+/// Why the tab `tab_id` can't be renamed to `label`, or None: another tab has that name, or the tab holds other panes,
+/// whose sessions would all take the new name.
+pub fn rename_refused(tabs: &TabList, tab_id: &str, label: &str) -> Option<String> {
+    if let Some(t) = tabs.tabs.iter().find(|t| t.label.as_deref() == Some(label) && t.tab_id != tab_id) {
+        return Some(format!("a tab named {label} is open in herdr already ({})", t.tab_id));
+    }
+    let panes = tabs.tabs.iter().find(|t| t.tab_id == tab_id).and_then(|t| t.pane_count).unwrap_or(1);
+    (panes > 1).then(|| format!("its tab holds {panes} panes, and every session in it would take the new name"))
 }
 
 /// Close a tab.
@@ -1277,6 +1375,22 @@ mod tests {
         assert_eq!(regs.len(), 1);
         assert!(super::is_background(&regs, "c1013b23"));
         assert!(super::claude_registrations(std::path::Path::new("/nonexistent/sessions")).await.is_empty());
+    }
+
+    #[test]
+    fn a_rename_is_refused_for_a_name_in_use_or_a_tab_with_other_panes() {
+        let tabs: super::TabList = serde_json::from_value(serde_json::json!({"tabs": [
+            {"tab_id": "w1:t3", "label": "planning", "pane_count": 1, "agent_status": "idle"},
+            {"tab_id": "w1:t4", "label": "review", "pane_count": 1, "agent_status": "idle"},
+            {"tab_id": "w1:t5", "label": "split", "pane_count": 2, "agent_status": "idle"}]}))
+        .unwrap();
+        assert_eq!(super::rename_refused(&tabs, "w1:t3", "deploy"), None);
+        // Its own name again is no clash.
+        assert_eq!(super::rename_refused(&tabs, "w1:t3", "planning"), None);
+        let taken = super::rename_refused(&tabs, "w1:t3", "review").unwrap();
+        assert!(taken.contains("a tab named review is open in herdr already (w1:t4)"), "{taken}");
+        let shared = super::rename_refused(&tabs, "w1:t5", "deploy").unwrap();
+        assert!(shared.contains("holds 2 panes"), "{shared}");
     }
 
     #[test]
@@ -1629,5 +1743,130 @@ mod tests {
         assert!(matches!(classify("pane w1:p9 not found".into()), Failure::NotHere(_)));
         assert!(matches!(classify("the agent is blocked on a prompt".into()), Failure::Busy(_)));
         assert!(matches!(classify("something else".into()), Failure::Other(_)));
+    }
+
+    fn listed(harness: &str, status: Status) -> Session {
+        let agents: Envelope<AgentList> = serde_json::from_value(serde_json::json!({"result": {"agents": [
+            {"agent": harness, "agent_status": "idle", "pane_id": "w1:p1", "tab_id": "w1:t1"}
+        ]}}))
+        .unwrap();
+        let mut s = join(agents.result, TabList { tabs: vec![] }).remove(0);
+        s.status = status;
+        s
+    }
+
+    #[test]
+    fn a_start_still_drawing_its_first_screen_is_waited_for_and_a_failed_one_isnt() {
+        // Claude Code's welcome box before its words are in (sc-12836).
+        let frame = "╭──────────────────────────╮\n│                          │\n╰──────────────────────────╯\n";
+        assert!(frame_only(frame) && frame_only("") && frame_only("  \n \n"));
+        assert!(!frame_only("╭───╮\n│ ✻ Welcome to Claude Code │\n╰───╯"));
+        assert!(!frame_only("No conversation found with session ID: 0000\nnathan@agents:~/w$"));
+
+        assert!(still_starting(None, "claude", Some(frame)), "only a frame on screen: still drawing");
+        assert!(still_starting(Some(&listed("claude", Status::Unknown)), "claude", Some("Resuming…")));
+        assert!(still_starting(Some(&listed("claude", Status::Working)), "claude", None));
+        // The agent exited back to the shell: herdr lists nothing there, and the screen says why.
+        assert!(!still_starting(None, "claude", Some("No conversation found with session ID: 0000\n$")));
+        assert!(!still_starting(None, "claude", None));
+        // Stopped at a menu, or another agent in the pane: not a slow start.
+        assert!(!still_starting(Some(&listed("claude", Status::Blocked)), "claude", Some("1. Stop and wait")));
+        assert!(!still_starting(Some(&listed("codex", Status::Unknown)), "claude", Some("codex")));
+    }
+
+    /// A herdr whose `tab create --agent` gives up waiting at once (as after its 30 seconds), and whose `agent list`
+    /// and `agent read` answer from `agents` and `screen` in `dir`. `tab close` is noted in `closed`.
+    fn slow_herdr(dir: &std::path::Path) -> String {
+        let script = dir.join("herdr");
+        let src = dir.join("herdr.src");
+        std::fs::write(
+            &src,
+            r#"#!/bin/sh
+d=$(dirname "$0")
+case "$1 $2" in
+  "tab create") echo '{"error":{"code":"timeout","message":"the agent started, but its screen never showed it ready for input","output":["╭───╮"],"pane_id":"w1:p1","tab_closed":false,"tab_id":"w1:t1"},"id":"cli:tab:create"}' >&2; exit 1 ;;
+  "agent list") n=$(cat "$d/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$d/n"
+    if [ -e "$d/ready-at" ] && [ "$n" -ge "$(cat "$d/ready-at")" ]; then s=idle; else s=$(cat "$d/agents"); fi
+    if [ "$s" = none ]; then echo '{"id":"x","result":{"agents":[]}}'
+    else echo '{"id":"x","result":{"agents":[{"agent":"claude","agent_status":"'$s'","pane_id":"w1:p1","tab_id":"w1:t1"}]}}'; fi ;;
+  "tab list") echo '{"id":"x","result":{"tabs":[{"tab_id":"w1:t1","label":"worker"}]}}' ;;
+  "agent read") cat "$d/screen" ;;
+  "tab close") echo "$3" >> "$d/closed"; echo '{"id":"x","result":{}}' ;;
+  *) echo '{"id":"x","result":{}}' ;;
+esac
+"#,
+        )
+        .unwrap();
+        assert!(
+            std::process::Command::new("install")
+                .args(["-m", "755"])
+                .arg(&src)
+                .arg(&script)
+                .status()
+                .unwrap()
+                .success()
+        );
+        script.to_string_lossy().into_owned()
+    }
+
+    /// A folder of its own for one test, removed after it.
+    struct TestDir(std::path::PathBuf);
+
+    impl TestDir {
+        fn new(name: &str) -> Self {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_nanos();
+            let d = std::env::temp_dir().join(format!("fl-herdr-{name}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            Self(d)
+        }
+
+        fn path(&self) -> &std::path::Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn worker() -> OpenSession {
+        OpenSession {
+            label: "worker".into(),
+            cwd: "/w".into(),
+            harness: "claude".into(),
+            args: vec!["--resume".into(), "0000".into()],
+            prompt: None,
+            env: Default::default(),
+            surface: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_resume_is_waited_for_past_herdrs_own_wait() {
+        let dir = TestDir::new("slow");
+        let herdr = slow_herdr(dir.path());
+        // Listed but not readable yet, with only a frame on screen, until the fourth `agent list`.
+        std::fs::write(dir.path().join("agents"), "unknown").unwrap();
+        std::fs::write(dir.path().join("screen"), "╭────╮\n│    │\n╰────╯\n").unwrap();
+        std::fs::write(dir.path().join("ready-at"), "4").unwrap();
+        let (pane, _) = create_tab(&herdr, &worker()).await.expect("it became ready after herdr stopped waiting");
+        assert_eq!(pane, "w1:p1");
+        assert!(!dir.path().join("closed").exists(), "the tab of a start that came up isn't closed");
+    }
+
+    #[tokio::test]
+    async fn a_resume_whose_agent_exited_fails_at_once_and_closes_its_tab() {
+        let dir = TestDir::new("exited");
+        let herdr = slow_herdr(dir.path());
+        std::fs::write(dir.path().join("agents"), "none").unwrap();
+        std::fs::write(dir.path().join("screen"), "No conversation found with session ID: 0000\nnathan@agents:~/w$\n")
+            .unwrap();
+        let t = std::time::Instant::now();
+        let e = create_tab(&herdr, &worker()).await.expect_err("the agent isn't there");
+        assert!(t.elapsed() < std::time::Duration::from_secs(10), "no extra wait for a start that failed");
+        assert!(e.contains("never showed it ready") && e.contains("The tab it opened is closed"), "{e}");
+        assert_eq!(std::fs::read_to_string(dir.path().join("closed")).unwrap().trim(), "w1:t1");
     }
 }

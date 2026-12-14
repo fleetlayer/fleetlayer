@@ -97,7 +97,8 @@ or passkey)", and an earlier ordinary approval doesn't count.
   back, as you left them: carry on. The call that was running when the link dropped failed; make it again.
 - **A tab you haven't used for 30 minutes closes by itself,** even while your session runs, and your next browser
   call says so: open the page again if you still need it. A tab you showed the person with `browser_focus` stays open
-  until you act in it again, and so does one they're using; those also stay when your tabs close at the end. Close a
+  until you act in it again, and so does one they're using; those also stay when your tabs close at the end. Once you
+  close such a tab it's the person's: you can't use it again unless they hand it back. Close a
   tab yourself as soon as you've finished in it, unless the person still has something to do there.
 - **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
   under the error.

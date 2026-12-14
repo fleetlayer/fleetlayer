@@ -222,30 +222,31 @@ fn overflow_line(f: &Value) -> String {
     }
 }
 
-/// "At the last day's rate, every Claude account runs out in 14 h and the first is back in 2 days: 34 h without,
-/// $410 at API prices." Or that it lasts.
+/// "At the last 3 days' pace, every Claude account runs out in 14 h and the first is back in 2 days: 34 h without,
+/// $410 at API prices." Or that it lasts. The control plane chooses the pace (`basis`); this only words it.
 fn forecast_line(harness: &str, f: &Value, now: i64) -> String {
     if f["capacity"].as_f64().unwrap_or(0.0) <= 0.0 {
         return String::new();
     }
-    let (basis, x) = if f["atAvg"].is_object() {
-        ("At the last day's rate", &f["atAvg"])
-    } else if f["atRate"].is_object() {
-        ("At the last two hours' rate", &f["atRate"])
-    } else if f["avgPerHour"].is_number() || f["ratePerHour"].is_number() {
-        return format!(
-            r#"<p class="trend-forecast is-ok">At this rate, {} usage lasts until accounts reset.</p>"#,
-            title_of(harness)
-        );
-    } else {
+    let basis = f["basis"].as_str().unwrap_or("this pace");
+    let x = &f["outlook"];
+    if !x.is_object() {
+        if f["pacePerHour"].is_number() {
+            return format!(
+                r#"<p class="trend-forecast is-ok">At {}, {} usage lasts until accounts reset.</p>"#,
+                esc(basis),
+                title_of(harness)
+            );
+        }
         return String::new();
-    };
+    }
     let (Some(dry), Some(back)) = (x["dryAt"].as_str().and_then(ms), x["backAt"].as_str().and_then(ms)) else {
         return String::new();
     };
     let cost = x["apiCost"].as_f64().map(|c| format!(", about {} at API prices", dollars(c))).unwrap_or_default();
     format!(
-        r#"<p class="trend-forecast is-warn">{basis}, every {} account runs out {}, and the first one is back {}: {} without{cost}.</p>"#,
+        r#"<p class="trend-forecast is-warn">At {}, every {} account runs out {}, and the first one is back {}: {} without{cost}.</p>"#,
+        esc(basis),
         title_of(harness),
         in_words(dry, now),
         in_words(back, now),
@@ -369,7 +370,8 @@ mod tests {
                 "tokens": {"avgPerHour": 1.8e6, "avgCostPerHour": 9.5}}],
             "fleets": {"claude": {"accounts": 5, "capacity": 500.0, "left": 252.0, "ratePerHour": 1.0, "avgPerHour": 0.9,
                 "avgTokensPerHour": 2.0e6, "avgCostPerHour": 11.0, "apiCostToNextReset": 420.0,
-                "atAvg": {"dryAt": at(-14), "backAt": at(-48), "gapHours": 34.0, "apiCost": 410.0},
+                "pacePerHour": 0.95, "basis": "the last 3 days' pace",
+                "outlook": {"dryAt": at(-14), "backAt": at(-48), "gapHours": 34.0, "apiCost": 410.0},
                 "series": series}}
         })
     }
@@ -379,7 +381,10 @@ mod tests {
         let html = section(Some(&sample()));
         assert!(html.contains(r#"aria-labelledby="use-trend""#));
         assert!(html.contains("50%"), "252 of 500 left");
-        assert!(html.contains("every Claude account runs out in 14 h, and the first one is back in 2 days: 1 day 10 h without, about $410 at API prices"), "{html}");
+        assert!(html.contains("At the last 3 days&#39; pace, every Claude account runs out in 14 h, and the first one is back in 2 days: 1 day 10 h without, about $410 at API prices"), "{html}");
+        let mut lasts = sample();
+        lasts["fleets"]["claude"]["outlook"] = Value::Null;
+        assert!(section(Some(&lasts)).contains("Claude usage lasts until accounts reset"));
         assert_eq!(html.matches("<svg").count(), 3);
         assert!(html.contains(r#"class="t-avg""#));
         assert!(html.contains("<title>"), "hover titles");

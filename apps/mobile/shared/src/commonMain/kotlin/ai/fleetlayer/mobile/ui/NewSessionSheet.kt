@@ -110,7 +110,7 @@ private fun Form(form: NewSessionForm) {
     val chosen = form.chosen
     FormScroll {
         FormSection {
-            row { FieldRow(it, "Name", form.name, { form.name = it }) }
+            row { FieldRow(it, form.defaultName ?: "Name", form.name, { form.name = it }) }
         }
         FormSection(
             footer = listOfNotNull(
@@ -170,7 +170,7 @@ private fun Form(form: NewSessionForm) {
         }
         val folders = chosen?.folders.orEmpty()
         FormSection(header = "Folder") {
-            row { FieldRow(it, "/path/to/project", form.folder, { form.folder = it }, FieldKind.ADDRESS) }
+            row { FieldRow(it, form.defaultFolder?.let { "New folder: $it" } ?: "/path/to/project", form.folder, { form.folder = it }, FieldKind.ADDRESS) }
             for (folder in folders.filter { it != form.folder }.take(6)) {
                 row {
                     FormRow(it, onClick = { form.folder = folder }) {

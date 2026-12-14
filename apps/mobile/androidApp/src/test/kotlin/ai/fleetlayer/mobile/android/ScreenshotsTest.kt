@@ -88,7 +88,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "sharein-over" to Screen(listOf("-demoExtras", "-demoPage", "sharein", "-place.sessions", "api@studio", "-demoTyped", "over"), "Send as a file", picture = "Picture"),
             "sharein-file" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "file"), "Standup.m4a"),
             "sharein-link" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "link"), "docs.example.com/release-checklist"),
-            "sharein-signedout" to Screen(listOf("-fresh", "-demoPage", "sharein"), "Sign in to your fleet in Fleetlayer first."),
+            "sharein-signedout" to Screen(listOf("-fresh", "-demoPage", "sharein"), "Sign in to your fleet in Fleetlayer first.", picture = "Picture"),
             // The question before the system's own about notifications (sc-11101).
             // A lone step with words typed in its box, which is always open (Nathan, 9 Dec): Send and Done beside it.
             "step-note" to Screen(listOf("-demoExtras", "-demoForm", "step", "-place.sessions", "docs-1@server"), "Write to the agent") {
@@ -98,10 +98,13 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             },
             "notifications" to Screen(listOf("-demoPage", "notifications"), "Should the release ship as 2.0.0?"),
             "newsession" to Screen(listOf("-demoPage", "new"), "Usage tier"),
+            // A fresh computer's first session (sc-12517): nothing to type, the name and folder the computer will make.
+            "newsession-first" to Screen(listOf("-demoFleet", "one", "-demoPage", "new"), "New folder: ~/fleetlayer/claude-1"),
             // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
             // Then a start still waiting for its answer: Start's spinner.
             "new-session-setup" to Screen(listOf("-demoPage", "new.setup"), "finish setup there"),
             "new-session-starting" to Screen(listOf("-demoPage", "new.starting"), "Usage tier", picture = "Starting"),
+            "rename" to Screen(listOf("-demoExtras", "-place.sessions", "onboarding-1@server", "-demoPage", "rename"), "On server"),
             "prompt-form" to Screen(listOf("-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"), "Inline annotations"),
             "prompt-plan" to Screen(listOf("-demoExtras", "-demoPrompt", "plan", "-place.sessions", "onboarding-1@server"), "Tell Claude what to change"),
             "prompt-permission" to Screen(listOf("-demoExtras", "-demoPrompt", "permission", "-place.sessions", "onboarding-1@server"), "No, and tell Claude what to do differently"),

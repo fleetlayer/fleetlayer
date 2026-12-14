@@ -234,4 +234,62 @@ class NewSessionFormTests {
         assertEquals(NewSessionForm.LOOK_FOR - 1, waited)
         assertFalse(g.starting)
     }
+
+    /** sc-12517: a computer that names its own sessions takes a start with nothing typed, and says what it'll make. */
+    @Test
+    fun withNothingTypedTheComputerNamesTheSessionAndItsFolder() = runTest {
+        val asked = mutableListOf<APIRequest>()
+        val named = """{"suggested":"server","nodes":[{"node":"server","harnesses":["claude","codex"],"managers":["tmux"],"folders":[],
+            "presets":[{"name":"Long review","harness":"codex"}],
+            "defaultTabs":{"claude":"claude-3","codex":"codex-1"},"defaultFolder":"~/fleetlayer/claude-3","folderRoot":"~/fleetlayer"}]}"""
+        val f = NewSessionForm(Client(Scripted { r -> asked += r; if (r.method == "POST") 200 to """{"node":"server","tab":"claude-3","sessionId":"s3"}""" else 200 to named }))
+        f.load()
+        assertEquals("", f.folder)
+        assertEquals("claude-3", f.defaultName)
+        assertEquals("~/fleetlayer/claude-3", f.defaultFolder)
+        assertTrue(f.canStart, "nothing to type")
+        // The folder follows the name typed, by the computer's own rule.
+        f.name = "Docs review!"
+        assertEquals("~/fleetlayer/docs-review", f.defaultFolder)
+        f.name = ""
+        f.chooseHarness("codex")
+        assertEquals("codex-1", f.defaultName)
+        f.chooseHarness("claude")
+        f.choosePreset("Long review")
+        assertEquals("codex-1", f.defaultName, "a preset brings its own harness")
+        f.choosePreset(null)
+        // A folder typed is a path on the computer.
+        f.folder = "projects"
+        assertFalse(f.canStart)
+        f.folder = "~/projects"
+        assertTrue(f.canStart)
+        f.folder = ""
+        assertEquals(Started("server", "claude-3", "s3"), f.start())
+        val sent = Json.parseToJsonElement(body(asked.last())).toString()
+        assertTrue(""""tab":""""" in sent && """"cwd":""""" in sent, sent)
+    }
+
+    /** An older control plane sends no defaults: a name and a folder are still needed. */
+    @Test
+    fun anOlderControlPlaneStillNeedsANameAndAFolder() = runTest {
+        val f = form()
+        f.load()
+        f.folder = ""
+        f.name = "api"
+        assertNull(f.defaultName)
+        assertNull(f.defaultFolder)
+        assertFalse(f.canStart)
+        f.folder = "/home/sam/app"
+        f.name = ""
+        assertFalse(f.canStart)
+    }
+
+    @Test
+    fun theFolderRuleIsTheComputers() {
+        val node = ai.fleetlayer.mobile.core.StartNode("server", folderRoot = "~/fleetlayer")
+        assertEquals("~/fleetlayer/docs-review", node.folderFor("Docs review"))
+        assertEquals("~/fleetlayer/a-b", node.folderFor("..a  /  b--"))
+        assertEquals("~/fleetlayer/v1.2_x", node.folderFor("v1.2_x"))
+        assertEquals("~/fleetlayer/session", node.folderFor("!!!"))
+    }
 }

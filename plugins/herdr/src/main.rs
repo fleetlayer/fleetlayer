@@ -350,6 +350,7 @@ impl Handler for Shared {
                     own_messages: herdr::auto_continue_message(&PathBuf::from(&node.home)).into_iter().collect(),
                     groups,
                     harnesses: herdr::agent_kinds(&settings_program).await,
+                    rename: true,
                 };
                 let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
                 answer(&InitializeResponse {
@@ -407,6 +408,30 @@ impl Handler for Shared {
                     .ok_or_else(|| not_running(&r.session_id))?;
                 herdr::close_tab(&s.program, &tab).await.map_err(failure)?;
                 Ok(json!({}))
+            }
+            // A person's rename, allowed by the control plane and checked by the node (sc-12754).
+            ext::method::SESSION_RENAME => {
+                let r: Rename = params(p)?;
+                if let Some(problem) = ext::rename_problem(&r.tab) {
+                    return Err(RpcError::invalid_params(problem));
+                }
+                let s = plugin.settings().await?;
+                let pane = plugin.pane_of(&r.session_id).await?;
+                let sessions = herdr::snapshot(&s.program, &s.claude_sessions, &mut *plugin.checked.lock().await)
+                    .await
+                    .map_err(|e| RpcError::refused(e.to_string()))?;
+                let tab = sessions
+                    .iter()
+                    .find(|x| x.pane == pane)
+                    .and_then(|x| x.tab_id.clone())
+                    .ok_or_else(|| not_running(&r.session_id))?;
+                let tabs = herdr::tabs(&s.program).await.map_err(|e| RpcError::refused(e.to_string()))?;
+                if let Some(why) = herdr::rename_refused(&tabs, &tab, &r.tab) {
+                    return Err(RpcError::refused(why));
+                }
+                herdr::rename_tab(&s.program, &tab, &r.tab).await.map_err(failure)?;
+                peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+                Ok(json!({"tab": r.tab}))
             }
             ext::method::SESSION_OPEN => {
                 let open: OpenSession = params(p)?;
@@ -483,6 +508,14 @@ impl Handler for Shared {
 }
 
 // ---------------------------------------------------------------- events
+
+/// `_fleetlayer.dev/session/rename`'s parameters.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Rename {
+    session_id: String,
+    tab: String,
+}
 
 /// Follow herdr's events for as long as the plugin runs, turning them into `session/update` and the session
 /// notifications. When herdr isn't running, try again with backoff; when it refuses to stream (an older herdr), poll

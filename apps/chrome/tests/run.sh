@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the extension and runs tests/e2e.mjs in Playwright's Docker image (Chromium, Xvfb, Node), with the Playwright
-# MCP version Fleetlayer's browser guide pins. Screenshots land in apps/chrome/test-results/. With a built
-# fleetlayer-dashboard (FLEETLAYER_DASHBOARD, default target/debug/fleetlayer-dashboard when it's there), its frozen
-# demo runs beside it and the side panel is checked too.
+# MCP version Fleetlayer's browser guide pins. Screenshots land in apps/chrome/test-results/, which the Screenshots
+# workflow sends to VisualCI as chrome/*. With a built fleetlayer-dashboard (FLEETLAYER_DASHBOARD, default
+# target/debug/fleetlayer-dashboard when it's there), its frozen demo runs beside it and the side panel is checked too.
 #   apps/chrome/tests/run.sh            on a machine with Docker (a build server, never a laptop or the agents VM)
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)

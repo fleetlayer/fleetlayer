@@ -1199,6 +1199,7 @@ fn agent_args(harness: &str, own: &[String], tab: &str, resume: Option<&str>) ->
         ("omp", Some(id)) => a.push(format!("--resume={id}")),
         ("opencode", Some(id)) => a.extend(["--session".into(), id.into()]),
         ("cursor" | "gemini", Some(id)) => a.extend(["--resume".into(), id.into()]),
+        ("agy", Some(id)) => a.extend(["--conversation".into(), id.into()]),
         (_, None) => {}
         (h, Some(_)) => return Err(RpcError::refused(format!("Fleetlayer doesn't know how to resume a {h} session"))),
     }
@@ -1270,6 +1271,14 @@ fn model_args(harness: &str, model: Option<&str>, effort: Option<&str>) -> Resul
         "cursor" => {
             if let Some(m) = model {
                 a.extend(["--model".into(), m.into()]);
+            }
+        }
+        "agy" => {
+            if let Some(m) = model {
+                a.extend(["--model".into(), m.into()]);
+            }
+            if let Some(e) = effort {
+                a.extend(["--effort".into(), e.into()]);
             }
         }
         h if model.is_some() || effort.is_some() => {
@@ -1736,7 +1745,7 @@ mod tests {
             let mut args =
                 vec!["--dangerously-skip-permissions".to_string(), "--permission-mode".into(), "auto".into()];
             args.extend(extra.iter().map(|s| s.to_string()));
-            crate::config::HarnessConfig { args, models: None }
+            crate::config::HarnessConfig { args, models: None, typing: None }
         };
         std::sync::Arc::get_mut(&mut node)
             .expect("only this test holds it")
@@ -1842,8 +1851,11 @@ mod tests {
         std::fs::write(d.path().join(".config/fleetlayer/interviewer-api-key"), "sk-ant-test").unwrap();
         {
             let n = Arc::get_mut(&mut node).unwrap();
-            let bypass =
-                crate::config::HarnessConfig { args: vec!["--dangerously-skip-permissions".into()], models: None };
+            let bypass = crate::config::HarnessConfig {
+                args: vec!["--dangerously-skip-permissions".into()],
+                models: None,
+                typing: None,
+            };
             n.harnesses.insert("claude".into(), bypass);
         }
         let e = super::plan(&node, &spec(None)).await.err().unwrap();
@@ -1986,6 +1998,7 @@ mod tests {
         assert_eq!(agent_args("omp", &[], "t", Some("s1")).unwrap().join(" "), "--resume=s1");
         assert_eq!(agent_args("opencode", &[], "t", Some("ses_1")).unwrap().join(" "), "--session ses_1");
         assert_eq!(agent_args("cursor", &[], "t", Some("c1")).unwrap().join(" "), "--resume c1");
+        assert_eq!(agent_args("agy", &[], "t", Some("a1")).unwrap().join(" "), "--conversation a1");
         assert_eq!(agent_args("gemini", &[], "t", Some("g1")).unwrap().join(" "), "--resume g1");
         assert!(agent_args("gemini", &[], "t", None).unwrap().is_empty());
         assert!(agent_args("omp", &[], "t", Some("--yolo")).is_err());
@@ -2040,6 +2053,7 @@ mod tests {
         assert_eq!(model_args("gemini", Some("gemini-3-pro"), None).unwrap().join(" "), "-m gemini-3-pro");
         assert_eq!(model_args("cursor", Some("gpt-6"), None).unwrap().join(" "), "--model gpt-6");
         assert!(model_args("cursor", None, Some("high")).is_err());
+        assert_eq!(model_args("agy", Some("flash"), Some("high")).unwrap().join(" "), "--model flash --effort high");
         assert!(model_args("gemini", Some("x"), Some("high")).is_err());
     }
 

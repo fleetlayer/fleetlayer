@@ -1,0 +1,30 @@
+name: fleetlayer-t3code
+summary: Connects T3 Code, the agent GUI, so the threads it runs are in the fleet.
+kind: plugin
+roles: [session_manager]
+ships_with_fleetlayer: true
+status: experimental
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/t3code
+install: bundled
+command: fleetlayer-t3code
+platforms: [linux, macos]
+min_fleetlayer: 0.4.30
+protocol: 1
+needs: [T3 Code (https://t3.codes)]
+grants: []
+docs: plugins/t3code
+config: |
+  plugins:
+    - name: t3code
+      command: fleetlayer-t3code
+security: >-
+  Sees every thread in its user's T3 Code (the project, the folder, the agent, the title and the status). It starts a
+  thread only when someone starts a session, and sends a message only to deliver one, under the access policy. It
+  signs in with T3 Code's own pairing codes and never writes T3 Code's files.
+description: |
+  The session manager plugin for [T3 Code](https://t3.codes). It lists T3 Code's threads with the status T3 Code keeps
+  for each, follows their changes, starts threads in T3 Code's projects, sends them messages, and interrupts and
+  settles them. It talks to the running T3 Code (the desktop app or `t3 serve`) through the `/mcp` endpoint T3 Code
+  offers outside agents.

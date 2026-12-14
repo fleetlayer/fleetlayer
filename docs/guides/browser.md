@@ -134,7 +134,9 @@ What each line is for:
   is still running, and the agent hears so at its next call. These stay open: a tab the agent showed you with
   `browser_focus` and hasn't touched since, one you clicked or typed in since it last did, one you hold from your
   phone, and one the agent is recording. A tab of yours that you gave an agent leaves its group instead of closing.
-  The same tabs stay when a session ends and `on_close` closes the rest, for you to finish.
+  The same tabs stay when a session ends and `on_close` closes the rest, for you to finish. A tab left open that way
+  leaves the agent's group and is no longer the agent's, so it stays yours after the node restarts. The agent can
+  use it again only if you give it back.
   `FLEETLAYER_BROWSER_CLOSE_IDLE_TABS: "60"` in the browser tool's `env:` sets the minutes, and `"0"` turns it off.
 - **Nothing runs until it's used:** a session connects at launch whether or not it will use the browser. The
   node answers a new connection from what Playwright MCP answered last time (kept in

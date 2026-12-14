@@ -351,6 +351,8 @@ impl Handler for Shared {
                     groups: false,
                     // It runs a harness's name as a program: it launches only what a harness plugin offers.
                     harnesses: vec![],
+                    // Not yet (sc-12754).
+                    rename: false,
                 };
                 let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
                 answer(&InitializeResponse {
