@@ -474,11 +474,8 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
             "/needs-you",
             fleetlayer_protocol::copy::status::NEEDS_YOU,
             waiting,
-            format!(
-                "{}, {}",
-                plural(blocked.len(), "prompt", "prompts"),
-                plural(approvals.len(), "request", "requests")
-            ),
+            // What the reader does about each, not our names for them.
+            format!("{} to answer, {} to approve", blocked.len(), approvals.len()),
             if waiting > 0 { "warn" } else { "" }
         ),
         cell(
