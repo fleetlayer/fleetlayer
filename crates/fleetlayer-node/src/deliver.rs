@@ -1075,7 +1075,10 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
     let may = may_type(node.typing_fallback, &node.harnesses, session.meta.harness.as_deref());
     let typing = may && session.manager.is_some();
     if let Some(h) = &session.harness_plugin {
-        match try_plugin(node, h, &marked(d, typing), within).await {
+        let idle = matches!(session.meta.status, Some(ext::Status::Idle | ext::Status::Done))
+            .then_some(session.meta.status_changed_at)
+            .flatten();
+        match try_plugin(node, h, &marked(d, typing, idle), within).await {
             // Only a running session without a usable channel is typed into. A harness that says the session has
             // gone (NOT_HERE) means its terminal may be a plain shell now, where typed text would run as commands.
             Err(e) if e.code == code::NO_CHANNEL => {
@@ -1112,20 +1115,26 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
     try_plugin(node, m, d, within).await
 }
 
-/// `d` as its harness plugin gets it: marked when the node may type it in instead ([`ext::MAY_TYPE_META`]).
-/// A key the request already carried is taken out where the node may not type it in.
-fn marked(d: &Deliver, typing: bool) -> std::borrow::Cow<'_, Deliver> {
-    let carried = d.meta.as_ref().is_some_and(|m| m.get(ext::MAY_TYPE_META).is_some());
+/// `d` as its harness plugin gets it: marked when the node may type it in instead ([`ext::MAY_TYPE_META`]), with the
+/// time its terminal showed it waiting for input ([`ext::IDLE_SINCE_META`]). Keys the request already carried are taken
+/// out: only the node sets them.
+fn marked(d: &Deliver, typing: bool, idle: Option<jiff::Timestamp>) -> std::borrow::Cow<'_, Deliver> {
+    let keys = [ext::MAY_TYPE_META, ext::IDLE_SINCE_META];
+    let carried = d.meta.as_ref().is_some_and(|m| keys.iter().any(|k| m.get(k).is_some()));
     if !typing && !carried {
         return std::borrow::Cow::Borrowed(d);
     }
     let mut d = d.clone();
     let meta = d.meta.get_or_insert_with(|| serde_json::json!({}));
     if let Some(m) = meta.as_object_mut() {
+        for k in keys {
+            m.remove(k);
+        }
         if typing {
             m.insert(ext::MAY_TYPE_META.into(), true.into());
-        } else {
-            m.remove(ext::MAY_TYPE_META);
+            if let Some(at) = idle {
+                m.insert(ext::IDLE_SINCE_META.into(), at.to_string().into());
+            }
         }
     }
     std::borrow::Cow::Owned(d)
@@ -1204,17 +1213,26 @@ mod tests {
             "_meta": {"fleetlayer.dev/outsideData": {"token": "t"}}}))
         .unwrap();
         assert!(
-            marked(&d, false).meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(),
+            marked(&d, false, None).meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(),
             "unmarked where it may not"
         );
-        let m = marked(&d, true);
+        let m = marked(&d, true, None);
         assert_eq!(m.meta.as_ref().unwrap()[ext::MAY_TYPE_META], true, "marked where it may");
         assert_eq!(m.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t", "keeping its other _meta");
         let mut forged = d.clone();
         forged.meta.as_mut().unwrap()[ext::MAY_TYPE_META] = true.into();
-        let cleaned = marked(&forged, false);
+        let cleaned = marked(&forged, false, None);
         assert!(cleaned.meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(), "a carried key is taken out");
         assert_eq!(cleaned.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t");
+        let at: jiff::Timestamp = "2026-12-15T01:00:00Z".parse().unwrap();
+        let idle = marked(&d, true, Some(at));
+        assert_eq!(idle.meta.as_ref().unwrap()[ext::IDLE_SINCE_META], "2026-12-15T01:00:00Z", "idle: since when");
+        let mut forged = d.clone();
+        forged.meta.as_mut().unwrap()[ext::IDLE_SINCE_META] = "2030-01-01T00:00:00Z".into();
+        assert!(
+            marked(&forged, true, None).meta.as_ref().unwrap().get(ext::IDLE_SINCE_META).is_none(),
+            "only the node says a session is idle"
+        );
         assert!(!may_type(true, &harnesses, Some("pi")));
         assert!(!may_type(false, &harnesses, Some("x")));
         assert!(may_type(true, &harnesses, Some("claude")));
