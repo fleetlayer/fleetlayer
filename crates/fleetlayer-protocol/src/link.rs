@@ -114,6 +114,10 @@ pub mod method {
     pub const READING_LATEST: &str = "link/reading_latest";
     /// Control plane → node (notification): new readings of kinds it subscribed to. `{readings}`.
     pub const READING_UPDATE: &str = "link/reading_update";
+    /// Control plane → node (notification): the addresses of the tenant's outside agents (`kiwi@muse`, sc-12802),
+    /// `{addresses}`, replacing the earlier list. Sent when the node links and when the list changes. With names
+    /// sealed, a message to one of them goes to the plane unsealed: it's no node's session, and the plane decides it.
+    pub const OUTSIDE_AGENTS: &str = "link/outside_agents";
     /// Control plane → node: deliver to one of its sessions. `DeliverRequest` → `Delivered`.
     pub const DELIVER: &str = "link/deliver";
     /// Control plane → node: the session a sealed address names there (sc-9581: with `sealed_names`, the plane never

@@ -164,6 +164,10 @@ Writing to an outside agent without `--reply-to`, or after the day is up, takes 
 reply window between sessions never counts for one. Each answer is audited as `outside_agent.reply`, with the ID it
 answers.
 
+On a fleet with sealed session names, the plane sends each node its outside agents' addresses when the node links,
+and again within 30 seconds of a change. A node sends a message to one of them unsealed, since there's no node to seal
+it to. The sender still goes by its session ID, never its name.
+
 The person can read the inbox too:
 
 ```sh

@@ -99,8 +99,40 @@ pub async fn run(app: Arc<App>) {
     }
 }
 
-/// One round: expire what has waited a day, and try again each message whose session is running.
+/// The addresses last sent to each linked node, by (tenant, node): a node's list goes again when it changes.
+type Sent = std::collections::HashMap<(String, String), Vec<String>>;
+static SENT: std::sync::Mutex<Option<Sent>> = std::sync::Mutex::new(None);
+
+/// Send `node` its tenant's outside agents' addresses, if they aren't what it last had (always when `fresh`, a new
+/// link). Admin commands change the list from another process, so each round checks it.
+pub async fn push_addresses(app: &App, tenant: &str, node: &str, fresh: bool) {
+    let addresses = match crate::outside_agents::list(&app.db, tenant).await {
+        Ok(l) => l.into_iter().map(|a| format!("{}@{}", a.name, a.label).to_lowercase()).collect::<Vec<_>>(),
+        Err(e) => {
+            tracing::warn!(node, "reading the outside agents to send a node: {e}");
+            return;
+        }
+    };
+    let key = (tenant.to_string(), node.to_string());
+    {
+        let mut sent = SENT.lock().unwrap_or_else(|e| e.into_inner());
+        let sent = sent.get_or_insert_with(Default::default);
+        if !fresh && sent.get(&key) == Some(&addresses) {
+            return;
+        }
+        sent.insert(key, addresses.clone());
+    }
+    if let Some(peer) = app.links.peer(tenant, node).await {
+        peer.notify(fleetlayer_protocol::link::method::OUTSIDE_AGENTS, &serde_json::json!({"addresses": addresses}));
+    }
+}
+
+/// One round: send nodes the outside agents' addresses that changed, expire what has waited a day, and try again each
+/// message whose session is running.
 pub async fn round(app: &App) -> anyhow::Result<()> {
+    for (tenant, node) in app.links.welcomed_nodes().await {
+        push_addresses(app, &tenant, &node, false).await;
+    }
     let rows = sqlx::query("SELECT id, agent_id, to_address, text, until FROM outside_waiting ORDER BY at")
         .fetch_all(&app.db)
         .await?;
