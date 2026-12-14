@@ -147,7 +147,8 @@ for approval, tell your person the request it names and push again once they've 
 space.
 
 A page can be up to 200 files and 512 MB in all. That's enough for a film of about 250 MB plus its notes. A bigger
-page is refused before anything is sent.
+page is refused before anything is sent. So is a push that wouldn't leave 1 GB free on the disk of the node that
+hosts the space: the refusal says how much room is free and how much the push needs.
 
 ## The page's chat
 
