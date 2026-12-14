@@ -152,6 +152,42 @@ npm run package        # builds dist/, and zips it twice (below)
 Both zips carry Fleetlayer's version number, and the same source always produces the same bytes. Every release
 attaches both. What the extension does with your data is on [its privacy page](chrome-privacy.md).
 
+### Publishing to the Chrome Web Store
+
+A release uploads its store zip to the Chrome Web Store and submits it for review. The store publishes it once the
+review passes. `apps/chrome/scripts/store-publish.mjs` does the upload, and the release workflow's `chrome-store` job
+runs it. Without `--submit` it's a dry run: it checks the zip and says what it would do.
+
+The job signs in as the store publisher's service account through workload identity federation. Google trusts the
+job's GitHub token directly, so there's no key or refresh token to keep. To set it up for your own copy:
+
+1. Use a Chrome Web Store publisher that holds only your Fleetlayer items. The service account can replace any item
+   of its publisher.
+2. In a Google Cloud project, turn on the Chrome Web Store API and create a service account. Give it no project roles.
+   Add its email in the developer dashboard, under **Account**. A publisher can have one.
+3. Create a workload identity pool with a GitHub provider (issuer `https://token.actions.githubusercontent.com`). Map
+   `attribute.repository_id`, `attribute.repository_owner_id` and `attribute.job_workflow_ref` from the token's
+   claims. Make its condition accept only the release workflow, run for a version tag, in the `chrome-web-store`
+   environment:
+
+   ```
+   assertion.repository_id == '<repository ID>' && assertion.repository_owner_id == '<owner ID>' &&
+   assertion.environment == 'chrome-web-store' && assertion.ref_type == 'tag' &&
+   assertion.job_workflow_ref.startsWith('OWNER/REPO/.github/workflows/release.yml@refs/tags/v')
+   ```
+
+   Use the numeric IDs (`gh api repos/OWNER/REPO --jq '.id, .owner.id'`). A renamed repository, or one deleted and
+   created again under the old name, then doesn't inherit the trust. Google checks only these claims: GitHub's rule
+   for the environment is a repository setting that Google never sees.
+4. Let that provider's identities act as the service account: grant `roles/iam.workloadIdentityUser` on the service
+   account to `principalSet://iam.googleapis.com/<pool>/attribute.repository_id/<repository ID>`.
+5. In the GitHub repository, create the `chrome-web-store` environment and allow only `v*` tags to deploy to it. Set
+   three repository variables: `CWS_PUBLISHER_ID` (from the developer dashboard's address),
+   `CWS_WORKLOAD_IDENTITY_PROVIDER` (the provider's full name) and `CWS_SERVICE_ACCOUNT` (its email).
+
+Until `CWS_PUBLISHER_ID` is set, the job doesn't run. Prereleases (a tag with a `-`) never go to the store. The API
+changes only the package: the listing's text, screenshots and privacy answers still change in the developer dashboard.
+
 `tests/run.sh` tests the extension end to end in Playwright's Docker image. It loads the extension into Chromium and
 checks that:
 
