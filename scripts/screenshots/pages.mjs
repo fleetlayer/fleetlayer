@@ -40,6 +40,12 @@ async function shot(p, name, theme, width, full = true) {
     ]);
     await Promise.race([loaded, new Promise((ok) => setTimeout(ok, 10000))]);
   });
+  // The Live badge settled (sc-12943): it starts "connecting" (grey), turns "on" (green) once the page's update stream
+  // is open, and is "updated" for a moment after a change. Not "networkidle": that stream stays open.
+  await p.waitForFunction(() => {
+    const live = document.getElementById("live");
+    return !live || live.dataset.state === "on" || live.dataset.state === "off";
+  });
   console.log(`pages-${name}-${theme}-${width}`);
   await p.screenshot({ path: `${out}/pages-${name}-${theme}-${width}.png`, fullPage: full, animations: "disabled", caret: "hide" });
 }
@@ -213,13 +219,10 @@ try {
       // A page of audio lines, a column of labelled players (sc-12387), each showing its length once it's read it, and a
       // video line showing its first frame.
       await p.goto(base + "/demo/2026-11-26-narration-voices/", { waitUntil: "load" });
-      await p.waitForSelector('#live[data-state="on"]');
       await settleVideos(p);
       await p.waitForFunction(() => [...document.querySelectorAll("audio")].every((a) => a.readyState >= 1));
       await shot(p, "media", theme, width);
-      // Not "networkidle": a page keeps its live-update stream open. Its badge says when that's connected.
       await p.goto(base + page, { waitUntil: "load" });
-      await p.waitForSelector('#live[data-state="on"]');
       await shot(p, "page", theme, width);
       // The Share pane, with its end dates as segmented controls (sc-11058), where this demo offers sharing.
       if (await p.locator(".share-toggle").count()) {
