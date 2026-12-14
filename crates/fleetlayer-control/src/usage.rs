@@ -26,6 +26,8 @@ const POLL_FRESH: i64 = 15 * MIN;
 /// The rate now is the slope over this long, and needs at least `NOW_SPAN` of it.
 const NOW_WINDOW: i64 = 2 * HOUR;
 const NOW_SPAN: i64 = 30 * MIN;
+/// The overflow account's recent spending rate is over this long (`recentPerHour`): a cap shouldn't wait two hours.
+const RECENT_WINDOW: i64 = 30 * MIN;
 /// The running average is the slope over this long, and needs at least `AVG_SPAN` of it.
 const AVG_WINDOW: i64 = DAY;
 const AVG_SPAN: i64 = HOUR;
@@ -582,8 +584,9 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
 
 /// An overflow account's spend from its extra usage readings (oldest first): Claude reports amounts in the currency's
 /// smallest unit (`decimal_places`), so `monthly_limit` 50000 with 2 places is 500.00. Answers `{ready, enabled,
-/// spent, limit, utilization, currency, disabledReason, perHour, avgPerHour}`, `ready` when it can actually spend
-/// (enabled, under its limit); rates from the rises in credits used (a drop is a new month).
+/// spent, limit, utilization, currency, disabledReason, perHour, recentPerHour, avgPerHour}`, `ready` when it can
+/// actually spend (enabled, under its limit); rates from the rises in credits used (a drop is a new month).
+/// `recentPerHour` is the last half hour's, there after a few minutes of readings, so a cap catches a burst early.
 fn extra_spend(rows: &[&Past], now: i64) -> Option<Value> {
     let last = &rows.last()?.data["extraUsage"];
     let scale = 10f64.powi(last["decimal_places"].as_i64().unwrap_or(2) as i32);
@@ -611,6 +614,7 @@ fn extra_spend(rows: &[&Past], now: i64) -> Option<Value> {
         "currency": last["currency"],
         "disabledReason": last["disabled_reason"],
         "perHour": rate(NOW_WINDOW),
+        "recentPerHour": rate(RECENT_WINDOW),
         "avgPerHour": rate(AVG_WINDOW),
     }))
 }
@@ -736,6 +740,7 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
     let t = current(app, tenant, now).await?;
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
         overflow_events(app, tenant, harness, pool, now).await?;
+        crate::overflow_cap::check(app, tenant, harness, &pool["overflow"], now).await;
         let gap = pool["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
         let dry = !pool["atAvg"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
         let key = format!("{tenant}/{harness}");

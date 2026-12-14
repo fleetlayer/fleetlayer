@@ -1264,6 +1264,7 @@ async fn decide_in(
                             agent_detail: detail,
                             goes_to: goes_to.as_deref(),
                             waiter: call.map_or_else(Default::default, |c| c.waiter),
+                            own_detail: false,
                         },
                     ),
                     None => {

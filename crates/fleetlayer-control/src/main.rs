@@ -56,6 +56,7 @@ mod node_tokens;
 mod notifications;
 mod notify;
 mod overflow;
+mod overflow_cap;
 mod pages;
 mod pair_asks;
 mod pairing;

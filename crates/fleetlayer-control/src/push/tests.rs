@@ -36,6 +36,7 @@ fn event(kind: &str, body: Value) -> Event {
         channel: match kind {
             k if k.starts_with("session.") => crate::status::CHANNEL.into(),
             QUESTION_KIND => QUESTIONS_CHANNEL.into(),
+            k if k.starts_with("usage.") => crate::usage::CHANNEL.into(),
             _ => "access".into(),
         },
         kind: kind.into(),
@@ -120,6 +121,21 @@ fn an_approval_uses_access_controls_own_words() {
     let n = compose(&e).unwrap();
     assert_eq!((n.title.as_str(), n.body.as_str()), ("deploy@mac", "deploy@mac asks to read the prod secret"));
     assert_eq!(n.open, json!({"approval": "apr_1", "todo": "apr_1"}));
+}
+
+/// The overflow account starting to spend reaches the phone (sc-12809): it's the person's money. Its other usage
+/// notices don't.
+#[test]
+fn the_overflow_account_starting_to_spend_reaches_the_phone() {
+    let mut e = event("usage.overflow", json!({"harness": "claude"}));
+    e.subject = Some("claude".into());
+    e.summary = "Every claude subscription account is spent: sessions now use the overflow account.".into();
+    assert!(wanted(&e));
+    let n = compose(&e).unwrap();
+    assert_eq!((n.kind, n.title.as_str()), ("usage", "Extra usage"));
+    assert_eq!(n.body, e.summary);
+    assert!(!wanted(&event("usage.forecast", json!({}))));
+    assert!(!wanted(&event("usage.overflow_ended", json!({}))));
 }
 
 #[test]

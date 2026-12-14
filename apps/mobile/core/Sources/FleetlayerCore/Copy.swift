@@ -10,6 +10,7 @@ public enum Copy {
         public static func denied(line: String, id: String) -> String { "Denied: \(line). (\(id))" }
         public static let deny = "Deny"
         public static let everyone = "everyone"
+        public static let keepSpending = "wants to keep spending extra usage while you're away"
         public static let may = "may"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
         public static func messageBetween(from: String, to: String) -> String { "Messages from \(from) to \(to)" }
@@ -34,6 +35,7 @@ public enum Copy {
         public enum Subject {
             public static func command(name: String, machine: String) -> String { "the \(name) command on \(machine)" }
             public static func machine(machine: String) -> String { "the machine \(machine)" }
+            public static let overflow = "the overflow account"
             public static func plugin(name: String, machine: String) -> String { "the \(name) plugin on \(machine)" }
             public static func tool(machine: String, name: String) -> String { "\(machine)'s \(name)" }
             public static func toolCall(what: String, tool: String, machine: String) -> String { "\(what), a tool of the \(tool) plugin on \(machine)" }

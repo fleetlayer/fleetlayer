@@ -11,6 +11,7 @@ object Copy {
         fun denied(line: String, id: String): String = "Denied: ${line}. (${id})"
         const val deny: String = "Deny"
         const val everyone: String = "everyone"
+        const val keepSpending: String = "wants to keep spending extra usage while you're away"
         const val may: String = "may"
         fun message(whom: String): String = "wants to message ${whom}"
         fun messageBetween(from: String, to: String): String = "Messages from ${from} to ${to}"
@@ -35,6 +36,7 @@ object Copy {
         object Subject {
             fun command(name: String, machine: String): String = "the ${name} command on ${machine}"
             fun machine(machine: String): String = "the machine ${machine}"
+            const val overflow: String = "the overflow account"
             fun plugin(name: String, machine: String): String = "the ${name} plugin on ${machine}"
             fun tool(machine: String, name: String): String = "${machine}'s ${name}"
             fun toolCall(what: String, tool: String, machine: String): String = "${what}, a tool of the ${tool} plugin on ${machine}"

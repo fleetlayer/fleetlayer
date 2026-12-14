@@ -264,8 +264,30 @@ usage:
   was spent), `toNextReset` at the day's rate (or, before it's been used, the pool's API-equivalent rate), and `ready`:
   whether it can spend at all. The Usage page shows them, and warns when it can't take over (extra usage off, out of
   credits, or the monthly limit reached), since then it's no backstop.
-- **Events:** `usage.overflow` when sessions start spending on it (with the day's dollars an hour), `usage.overflow_ended`
-  when it's held back again, and `usage.overflow_limit` once a month when it has used 80% of its monthly limit.
+- **Events:** `usage.overflow` when sessions start spending on it (with the day's dollars an hour), which also reaches
+  your phone. `usage.overflow_ended` when it's held back again, and `usage.overflow_limit` once a month when it has used
+  80% of its monthly limit.
+
+### A cap while you're away
+
+Sessions you chose could keep spending all night while you sleep. Set the most the overflow account may spend an hour
+while you're away from your desk, in its currency:
+
+```yaml
+usage:
+  overflow:
+    away_cap: 20      # an hour; none by default
+```
+
+"Away" goes by the presence plugin (`docs/plugins/presence.md`): nobody among your fleet's admins reads as at their
+desk, which includes asleep at night. Without a fresh presence reading, Fleetlayer can't tell you're there, so the cap
+applies.
+
+Past the cap, the overflow account closes to every session, and Needs you asks whether to carry on (your phone too).
+Approve, and the sessions you chose carry on with no cap until you're back at your desk. Deny, or leave it, and they
+wait. Back at your desk, the cap lets go: the question goes away and the account opens again to the sessions you chose.
+The cap goes by the faster of the last half hour's rate and the last two hours'. Its events are `usage.overflow_capped`,
+`usage.overflow_carry_on` and `usage.overflow_uncapped`.
 
 ## How it's worked out
 

@@ -411,6 +411,10 @@ fleetlayer session overflow review@laptop on --why "Nathan asked to finish the r
 fleetlayer session overflow review@laptop off
 ```
 
+While the person is away, the overflow account can close to every session once it spends past their cap
+(`usage.overflow.away_cap`). Your session then waits like any other: the person decides on Needs you whether to carry
+on, so don't ask to turn it back on.
+
 To hand your work to another agent in your own tab (Codex when Claude runs low, or back), write a handoff note to a
 file and switch; then end your turn, and the switch happens once you're idle:
 

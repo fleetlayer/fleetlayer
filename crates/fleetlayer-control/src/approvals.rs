@@ -151,6 +151,9 @@ pub struct Filing<'a> {
     pub goes_to: Option<&'a str>,
     /// Who waits for it ([`Waiter`]).
     pub waiter: Waiter<'a>,
+    /// Its whole detail is Fleetlayer's own words, built from what the control plane measured, with nothing an agent
+    /// wrote in it: never marked as outside data.
+    pub own_detail: bool,
 }
 
 /// [`check`], but an approval `for: once` that holds is left unspent and its ID returned, for the caller to spend
@@ -391,6 +394,25 @@ pub async fn file_strong(
     }
 }
 
+/// File request `id` with `detail` written by Fleetlayer itself (`detail_by`), so the apps show it as Fleetlayer's
+/// words, decided like any request (not only with Touch ID, Face ID or a passkey). For the control plane's own
+/// questions to the person (the overflow account's cap while they're away). It goes to the tenant's admins.
+pub async fn file_own(
+    app: &App,
+    tenant: &str,
+    id: &str,
+    who: &str,
+    verb: &str,
+    target: &str,
+    detail: &str,
+) -> anyhow::Result<()> {
+    let filing = Filing { detail_by: Some("fleetlayer"), own_detail: true, ..Default::default() };
+    match file_with_id(app, tenant, id, who, verb, target, crate::policy::ONCE, Some(detail), filing).await? {
+        Status::Pending(_) => Ok(()),
+        _ => anyhow::bail!("a new request wasn't filed as pending"),
+    }
+}
+
 /// File a support window's request (`crate::support`): strong, with Fleetlayer's own detail built from what the plane
 /// checked, and the staff member's reason kept apart as their words.
 pub async fn file_support(
@@ -439,7 +461,7 @@ async fn file_with_id(
     detail: Option<&str>,
     filing: Filing<'_>,
 ) -> anyhow::Result<Status> {
-    let Filing { strong, detail_by, owner, agent_detail, goes_to, waiter } = filing;
+    let Filing { strong, detail_by, owner, agent_detail, goes_to, waiter, own_detail } = filing;
     // A request filed for a waiting call keeps a hash of its nonce, and when it last waited ([`Waiter`]).
     let waiter = match waiter {
         Waiter::Call(n) => Some(waiter_hash(n)),
@@ -475,7 +497,7 @@ async fn file_with_id(
     let line = fleetlayer_protocol::plain::ask_line(who, verb, target);
     // A sensitive tool's request (an owner) has only access control's words in `detail`; a takeover's names the session's
     // tab, its node's tool and the device's label, which aren't Fleetlayer's to vouch for.
-    let own_words = owner.is_some() && !crate::browser_view::is_takeover(verb, target);
+    let own_words = own_detail || owner.is_some() && !crate::browser_view::is_takeover(verb, target);
     let mut outside = vec![];
     if detail.is_some() && !own_words {
         outside.push("detail");
@@ -562,6 +584,11 @@ pub async fn announce_decided(app: &App, tenant: &str, id: &str, d: &Decided, ap
             "by": by, "owner": d.owner, "goes_to": d.goes_to}),
     };
     let _ = crate::route::publish(app, tenant, e, "fleetlayer access control").await;
+    // The overflow account's cap acts on its answer at once, rather than at the next usage check.
+    if d.subject == crate::overflow_cap::WHO && d.verb == crate::overflow_cap::VERB && d.target.starts_with("overflow:")
+    {
+        crate::overflow_cap::decided(app, tenant).await;
+    }
 }
 
 #[cfg(test)]
