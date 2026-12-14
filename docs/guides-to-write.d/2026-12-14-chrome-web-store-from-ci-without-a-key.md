@@ -10,8 +10,10 @@ pages (`Page.navigate: Not allowed`), so a browser-driving agent can't reach it 
   dashboard, and it can act for every item of that publisher.
 - Its access token can come from impersonation, so GitHub Actions gets it through workload identity federation
   (`google-github-actions/auth` with `token_format: access_token` and the `chromewebstore` scope). There's no key file.
-- The provider's condition names the repository and a GitHub environment that only version tags may deploy to, so a
-  pull request or a branch can't get a token.
+- The provider's condition checks the token's claims: the repository's and owner's numeric IDs, the environment, a tag
+  ref, and `job_workflow_ref` starting with the release workflow at `refs/tags/v`. A GitHub environment's "only v*
+  tags" rule alone isn't enough: Google never sees it, and any workflow file can name the environment. Numeric IDs
+  stop a renamed or recreated repository from inheriting the trust.
 - The upload is `POST /upload/v2/publishers/<publisher>/items/<item>:upload` with the zip as the body. When it says
   `IN_PROGRESS`, poll `:fetchStatus` until `lastAsyncUploadState` is `SUCCEEDED`. Then `POST :publish` submits it for
   review. The manifest's version must be higher than the store's.

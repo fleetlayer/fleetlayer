@@ -161,14 +161,26 @@ runs it. Without `--submit` it's a dry run: it checks the zip and says what it w
 The job signs in as the store publisher's service account through workload identity federation. Google trusts the
 job's GitHub token directly, so there's no key or refresh token to keep. To set it up for your own copy:
 
-1. In a Google Cloud project, turn on the Chrome Web Store API and create a service account. It needs no roles.
-2. Add the service account's email in the Chrome Web Store developer dashboard, under **Account**. A publisher can
-   have one.
-3. Create a workload identity pool with a GitHub provider (issuer `https://token.actions.githubusercontent.com`). Its
-   condition should accept only your repository and the `chrome-web-store` environment:
-   `assertion.repository == 'OWNER/REPO' && assertion.environment == 'chrome-web-store'`.
+1. Use a Chrome Web Store publisher that holds only your Fleetlayer items. The service account can replace any item
+   of its publisher.
+2. In a Google Cloud project, turn on the Chrome Web Store API and create a service account. Give it no project roles.
+   Add its email in the developer dashboard, under **Account**. A publisher can have one.
+3. Create a workload identity pool with a GitHub provider (issuer `https://token.actions.githubusercontent.com`). Map
+   `attribute.repository_id`, `attribute.repository_owner_id` and `attribute.job_workflow_ref` from the token's
+   claims. Make its condition accept only the release workflow, run for a version tag, in the `chrome-web-store`
+   environment:
+
+   ```
+   assertion.repository_id == '<repository ID>' && assertion.repository_owner_id == '<owner ID>' &&
+   assertion.environment == 'chrome-web-store' && assertion.ref_type == 'tag' &&
+   assertion.job_workflow_ref.startsWith('OWNER/REPO/.github/workflows/release.yml@refs/tags/v')
+   ```
+
+   Use the numeric IDs (`gh api repos/OWNER/REPO --jq '.id, .owner.id'`). A renamed repository, or one deleted and
+   created again under the old name, then doesn't inherit the trust. Google checks only these claims: GitHub's rule
+   for the environment is a repository setting that Google never sees.
 4. Let that provider's identities act as the service account: grant `roles/iam.workloadIdentityUser` on the service
-   account to `principalSet://iam.googleapis.com/<pool>/attribute.repository/OWNER/REPO`.
+   account to `principalSet://iam.googleapis.com/<pool>/attribute.repository_id/<repository ID>`.
 5. In the GitHub repository, create the `chrome-web-store` environment and allow only `v*` tags to deploy to it. Set
    three repository variables: `CWS_PUBLISHER_ID` (from the developer dashboard's address),
    `CWS_WORKLOAD_IDENTITY_PROVIDER` (the provider's full name) and `CWS_SERVICE_ACCOUNT` (its email).

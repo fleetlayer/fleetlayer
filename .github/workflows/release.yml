@@ -170,8 +170,8 @@ jobs:
 
   # Fleetlayer for Chrome's store zip, uploaded to the Chrome Web Store and submitted for review
   # (apps/chrome/scripts/store-publish.mjs; docs/chrome.md). Signed in as the store publisher's service account through
-  # workload identity federation: Google trusts this job's GitHub token only in the chrome-web-store environment, which
-  # only version tags may use, so no key or token is stored anywhere. Off until the repository's CWS_* variables are set,
+  # workload identity federation, so no key or token is stored anywhere. Google's provider accepts only this workflow
+  # run for a v* tag in the chrome-web-store environment, by the repository's numeric ID (docs/chrome.md). Off until the repository's CWS_* variables are set,
   # and never for a prerelease. It runs after `publish`, so the store gets only a zip the release attested.
   chrome-store:
     needs: [chrome, publish]
