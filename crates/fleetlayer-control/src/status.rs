@@ -478,6 +478,46 @@ async fn run(app: std::sync::Weak<App>, mut rx: mpsc::Receiver<Change>) {
     }
 }
 
+/// A `session.moved` event: `node`'s account rotation moved one of its sessions to another account (closed it and
+/// resumed it there, sc-12960). It's credited to the rotation alone. The node's notice names no actor, and the
+/// session's name comes from what the plane has, as for every other status event. A session the plane doesn't have
+/// gets no event.
+pub async fn moved(app: &App, tenant: &str, node: &str, session_id: &str) -> anyhow::Result<()> {
+    let Some(session) = db::session_data(&app.db, tenant, node, session_id).await? else {
+        tracing::info!(%node, session = %session_id, "a move for a session this plane doesn't have: no event");
+        return Ok(());
+    };
+    let e = moved_event(node, &session, session_id);
+    let source = format!(
+        "fleetlayer session status, with text written by {} (its title, tab and cwd: outside data)",
+        e.subject.as_deref().unwrap_or_default()
+    );
+    crate::route::publish(app, tenant, e, &source).await.map_err(|e| anyhow::anyhow!(e.message))?;
+    Ok(())
+}
+
+fn moved_event(node: &str, session: &Value, session_id: &str) -> Event {
+    let subject = subject(node, session, session_id);
+    Event {
+        channel: CHANNEL.into(),
+        kind: "session.moved".into(),
+        summary: format!("The account rotation moved {subject} to another account"),
+        body: json!({
+            "node": node,
+            "sessionId": session_id,
+            "tab": session["meta"]["tab"],
+            "title": session["title"],
+            "cwd": session["cwd"],
+            "by": "account rotation",
+            "outside_data": ["title", "tab", "cwd"],
+            "written_by": subject,
+        }),
+        subject: Some(subject),
+        at: jiff::Timestamp::now(),
+        dedupe_key: None,
+    }
+}
+
 /// `<tab>@<node>`, or `<session ID>@<node>` for a session with no tab.
 pub fn subject(node: &str, session: &Value, session_id: &str) -> String {
     let name = session["meta"]["tab"].as_str().filter(|t| !t.is_empty()).unwrap_or(session_id);
@@ -744,6 +784,24 @@ mod tests {
         let left = db::events_after(&app.db, db::DEFAULT_TENANT, 0, &[], None, 10).await.unwrap();
         let kinds: Vec<_> = left.iter().map(|e| e["kind"].as_str().unwrap_or_default().to_string()).collect();
         assert_eq!(kinds, ["github.workflow_run", "k", "github.check_run"], "{left:?}");
+    }
+
+    /// A session the account rotation moved gets one `session.moved` event, credited to the rotation and named from
+    /// what the plane has; a session the plane doesn't have gets none (sc-12960).
+    #[tokio::test]
+    async fn a_move_by_the_account_rotation_is_credited_to_it() {
+        let app = app().await;
+        let mut moved_one = s("m1", "idle");
+        moved_one["meta"]["tab"] = json!("overseer");
+        db::upsert_session(&app.db, db::DEFAULT_TENANT, "n", &moved_one).await.unwrap();
+        moved(&app, db::DEFAULT_TENANT, "n", "m1").await.unwrap();
+        moved(&app, db::DEFAULT_TENANT, "n", "unknown").await.unwrap();
+        let e = all_events(&app).await;
+        assert_eq!(kinds(&e), ["session.moved"], "{e:?}");
+        assert_eq!(e[0]["subject"], json!("overseer@n"));
+        assert_eq!(e[0]["summary"], json!("The account rotation moved overseer@n to another account"));
+        assert_eq!((e[0]["body"]["by"].clone(), e[0]["body"]["sessionId"].clone()), (json!("account rotation"), json!("m1")));
+        assert_eq!(e[0]["body"]["outside_data"], json!(["title", "tab", "cwd"]));
     }
 
     fn kinds(e: &[Value]) -> Vec<String> {
