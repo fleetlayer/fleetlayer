@@ -285,7 +285,11 @@ final class ShotsTests: XCTestCase {
                     }
                     Self.settle(app, Self.find(app, screen.shows))
                     if let caption = screen.picture {
-                        _ = Self.find(app, caption).waitForExistence(timeout: 20)
+                        // The caption's text shows from the start, and the drawn picture takes the same label: wait
+                        // for both, since "Loading image" may not have shown yet when it's looked for (build 6167).
+                        let labelled = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", caption))
+                        let until = Date().addingTimeInterval(20)
+                        while labelled.count < 2 && Date() < until { Thread.sleep(forTimeInterval: 0.25) }
                         // A conversation's caption shows while its picture still loads (#549's build 5607): wait it out.
                         _ = Self.find(app, "Loading image").waitForNonExistence(timeout: 20)
                     }
