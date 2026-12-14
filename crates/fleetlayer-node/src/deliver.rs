@@ -1082,7 +1082,8 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
     {
         let peer =
             p.peer().await.ok_or_else(|| RpcError::new(code::NO_CHANNEL, format!("plugin {m} isn't running")))?;
-        return crate::act::type_message(node, &peer, session, &d.text, within).await;
+        // Boxed: typing's future is large, and every request the node handles would carry it on its stack.
+        return Box::pin(crate::act::type_message(node, &peer, session, &d.text, within)).await;
     }
     // The manager by the ID it knows (a session a harness named by its pane is still `@<pane>` to it).
     if session.manager_id.is_some() {
