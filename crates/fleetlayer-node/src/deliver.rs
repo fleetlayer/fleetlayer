@@ -1043,14 +1043,20 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
 }
 
 /// `d` as its harness plugin gets it: marked when the node may type it in instead ([`ext::MAY_TYPE_META`]).
+/// A key the request already carried is taken out where the node may not type it in.
 fn marked(d: &Deliver, typing: bool) -> std::borrow::Cow<'_, Deliver> {
-    if !typing {
+    let carried = d.meta.as_ref().is_some_and(|m| m.get(ext::MAY_TYPE_META).is_some());
+    if !typing && !carried {
         return std::borrow::Cow::Borrowed(d);
     }
     let mut d = d.clone();
     let meta = d.meta.get_or_insert_with(|| serde_json::json!({}));
     if let Some(m) = meta.as_object_mut() {
-        m.insert(ext::MAY_TYPE_META.into(), true.into());
+        if typing {
+            m.insert(ext::MAY_TYPE_META.into(), true.into());
+        } else {
+            m.remove(ext::MAY_TYPE_META);
+        }
     }
     std::borrow::Cow::Owned(d)
 }
@@ -1100,6 +1106,11 @@ mod tests {
         let m = marked(&d, true);
         assert_eq!(m.meta.as_ref().unwrap()[ext::MAY_TYPE_META], true, "marked where it may");
         assert_eq!(m.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t", "keeping its other _meta");
+        let mut forged = d.clone();
+        forged.meta.as_mut().unwrap()[ext::MAY_TYPE_META] = true.into();
+        let cleaned = marked(&forged, false);
+        assert!(cleaned.meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(), "a carried key is taken out");
+        assert_eq!(cleaned.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t");
         assert!(!may_type(true, &harnesses, Some("pi")));
         assert!(!may_type(false, &harnesses, Some("x")));
         assert!(may_type(true, &harnesses, Some("claude")));
