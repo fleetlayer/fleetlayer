@@ -345,7 +345,9 @@ pub fn offer_question(tenant: &str, e: &Event) {
 fn wanted(e: &Event) -> bool {
     (e.channel == crate::status::CHANNEL && e.kind == "session.blocked")
         || (e.channel == "access" && e.kind == "access.ask")
-        || (e.channel == crate::usage::CHANNEL && e.kind == OVERFLOW_KIND)
+        || (e.channel == crate::usage::CHANNEL
+            && e.kind == OVERFLOW_KIND
+            && e.subject.as_deref().is_some_and(crate::overflow_cap::plain_harness))
 }
 
 /// The overflow account started spending extra usage (sc-12809): it's the person's money, so their phone hears of it.

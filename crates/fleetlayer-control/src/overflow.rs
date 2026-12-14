@@ -30,6 +30,9 @@ pub struct Overflow {
     /// `away_cap`: the most it may spend an hour, in its currency, while nobody's at their desk
     /// ([`crate::overflow_cap`]). None by default.
     pub away_cap: Option<f64>,
+    /// `presence_from`: the nodes whose presence readings count for the cap (the presence authority's). None by
+    /// default, so the cap always applies.
+    pub presence_from: Vec<String>,
 }
 
 static SETTINGS: OnceLock<Overflow> = OnceLock::new();

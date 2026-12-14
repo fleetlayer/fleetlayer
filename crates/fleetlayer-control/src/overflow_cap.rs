@@ -32,26 +32,48 @@ pub async fn capped(app: &App, tenant: &str) -> anyhow::Result<bool> {
         .await?)
 }
 
-/// Whether one of the tenant's admins is at their desk, by the presence authority's reading.
-async fn someone_at_desk(app: &App, tenant: &str, now: i64) -> anyhow::Result<bool> {
+/// A presence reading older than this says nothing: the presence authority refreshes every five minutes.
+const PRESENCE_STALE_MS: i64 = 15 * 60_000;
+
+/// Whether one of the tenant's admins is at their desk, by a presence reading from one of the nodes the person named
+/// (`usage.overflow.presence_from`): readings from any other node are ignored, since every process of a node's Unix
+/// user can publish one, so an agent could otherwise lift the cap. With none named, nobody is ever at their desk.
+async fn someone_at_desk(app: &App, tenant: &str, from: &[String], now: i64) -> anyhow::Result<bool> {
     let handles: Vec<String> = sqlx::query_scalar(
         "SELECT handle FROM members WHERE tenant = ? AND role = 'admin' AND removed_at IS NULL ORDER BY handle",
     )
     .bind(tenant)
     .fetch_all(&app.db)
     .await?;
-    for h in handles {
-        if crate::todo::presence(app, &h, now).await == "desk" {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let rows: Vec<(String, String, i64, String)> =
+        sqlx::query_as("SELECT key, node, at, data FROM readings WHERE tenant = ? AND kind = 'presence'")
+            .bind(tenant)
+            .fetch_all(&app.db)
+            .await?;
+    Ok(handles.iter().any(|h| {
+        rows.iter()
+            .filter(|(key, node, at, _)| key == h && from.contains(node) && now - at <= PRESENCE_STALE_MS)
+            .max_by_key(|r| r.2)
+            .and_then(|r| serde_json::from_str::<Value>(&r.3).ok())
+            .is_some_and(|d| d["state"] == "present")
+    }))
+}
+
+/// A harness's name as Fleetlayer would write it (`claude`, `codex`): a usage reading's kind names it, and any node can
+/// send one, so anything else never goes into Fleetlayer's own words.
+pub fn plain_harness(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 32 && h.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// A currency code (`USD`), else nothing: it comes from the usage reading too.
+fn currency(overflow: &Value) -> &str {
+    overflow["currency"].as_str().filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase())).unwrap_or("")
 }
 
 /// Check a harness's overflow account (`overflow`, its part of the usage trend) against the cap.
 pub async fn check(app: &App, tenant: &str, harness: &str, overflow: &Value, now: i64) {
-    let cap = crate::overflow::settings().away_cap;
-    if let Err(e) = try_check(app, tenant, harness, overflow, now, cap).await {
+    let o = crate::overflow::settings();
+    if let Err(e) = try_check(app, tenant, harness, overflow, now, o.away_cap, &o.presence_from).await {
         tracing::warn!(harness, "checking the overflow account's cap: {e:#}");
     }
 }
@@ -73,14 +95,18 @@ async fn try_check(
     overflow: &Value,
     now: i64,
     cap: Option<f64>,
+    presence_from: &[String],
 ) -> anyhow::Result<()> {
+    if !plain_harness(harness) {
+        return Ok(());
+    }
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT state, approval FROM overflow_caps WHERE tenant = ? AND harness = ?")
             .bind(tenant)
             .bind(harness)
             .fetch_optional(&app.db)
             .await?;
-    if someone_at_desk(app, tenant, now).await? {
+    if someone_at_desk(app, tenant, presence_from, now).await? {
         let Some((state, approval)) = row else { return Ok(()) };
         sqlx::query("DELETE FROM overflow_caps WHERE tenant = ? AND harness = ?")
             .bind(tenant)
@@ -128,7 +154,7 @@ async fn try_check(
             if overflow["inUse"] != true {
                 return Ok(());
             }
-            let currency = overflow["currency"].as_str().unwrap_or_default();
+            let currency = currency(overflow);
             let id = format!("ap_{}", crate::db::new_id());
             sqlx::query(
                 "INSERT OR IGNORE INTO overflow_caps (tenant, harness, state, approval, since)

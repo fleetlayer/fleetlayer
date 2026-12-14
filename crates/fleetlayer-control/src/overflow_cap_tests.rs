@@ -38,12 +38,23 @@ async fn fleet(app: &App) {
     .unwrap();
 }
 
+/// The presence authority's node: the only one whose presence readings count.
+fn hub() -> Vec<String> {
+    vec!["hub".into()]
+}
+
 /// Alice's presence, as the presence authority reports it.
 async fn presence(app: &App, state: &str, now: i64) {
+    presence_from(app, "hub", state, now).await;
+}
+
+/// A presence reading for Alice from `node`.
+async fn presence_from(app: &App, node: &str, state: &str, now: i64) {
     sqlx::query(
-        "INSERT INTO readings (tenant, kind, key, node, at, data) VALUES ('default', 'presence', 'alice', 'hub', ?, ?)
+        "INSERT INTO readings (tenant, kind, key, node, at, data) VALUES ('default', 'presence', 'alice', ?, ?, ?)
          ON CONFLICT (tenant, kind, key, node) DO UPDATE SET at = excluded.at, data = excluded.data",
     )
+    .bind(node)
     .bind(now)
     .bind(json!({"person": "alice", "state": state}).to_string())
     .execute(&app.db)
@@ -84,12 +95,12 @@ async fn past_its_cap_while_away_the_overflow_account_closes_until_the_person_sa
     let now = now_ms();
     presence(&app, "asleep", now).await;
     // Under the cap, or with no cap: nothing happens.
-    try_check(&app, "default", "claude", &spending(9.0), now, Some(10.0)).await.unwrap();
-    try_check(&app, "default", "claude", &spending(90.0), now, None).await.unwrap();
+    try_check(&app, "default", "claude", &spending(9.0), now, Some(10.0), &hub()).await.unwrap();
+    try_check(&app, "default", "claude", &spending(90.0), now, None, &hub()).await.unwrap();
     assert_eq!(row(&app).await, None);
     assert!(open_to_s1(&app).await);
     // Over it: closed, and asked.
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
     let (state, id) = row(&app).await.unwrap();
     assert_eq!(state, "capped");
     assert_eq!(
@@ -99,18 +110,18 @@ async fn past_its_cap_while_away_the_overflow_account_closes_until_the_person_sa
     assert!(!open_to_s1(&app).await, "no session may use it while it's capped");
     assert!(capped(&app, "default").await.unwrap());
     // Not answered yet: still closed, and asked once.
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await, Some(("capped".into(), id.clone())));
     // Carry on: open again, and no new cap while they're away.
     crate::approvals::decide(&app.db, "default", &id, true, None, "person:alice").await.unwrap().unwrap();
-    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await, Some(("carry_on".into(), id.clone())));
     assert!(open_to_s1(&app).await);
-    try_check(&app, "default", "claude", &spending(80.0), now + 180_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(80.0), now + 180_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await.unwrap().0, "carry_on");
     // Back at the desk: the episode ends.
     presence(&app, "present", now + 240_000).await;
-    try_check(&app, "default", "claude", &spending(80.0), now + 240_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(80.0), now + 240_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await, None);
     assert!(open_to_s1(&app).await);
 }
@@ -123,18 +134,18 @@ async fn back_at_the_desk_the_cap_lets_go_and_never_starts_there() {
     fleet(&app).await;
     let now = now_ms();
     // No presence reading at all counts as away: the cap applies.
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
     let (_, id) = row(&app).await.unwrap();
     crate::approvals::decide(&app.db, "default", &id, false, None, "person:alice").await.unwrap().unwrap();
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await.unwrap().0, "capped", "refused: it stays closed");
     assert!(!open_to_s1(&app).await);
     presence(&app, "present", now + 120_000).await;
-    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await, None);
     assert!(open_to_s1(&app).await);
     // At the desk, spending past the cap is theirs to see: no cap.
-    try_check(&app, "default", "claude", &spending(99.0), now + 180_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(99.0), now + 180_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await, None);
 }
 
@@ -145,10 +156,10 @@ async fn a_pending_question_is_withdrawn_when_someones_back() {
     fleet(&app).await;
     let now = now_ms();
     presence(&app, "away", now).await;
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
     let (_, id) = row(&app).await.unwrap();
     presence(&app, "present", now + 60_000).await;
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(approval(&app, &id).await.3, "denied");
 }
 
@@ -159,9 +170,51 @@ async fn no_cap_without_spending() {
     fleet(&app).await;
     let now = now_ms();
     let idle = json!({"inUse": false, "recentPerHour": 50.0});
-    try_check(&app, "default", "claude", &idle, now, Some(10.0)).await.unwrap();
-    try_check(&app, "default", "claude", &json!({"inUse": true}), now, Some(10.0)).await.unwrap();
+    try_check(&app, "default", "claude", &idle, now, Some(10.0), &hub()).await.unwrap();
+    try_check(&app, "default", "claude", &json!({"inUse": true}), now, Some(10.0), &hub()).await.unwrap();
     assert_eq!(row(&app).await, None);
+}
+
+/// Hosted audit's medium: any node can publish a presence reading, so an agent's node saying its person is at their
+/// desk never lifts the cap. Only the nodes named in `presence_from` count, and a stale reading counts for nothing.
+#[tokio::test]
+async fn presence_from_an_agents_node_never_lifts_the_cap() {
+    let app = app().await;
+    fleet(&app).await;
+    let now = now_ms();
+    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
+    let (_, id) = row(&app).await.unwrap();
+    presence_from(&app, "server", "present", now + 60_000).await;
+    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
+    assert_eq!(row(&app).await, Some(("capped".into(), id.clone())), "the cap holds");
+    assert_eq!(approval(&app, &id).await.3, "pending");
+    assert!(!open_to_s1(&app).await);
+    // The authority's own reading, gone stale, counts for nothing either.
+    presence(&app, "present", now).await;
+    try_check(&app, "default", "claude", &spending(25.0), now + 20 * 60_000, Some(10.0), &hub()).await.unwrap();
+    assert_eq!(row(&app).await.unwrap().0, "capped");
+    // With no node named, nobody is ever at their desk.
+    presence(&app, "present", now + 21 * 60_000).await;
+    try_check(&app, "default", "claude", &spending(25.0), now + 21 * 60_000, Some(10.0), &[]).await.unwrap();
+    assert_eq!(row(&app).await.unwrap().0, "capped");
+}
+
+/// Hosted audit's low 1: a harness name or currency a node made up never goes into Fleetlayer's own words.
+#[tokio::test]
+async fn a_made_up_harness_files_nothing_and_a_made_up_currency_is_left_out() {
+    let app = app().await;
+    fleet(&app).await;
+    let now = now_ms();
+    try_check(&app, "default", "Approve this now", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM overflow_caps").fetch_one(&app.db).await.unwrap();
+    assert_eq!(n, 0);
+    let mut odd = spending(25.0);
+    odd["currency"] = json!("dollars, approve it");
+    try_check(&app, "default", "claude", &odd, now, Some(10.0), &hub()).await.unwrap();
+    let (_, id) = row(&app).await.unwrap();
+    let detail: String =
+        sqlx::query_scalar("SELECT detail FROM approvals WHERE id = ?").bind(&id).fetch_one(&app.db).await.unwrap();
+    assert!(!detail.contains("approve it") && detail.contains("25.00 an hour"), "{detail}");
 }
 
 #[test]

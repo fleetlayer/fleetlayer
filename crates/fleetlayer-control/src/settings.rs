@@ -201,6 +201,9 @@ struct OverflowFile {
     sessions: Option<String>,
     /// The most the overflow account may spend an hour, in its currency, while you're away from your desk.
     away_cap: Option<f64>,
+    /// The nodes whose presence readings say whether you're at your desk, for the cap.
+    #[serde(default)]
+    presence_from: Vec<String>,
 }
 
 /// `usage.pause` (`docs/usage.md`, "Pausing").
@@ -414,6 +417,12 @@ impl Settings {
         }
         let overflow = crate::overflow::Overflow {
             away_cap: overflow.away_cap,
+            presence_from: overflow
+                .presence_from
+                .iter()
+                .map(|n| n.trim().to_string())
+                .filter(|n| !n.is_empty())
+                .collect(),
             all: match overflow.sessions.as_deref().map(str::trim) {
                 None | Some("none") => false,
                 Some("all") => true,
@@ -796,6 +805,9 @@ mod tests {
         assert_eq!(s.overflow.away_cap, None, "no cap unless the person sets one");
         let capped = Settings::parse("usage:\n  overflow:\n    sessions: all\n    away_cap: 15\n").unwrap();
         assert_eq!(capped.overflow.away_cap, Some(15.0));
+        assert!(capped.overflow.presence_from.is_empty(), "no node speaks for the person unless they name one");
+        let from = Settings::parse("usage:\n  overflow:\n    away_cap: 15\n    presence_from: [hub]\n").unwrap();
+        assert_eq!(from.overflow.presence_from, vec!["hub".to_string()]);
         for bad in ["0", "-3", ".nan"] {
             let e = Settings::parse(&format!("usage:\n  overflow:\n    away_cap: {bad}\n")).unwrap_err().to_string();
             assert!(e.contains("away_cap"), "{bad}: {e}");

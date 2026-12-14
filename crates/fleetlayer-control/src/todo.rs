@@ -279,7 +279,7 @@ fn cut(s: &str) -> String {
 
 /// Where the person is, from the presence authority's reading: `desk`, `away`, or `unknown` (no reading, a stale one,
 /// or none for them), when nothing may claim where they are.
-pub(crate) async fn presence(app: &App, handle: &str, now: i64) -> &'static str {
+async fn presence(app: &App, handle: &str, now: i64) -> &'static str {
     if handle.is_empty() {
         return "unknown";
     }

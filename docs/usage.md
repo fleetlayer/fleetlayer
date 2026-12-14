@@ -280,14 +280,26 @@ usage:
 ```
 
 "Away" goes by the presence plugin (`docs/plugins/presence.md`): nobody among your fleet's admins reads as at their
-desk, which includes asleep at night. Without a fresh presence reading, Fleetlayer can't tell you're there, so the cap
-applies.
+desk, which includes asleep at night. Name the machine its authority runs on, since only presence from there counts:
+any machine can report presence, and an agent mustn't be able to say you're back.
+
+```yaml
+usage:
+  overflow:
+    away_cap: 20
+    presence_from: [hub]   # the machine the presence authority runs on
+```
+
+With no machine named, or no fresh reading from one, Fleetlayer can't tell you're there, so the cap applies. Then
+nobody is ever seen back at the desk: a "carry on" lasts until you deny it, and a cap you never answer stays closed.
 
 Past the cap, the overflow account closes to every session, and Needs you asks whether to carry on (your phone too).
 Approve, and the sessions you chose carry on with no cap until you're back at your desk. Deny, or leave it, and they
 wait. Back at your desk, the cap lets go: the question goes away and the account opens again to the sessions you chose.
-The cap goes by the faster of the last half hour's rate and the last two hours'. Its events are `usage.overflow_capped`,
-`usage.overflow_carry_on` and `usage.overflow_uncapped`.
+The cap goes by the faster of the last half hour's rate and the last two hours'. A cap on one harness's overflow
+account closes overflow for every session, and any machine's usage readings count toward it, so a wrong reading can
+close it too: it errs toward not spending. Its events are `usage.overflow_capped`, `usage.overflow_carry_on` and
+`usage.overflow_uncapped`.
 
 ## How it's worked out
 
