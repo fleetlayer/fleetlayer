@@ -20,20 +20,35 @@ use crate::outside_agents::{self, OutsideAgent};
 struct Caller {
     by: String,
     person: Option<String>,
+    /// The person's ID, for their passkey (`people::passkey_fresh`); none for the admin token.
+    id: Option<String>,
     admin: bool,
+}
+
+/// The most outside agents a person who isn't an admin may have: each takes a label no machine can enrol under.
+pub const PER_PERSON: usize = 10;
+
+/// The routes, merged into the control plane's API.
+pub fn routes() -> axum::Router<Arc<App>> {
+    use axum::routing::{delete, get, post};
+    axum::Router::new()
+        .route("/v1/outside-agents", get(list).post(add))
+        .route("/v1/outside-agents/{address}", delete(remove))
+        .route("/v1/outside-agents/{address}/key", post(rotate))
+        .route("/v1/outside-agents/{address}/inbox", get(inbox).delete(clear))
 }
 
 const REFUSED: Speak = Speak::Refused("a page's chat doesn't manage outside agents");
 
 async fn caller(app: &App, headers: &HeaderMap, what: &str) -> Result<Caller, (StatusCode, String)> {
     if matches!(scope_of(app, headers).await, Some(Scope::Admin)) {
-        return Ok(Caller { by: "admin token".into(), person: None, admin: true });
+        return Ok(Caller { by: "admin token".into(), person: None, id: None, admin: true });
     }
-    let (_, who, _) = acting_person_by(app, headers, what, "outside-agents", REFUSED).await?;
+    let (_, who, id) = acting_person_by(app, headers, what, "outside-agents", REFUSED).await?;
     let handle = who.strip_prefix("person:").unwrap_or(&who).to_string();
     let fleet = app.authz.fleet(&app.db).await.map_err(internal)?;
     let admin = fleet.tenant(DEFAULT_TENANT).and_then(|t| t.people.get(&handle)).is_some_and(|p| p.role == "admin");
-    Ok(Caller { by: who.clone(), person: Some(who), admin })
+    Ok(Caller { by: who.clone(), person: Some(who), id: Some(id), admin })
 }
 
 impl Caller {
@@ -112,9 +127,23 @@ pub async fn add(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<
         (None, Some(me)) => me.clone(),
         (None, None) => return Err((StatusCode::BAD_REQUEST, "say whose agent it is: owner".into())),
     };
+    if !c.admin {
+        let theirs = outside_agents::list(&app.db, DEFAULT_TENANT).await.map_err(internal)?;
+        if theirs.iter().filter(|a| a.owner == owner).count() >= PER_PERSON {
+            let why = format!("you have {PER_PERSON} outside agents, the most you can have: remove one first");
+            return Err((StatusCode::BAD_REQUEST, why));
+        }
+    }
     let (agent, key) = outside_agents::add(&app.db, DEFAULT_TENANT, &b.address, &owner, b.title.as_deref(), &c.by)
         .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+        .map_err(|e| {
+            let words = format!("{e:#}");
+            // Another person's agent stays hidden, as the list and the 404s hide it.
+            if !c.admin && words.ends_with("is already an outside agent") {
+                return (StatusCode::BAD_REQUEST, format!("{} can't be used: choose another name", b.address));
+            }
+            (StatusCode::BAD_REQUEST, words)
+        })?;
     Ok(Json(json!({"agent": shown(&app, &agent).await, "key": key})))
 }
 
@@ -122,6 +151,25 @@ pub async fn add(State(app): State<Arc<App>>, headers: HeaderMap, Json(b): Json<
 pub async fn rotate(State(app): State<Arc<App>>, headers: HeaderMap, Path(address): Path<String>) -> ApiResult {
     let c = caller(&app, &headers, "gives an outside agent a new key").await?;
     let a = mine(&app, &c, &address).await?;
+    // A working key for an agent rules may already let through, which outlives the device or browser that asked for
+    // it: a passkey from the last ten minutes, as changing people needs (hosted audit). The admin token has none.
+    if let Some(id) = &c.id {
+        use crate::people::PasskeyUse;
+        let sid = crate::api::acting_sid(&app, &headers).await?;
+        let why = match crate::people::passkey_fresh(&app.db, id, sid.as_deref()).await.map_err(internal)? {
+            PasskeyUse::Fresh => None,
+            PasskeyUse::Held => Some(format!("a new key needs your passkey: {}", crate::people::PASSKEY_HELD)),
+            PasskeyUse::Stale => Some("a new key needs your passkey from the last ten minutes: sign in again".into()),
+            PasskeyUse::NotInSession => Some(format!(
+                "a new key needs your passkey from the last ten minutes: {}",
+                crate::people::PASSKEY_NOT_IN_SESSION
+            )),
+        };
+        if let Some(why) = why {
+            crate::api::audit_refusal(&app, &c.by, &format!("outside-agents/{address}/key"), why.clone()).await;
+            return Err((StatusCode::FORBIDDEN, why));
+        }
+    }
     let key = outside_agents::rotate(&app.db, DEFAULT_TENANT, &a.address(), &c.by).await.map_err(internal)?;
     Ok(Json(json!({"key": key})))
 }

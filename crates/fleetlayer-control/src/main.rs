@@ -9,7 +9,6 @@
 mod access_map;
 mod acl;
 mod api;
-mod api_outside;
 mod app_contract;
 mod approvals;
 mod approvers;
@@ -3223,10 +3222,7 @@ async fn serve(
         .route("/v1/token", get(api::get_token))
         .route("/v1/people", get(api::get_people))
         .route("/v1/people/{action}", axum::routing::post(api::post_people))
-        .route("/v1/outside-agents", get(api_outside::list).post(api_outside::add))
-        .route("/v1/outside-agents/{address}", axum::routing::delete(api_outside::remove))
-        .route("/v1/outside-agents/{address}/key", axum::routing::post(api_outside::rotate))
-        .route("/v1/outside-agents/{address}/inbox", get(api_outside::inbox).delete(api_outside::clear))
+        .merge(api::outside::routes())
         .route("/v1/guests", get(api::get_guests))
         .route("/v1/guests/{name}/decline", axum::routing::post(api::post_guest_decline))
         .route("/v1/guests/{name}/promote", axum::routing::post(api::post_guest_promote))

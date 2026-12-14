@@ -6,9 +6,16 @@ use serde_json::json;
 use super::*;
 use crate::notifications::tests::{app, bearer, join};
 
+const SID: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 async fn phone(app: &App, person: &str, name: &str) -> HeaderMap {
-    let (_, token) = crate::devices::add(&app.db, DEFAULT_TENANT, person, name, None, "test").await.unwrap();
+    let (_, token) = crate::devices::add(&app.db, DEFAULT_TENANT, person, name, Some(SID), "test").await.unwrap();
     bearer(&token)
+}
+
+async fn passkey(app: &App, person: &str) {
+    let r = crate::people::PasskeyReport { person, sid: SID, held: false, passkey: Some("ab12") };
+    crate::people::passkey_used(&app.db, &r).await.unwrap();
 }
 
 fn adding(address: &str, owner: Option<&str>) -> Json<Add> {
@@ -52,6 +59,11 @@ async fn a_person_manages_their_own_outside_agents_and_an_admin_everyones() {
         assert_eq!(e.0, StatusCode::NOT_FOUND, "another person's agent looks like none: {}", e.1);
     }
 
+    // A new key needs her passkey from the last ten minutes (hosted audit), and the refusal is audited.
+    let e = rotate(State(app.clone()), masha_phone.clone(), at()).await.unwrap_err();
+    assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+    assert!(e.1.contains("passkey"), "{}", e.1);
+    passkey(&app, &masha).await;
     let Json(r) = rotate(State(app.clone()), masha_phone.clone(), at()).await.unwrap();
     assert_ne!(r["key"].as_str().unwrap(), key);
     assert!(crate::outside_agents::for_key(&app.db, &key).await.unwrap().is_none(), "the old key stops working");
@@ -89,4 +101,20 @@ async fn an_agent_shows_who_it_may_message_and_a_pages_chat_is_refused() {
     speak.insert(crate::api::PERSON_HEADER, masha.parse().unwrap());
     let e = list(State(app.clone()), speak).await.unwrap_err();
     assert_eq!(e.0, StatusCode::FORBIDDEN, "{}", e.1);
+}
+
+/// A member has at most ten outside agents, and an address another person's agent has is refused without saying so.
+#[tokio::test]
+async fn a_member_has_at_most_ten_and_cant_tell_others_agents_apart() {
+    let app = app().await;
+    let (masha, sam) = (join(&app, "masha").await, join(&app, "sam").await);
+    let (masha_phone, sam_phone) = (phone(&app, &masha, "Masha's phone").await, phone(&app, &sam, "Sam's phone").await);
+    let _ = add(State(app.clone()), sam_phone, adding("fig@muse", None)).await.unwrap();
+    let e = add(State(app.clone()), masha_phone.clone(), adding("fig@muse", None)).await.unwrap_err();
+    assert_eq!(e.1, "fig@muse can't be used: choose another name");
+    for n in 0..PER_PERSON {
+        let _ = add(State(app.clone()), masha_phone.clone(), adding(&format!("a{n}@muse"), None)).await.unwrap();
+    }
+    let e = add(State(app.clone()), masha_phone, adding("one-more@muse", None)).await.unwrap_err();
+    assert!(e.1.contains("the most you can have"), "{}", e.1);
 }
