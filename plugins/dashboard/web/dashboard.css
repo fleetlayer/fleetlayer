@@ -650,8 +650,8 @@ main.wrap:has(> .session-top) {
 .msg-done { margin: var(--space-2xs) 0 0; font-size: var(--text-xs); color: var(--color-ink-3); }
 .msg-done::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 0.4rem; border-radius: 2px; background: var(--color-ok); vertical-align: 0.05rem; }
 .msg-notice { text-align: center; }
-.notice-line { display: inline-flex; gap: var(--space-2xs); margin: 0; padding: var(--space-3xs) var(--space-sm); border-radius: 999px; background: var(--color-surface-2); font-size: var(--text-xs); color: var(--color-ink-2); }
-.notice-line time { color: var(--color-ink-3); }
+.notice-line { display: inline-flex; align-items: baseline; gap: var(--space-2xs); margin: 0; padding: var(--space-3xs) var(--space-sm); border-radius: 999px; background: var(--color-surface-2); font-size: var(--text-xs); color: var(--color-ink-2); }
+.notice-line time { color: var(--color-ink-3); white-space: nowrap; }
 .chat-cut { margin: var(--space-2xs) 0 0; font-size: var(--text-xs); color: var(--color-ink-3); }
 
 /* Markdown in messages. */
