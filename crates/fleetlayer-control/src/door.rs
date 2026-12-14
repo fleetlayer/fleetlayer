@@ -69,7 +69,8 @@ struct Door {
     calls: Mutex<HashMap<String, Vec<i64>>>,
     /// Calls of `agents` by agent ID, in the last minute.
     lists: Mutex<HashMap<String, Vec<i64>>>,
-    /// Bad keys recorded in the audit this minute: (the minute, how many).
+    /// Bad keys recorded in the audit in the current window: (when it started, how many). A window is the minute from
+    /// the first bad key after the last one ended, never a calendar minute, so a burst is counted whole.
     audited: Mutex<(i64, usize)>,
     /// Requests in progress, by agent ID.
     busy: Mutex<HashMap<String, usize>>,
@@ -161,10 +162,10 @@ impl Door {
         }
         let id = key.and_then(outside_agents::key_id).unwrap_or("none");
         let (subject, reason) = {
-            let minute = now_ms() / 60_000;
+            let now = now_ms();
             let mut a = self.audited.lock().unwrap_or_else(|e| e.into_inner());
-            if a.0 != minute {
-                *a = (minute, 0);
+            if a.1 == 0 || now - a.0 >= 60_000 {
+                *a = (now, 0);
             }
             a.1 += 1;
             match a.1 {
