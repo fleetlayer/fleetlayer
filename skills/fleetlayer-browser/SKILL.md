@@ -123,8 +123,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
   control plane, the sign-in service or the dashboard. There you'd be acting as the person on Fleetlayer itself
   (approving requests, adding devices). A call there fails with "Fleetlayer refused this: it's one of the fleet's own
   control pages…" or `ERR_BLOCKED_BY_CLIENT` with that note. A link or redirect that takes your tab there leaves it
-  on a page telling the person why, and your next call in that tab is refused: go back or use another tab for
-  anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
+  on Fleetlayer's page saying why, which you can read. Most often a site sent you to sign in because its sign-in in
+  this browser has expired. Only the person signs in: ask them to open the site in a tab of their own, then try
+  again. Go back or use another tab for anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
 - **Your own dev server on the same machine is refused too, under that machine's refused name.** The guard refuses a
   name on every port, because cookies ignore ports: a page on another port would get the person's dashboard sign-in.
   Open your server under a name the dashboard never uses, which has its own cookies: `http://10-0-0-5.nip.io:4330/`

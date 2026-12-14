@@ -15,7 +15,11 @@
 //!   group. It's written by the guard, never fetched, and the tab counts as on the fleet's pages from that moment.
 //! - **A tab already on one can't be used.** A tab whose page is on a refused origin (one the person gave the agent,
 //!   or one a page restored from the back-forward cache, which loads nothing) takes no input, runs no script, and
-//!   gives no snapshot or screenshot until it's somewhere else.
+//!   gives no snapshot or screenshot until it's somewhere else. The one exception is the guard's own [`refused_page`]
+//!   once it has committed in the tab (sc-12812): it holds nothing of the fleet's (written here, sandboxed to an
+//!   opaque origin, and every request from it to a refused host is still intercepted), and Playwright waits out its
+//!   whole timeout on a page it can't read. So an agent sent there by a redirect (a site's sign-in that expired, which
+//!   goes to the fleet's sign-in service) reads why at once instead of timing out.
 //! - **Asking to go there is refused at once**, with words saying why: `Page.navigate` and `chrome.tabs.create` to a
 //!   refused origin.
 //! - **Nothing is rewritten or answered into them.** Playwright can intercept requests itself (`page.route`) and let
@@ -394,12 +398,19 @@ pub struct Guard {
     /// Each tab's main frame (its target ID), from [`Guard::inspected`]: only a navigation of that frame gets
     /// [`refused_page`], so the page never lands in a frame inside another site's page.
     main_frames: HashMap<i64, String>,
+    /// Tabs given [`refused_page`] for this address, until their main frame next navigates.
+    refusing: HashMap<i64, String>,
+    /// Of the blocked tabs, those whose page is [`refused_page`] itself, committed from [`Guard::refusing`]: read like
+    /// any page, since it holds nothing of the fleet's (sc-12812).
+    on_refused_page: BTreeSet<i64>,
 }
 
 /// The page the person sees in place of one of the fleet's own, in a tab an agent is using: what happened and what to
 /// do, with the address to open in a tab of their own. No script and nothing loaded (its own policy says so), so it
 /// does nothing on the origin it's shown under.
 pub fn refused_page(url: &str) -> String {
+    // Its fonts would be requests to the refused host, which its policy forbids: without the faces, nothing is asked
+    // for and nothing fails on the page's console (sc-12812).
     fleetlayer_web::pane_page(
         "Open this in your own tab · Fleetlayer",
         Some(fleetlayer_web::Mark::Locked),
@@ -407,10 +418,14 @@ pub fn refused_page(url: &str) -> String {
         &format!(
             "<p>This tab is in an agent's tab group, and Fleetlayer keeps its own pages (the control plane, sign-in \
              and the dashboard) out of an agent's tabs, so an agent can't act as you on Fleetlayer itself.</p>\
-             <p>Open the address in a new tab outside the group:</p><p class=\"why\">{}</p>",
+             <p>Open the address in a new tab outside the group:</p><p class=\"why\">{}</p>\
+             <p>If you're an agent: a site you were using sent this tab here, most likely because its sign-in in this \
+             browser has expired. Only the person signs in. Ask them to open the site in a tab of their own, then try \
+             again. Don't look for another way in.</p>",
             fleetlayer_web::esc(url)
         ),
     )
+    .replacen(fleetlayer_web::FONT_FACES, "", 1)
 }
 
 /// The policy [`refused_page`] is served with: the shared pages' own, with `sandbox`, so the document gets an opaque
@@ -636,6 +651,7 @@ impl Guard {
     pub fn unknown(&mut self, tab: i64) -> Option<String> {
         self.blocked_tabs.insert(tab);
         self.unknown_tabs.insert(tab);
+        self.on_refused_page.remove(&tab);
         Some(format!("couldn't tell where tab {tab} is: refused until it's known"))
     }
 
@@ -645,8 +661,10 @@ impl Guard {
         self.unknown_tabs.contains(&tab)
     }
 
+    /// The tab's page is at `url` now: never [`refused_page`] unless the navigation that brought it says so after.
     fn page_at(&mut self, tab: i64, url: &str) -> Option<String> {
         self.unknown_tabs.remove(&tab);
+        self.on_refused_page.remove(&tab);
         if off_web(url) {
             self.off_web_tabs.insert(tab);
             self.blocked_tabs.insert(tab).then(|| format!("tab {tab} is on a page that isn't on the web: refused"))
@@ -671,6 +689,8 @@ impl Guard {
         self.off_web_tabs.remove(&tab);
         self.unknown_tabs.remove(&tab);
         self.main_frames.remove(&tab);
+        self.refusing.remove(&tab);
+        self.on_refused_page.remove(&tab);
         self.playwright_fetch.retain(|(t, _), _| *t != tab);
     }
 
@@ -742,7 +762,10 @@ impl Guard {
                 if rewritten {
                     return Self::refusal(id, &format!("{method} into one of the fleet's own pages"));
                 }
-                if self.blocked_tabs.contains(&d.0) && REFUSED_ON_TAB.iter().any(|m| method.starts_with(m)) {
+                if self.blocked_tabs.contains(&d.0)
+                    && !self.on_refused_page.contains(&d.0)
+                    && REFUSED_ON_TAB.iter().any(|m| method.starts_with(m))
+                {
                     return Self::refusal(id, &format!("{method} in a tab on one of the fleet's own pages"));
                 }
                 // With no hosts to refuse, nothing below applies.
@@ -819,6 +842,7 @@ impl Guard {
                     let (method, params) = if main {
                         // Refused from now on, before the page commits: nothing of the agent's runs in it.
                         self.blocked_tabs.insert(d.0);
+                        self.refusing.insert(d.0, url.to_string());
                         ("Fetch.fulfillRequest", fulfil_refused(&request, url))
                     } else {
                         ("Fetch.failRequest", json!({"requestId": request, "errorReason": "BlockedByClient"}))
@@ -847,7 +871,15 @@ impl Guard {
                 let frame = &params["frame"];
                 let url = frame["url"].as_str().unwrap_or_default();
                 let log = if d.1.is_none() && frame["parentId"].is_null() {
-                    self.page_at(d.0, url)
+                    // The page the guard wrote, committed by the navigation it answered: never a page the
+                    // back-forward cache brings back, which could be the fleet's own.
+                    let ours = self.refusing.remove(&d.0).is_some_and(|u| u == url)
+                        && params["type"] != "BackForwardCacheRestore";
+                    let log = self.page_at(d.0, url);
+                    if ours && self.blocked_tabs.contains(&d.0) && !self.off_web_tabs.contains(&d.0) {
+                        self.on_refused_page.insert(d.0);
+                    }
+                    log
                 } else if frame_off_web(url) {
                     // A frame off the web (Fleetlayer for Chrome's page in a frame, in its own process or not) refuses
                     // the whole tab, every session in it, until the tab's own page moves again.
@@ -1141,6 +1173,75 @@ mod tests {
         assert_eq!(g.on_event(&child).commands[0].method, "Fetch.failRequest");
         g.forget(7);
         assert_eq!(g.on_event(&nav("MAIN", "Document")).commands[0].method, "Fetch.failRequest");
+    }
+
+    /// An agent whose tab a redirect sends to the fleet's sign-in (a site's sign-in that expired) reads the guard's own
+    /// page at once, since Playwright otherwise waits out its whole timeout on a page it can't read (sc-12812). Only
+    /// that page, committed by the navigation the guard answered: the fleet's own pages stay unreadable.
+    #[test]
+    fn an_agent_reads_the_guards_own_page_and_nothing_of_the_fleets() {
+        let mut g = guard();
+        let info = json!({"id": 1, "result": {"targetInfo": {"targetId": "MAIN", "url": "https://example.com/"}}});
+        g.inspected(7, &info);
+        let url = "https://signin.example/authorize?client_id=pages";
+        let paused = event(
+            7,
+            None,
+            "Fetch.requestPaused",
+            json!({"requestId": "r1", "frameId": "MAIN", "resourceType": "Document", "request": {"url": url}}),
+        );
+        let committed = |url: &str, kind: &str| {
+            event(7, None, "Page.frameNavigated", json!({"frame": {"id": "MAIN", "url": url}, "type": kind}))
+        };
+        let reads = [
+            "Runtime.callFunctionOn",
+            "Runtime.evaluate",
+            "Accessibility.getFullAXTree",
+            "DOM.describeNode",
+            "Page.captureScreenshot",
+        ];
+        let refused = |g: &mut Guard, method: &str| {
+            let c = command(3, 7, method, json!({}));
+            matches!(g.on_relay(&c, c.to_string()), FromRelay::Refuse(_))
+        };
+
+        assert_eq!(g.on_event(&paused).commands[0].method, "Fetch.fulfillRequest");
+        assert!(reads.iter().all(|m| refused(&mut g, m)), "nothing before the page commits");
+        g.on_event(&committed(url, "Navigation"));
+        assert!(g.blocked_tabs.contains(&7));
+        assert!(reads.iter().all(|m| !refused(&mut g, m)), "the guard's page reads like any page");
+        // Still no going to the fleet's pages, and none of their cookies.
+        let go = command(4, 7, "Page.navigate", json!({"url": "https://dash.example/"}));
+        assert!(matches!(g.on_relay(&go, go.to_string()), FromRelay::Refuse(_)));
+        let plant = command(5, 7, "Network.setCookie", json!({"name": "s", "domain": "signin.example"}));
+        assert!(matches!(g.on_relay(&plant, plant.to_string()), FromRelay::Refuse(_)));
+        // Moving on and coming back through the cache: a page of the fleet's, maybe, so refused again.
+        g.on_event(&committed("https://example.com/", "Navigation"));
+        assert!(!g.blocked_tabs.contains(&7));
+        g.on_event(&committed(url, "BackForwardCacheRestore"));
+        assert!(reads.iter().all(|m| refused(&mut g, m)), "a page the cache brought back");
+        // Another address than the one the guard answered, or a commit with no answer before it.
+        g.on_event(&paused);
+        g.on_event(&committed("https://signin.example/other", "Navigation"));
+        assert!(reads.iter().all(|m| refused(&mut g, m)), "another page");
+        g.on_event(&committed(url, "Navigation"));
+        assert!(reads.iter().all(|m| refused(&mut g, m)), "no answer from the guard for this one");
+        // Where the tab is can't be learned: refused, whatever it showed before.
+        g.on_event(&paused);
+        g.on_event(&committed(url, "Navigation"));
+        assert!(!refused(&mut g, "Runtime.evaluate"));
+        g.unknown(7);
+        assert!(refused(&mut g, "Runtime.evaluate"));
+    }
+
+    /// The guard's page asks for no fonts, which its policy refuses (they'd come from the refused host), and tells an
+    /// agent what to do (sc-12812).
+    #[test]
+    fn the_refused_page_loads_nothing_and_speaks_to_agents_too() {
+        let page = refused_page("https://signin.example/authorize");
+        assert!(!page.contains("@font-face") && !page.contains("url("), "no fonts asked for");
+        assert!(page.contains("If you're an agent") && page.contains("Only the person signs in"));
+        fleetlayer_web::check_page(&page, None).unwrap();
     }
 
     /// The extension's ID is the first 16 bytes of the SHA-256 of its manifest's `key`, each hex digit written as
