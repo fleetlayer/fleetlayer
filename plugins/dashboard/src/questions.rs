@@ -165,9 +165,16 @@ fn form_marks(f: &Form, now: i64) -> String {
 pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: i64) -> String {
     let key = form_key(&x.node, &x.session_id, &f.id, f.version);
     let dom = format!("q-{}", dom_id(&key));
+    // Which question it is, whatever its version (`data-form`: the draft of an answer is kept by it, so a new version
+    // starts with what was typed), who asked, and where a message to them goes: what the page needs to keep the words
+    // when the question is withdrawn under them (sc-12196).
     let mut o = format!(
-        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" aria-label="{}">"#,
+        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" data-form="{}" data-asker="{}" data-say="/_/sessions/{}/{}/say" aria-label="{}">"#,
         esc(&key),
+        esc(&format!("{}/{}/{}", x.node, x.session_id, f.id)),
+        esc(&fleetlayer_protocol::plain::one_line(&x.name())),
+        esc(&enc(&x.node)),
+        esc(&enc(&x.session_id)),
         esc(f.title.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("Question"))
     );
     o.push_str(&form_marks(f, now));
@@ -179,6 +186,13 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     if let Some(t) = f.title.as_deref().filter(|t| !t.trim().is_empty()) {
         let _ = write!(o, r#"<p class="prompt-head" id="{dom}-head">{}</p>"#, linked(t));
     }
+    // Filled in and shown by the page when the question is withdrawn while he types (sc-12196): first thing under the
+    // title, the warning the phone shows.
+    let _ = write!(
+        o,
+        r#"<div class="notice is-warn q-withdrawn-note" role="status" hidden>{}<p class="notice-text"></p></div>"#,
+        crate::icons::icon("alert-triangle")
+    );
     let answerable = can.is_ok();
     // One step and nothing else is answered in one click: Done (Nathan, 8 Dec, q_37), with the box for anything else
     // beside it. In a form of several, a step's Done is a box to tick like any other.
