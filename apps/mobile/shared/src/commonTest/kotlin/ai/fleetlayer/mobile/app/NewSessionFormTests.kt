@@ -209,6 +209,7 @@ class NewSessionFormTests {
         assertEquals("Codex is asking whether to trust ~/code/web on studio. To answer, run fleetlayer attach web there.", trust.words)
         assertNull(Waits.of(Started("studio", "web", null, "something-new"), "claude", "~/x"), "a screen the phone doesn't know")
         assertEquals("'it'\\''s'", Waits.shellWord("it's"))
+        assertEquals("fleetlayer\u00A0attach\u00A0'my\u00A0tab'", login.shown, "the shown command doesn't break across lines")
     }
 
     /** sc-12519 and sc-12521: a start that stops at Claude Code's first-run setup opened its session, so it's a warning. */

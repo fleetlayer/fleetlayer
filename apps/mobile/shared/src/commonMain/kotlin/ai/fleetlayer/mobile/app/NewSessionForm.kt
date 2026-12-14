@@ -242,6 +242,12 @@ class NewSessionForm(
 
 /** A started session that waits at a screen only someone at the computer can answer: what to say, and [command] to reach it. */
 data class Waits(val words: String, val command: String) {
+    /**
+     * The command as the sheet shows it: its spaces don't break, so it wraps as one piece, never "fleetlayer" at the end
+     * of a line and "attach" at the start of the next (craftsman, 14 Dec). Copy takes [command], with plain spaces.
+     */
+    val shown: String get() = command.replace(' ', '\u00A0')
+
     companion object {
         /** Null for a screen the phone has no words for, or none named (an older computer). */
         fun of(opened: Started, harness: String?, folder: String?): Waits? {

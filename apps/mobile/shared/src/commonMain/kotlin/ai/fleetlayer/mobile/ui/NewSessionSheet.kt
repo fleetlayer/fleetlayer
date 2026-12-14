@@ -248,7 +248,7 @@ private fun WaitsAt(waits: Waits) {
             append(waits.words)
         } else {
             append(waits.words, 0, at)
-            withStyle(SpanStyle(fontFamily = monospaced, color = colours.label)) { append(waits.command) }
+            withStyle(SpanStyle(fontFamily = monospaced, color = colours.label)) { append(waits.shown) }
             append(waits.words, at + waits.command.length, waits.words.length)
         }
     }
