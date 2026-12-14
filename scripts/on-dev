@@ -209,11 +209,14 @@ case "$cmd" in sync | clean | android-fetch) ;; *)
     # From a pool, a member with no .dev-host line is left out and the pool asked again (exit 75 from inside).
     missing=$(mktemp)
     export FLEETLAYER_DEV_SLOT_MISSING=$missing
+    # Hosts the caller left out stay left out when a retry adds the ones with no .dev-host line.
+    asked_out=${FLEETLAYER_DEV_SLOT_EXCLUDE:-}
     for _ in 1 2 3; do
       status=0
       "$slot" run "fleetlayer on-dev $cmd ($name)" -- "$0" "$cmd" "$@" || status=$?
       [ "$status" -eq 75 ] && [ -s "$missing" ] || break
-      FLEETLAYER_DEV_SLOT_EXCLUDE=$(sort -u "$missing" | tr '\n' ' ')
+      # shellcheck disable=SC2086 # one host per word
+      FLEETLAYER_DEV_SLOT_EXCLUDE=$({ printf '%s\n' $asked_out; cat "$missing"; } | sed '/^$/d' | sort -u | tr '\n' ' ')
       export FLEETLAYER_DEV_SLOT_EXCLUDE
     done
     rm -f "$missing"
