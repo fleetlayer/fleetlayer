@@ -33,6 +33,18 @@ pub struct Tenant {
     pub agents: Vec<String>,
     /// Services with a `send` token of this tenant (`service:<name>`): members, like its people.
     pub services: Vec<String>,
+    /// Its outside agents (sc-12800), by address lower-cased (`kiwi@muse`). Never members: each gets only what a rule
+    /// names it for.
+    pub outside_agents: BTreeMap<String, OutsideMember>,
+}
+
+/// An outside agent as the policy sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideMember {
+    /// `person:<handle>`.
+    pub owner: String,
+    /// What its messages say it is.
+    pub title: String,
 }
 
 /// A node as one tenant sees it ([`Tenant::seen_node`]).
@@ -118,8 +130,20 @@ impl Tenant {
             .map_or_else(BTreeSet::new, |p| p.teams.iter().flat_map(|t| self.with_parents(t)).collect())
     }
 
-    /// Whether `name` (`person:<handle>`, an agent, or a tool or bundle on a node) is a member here.
+    /// The outside agent `name` is, if it's one of this tenant's (compared lower-cased, as kept).
+    pub fn outside_agent(&self, name: &str) -> Option<&OutsideMember> {
+        if self.outside_agents.is_empty() || !name.contains('@') {
+            return None;
+        }
+        self.outside_agents.get(&name.to_lowercase())
+    }
+
+    /// Whether `name` (`person:<handle>`, an agent, or a tool or bundle on a node) is a member here. Never an outside
+    /// agent, whatever patterns the tenant admitted.
     pub fn is_member(&self, fleet: &Fleet, name: &str) -> bool {
+        if self.outside_agent(name).is_some() {
+            return false;
+        }
         if let Some(h) = name.strip_prefix("person:") {
             return self.people.contains_key(h);
         }
@@ -273,6 +297,12 @@ impl Fleet {
         for r in sqlx::query("SELECT tenant, name FROM api_tokens WHERE scope = 'send'").fetch_all(db).await? {
             if let Some(t) = tenants.get_mut(&r.get::<String, _>(0)) {
                 t.services.push(format!("service:{}", r.get::<String, _>(1)));
+            }
+        }
+        for r in sqlx::query("SELECT tenant, name_norm, label, owner, title FROM outside_agents").fetch_all(db).await? {
+            if let Some(t) = tenants.get_mut(&r.get::<String, _>(0)) {
+                let address = format!("{}@{}", r.get::<String, _>(1), r.get::<String, _>(2));
+                t.outside_agents.insert(address, OutsideMember { owner: r.get(3), title: r.get(4) });
             }
         }
         let mut node_owners = HashMap::new();

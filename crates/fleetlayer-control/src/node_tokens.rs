@@ -861,7 +861,7 @@ pub fn trust_proxies(list: Vec<(std::net::IpAddr, u8)>) {
     let _ = TRUSTED_PROXIES.set(list);
 }
 
-fn in_range(ip: std::net::IpAddr, (net, bits): (std::net::IpAddr, u8)) -> bool {
+pub(crate) fn in_range(ip: std::net::IpAddr, (net, bits): (std::net::IpAddr, u8)) -> bool {
     match (ip, net) {
         (std::net::IpAddr::V4(a), std::net::IpAddr::V4(n)) => {
             let mask = if bits == 0 { 0 } else { u32::MAX << (32 - u32::from(bits.min(32))) };

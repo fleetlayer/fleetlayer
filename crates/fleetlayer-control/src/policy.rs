@@ -732,6 +732,9 @@ fn term(var: &str, t: &str, groups: &BTreeMap<String, Vec<String>>) -> anyhow::R
     if t == "outside" {
         return Ok(format!("{var}.outside"));
     }
+    if t == OUTSIDE_AGENT {
+        return Ok(format!("{var}.outside_agent"));
+    }
     if t == "*" {
         // In `who`, a bare `*` means every agent, never people.
         return Ok(if subject { "!principal.person".into() } else { "true".into() });
@@ -739,7 +742,7 @@ fn term(var: &str, t: &str, groups: &BTreeMap<String, Vec<String>>) -> anyhow::R
     anyhow::ensure!(
         valid_pattern(t),
         "{t:?} isn't <tab>@<node>, person:/team:/role:…, tool:/sync:/channel:/service:/page:/app:/host:/endpoint:…, \
-         group:…, owned-by:…, owner, outside or *"
+         group:…, owned-by:…, owner, outside, outside-agent or *"
     );
     if let Some(h) = t.strip_prefix("person:") {
         anyhow::ensure!(valid_slug_pattern(h), "{t:?}: {h:?} isn't a handle");
@@ -764,6 +767,59 @@ fn any(var: &str, terms: &[String], groups: &BTreeMap<String, Vec<String>>) -> a
     }
     let parts: Vec<String> = terms.iter().map(|t| term(var, t, groups)).collect::<anyhow::Result<_>>()?;
     Ok(format!("({})", parts.join(" || ")))
+}
+
+/// The term that names every outside agent (sc-12800): the one class term that takes them in.
+pub const OUTSIDE_AGENT: &str = "outside-agent";
+
+/// Whether term `t` names outside agents explicitly, so a permit may take one in (sc-12800): `outside-agent`, or a
+/// `<name>@<label>` pattern whose part after the `@` has no wildcard (`kiwi@muse`, `*@muse`). Bare `*`, `*@*`,
+/// `kiwi@mu*`, groups, `owned-by:`, `owner`, teams, roles and `outside` never do: an outside agent isn't one of the
+/// person's agents, and gets only what a rule names it for. Forbids, `untrusted:` and limits match as ever.
+fn names_outside_agents(t: &str) -> bool {
+    if t == OUTSIDE_AGENT {
+        return true;
+    }
+    if t.starts_with("person:") || t.contains(':') || t.matches('@').count() != 1 {
+        return false;
+    }
+    let (_, node) = t.rsplit_once('@').unwrap_or_default();
+    !node.is_empty() && !node.contains(['*', '?'])
+}
+
+/// The condition for `var` (an outside agent) in a permit: one of `terms` names it. Outside agents' names are compared
+/// lower-cased, as their labels and names are kept.
+fn names_outside_agent(var: &str, terms: &[String]) -> String {
+    let parts: Vec<String> =
+        terms
+            .iter()
+            .filter(|t| names_outside_agents(t))
+            .map(|t| {
+                if t == OUTSIDE_AGENT { "true".into() } else { format!("{var}.name like {}", quote(&t.to_lowercase())) }
+            })
+            .collect();
+    if parts.is_empty() { "false".into() } else { format!("({})", parts.join(" || ")) }
+}
+
+/// A permit's condition on its subject: `who` as ever for everyone else; for an outside agent, only terms that name it
+/// (and none of `except`, matched as ever, since leaving out only narrows).
+fn permit_subject(r: &Rule, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
+    let who = subject(r, groups)?;
+    let mut named = names_outside_agent("principal", &r.who.items());
+    if let Some(e) = &r.except {
+        named = format!("({named} && !{})", any("principal", &e.items(), groups)?);
+    }
+    Ok(format!("((!principal.outside_agent && {who}) || (principal.outside_agent && {named}))"))
+}
+
+/// A permit's condition on its target: `to` as ever for everything else; an outside agent only when a term names it.
+/// No `to` means anything, but never an outside agent: writing to one takes a rule that names it.
+fn permit_target(to: Option<&OneOrMany>, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
+    let (all, named) = match to {
+        Some(t) => (any("resource", &t.items(), groups)?, names_outside_agent("resource", &t.items())),
+        None => ("true".into(), "false".into()),
+    };
+    Ok(format!("((!resource.outside_agent && {all}) || (resource.outside_agent && {named}))"))
 }
 
 /// The condition on the subject: matches `who` and none of `except`.
@@ -799,7 +855,62 @@ fn add(
     Ok(())
 }
 
-/// `deny` and `only` rules as `forbid` policies, into `set`, with ids prefixed by `prefix`.
+/// A list in a forbid that says whom it binds (a deny's `who` and `to`, an only's `who`): matched as ever, and an
+/// outside agent named in it binds without case too (sc-12800).
+fn binding(var: &str, terms: &[String], groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
+    Ok(format!("({} || ({var}.outside_agent && {}))", any(var, terms, groups)?, names_outside_agent(var, terms)))
+}
+
+/// A list in a forbid that exempts (a deny's `except`, an only's `to`): it exempts an outside agent only where it
+/// names it, as a permit takes one in (sc-12800). `*@*` there never lets an outside agent out of a forbid.
+fn exempting(var: &str, terms: &[String], groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
+    Ok(format!(
+        "((!{var}.outside_agent && {}) || ({var}.outside_agent && {}))",
+        any(var, terms, groups)?,
+        names_outside_agent(var, terms)
+    ))
+}
+
+/// A `deny` rule's condition, and an `only` rule's, with outside agents read as above.
+fn deny_cond(r: &Rule, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
+    let mut who = binding("principal", &r.who.items(), groups)?;
+    if let Some(e) = &r.except {
+        who = format!("({who} && !{})", exempting("principal", &e.items(), groups)?);
+    }
+    let to = match &r.to {
+        Some(t) => binding("resource", &t.items(), groups)?,
+        None => "true".into(),
+    };
+    Ok(format!("{who} && {to}{}", until_cond(r)?))
+}
+
+fn only_cond(r: &Rule, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
+    let mut who = binding("principal", &r.who.items(), groups)?;
+    if let Some(e) = &r.except {
+        who = format!("({who} && !{})", exempting("principal", &e.items(), groups)?);
+    }
+    let to = match &r.to {
+        Some(t) => exempting("resource", &t.items(), groups)?,
+        None => "true".into(),
+    };
+    // Outside the list, and not a reply to a session that wrote first.
+    Ok(format!("{who} && !{to} && !context.reply{}", until_cond(r)?))
+}
+
+/// A forbid for single sessions (`src`), decided for a request to or from an outside agent by `cond`, the rule as
+/// written: the single-session match compares names with their case, and an outside agent's address has none.
+fn or_outside(src: &str, cond: &str) -> anyhow::Result<String> {
+    let bad = || anyhow::anyhow!("unexpected rule source {src}");
+    let (head, body) = src.split_once(" when { ").ok_or_else(bad)?;
+    let body = body.strip_suffix(" };").ok_or_else(bad)?;
+    Ok(format!(
+        "{head} when {{ (!principal.outside_agent && !resource.outside_agent && ({body})) || \
+         ((principal.outside_agent || resource.outside_agent) && {cond}) }};"
+    ))
+}
+
+/// `deny` and `only` rules as `forbid` policies, into `set`, with ids prefixed by `prefix`. A rule for single sessions
+/// is checked as one, except for a request to or from an outside agent, which is checked as written (sc-12800).
 fn forbids(
     set: &mut PolicySet,
     notes: &mut HashMap<String, String>,
@@ -811,39 +922,21 @@ fn forbids(
 ) -> anyhow::Result<()> {
     for (i, r) in deny.iter().enumerate() {
         let id = format!("{prefix}deny[{i}]");
-        if let Some(sr) = crate::session_rules::at(sessions, &id) {
-            add(set, notes, id, r.why.as_deref(), crate::session_rules::deny_src(sr))?;
-            continue;
-        }
-        let who = subject(r, groups)?;
-        let to = match &r.to {
-            Some(t) => any("resource", &t.items(), groups)?,
-            None => "true".into(),
+        let cond = deny_cond(r, groups)?;
+        let src = match crate::session_rules::at(sessions, &id) {
+            Some(sr) => or_outside(&crate::session_rules::deny_src(sr), &cond)?,
+            None => format!("forbid(principal, action in {}, resource) when {{ {cond} }};", actions(&r.can)?),
         };
-        let src = format!(
-            "forbid(principal, action in {}, resource) when {{ {who} && {to}{} }};",
-            actions(&r.can)?,
-            until_cond(r)?
-        );
-        add(set, notes, format!("{prefix}deny[{i}]"), r.why.as_deref(), src)?;
+        add(set, notes, id, r.why.as_deref(), src)?;
     }
     for (i, r) in only.iter().enumerate() {
-        if let Some(sr) = crate::session_rules::at(sessions, &format!("{prefix}only[{i}]")) {
-            add(set, notes, format!("{prefix}only[{i}]"), r.why.as_deref(), crate::session_rules::only_src(sr))?;
-            continue;
-        }
-        let who = subject(r, groups)?;
-        let to = match &r.to {
-            Some(t) => any("resource", &t.items(), groups)?,
-            None => "true".into(),
+        let id = format!("{prefix}only[{i}]");
+        let cond = only_cond(r, groups)?;
+        let src = match crate::session_rules::at(sessions, &id) {
+            Some(sr) => or_outside(&crate::session_rules::only_src(sr), &cond)?,
+            None => format!("forbid(principal, action in {}, resource) when {{ {cond} }};", actions(&r.can)?),
         };
-        // Outside the list, and not a reply to a session that wrote first.
-        let src = format!(
-            "forbid(principal, action in {}, resource) when {{ {who} && !{to} && !context.reply{} }};",
-            actions(&r.can)?,
-            until_cond(r)?
-        );
-        add(set, notes, format!("{prefix}only[{i}]"), r.why.as_deref(), src)?;
+        add(set, notes, id, r.why.as_deref(), src)?;
     }
     Ok(())
 }
@@ -1052,8 +1145,9 @@ impl Compiled {
         // A session that reads untrusted input never makes, resumes, wakes, pauses, extends or destroys a machine
         // (sc-9206): a crafted email mustn't be able to rent a box, take one away from the agent using it, or keep one
         // running past its lifetime.
-        if !file.untrusted.is_empty() && !file.provisioners.is_empty() {
-            let who = any("principal", &file.untrusted, g)?;
+        // An outside agent counts as reading untrusted input, whatever the policy says (sc-12800).
+        if !file.provisioners.is_empty() {
+            let who = format!("({} || principal.outside_agent)", any("principal", &file.untrusted, g)?);
             let mut to = vec![];
             for p in &file.provisioners {
                 for m in ["create", "resume", "wake", "pause", "pause-force", "extend", "destroy"] {
@@ -1073,9 +1167,10 @@ impl Compiled {
             )?;
         }
         // A session that reads untrusted input never puts a secret on a node (sc-10117): a crafted email mustn't be able
-        // to plant a value in another role's environment. Nor does it spend the person's money (sc-12809).
-        if !file.untrusted.is_empty() {
-            let who = any("principal", &file.untrusted, g)?;
+        // to plant a value in another role's environment. Nor does it spend the person's money (sc-12809). An outside
+        // agent always counts as one (sc-12800).
+        {
+            let who = format!("({} || principal.outside_agent)", any("principal", &file.untrusted, g)?);
             add(
                 &mut enforced,
                 &mut notes,
@@ -1093,20 +1188,26 @@ impl Compiled {
         }
         for (i, r) in file.allow.iter().enumerate() {
             if let Some(sr) = crate::session_rules::at(&sessions, &format!("allow[{i}]")) {
-                add(
-                    &mut enforced,
-                    &mut notes,
-                    format!("allow[{i}]"),
-                    r.why.as_deref(),
-                    crate::session_rules::allow_src(sr),
-                )?;
+                // A request to or from an outside agent (sc-12800) is decided by the rule as written, as other rules
+                // are, with outside agents only where it names them; every other request by the rule for single
+                // sessions.
+                let body = crate::session_rules::allow_src(sr);
+                let cond = body
+                    .split_once(" when { ")
+                    .and_then(|(_, c)| c.strip_suffix(" };"))
+                    .ok_or_else(|| anyhow::anyhow!("allow[{i}]: unexpected rule source {body}"))?;
+                let outside =
+                    format!("{} && {}{}", permit_subject(r, g)?, permit_target(r.to.as_ref(), g)?, until_cond(r)?);
+                let src = format!(
+                    "permit(principal, action in [Action::\"message\"], resource) when {{ (!principal.outside_agent && \
+                     !resource.outside_agent && {cond}) || ((principal.outside_agent || resource.outside_agent) && \
+                     {outside}) }};"
+                );
+                add(&mut enforced, &mut notes, format!("allow[{i}]"), r.why.as_deref(), src)?;
                 continue;
             }
-            let who = subject(r, g)?;
-            let to = match &r.to {
-                Some(t) => any("resource", &t.items(), g)?,
-                None => "true".into(),
-            };
+            let who = permit_subject(r, g)?;
+            let to = permit_target(r.to.as_ref(), g)?;
             // An unconfirmed rule leaves out sensitive tools given to someone else's agents (sc-9039).
             let tools = r.can.items().iter().any(|c| c == "use_tool" || c == "call");
             let sensitive = if tools && !r.confirm_sensitive { " && !context.sensitive" } else { "" };
@@ -1124,8 +1225,8 @@ impl Compiled {
                 "default".into(),
                 Some("the default is allow, within what the agent's owner reaches"),
                 // A sensitive tool given to someone else's agent is left out (sc-9039; a plane of one person keeps it).
-                "permit(principal, action, resource) when { !principal.person && context.reach && \
-                 !context.default_leaves_out };"
+                "permit(principal, action, resource) when { !principal.person && !principal.outside_agent && \
+                 !resource.outside_agent && context.reach && !context.default_leaves_out };"
                     .into(),
             )?;
             add(
@@ -1134,7 +1235,7 @@ impl Compiled {
                 "default_team_message".into(),
                 Some("a team's agents may message its members' sessions"),
                 "permit(principal, action == Action::\"message\", resource) when { !principal.person && \
-                 context.member_of_team };"
+                 !principal.outside_agent && !resource.outside_agent && context.member_of_team };"
                     .into(),
             )?;
         }
@@ -1416,6 +1517,10 @@ impl Compiled {
     /// after one of the tenant's people (`page:<handle>/…`), then a webhook endpoint's owner node's owner, then a node's
     /// owner for what's on it.
     pub fn owner_of(&self, scope: Option<Scope>, name: &str) -> String {
+        // An outside agent's owner is the one its record names, never an `owners:` pattern's (sc-12800).
+        if let Some(a) = scope.and_then(|s| s.tenant.outside_agent(name)) {
+            return a.owner.clone();
+        }
         let mut candidates = vec![name.to_string()];
         if crate::directory::is_agent_side(name)
             && let Some((_, node)) = name.rsplit_once('@')
@@ -1921,6 +2026,11 @@ impl Compiled {
             });
         }
         let person = who.starts_with("person:");
+        // An outside agent goes by its address as the plane keeps it (name and label lower-cased, sc-12800).
+        let outside_agent = |n: &str| scope.and_then(|s| s.tenant.outside_agent(n)).is_some();
+        let as_kept = |n: &str| if outside_agent(n) { n.to_lowercase() } else { n.to_string() };
+        let kept = (as_kept(who), as_kept(target));
+        let (who, target) = (kept.0.as_str(), kept.1.as_str());
         let principal = uid("Agent", who);
         let resource = uid("Target", target);
         let (who_owner, target_owner) = (self.owner_of(scope, who), self.owner_of(scope, target));
@@ -1937,6 +2047,7 @@ impl Compiled {
                 ),
                 ("owner".to_string(), RestrictedExpression::new_string(owner.to_string())),
                 ("outside".to_string(), RestrictedExpression::new_bool(Compiled::outside(scope, n))),
+                ("outside_agent".to_string(), RestrictedExpression::new_bool(outside_agent(n))),
                 ("sealed".to_string(), RestrictedExpression::new_bool(crate::session_rules::sealed(scope, n))),
                 ("node".to_string(), RestrictedExpression::new_string(n.rsplit_once('@').map_or("", |x| x.1).into())),
             ])
@@ -1972,7 +2083,10 @@ impl Compiled {
         // The default leaves out a sensitive tool given to someone else's agent (`default_leaves_out`): it takes a rule
         // with `confirm_sensitive: true`, or a strong approval (sc-9039). A plane of one person keeps it.
         let sensitive = scope.is_some_and(|s| s.sensitive && !Compiled::one_person_exempt(s, who));
+        // An outside agent reaches nothing by default, and nothing reaches it: only rules that name it (sc-12800).
         let reach = !person
+            && !outside_agent(who)
+            && !outside_agent(target)
             && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner, self.names_owners(target));
         let member_of_team = !person && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
         let context = Context::from_pairs([
@@ -2092,6 +2206,9 @@ mod channel_tests;
 #[cfg(test)]
 #[path = "policy_endpoint_tests.rs"]
 mod endpoint_tests;
+#[cfg(test)]
+#[path = "policy_outside_agent_tests.rs"]
+mod outside_agent_tests;
 
 /// The path an Executor `call` target names without its `tools.` prefix (`tool:executor/call/google.gmail.send@gate`),
 /// if it does: None for one with the prefix, a glob that starts with one, and any other target.

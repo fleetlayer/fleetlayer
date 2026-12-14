@@ -174,6 +174,9 @@ builds: the author of every pull request reviews its own pull request's builds, 
 read over the VisualCI MCP server (`get_build`, then `get_snapshot` with `crop: changed` for each change). Approve
 only the changes you meant with `review`; fix the code and push again when a change wasn't meant. The queue's builds
 carry the pull request's approvals. What you approve becomes main's baseline when the pull request merges.
+A shot VisualCI marks "Switches between two versions" (`flip_of_build` in `get_build`) has been approved both ways:
+accept it with "Also accept this version" (`review_page` with a variant), not `review`, so the other version stops
+coming back, and fix what makes it flip if you can.
 fleetlayer.ai/screenshots shows only approved shots and rebuilds when the screenshots are taken, before anyone approves
 them: after approving new or changed shots, rebuild it once with `gh workflow run site.yml` (otherwise they show after
 the daily build). Shots cover 1440 and 390, plus 1024 on every page, 768 on pages with a list beside their detail and

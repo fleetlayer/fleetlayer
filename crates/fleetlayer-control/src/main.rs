@@ -28,6 +28,7 @@ mod ct;
 mod db;
 mod devices;
 mod directory;
+mod door;
 mod endpoint_config;
 mod find;
 mod fleet_view;
@@ -55,6 +56,7 @@ mod node_statements;
 mod node_tokens;
 mod notifications;
 mod notify;
+mod outside_agents;
 mod overflow;
 mod overflow_cap;
 mod pages;
@@ -156,6 +158,9 @@ enum Command {
         /// Default 127.0.0.1:7601.
         #[arg(long, env = "FLEETLAYER_CONTROL_HOOKS_LISTEN")]
         hooks_listen: Option<SocketAddr>,
+        /// Where outside agents connect (docs/outside-agents.md). Closed unless this or door_listen is set.
+        #[arg(long, env = "FLEETLAYER_CONTROL_DOOR_LISTEN")]
+        door_listen: Option<SocketAddr>,
         /// A file holding the admin token for the read API, read again every 10 s (emptied or unreadable: the admin token
         /// is refused). Without one, the API refuses every call.
         #[arg(long, env = "FLEETLAYER_CONTROL_ADMIN_TOKEN_FILE")]
@@ -220,6 +225,12 @@ enum Command {
     Endpoint {
         #[command(subcommand)]
         command: EndpointCommand,
+    },
+    /// Outside agents: a person's agent that runs on none of the plane's machines (an assistant in another app),
+    /// addressed `<name>@<label>` and signed in with a key of its own (`docs/outside-agents.md`).
+    OutsideAgent {
+        #[command(subcommand)]
+        command: OutsideAgentCommand,
     },
     /// Subscribe a session (`<tab>@<node>`) to a channel, optionally to one subject on it.
     Subscribe {
@@ -1006,6 +1017,28 @@ impl ConfigArgs {
 }
 
 #[derive(Subcommand)]
+enum OutsideAgentCommand {
+    /// Add an outside agent and print its key, shown once.
+    Add {
+        /// Its address, `<name>@<label>` (`kiwi@muse`). The label is yours to choose, but can't be a machine's name,
+        /// one a machine had, or a connected fleet's.
+        address: String,
+        /// The person it acts for: `person:<handle>`.
+        #[arg(long)]
+        owner: String,
+        /// What its messages say it is ("Kiwi, Masha's Muse agent"). Default: "<name>, <person>'s outside agent".
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Give an outside agent a new key, printed once. Its old key stops working at once.
+    Rotate { address: String },
+    /// Remove an outside agent. Its key stops working at once.
+    Remove { address: String },
+    /// Every outside agent, with its person and title. Keys are never shown again.
+    List,
+}
+
+#[derive(Subcommand)]
 enum EndpointCommand {
     /// Add an endpoint and print its path (with its secret, shown once).
     Add {
@@ -1174,7 +1207,15 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     let t = DEFAULT_TENANT;
     match cli.command {
-        Command::Serve { listen, hooks_listen, admin_token_file, audit_key_file, audit_anchor_dir, policy_files } => {
+        Command::Serve {
+            listen,
+            hooks_listen,
+            door_listen,
+            admin_token_file,
+            audit_key_file,
+            audit_anchor_dir,
+            policy_files,
+        } => {
             let listen = listen.or(settings.listen).unwrap_or(([127, 0, 0, 1], 7600).into());
             let hooks_listen = hooks_listen.or(settings.hooks_listen).unwrap_or(([127, 0, 0, 1], 7601).into());
             let admin_token_file = admin_token_file.or(settings.admin_token_file.clone());
@@ -1314,7 +1355,8 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             let tls = tls::start(settings.tls.as_ref(), &app.db, db_path.as_deref()).await?;
-            serve(app, listen, hooks_listen, moved_to, tls).await
+            let door = door_listen.or(settings.door_listen).map(|a| (a, settings.door_trusted_proxies.clone()));
+            serve(app, listen, hooks_listen, door, moved_to, tls).await
         }
         Command::Node { command: NodeCommand::Add { name, owner, no_owner, no_admit, join_token, for_ } } => {
             let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
@@ -1772,6 +1814,48 @@ async fn main() -> anyhow::Result<()> {
             println!("Removed endpoint {id}: its URL now answers 404. Remove the webhook at the sender too.");
             Ok(())
         }
+        Command::OutsideAgent { command } => match command {
+            OutsideAgentCommand::Add { address, owner, title } => {
+                let (agent, key) = outside_agents::add(&db, t, &address, &owner, title.as_deref(), &cli.actor).await?;
+                println!("{key}");
+                eprintln!(
+                    "Outside agent {} acts for {}, and its messages say \"{}\". The key above isn't shown again. It \
+                     reaches nothing until a rule names it (docs/outside-agents.md).",
+                    agent.address(),
+                    agent.owner,
+                    agent.title
+                );
+                Ok(())
+            }
+            OutsideAgentCommand::Rotate { address } => {
+                let key = outside_agents::rotate(&db, t, &address, &cli.actor).await?;
+                println!("{key}");
+                eprintln!("{address} has a new key, shown once. Its old key no longer works.");
+                Ok(())
+            }
+            OutsideAgentCommand::Remove { address } => {
+                anyhow::ensure!(
+                    outside_agents::remove(&db, t, &address, &cli.actor).await?,
+                    "no outside agent is {address}"
+                );
+                println!("Removed {address}. Its key no longer works.");
+                Ok(())
+            }
+            OutsideAgentCommand::List => {
+                for a in outside_agents::list(&db, t).await? {
+                    let rotated =
+                        a.rotated_at.map(|r| format!("  key replaced {}", node_tokens::when(r))).unwrap_or_default();
+                    println!(
+                        "{:<28} {:<16} {}  added {}{rotated}",
+                        a.address(),
+                        a.owner,
+                        a.title,
+                        node_tokens::when(a.created_at)
+                    );
+                }
+                Ok(())
+            }
+        },
         Command::Endpoint { command: EndpointCommand::List } => {
             for e in db::endpoints(&db, t).await? {
                 let signed = if e.signed { "  signed" } else { "" };
@@ -2349,12 +2433,18 @@ async fn main() -> anyhow::Result<()> {
                         );
                     }
                     if can == "message" {
-                        let (per_hour, distinct) = p.limits_for(&from);
+                        let (mut per_hour, distinct) = p.limits_for(&from);
+                        // An outside agent: always untrusted, and held to its own hourly cap (sc-12800, sc-12801).
+                        let outside = tenant.outside_agent(&from).is_some();
+                        if outside {
+                            let cap = authz::OUTSIDE_AGENT_PER_HOUR;
+                            per_hour = Some(per_hour.map_or(cap, |n| n.min(cap)));
+                        }
                         if per_hour.is_some() || distinct.is_some() {
                             let n = |v: Option<u32>| v.map_or("no limit".to_string(), |n| n.to_string());
                             println!("  limits: {} messages an hour, {} recipients an hour", n(per_hour), n(distinct));
                         }
-                        if p.untrusted(&from) {
+                        if outside || p.untrusted(&from) {
                             println!("  delivered as outside data (untrusted)");
                         }
                     }
@@ -2989,6 +3079,7 @@ async fn serve(
     app: Arc<App>,
     listen: SocketAddr,
     hooks_listen: SocketAddr,
+    door: Option<(SocketAddr, Vec<(std::net::IpAddr, u8)>)>,
     moved_to: Option<PathBuf>,
     tls: Option<tls::Started>,
 ) -> anyhow::Result<()> {
@@ -3177,16 +3268,27 @@ async fn serve(
         .route("/v1/signin/teams_sync", axum::routing::post(signin::post_teams_sync))
         .route("/v1/signin/secrets/put", axum::routing::post(secret_put::post_signin_put))
         .route("/", get(home))
+        .layer(axum::middleware::from_fn(outside_agents::refuse_keys))
         .layer(axum::middleware::from_fn(app_contract::layer))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app.clone());
-    let hooks = hooks::router(app.clone());
+    // An outside agent's key is refused on the hooks' listener too (sc-12800).
+    let hooks = hooks::router(app.clone()).layer(axum::middleware::from_fn(outside_agents::refuse_keys));
     tls::spawn(tls, api.clone(), hooks.clone(), app.clone())?;
     let api_listener = tokio::net::TcpListener::bind(listen).await?;
     let hooks_listener = tokio::net::TcpListener::bind(hooks_listen).await?;
     // The addresses bound, so port 0 (any free port) says which one it got.
     let (listen, hooks_listen) = (api_listener.local_addr()?, hooks_listener.local_addr()?);
     tracing::info!(%listen, %hooks_listen, "fleetlayer-control listening");
+    // The door (sc-12801): outside agents' own listener, on only when it's set.
+    let door = match door {
+        Some((addr, trusted)) => {
+            let l = tokio::net::TcpListener::bind(addr).await?;
+            tracing::info!(door_listen = %l.local_addr()?, "the door for outside agents is open");
+            Some((l, door::router(app.clone(), trusted)))
+        }
+        None => None,
+    };
     tokio::spawn({
         let app = app.clone();
         async move {
@@ -3217,6 +3319,18 @@ async fn serve(
                     .with_graceful_shutdown(stop(app.clone()))
                     .await
                     .map_err(anyhow::Error::from)
+            },
+            async {
+                match door {
+                    // The connection's address: the door's limit on bad keys is per client.
+                    Some((l, router)) => {
+                        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                            .with_graceful_shutdown(stop(app.clone()))
+                            .await
+                            .map_err(anyhow::Error::from)
+                    }
+                    None => Ok(()),
+                }
             },
         )
     };
@@ -3296,6 +3410,7 @@ fn reads_only(c: &Command) -> bool {
             | Command::Node { command: NodeCommand::List }
             | Command::Role { command: RoleCommand::List }
             | Command::Endpoint { command: EndpointCommand::List }
+            | Command::OutsideAgent { command: OutsideAgentCommand::List }
             | Command::Token { command: TokenCommand::List }
             | Command::Device { command: DeviceCommand::List { .. } }
             | Command::Signin { command: SigninCommand::Tokens }

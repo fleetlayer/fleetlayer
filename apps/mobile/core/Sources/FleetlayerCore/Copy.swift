@@ -67,6 +67,7 @@ public enum Copy {
             public static let title = "Your sessions show up here"
         }
         public enum Todo {
+            public static let partial = "Nothing waiting from your other machines"
             public static let title = "All caught up"
         }
     }
