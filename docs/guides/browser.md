@@ -401,7 +401,8 @@ Fleetlayer's browser bridge enforces it, in the path between Playwright and its 
 - When the tab itself goes there (a link clicked, a redirect, an address you typed into a tab in the agent's group),
   it shows a Fleetlayer page saying why, with the address to open in a tab of your own, in place of Chrome's bare
   "This page has been blocked by Chrome" (`ERR_BLOCKED_BY_CLIENT`). The bridge writes that page itself: nothing
-  reaches the service, and the page runs no script.
+  reaches the service, and the page runs no script. The agent can read that page, so it hears why at once. The usual
+  cause is a site whose sign-in in your browser has expired, which sends the tab to the sign-in service.
 - A tab that's already on one of those pages (one you gave the agent, or one restored by Back) takes no clicks or
   typing, runs no script, and gives no snapshot or screenshot until it's somewhere else.
 - A request to go there (`browser_navigate`, a new tab) is refused at once. The agent is told why: those pages are
