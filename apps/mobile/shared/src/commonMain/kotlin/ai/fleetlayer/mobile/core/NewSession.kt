@@ -173,8 +173,11 @@ data class NewSession(
     }
 }
 
-/** What a start answers: where the new session is. */
-data class Started(val node: String, val tab: String, val sessionId: String?) {
+/**
+ * What a start answers: where the new session is. [screen] names what a session that opened anyway waits at, as the
+ * computer read it: `first-run`, `login` or `trust` (sc-12890), or null.
+ */
+data class Started(val node: String, val tab: String, val sessionId: String?, val screen: String? = null) {
     /** Its ID in the fleet, as the app's sessions have them. */
     val id: String? get() = sessionId?.let { "$it@$node" }
 

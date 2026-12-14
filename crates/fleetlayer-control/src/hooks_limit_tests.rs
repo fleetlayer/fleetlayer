@@ -79,3 +79,83 @@ async fn an_unsigned_endpoint_drops_past_its_limit() {
     }
     assert_eq!(counted(&app, &e.id).await, PER_MINUTE);
 }
+
+/// Every place of the endpoint taken: the deliveries being handled, as if each still waited (the memory alarm of 14 Dec
+/// 2026).
+fn fill(app: &App, id: &str) -> Vec<tokio::sync::OwnedSemaphorePermit> {
+    (0..queue::HANDLING_PER_ENDPOINT).map(|_| app.hook_limits.handling.take(id).expect("a free place")).collect()
+}
+
+/// A signed endpoint with every place taken refuses a status with a 503 saying so, but still takes a CI run's event, a
+/// pull request and a merge group: commit subscriptions count runs from the first (sc-10651), and merge waiters hear of
+/// a merge from the others. Once a place is free, a status is taken again.
+#[tokio::test]
+async fn a_full_signed_endpoint_refuses_all_but_runs_pull_requests_and_merge_groups() {
+    let (app, _inbox, _) = fleet().await;
+    let (e, secret) = db::add_endpoint(&app.db, "default", "github-org", "ci", Some("shh"), false).await.unwrap();
+    let status = br#"{"state":"pending","sha":"1a2b3c4d5e6f70811a2b3c4d5e6f70811a2b3c4d","repository":{"full_name":"fleetlayer/fleetlayer"}}"#;
+    let held = fill(&app, &e.id);
+    let refused = receive(
+        State(app.clone()),
+        Path((e.id.clone(), secret.clone())),
+        Query(HashMap::new()),
+        signed("status", "s1", status),
+        Bytes::copy_from_slice(status),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let text = axum::body::to_bytes(refused.into_body(), 4096).await.unwrap();
+    assert!(String::from_utf8_lossy(&text).contains("still being handled"), "{text:?}");
+
+    let body = run("CI", 7, "requested", None).to_string().into_bytes();
+    assert_eq!(post(&app, &e.id, &secret, signed("workflow_run", "r1", &body), &body).await, StatusCode::OK);
+    let pr = br#"{"action":"closed","number":5,"pull_request":{"number":5,"merged":true},"repository":{"full_name":"fleetlayer/fleetlayer"}}"#;
+    assert_eq!(post(&app, &e.id, &secret, signed("pull_request", "p1", pr), pr).await, StatusCode::OK);
+    let group = br#"{"action":"checks_requested","repository":{"full_name":"fleetlayer/fleetlayer"}}"#;
+    assert_eq!(post(&app, &e.id, &secret, signed("merge_group", "m1", group), group).await, StatusCode::OK);
+    let mut pending = vec![];
+    for _ in 0..100 {
+        pending = db::commit_state(&app.db, "default", "ci", "fleetlayer/fleetlayer", SHA).await.unwrap().0;
+        if !pending.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(pending, ["CI"], "the run was recorded");
+
+    drop(held);
+    assert_eq!(post(&app, &e.id, &secret, signed("status", "s2", status), status).await, StatusCode::OK);
+}
+
+/// An unsigned endpoint's places bound every delivery: anyone can name a delivery a workflow run in its headers.
+#[tokio::test]
+async fn a_full_unsigned_endpoint_refuses_even_a_run() {
+    let (app, _inbox, _) = fleet().await;
+    let (e, secret) = db::add_endpoint(&app.db, "default", "generic", "ci", None, false).await.unwrap();
+    let _held = fill(&app, &e.id);
+    let body = run("CI", 7, "requested", None).to_string().into_bytes();
+    let mut h = HeaderMap::new();
+    h.insert("x-github-event", "workflow_run".parse().unwrap());
+    assert_eq!(post(&app, &e.id, &secret, h, &body).await, StatusCode::SERVICE_UNAVAILABLE);
+    let mut h = HeaderMap::new();
+    h.insert("circleci-event-type", "workflow-completed".parse().unwrap());
+    assert_eq!(post(&app, &e.id, &secret, h, b"{}").await, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[test]
+fn the_events_always_taken_and_how_a_refusal_names_them() {
+    let h = |k: &'static str, v: &str| {
+        let mut h = HeaderMap::new();
+        h.insert(k, v.parse().unwrap());
+        h
+    };
+    for e in ["workflow_run", "pull_request", "merge_group"] {
+        assert!(queue::always_taken(&h("x-github-event", e)), "{e}");
+    }
+    assert!(queue::always_taken(&h("circleci-event-type", "workflow-completed")));
+    assert!(!queue::always_taken(&h("x-github-event", "status")));
+    assert!(!queue::always_taken(&h("circleci-event-type", "job-completed")));
+    assert_eq!(queue::kind(&h("x-github-event", "status")), "status");
+    assert_eq!(queue::kind(&h("circleci-event-type", "job-completed")), "job-completed");
+    assert_eq!(queue::kind(&HeaderMap::new()), "unknown");
+}

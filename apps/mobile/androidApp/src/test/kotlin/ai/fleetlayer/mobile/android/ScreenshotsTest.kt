@@ -102,7 +102,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "newsession-first" to Screen(listOf("-demoFleet", "one", "-demoPage", "new"), "New folder: ~/fleetlayer/claude-1"),
             // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
             // Then a start still waiting for its answer: Start's spinner.
-            "new-session-setup" to Screen(listOf("-demoPage", "new.setup"), "finish setup there"),
+            "new-session-setup" to Screen(listOf("-demoPage", "new.setup"), "first-time setup"),
+            "new-session-trust" to Screen(listOf("-demoPage", "new.trust"), "whether to trust"),
             "new-session-starting" to Screen(listOf("-demoPage", "new.starting"), "Usage tier", picture = "Starting"),
             "rename" to Screen(listOf("-demoExtras", "-place.sessions", "onboarding-1@server", "-demoPage", "rename"), "On server"),
             "prompt-form" to Screen(listOf("-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"), "Inline annotations"),

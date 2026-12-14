@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIError
 import ai.fleetlayer.mobile.core.Client
+import ai.fleetlayer.mobile.core.Copy
 import ai.fleetlayer.mobile.core.NewSession
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.StartNode
@@ -58,6 +59,13 @@ class NewSessionForm(
         private set
     /** The start opened its session, which waits at a screen only someone at the computer can answer: [failed] says which. */
     var opened: Started? by mutableStateOf(null)
+        private set
+
+    /**
+     * What the sheet says about [opened] in the phone's own words, when the computer named the screen it waits at
+     * (sc-12892): the [failed] text is written for agents (the user, the files to change). Null to show that text.
+     */
+    var waits: Waits? by mutableStateOf(null)
         private set
 
     val chosen: StartNode? get() = options?.node(node)
@@ -172,6 +180,7 @@ class NewSessionForm(
         starting = true
         failed = null
         opened = null
+        waits = null
         val asked = request()
         try {
             return client.start(asked)
@@ -180,6 +189,7 @@ class NewSessionForm(
         } catch (e: Exception) {
             if (e == APIError.Unreachable) lookFor(asked)?.let { return it }
             opened = (e as? APIError.Refused)?.opened
+            waits = opened?.let { Waits.of(it, runs, folder.trim().ifEmpty { defaultFolder }) }
             failed = (e as? APIError)?.let(::words) ?: "Couldn't start it."
             return null
         } finally {
@@ -227,5 +237,37 @@ class NewSessionForm(
         fun find(sessions: List<Session>, started: Started): Session? = sessions.firstOrNull {
             it.node == started.node && (it.sessionId == started.sessionId || (started.sessionId == null && it.tab == started.tab && it.running))
         }
+    }
+}
+
+/** A started session that waits at a screen only someone at the computer can answer: what to say, and [command] to reach it. */
+data class Waits(val words: String, val command: String) {
+    /**
+     * The command as the sheet shows it: its spaces don't break, so it wraps as one piece, never "fleetlayer" at the end
+     * of a line and "attach" at the start of the next (craftsman, 14 Dec). Copy takes [command], with plain spaces.
+     */
+    val shown: String get() = command.replace(' ', '\u00A0')
+
+    companion object {
+        /** Null for a screen the phone has no words for, or none named (an older computer). */
+        fun of(opened: Started, harness: String?, folder: String?): Waits? {
+            val name = when (harness) {
+                null -> return null
+                "claude" -> "Claude Code"
+                else -> harness.replaceFirstChar { it.uppercase() }
+            }
+            val command = Copy.NewSession.Setup.command(shellWord(opened.tab))
+            val words = when (opened.screen) {
+                "first-run" -> Copy.NewSession.Setup.firstRun(name, opened.node, command)
+                "login" -> Copy.NewSession.Setup.login(name, opened.node, command)
+                "trust" -> Copy.NewSession.Setup.trust(name, folder ?: return null, opened.node, command)
+                else -> return null
+            }
+            return Waits(words, command)
+        }
+
+        /** A name as a shell reads it: bare when it's plain, else in single quotes. */
+        internal fun shellWord(name: String): String =
+            if (name.isNotEmpty() && name.all { it.isLetterOrDigit() || it in "-_.@:/" }) name else "'" + name.replace("'", "'\\''") + "'"
     }
 }

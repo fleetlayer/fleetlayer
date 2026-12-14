@@ -146,20 +146,14 @@ pub async fn failed_jobs_of_pending(
     sha: &str,
 ) -> anyhow::Result<Vec<String>> {
     type Job = (Option<String>, Option<String>, Option<String>, Option<String>);
-    let jobs: Vec<Job> = sqlx::query_as(
-        "SELECT json_extract(body, '$.workflow'), json_extract(body, '$.job'), json_extract(body, '$.workflowId'),
-           json_extract(body, '$.status')
-         FROM events WHERE tenant = ? AND channel = ? AND at >= ? AND kind = 'circleci.job-completed'
-           AND json_extract(body, '$.project') = ? AND json_extract(body, '$.sha') = ?
-         ORDER BY id",
-    )
-    .bind(tenant)
-    .bind(channel)
-    .bind(now_ms() - COMMIT_KEEP_MS)
-    .bind(repo)
-    .bind(sha)
-    .fetch_all(db)
-    .await?;
+    let jobs: Vec<Job> = sqlx::query_as(JOBS_OF_COMMIT)
+        .bind(tenant)
+        .bind(channel)
+        .bind(now_ms() - COMMIT_KEEP_MS)
+        .bind(repo)
+        .bind(sha)
+        .fetch_all(db)
+        .await?;
     let completed: Vec<i64> = sqlx::query_scalar(
         "SELECT run_id FROM commit_runs
          WHERE tenant = ? AND channel = ? AND repo = ? AND sha = ? AND run_id < 0 AND status = 'completed'",
@@ -187,6 +181,26 @@ pub async fn failed_jobs_of_pending(
     Ok(out)
 }
 
+// The lookups of a commit's stored events below read only their own kind's events of the last day, from the index
+// `events_kind_at` (tenant, channel, kind, at). They run on every CircleCI commit status for a commit someone waits on;
+// before that index each walked every event on the channel and parsed its body (seconds on a production database),
+// holding the commits lock meanwhile. The tests pin the plan.
+
+/// [`failed_jobs_of_pending`]'s query: tenant, channel, since, repo, sha.
+pub(crate) const JOBS_OF_COMMIT: &str =
+    "SELECT json_extract(body, '$.workflow'), json_extract(body, '$.job'), json_extract(body, '$.workflowId'),
+       json_extract(body, '$.status')
+     FROM events WHERE tenant = ? AND channel = ? AND at >= ? AND kind = 'circleci.job-completed'
+       AND json_extract(body, '$.project') = ? AND json_extract(body, '$.sha') = ?
+     ORDER BY id";
+
+/// [`commit_statuses`]'s query: tenant, channel, since, repo, sha.
+pub(crate) const STATUSES_OF_COMMIT: &str =
+    "SELECT json_extract(body, '$.context'), json_extract(body, '$.state'), json_extract(body, '$.description')
+     FROM events WHERE tenant = ? AND channel = ? AND at >= ? AND kind = 'github.status'
+       AND json_extract(body, '$.repository') = ? AND json_extract(body, '$.sha') = ?
+     ORDER BY id";
+
 /// The commit's GitHub commit statuses stored in the last [`COMMIT_KEEP_MS`], oldest first: `(context, state,
 /// description)` (sc-12570).
 pub async fn commit_statuses(
@@ -196,19 +210,14 @@ pub async fn commit_statuses(
     repo: &str,
     sha: &str,
 ) -> anyhow::Result<Vec<(String, String, String)>> {
-    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT json_extract(body, '$.context'), json_extract(body, '$.state'), json_extract(body, '$.description')
-         FROM events WHERE tenant = ? AND channel = ? AND at >= ? AND kind = 'github.status'
-           AND json_extract(body, '$.repository') = ? AND json_extract(body, '$.sha') = ?
-         ORDER BY id",
-    )
-    .bind(tenant)
-    .bind(channel)
-    .bind(now_ms() - COMMIT_KEEP_MS)
-    .bind(repo)
-    .bind(sha)
-    .fetch_all(db)
-    .await?;
+    let rows: Vec<(Option<String>, Option<String>, Option<String>)> = sqlx::query_as(STATUSES_OF_COMMIT)
+        .bind(tenant)
+        .bind(channel)
+        .bind(now_ms() - COMMIT_KEEP_MS)
+        .bind(repo)
+        .bind(sha)
+        .fetch_all(db)
+        .await?;
     Ok(rows.into_iter().filter_map(|(c, s, d)| Some((c?, s?, d.unwrap_or_default()))).collect())
 }
 
@@ -304,28 +313,29 @@ pub async fn newer_commit(
 ) -> anyhow::Result<Option<String>> {
     // The commits heard on the branch are read from the events of the last hour or so by their subject (a workflow run's
     // is `<repo>@<branch>`), not by parsing every body of the channel for each commit: that was 2.3 s on a production
-    // copy (265,000 events on `ci`), 0.15 s this way (sc-10629).
-    let row = sqlx::query(
-        "WITH firsts AS (SELECT sha, MIN(run_id) AS first FROM commit_runs
-           WHERE tenant = ?1 AND channel = ?2 AND repo = ?3 GROUP BY sha),
-         heard AS (SELECT DISTINCT json_extract(e.body, '$.sha') AS sha FROM events e
-           WHERE e.at >= ?6 AND e.tenant = ?1 AND e.channel = ?2 AND e.kind = 'github.workflow_run'
-             AND e.subject = ?3 || '@' || ?5
-             AND json_extract(e.body, '$.repository') = ?3 AND json_extract(e.body, '$.branch') = ?5)
-         SELECT f.sha FROM firsts f JOIN heard h ON h.sha = f.sha
-         WHERE f.sha != ?4 AND f.first > COALESCE((SELECT first FROM firsts WHERE sha = ?4), 0)
-         ORDER BY f.first DESC LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(channel)
-    .bind(repo)
-    .bind(sha)
-    .bind(branch)
-    .bind(since)
-    .fetch_optional(db)
-    .await?;
+    // copy (265,000 events on `ci`), 0.15 s this way (sc-10629), and from `events_kind_at` only that kind's.
+    let row = sqlx::query(NEWER_COMMIT)
+        .bind(tenant)
+        .bind(channel)
+        .bind(repo)
+        .bind(sha)
+        .bind(branch)
+        .bind(since)
+        .fetch_optional(db)
+        .await?;
     Ok(row.and_then(|r| r.get(0)))
 }
+
+/// [`newer_commit`]'s query, its parameters numbered: tenant, channel, repo, sha, branch, since.
+pub(crate) const NEWER_COMMIT: &str = "WITH firsts AS (SELECT sha, MIN(run_id) AS first FROM commit_runs
+       WHERE tenant = ?1 AND channel = ?2 AND repo = ?3 GROUP BY sha),
+     heard AS (SELECT DISTINCT json_extract(e.body, '$.sha') AS sha FROM events e
+       WHERE e.at >= ?6 AND e.tenant = ?1 AND e.channel = ?2 AND e.kind = 'github.workflow_run'
+         AND e.subject = ?3 || '@' || ?5
+         AND json_extract(e.body, '$.repository') = ?3 AND json_extract(e.body, '$.branch') = ?5)
+     SELECT f.sha FROM firsts f JOIN heard h ON h.sha = f.sha
+     WHERE f.sha != ?4 AND f.first > COALESCE((SELECT first FROM firsts WHERE sha = ?4), 0)
+     ORDER BY f.first DESC LIMIT 1";
 
 /// Of the events `ids`, those whose delivery to `target` failed and never got through since: `(id, at)`.
 pub async fn undelivered(db: &Db, tenant: &str, target: &str, ids: &[i64]) -> anyhow::Result<Vec<(i64, i64)>> {

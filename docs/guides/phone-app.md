@@ -221,9 +221,13 @@ A start can take as long as the machine does: the control plane gives the node 1
 keyboard goes so a failure under the last field is seen. An answer that never came may still have started the
 session, so the form looks for it in the fleet's list for about ten seconds before saying it couldn't reach the fleet.
 A start refused with `data.mayHaveArrived` (Claude Code's first-run setup, its sign-in or the folder trust question,
-which only someone at the computer can answer) did open its session: the machine's sentence shows as a warning
-(an orange warning sign before it, the words in the footer's usual grey) rather than as a red failure. Start becomes Done, since a second start would only ask for a name that's taken.
-`-demoPage new.setup` and `new.starting` show both states for the pictures.
+which only someone at the computer can answer) did open its session: it shows as a warning (an orange warning sign
+before it, the words in the footer's usual grey) rather than as a red failure. When the refusal's `data.screen` names
+the screen (`first-run`, `login` or `trust`), the app says it in its own words from the copy deck
+(`new_session.setup`), with the command that reaches the session (`fleetlayer attach <tab>`) in code's face and a Copy
+button under it (sc-12892). The machine's own sentence, written for agents and the CLI, shows only when no screen is
+named (an older computer). Start becomes Done, since a second start would only ask for a name that's taken.
+`-demoPage new.setup`, `new.trust` (a long folder) and `new.starting` show these states for the pictures.
 `shared/.../app/NewSessionForm.kt`, `ui/NewSessionSheet.kt`.
 
 ## Questions that don't stop the session
