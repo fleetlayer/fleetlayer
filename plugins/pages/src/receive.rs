@@ -330,7 +330,6 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
     Ok(done)
 }
 
-/// Removes folders left empty under `dir` (not `dir` itself), skipping hidden ones (and `_` ones unless `site`).
 /// Whether `needed` bytes fit on a disk with `free` bytes free, leaving [`MIN_FREE`].
 fn room(needed: u64, free: u64) -> Result<(), String> {
     if free >= needed.saturating_add(MIN_FREE) {
@@ -346,6 +345,7 @@ fn room(needed: u64, free: u64) -> Result<(), String> {
     ))
 }
 
+/// Removes folders left empty under `dir` (not `dir` itself), skipping hidden ones (and `_` ones unless `site`).
 fn remove_empty_dirs(dir: &Path, site: bool) -> bool {
     let Ok(rd) = std::fs::read_dir(dir) else { return false };
     let mut empty = true;
