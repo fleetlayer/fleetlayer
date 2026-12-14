@@ -832,6 +832,7 @@ pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main:
 <title>{title} · Fleetlayer</title>
 <link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/_/assets/dashboard.css">
+<link rel="preload" href="/_/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/_/assets/dashboard.js" defer></script>
 {select}
 </head>

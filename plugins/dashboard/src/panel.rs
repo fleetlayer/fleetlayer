@@ -528,6 +528,10 @@ mod tests {
         fleetlayer_web::check_page(&page, Some("/_/assets/dashboard.css")).unwrap();
         let (_, _, page) = get(&demo(), "/sessions/workers/a7c2", false).await;
         assert!(page.contains(r#"<body class="app""#), "a page in its own tab keeps its sidebar");
+        // Session IDs are the first mono text a page may show: fetched early, they don't flash in a fallback face.
+        assert!(page.contains(
+            r#"<link rel="preload" href="/_/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>"#
+        ));
     }
 
     #[tokio::test]
