@@ -394,6 +394,28 @@ fn a_tab_got_back_that_fails_its_first_commands_is_tried_again_not_refused() {
     assert!(out.relay.is_empty());
 }
 
+/// An extension that can't detach a tab and keep it answers the bridge's let-go with an error. That leaves the
+/// debugger attached, so getting the tab back finds the same stuck tab: the refusal goes in the log, never dropped.
+#[test]
+fn a_let_go_the_extension_refuses_is_logged() {
+    let mut b = guarded_7();
+    let out = b.on_extension(detach(7, "target_closed"));
+    let try1 = sent(&out)[0]["id"].clone();
+    let out = b.on_extension(answer(&try1, json!({})));
+    let probe = sent(&out)[0]["id"].clone();
+    let out = b.on_extension(json!({"id": probe, "error": "Debugger is not attached to the tab with id: 7."}).to_string());
+    let release = sent(&out)[0].clone();
+    assert_eq!(release["method"], "chrome.debugger.detach", "let go");
+    let refused = json!({"id": release["id"], "error": "Unknown method: chrome.debugger.detach"}).to_string();
+    let out = b.on_extension(refused);
+    assert_eq!(out, Out::default(), "nothing more to send");
+    assert!(
+        b.events.iter().any(|e| e == "couldn't let go of tab 7 before getting it back: Unknown method: chrome.debugger.detach"),
+        "{:?}",
+        b.events
+    );
+}
+
 /// Chrome refuses a command with "Cannot access a chrome-extension:// URL of different extension" without
 /// detaching (another extension's frame in the tab): the command fails as it came, and the bridge lets go of the
 /// tab and gets it back a second later, holding what comes meanwhile (talira launch's lost tabs, 3 Dec 2026).

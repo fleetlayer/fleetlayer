@@ -548,6 +548,28 @@ opener_.proc.kill();
   check(!back.error, `once it has gone, the client attaches the same tab (${back.error ?? 'ok'})`);
   const read = await call('chrome.debugger.sendCommand', [{ tabId }, 'Runtime.evaluate', { expression: 'location.pathname', returnByValue: true }]);
   check(read.result?.result?.value === '/shop/fill', `and reads its page (${JSON.stringify(read.result ?? read.error)})`);
+  // The bridge lets go of a tab for a moment when it doesn't answer after an attach, then attaches it again: the
+  // debugger detaches, the tab stays the client's, and, as with chrome.debugger's own detach, no onDetach follows.
+  const detachesBefore = events.filter(e => e.method === 'chrome.debugger.onDetach').length;
+  const letGo = await call('chrome.debugger.detach', [{ tabId }]);
+  check(!letGo.error, `the client lets go of its tab for a moment (${letGo.error ?? 'ok'})`);
+  // getTargets counts Playwright's own connection as attached; the extension's attach fails only while its own is there.
+  const free = await manage.evaluate(async id => {
+    try {
+      await chrome.debugger.attach({ tabId: id }, '1.3');
+      await chrome.debugger.detach({ tabId: id });
+      return 'free';
+    } catch (error) {
+      return String(error);
+    }
+  }, tabId);
+  check(free === 'free', `and its debugger is detached (${free})`);
+  const regained = await call('chrome.debugger.attach', [{ tabId }, '1.3']);
+  check(!regained.error, `then attaches it again (${regained.error ?? 'ok'})`);
+  const reread = await call('chrome.debugger.sendCommand', [{ tabId }, 'Runtime.evaluate', { expression: 'location.pathname', returnByValue: true }]);
+  check(reread.result?.result?.value === '/shop/fill', `and reads its page again (${JSON.stringify(reread.result ?? reread.error)})`);
+  check(events.filter(e => e.method === 'chrome.debugger.onDetach').length === detachesBefore, 'with no onDetach for its own detach');
+  check(!events.some(e => e.method === 'chrome.tabs.onCreated' && e.params[0]?.id === tabId && e !== created), 'nor a new tab');
   // The bridge lets go of a tab it left open for the person (sc-12203): the extension lets go of it too, so it stays
   // open, out of the agent's group and no agent's, and the client can't attach it again.
   const released = await call('Fleetlayer.releaseTab', [{ tabId }]);
