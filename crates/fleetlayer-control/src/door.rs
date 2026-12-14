@@ -1,0 +1,369 @@
+//! The door (sc-12801): where outside agents (`crate::outside_agents`) connect, on a listener of its own
+//! (`door_listen`). It serves MCP over streamable HTTP at `/door/mcp`, with JSON answers only, plus `/door/healthz` and
+//! `/healthz`. Nothing else is served.
+//!
+//! - Every POST stands alone: the agent's key (`Authorization: Bearer flk_out_…`) is checked on each one, and no MCP
+//!   session ID is issued or believed.
+//! - A request carrying an `Origin` header is refused: MCP clients send none, and browsers do.
+//! - The body is at most [`BODY_MAX`] bytes, refused before it's read further.
+//! - A bad key counts against its client's address (CF-Connecting-IP from a `door_trusted_proxies` peer, else the
+//!   peer's own), [`BAD_KEYS_PER_MINUTE`] a minute. Over that, bad keys get 429. A good key is never refused for it,
+//!   since a client's address can be shared or forged.
+//! - A good key gets [`CALLS_PER_MINUTE`] requests a minute and [`AT_ONCE`] at a time. Messages are also held to the
+//!   plane's limits (`authz::within_limits`: 60 an hour for an outside agent).
+//! - A refused message says only that it can't go, unless the policy lets the agent message that target, so the door
+//!   never tells an outside agent which sessions exist or who owns them. The audit keeps the real reason.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use serde_json::{Value, json};
+
+use crate::App;
+use crate::outside_agents::{self, OutsideAgent};
+
+/// The most a request body may hold: a message of [`outside_agents::OUTSIDE_AGENT_MAX_TEXT`] and JSON-RPC around it.
+pub const BODY_MAX: usize = outside_agents::OUTSIDE_AGENT_MAX_TEXT + 4 * 1024;
+/// Bad keys one client address may try in a minute before the rest get 429.
+pub const BAD_KEYS_PER_MINUTE: usize = 10;
+/// Requests one outside agent may make in a minute, every method counted.
+pub const CALLS_PER_MINUTE: usize = 120;
+/// Requests one outside agent may have in progress at once.
+pub const AT_ONCE: usize = 2;
+/// The most sessions `agents` considers.
+const AGENTS_MAX: usize = 500;
+
+/// The MCP protocol versions the door speaks, newest first.
+const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26"];
+const MANUAL_URI: &str = "fleetlayer://door/manual.md";
+const MANUAL: &str = include_str!("../door/manual.md");
+
+/// What a refused message says when the policy doesn't let the agent write to that target: the same words whether
+/// the target exists or not.
+pub fn cannot_message(to: &str) -> String {
+    format!("You can't send messages to {to}. Ask the person who set you up to allow it.")
+}
+
+/// The door's state beside the plane's: its limits, kept in memory (a restart forgives them).
+struct Door {
+    app: Arc<App>,
+    trusted: Vec<(IpAddr, u8)>,
+    /// Bad keys by client address: when each was tried, in the last minute.
+    bad: Mutex<HashMap<String, Vec<i64>>>,
+    /// Requests by agent ID, in the last minute.
+    calls: Mutex<HashMap<String, Vec<i64>>>,
+    /// Requests in progress, by agent ID.
+    busy: Mutex<HashMap<String, usize>>,
+}
+
+/// The door's router, for its own listener.
+pub fn router(app: Arc<App>, trusted: Vec<(IpAddr, u8)>) -> Router {
+    let door = Arc::new(Door { app, trusted, bad: Mutex::default(), calls: Mutex::default(), busy: Mutex::default() });
+    Router::new()
+        .route("/door/mcp", post(mcp).get(no_stream).delete(no_stream))
+        .route("/door/healthz", get(healthz))
+        .route("/healthz", get(healthz))
+        .layer(DefaultBodyLimit::max(BODY_MAX))
+        .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
+        .with_state(door)
+}
+
+/// A fixed answer once the database answers: no version, no counts.
+async fn healthz(State(door): State<Arc<Door>>) -> Response {
+    match sqlx::query("SELECT 1").execute(&door.app.db).await {
+        Ok(_) => "ok\n".into_response(),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, "not ready\n").into_response(),
+    }
+}
+
+/// The door opens no stream of its own and keeps no sessions.
+async fn no_stream() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")], "POST JSON-RPC to this address\n").into_response()
+}
+
+fn now_ms() -> i64 {
+    crate::db::now_ms()
+}
+
+/// Count one more in `map[key]` within the last minute, unless it already holds `max`. Answers whether it fit.
+fn take(map: &Mutex<HashMap<String, Vec<i64>>>, key: &str, max: usize) -> bool {
+    let now = now_ms();
+    let mut m = map.lock().unwrap_or_else(|e| e.into_inner());
+    m.retain(|_, v| {
+        v.retain(|t| now - t < 60_000);
+        !v.is_empty()
+    });
+    let v = m.entry(key.to_string()).or_default();
+    if v.len() >= max {
+        return false;
+    }
+    v.push(now);
+    true
+}
+
+impl Door {
+    /// The client's address: CF-Connecting-IP when the connection comes from a trusted proxy, else the peer's own.
+    fn client(&self, peer: IpAddr, headers: &HeaderMap) -> String {
+        if self.trusted.iter().any(|r| crate::node_tokens::in_range(peer, *r))
+            && let Some(ip) = headers
+                .get("cf-connecting-ip")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.trim().parse::<IpAddr>().ok())
+        {
+            return ip.to_string();
+        }
+        peer.to_string()
+    }
+
+    /// The agent `key` belongs to, or a refusal. A bad key counts against `client`, and is recorded (repeats within a
+    /// minute fold into one audit row).
+    async fn agent(&self, key: Option<&str>, client: &str) -> Result<OutsideAgent, Box<Response>> {
+        if let Some(k) = key.filter(|k| outside_agents::is_key(k))
+            && let Ok(Some(agent)) = outside_agents::for_key(&self.app.db, k).await
+        {
+            return Ok(agent);
+        }
+        if !take(&self.bad, client, BAD_KEYS_PER_MINUTE) {
+            return Err(Box::new(
+                (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")], "too many bad keys\n").into_response(),
+            ));
+        }
+        let id = key.and_then(outside_agents::key_id).unwrap_or("none");
+        let e = crate::audit::Entry {
+            decision: "denied".into(),
+            subject: format!("door client {client}"),
+            verb: "outside_agent.key".into(),
+            target: "door".into(),
+            reason: format!("no outside agent has this key (key ID {id})"),
+        };
+        let _ = self.app.audit.record(&self.app.db, crate::db::DEFAULT_TENANT, e).await;
+        Err(Box::new((StatusCode::UNAUTHORIZED, "This key doesn't open the door.\n").into_response()))
+    }
+}
+
+/// One request in progress for an agent, released when dropped.
+struct Busy<'a>(&'a Door, String);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut b = self.0.busy.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = b.get_mut(&self.1) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                b.remove(&self.1);
+            }
+        }
+    }
+}
+
+async fn mcp(
+    State(door): State<Arc<Door>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if headers.contains_key(header::ORIGIN) {
+        return (StatusCode::FORBIDDEN, "The door doesn't take requests from web pages.\n").into_response();
+    }
+    let client = door.client(peer.ip(), &headers);
+    let key = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim);
+    let agent = match door.agent(key, &client).await {
+        Ok(a) => a,
+        Err(r) => return *r,
+    };
+    if !take(&door.calls, &agent.id, CALLS_PER_MINUTE) {
+        return (StatusCode::TOO_MANY_REQUESTS, [(header::RETRY_AFTER, "60")], "too many requests this minute\n")
+            .into_response();
+    }
+    let _busy = {
+        let mut b = door.busy.lock().unwrap_or_else(|e| e.into_inner());
+        let n = b.entry(agent.id.clone()).or_default();
+        if *n >= AT_ONCE {
+            return (StatusCode::TOO_MANY_REQUESTS, "wait for your other requests to finish\n").into_response();
+        }
+        *n += 1;
+        Busy(&door, agent.id.clone())
+    };
+    let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+        return rpc_error(Value::Null, -32700, "the body isn't JSON");
+    };
+    if msg.is_array() {
+        return rpc_error(Value::Null, -32600, "send one JSON-RPC message per request");
+    }
+    let method = msg.get("method").and_then(Value::as_str).unwrap_or_default();
+    // A notification or a response from the client: nothing to answer.
+    let Some(id) = msg.get("id").cloned() else { return StatusCode::ACCEPTED.into_response() };
+    if msg.get("method").is_none() {
+        return StatusCode::ACCEPTED.into_response();
+    }
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    let result = match method {
+        "initialize" => Ok(initialize(&params)),
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/call" => Ok(call(&door.app, &agent, &client, &params).await),
+        "resources/list" => Ok(json!({"resources": [{
+            "uri": MANUAL_URI,
+            "name": "manual",
+            "title": "Writing to someone's agents",
+            "description": "How to use this connection: your address, the tools and the limits.",
+            "mimeType": "text/markdown",
+        }]})),
+        "resources/read" => match params.get("uri").and_then(Value::as_str) {
+            Some(MANUAL_URI) => {
+                Ok(json!({"contents": [{"uri": MANUAL_URI, "mimeType": "text/markdown", "text": MANUAL}]}))
+            }
+            _ => Err((-32002, "no such resource".to_string())),
+        },
+        _ => Err((-32601, format!("the door has no method {method:?}"))),
+    };
+    match result {
+        Ok(r) => axum::Json(json!({"jsonrpc": "2.0", "id": id, "result": r})).into_response(),
+        Err((code, text)) => rpc_error(id, code, &text),
+    }
+}
+
+fn rpc_error(id: Value, code: i64, text: &str) -> Response {
+    axum::Json(json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}})).into_response()
+}
+
+fn initialize(params: &Value) -> Value {
+    let asked = params.get("protocolVersion").and_then(Value::as_str);
+    let version = asked.filter(|v| PROTOCOLS.contains(v)).unwrap_or(PROTOCOLS[0]);
+    json!({
+        "protocolVersion": version,
+        "capabilities": {"tools": {}, "resources": {}},
+        "serverInfo": {"name": "fleetlayer-door", "title": "Fleetlayer"},
+        "instructions": format!(
+            "This connection lets you send messages to a person's AI agents. Read {MANUAL_URI} first: it explains \
+             your address, the tools and the limits."
+        ),
+    })
+}
+
+fn tools() -> Value {
+    json!([
+        {
+            "name": "agents",
+            "title": "Agents you may write to",
+            "description": "The agents you may send messages to, each with a line on what it does.",
+            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
+        },
+        {
+            "name": "msg_send",
+            "title": "Send a message",
+            "description": "Send a message to one of the agents `agents` lists. Answers with the message's ID.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string", "description": "The agent's address, as `agents` gives it."},
+                    "text": {"type": "string", "description": "The message, at most 16 KiB."},
+                },
+                "required": ["to", "text"],
+                "additionalProperties": false,
+            },
+        },
+    ])
+}
+
+/// A tool's answer: its text, and whether it's an error.
+fn tool_result(text: String, error: bool) -> Value {
+    json!({"content": [{"type": "text", "text": text}], "isError": error})
+}
+
+async fn call(app: &Arc<App>, agent: &OutsideAgent, client: &str, params: &Value) -> Value {
+    let args = params.get("arguments").cloned().unwrap_or(json!({}));
+    match params.get("name").and_then(Value::as_str) {
+        Some("agents") => {
+            let list = agents(app, agent).await;
+            let text = if list.is_empty() {
+                "You can't send messages to anyone yet. Ask the person who set you up.".to_string()
+            } else {
+                serde_json::to_string_pretty(&list).unwrap_or_default()
+            };
+            let mut r = tool_result(text, false);
+            r["structuredContent"] = json!({"agents": list});
+            r
+        }
+        Some("msg_send") => {
+            let (Some(to), Some(text)) =
+                (args.get("to").and_then(Value::as_str), args.get("text").and_then(Value::as_str))
+            else {
+                return tool_result("msg_send needs `to` and `text`".into(), true);
+            };
+            match send(app, agent, client, to, text).await {
+                Ok(id) => {
+                    let mut r = tool_result(format!("Sent to {to}. Its message ID is {id}."), false);
+                    r["structuredContent"] = json!({"id": id});
+                    r
+                }
+                Err(text) => tool_result(text, true),
+            }
+        }
+        Some(other) => tool_result(format!("there's no tool named {other:?}: the tools are agents and msg_send"), true),
+        None => tool_result("name the tool to call".into(), true),
+    }
+}
+
+/// [`outside_agents::send`] from the door, with what the agent may be told. When the policy doesn't let `agent` message
+/// `to` (checked first, quietly), every refusal reads the same, so it never learns whether `to` exists. When it does,
+/// the refusal's own words come back (a limit, a session that isn't running). Either way the audit has the reason.
+pub async fn send(app: &Arc<App>, agent: &OutsideAgent, client: &str, to: &str, text: &str) -> Result<String, String> {
+    if text.len() > outside_agents::OUTSIDE_AGENT_MAX_TEXT {
+        return Err(format!("A message is at most {} KiB.", outside_agents::OUTSIDE_AGENT_MAX_TEXT / 1024));
+    }
+    let from = agent.address();
+    let may = crate::authz::may_quietly(app, &agent.tenant, &from, "message", to).await;
+    let out = outside_agents::send(app, agent, to, text.to_string()).await;
+    let (decision, reason) = match &out {
+        Ok(id) => ("allowed", format!("message {id}, key {}, from {client}", agent.id)),
+        Err(e) => ("denied", format!("key {}, from {client}: {}", agent.id, e.message)),
+    };
+    let e = crate::audit::Entry {
+        decision: decision.into(),
+        subject: from,
+        verb: "outside_agent.message".into(),
+        target: to.into(),
+        reason,
+    };
+    let _ = app.audit.record(&app.db, &agent.tenant, e).await;
+    out.map_err(|e| if may { e.message } else { cannot_message(to) })
+}
+
+/// The agents `agent` may message now: each session the plane knows that the policy lets it write to, with the `why:`
+/// of the rule that allows it. Patterns are never listed, only the sessions they take in today.
+pub async fn agents(app: &Arc<App>, agent: &OutsideAgent) -> Vec<Value> {
+    let tenant = agent.tenant.as_str();
+    let from = agent.address();
+    let Ok(sessions) = crate::db::sessions(&app.db, tenant).await else { return vec![] };
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = vec![];
+    for (node, data) in sessions.into_iter().take(AGENTS_MAX) {
+        if !data.get("ended").is_none_or(Value::is_null) {
+            continue;
+        }
+        let Some(tab) = data.pointer("/meta/tab").and_then(Value::as_str).filter(|t| !t.is_empty()) else { continue };
+        let address = format!("{tab}@{node}");
+        if !seen.insert(address.clone()) || !crate::authz::may_quietly(app, tenant, &from, "message", &address).await {
+            continue;
+        }
+        let about = crate::authz::allowed_because(app, tenant, &from, "message", &address).await;
+        out.push(json!({"address": address, "about": about}));
+    }
+    out
+}
+
+#[cfg(test)]
+#[path = "door_tests.rs"]
+mod tests;
