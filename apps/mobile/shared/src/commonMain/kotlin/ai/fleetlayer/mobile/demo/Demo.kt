@@ -95,7 +95,7 @@ data class DemoOptions(
     val presence: String? = null,
     /**
      * Opens on one of the screens a person reaches by taps (`-demoPage icons`), for the pictures: `marks`,
-     * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `new` (New Session), `approver`,
+     * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `new` (New Session), `approver`, `outside` (Settings › Outside agents; `outside.none` with none, `outside.key` with a key just made, `outside.answers` Kiwi's page),
      * `addfleet`, a request by its ID in Needs you (`ap_1`, `ap_2`, and `ap_3` with `-demoExtras`), an item of Needs you as `todo:<id>`, `share` (the
      * Share sheet over the conversation `-place.sessions` opens), and with `-fresh` the sign-in screen's
      * `signin.service`, `signin.token` and `signin.pair` (a QR code from `fleetlayer up` just scanned; `signin.pair.long` with a host that wraps), and joining a chain with a code:
@@ -248,6 +248,83 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
     private val lock = Mutex()
     private val launched = options.launched
     private var items: MutableList<JsonObject> = history()
+
+    /**
+     * The made-up outside agents (sc-12803): Kiwi in Muse, who may message billing and has two answers waiting, and a
+     * notes app's helper that no rule names yet. Sam is an admin, so both people's show. `-demoPage outside.none` starts
+     * with none.
+     */
+    private val outsideAgents: MutableList<JsonObject> = if (options.page == "outside.none") mutableListOf() else mutableListOf(
+        outsideAgent("kiwi@muse", "Kiwi", "rosa", launched - 6.days, listOf("billing@workers")),
+        outsideAgent("helper@notes-app", null, "jun", launched - 40.minutes, emptyList()),
+    )
+    private val outsideAnswers = mutableMapOf(
+        "kiwi@muse" to mutableListOf(
+            obj(
+                "id" to 1, "from" to "billing@workers", "fromTitle" to "Billing", "at" to (launched - 50.minutes).toEpochMilliseconds(),
+                "text" to "The watch strap was NZ\$89 on 2 December, paid with the household card.",
+            ),
+            obj(
+                "id" to 2, "from" to "billing@workers", "fromTitle" to "Billing", "at" to (launched - 12.minutes).toEpochMilliseconds(),
+                "text" to "Three subscriptions renew this month: music, cloud storage and the meal kit.",
+            ),
+        ),
+    )
+    private var outsideKeys = 0
+
+    private fun outsideAgent(address: String, title: String?, owner: String, made: Instant, to: List<String>): JsonObject = obj(
+        "address" to address, "title" to title, "owner" to "person:$owner", "createdAt" to made.toEpochMilliseconds(),
+        "mayMessage" to JsonArray(if (to.isEmpty()) emptyList() else listOf(obj("to" to JsonArray(to.map(::JsonPrimitive))))),
+    )
+
+    /** `/v1/outside-agents` and its agents' keys and inboxes, as the control plane answers them. */
+    private fun outside(method: String, path: String, body: JsonObject): Pair<Int, JsonElement> {
+        fun listed(a: JsonObject): JsonObject {
+            val address = a.str("address") ?: ""
+            return JsonObject(a + ("answers" to JsonPrimitive(outsideAnswers[address]?.size ?: 0)))
+        }
+        if (path == "/v1/outside-agents") {
+            return when (method) {
+                "GET" -> 200 to obj("admin" to true, "agents" to JsonArray(outsideAgents.map(::listed)))
+                "POST" -> {
+                    val address = body.str("address") ?: ""
+                    if (!Regex("^[a-z0-9][a-z0-9._-]{0,63}@[a-z0-9][a-z0-9._-]{0,63}$").matches(address)) {
+                        return 400 to obj("error" to "bad_request", "message" to "an outside agent's address is <name>@<label>")
+                    }
+                    if (outsideAgents.any { it.str("address") == address }) {
+                        return 400 to obj("error" to "bad_request", "message" to "$address can't be used: choose another name")
+                    }
+                    val agent = outsideAgent(address, null, "sam", DisplayClock.now, emptyList())
+                    outsideAgents += agent
+                    outsideKeys += 1
+                    200 to obj("agent" to listed(agent), "key" to "flk_out_demo${outsideKeys}x7Hq2mVb9KcR4tWzLp8Ns3Yd")
+                }
+                else -> 405 to obj("error" to "method")
+            }
+        }
+        val m = Regex("^/v1/outside-agents/([^/]+)(/key|/inbox)?$").find(path) ?: return 404 to obj("error" to "not_found")
+        val address = m.groupValues[1]
+        val at = outsideAgents.indexOfFirst { it.str("address") == address }
+        if (at < 0) return 404 to obj("error" to "not_found", "message" to "you have no outside agent $address")
+        return when (method to m.groupValues[2]) {
+            "DELETE" to "" -> {
+                outsideAgents.removeAt(at)
+                outsideAnswers.remove(address)
+                200 to obj("removed" to address)
+            }
+            "POST" to "/key" -> {
+                outsideKeys += 1
+                outsideAgents[at] = JsonObject(outsideAgents[at] + ("rotatedAt" to JsonPrimitive(DisplayClock.now.toEpochMilliseconds())))
+                200 to obj("key" to "flk_out_demo${outsideKeys}x7Hq2mVb9KcR4tWzLp8Ns3Yd")
+            }
+            "GET" to "/inbox" -> 200 to obj("answers" to JsonArray(outsideAnswers[address].orEmpty()))
+            "DELETE" to "/inbox" -> {
+                val cleared = outsideAnswers.remove(address)?.size ?: 0
+                200 to obj("cleared" to cleared)
+            }
+            else -> 405 to obj("error" to "method")
+        }
+    }
 
     /** `docs` is always working: what's said to it waits in its queue until Send now. */
     private var docs = mutableListOf(
@@ -418,6 +495,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     "data" to obj("mayHaveArrived" to true, "node" to (body.str("node") ?: "server"), "tab" to (body.str("tab") ?: "new"), "address" to "main:4", "screen" to screen),
                 )
             }
+        }
+        if (path == "/v1/outside-agents" || path.startsWith("/v1/outside-agents/")) {
+            return lock.withLock { outside(request.method, path, body) }
         }
         return when (request.method to path) {
             "GET" to "/v1/me" -> 200 to obj(

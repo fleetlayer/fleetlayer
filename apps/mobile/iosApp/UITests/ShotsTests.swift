@@ -161,6 +161,11 @@ final class ShotsTests: XCTestCase {
         // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
         Screen(name: "browsers", arguments: ["-demoPage", "browsers"], shows: "Chrome on MacBook"),
         Screen(name: "pair", arguments: ["-demoPage", "pair"], shows: "Paste it from Copy code on the dashboard."),
+        // Outside agents (sc-12803): an admin's list, none yet, a key just made (shown once), and Kiwi's answers.
+        Screen(name: "outside-agents", arguments: ["-demoPage", "outside"], shows: "answers waiting"),
+        Screen(name: "outside-agents-empty", arguments: ["-demoPage", "outside.none"], shows: "Agents in other apps show up here"),
+        Screen(name: "outside-agents-key", arguments: ["-demoPage", "outside.key"], shows: "Key for fig"),
+        Screen(name: "outside-agent-answers", arguments: ["-demoPage", "outside.answers"], shows: "watch strap"),
         // The fleet's recovery kit (sc-11335): before it's made, the kit just made, and the screen once it is.
         Screen(name: "recovery-kit-new", arguments: ["-demoPage", "planeroot.new"], shows: "Make the recovery kit"),
         Screen(name: "recovery-kit-made", arguments: ["-demoPage", "planeroot.kit"], shows: "Save the kit"),

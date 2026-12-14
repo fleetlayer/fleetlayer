@@ -114,6 +114,10 @@ sealed interface Route {
     data object Approver : Route
     data object PlaneRoot : Route
     data object Browsers : Route
+    data object OutsideAgents : Route
+
+    /** One outside agent's page, by its address (`kiwi@muse`). */
+    data class OutsideAgent(val address: String) : Route
 
     /** A request waiting for the person's say-so, by its ID only: the screen fetches the rest. */
     data class Approval(val id: String) : Route
@@ -138,7 +142,7 @@ data class Start(
         get() = when (page) {
             null -> null
             "icon", "view", "view.custom", "groups", "new", "new.setup", "new.trust", "new.starting" -> Tab.SESSIONS.number
-            "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "planeroot.new", "planeroot.kit", "planeroot.vouched", "browsers", "pair" -> Tab.SETTINGS.number
+            "marks", "mark.working", "icons", "rule", "approver", "addfleet", "planeroot", "planeroot.new", "planeroot.kit", "planeroot.vouched", "browsers", "pair", "outside", "outside.none", "outside.key", "outside.answers" -> Tab.SETTINGS.number
             else -> if (page.startsWith("ap_") || page.startsWith("todo")) Tab.TODO.number else null
         }
 
@@ -151,6 +155,8 @@ data class Start(
             "approver" -> listOf(Route.Approver)
             "planeroot", "planeroot.new", "planeroot.kit", "planeroot.vouched" -> listOf(Route.PlaneRoot)
             "browsers", "pair" -> listOf(Route.PlaneRoot, Route.Browsers)
+            "outside", "outside.none", "outside.key" -> listOf(Route.OutsideAgents)
+            "outside.answers" -> listOf(Route.OutsideAgents, Route.OutsideAgent("kiwi@muse"))
             else -> emptyList()
         }
 }
@@ -450,6 +456,8 @@ private fun SettingsPage(route: Route, back: () -> Unit, push: (Route) -> Unit) 
         Route.Approver -> ApproverSettings(back)
         Route.PlaneRoot -> PlaneRootSettings(back, push)
         Route.Browsers -> BrowsersPage(back)
+        Route.OutsideAgents -> OutsideAgentsPage(back, push)
+        is Route.OutsideAgent -> OutsideAgentPage(route.address, back)
         else -> Blank()
     }
 }
