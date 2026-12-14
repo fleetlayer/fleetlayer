@@ -97,6 +97,34 @@ const ASKING: &[&str] = &[
     "once you decide",
 ];
 
+/// Words that, just before an [`ASKING`] phrase in its sentence, say the opposite: "Nothing is waiting on you", "no
+/// need to take a look".
+const NEGATIONS: &[&str] = &[
+    "nothing is",
+    "nothing's",
+    "nothing\u{2019}s",
+    "nothing else is",
+    "nothing else's",
+    "nothing else\u{2019}s",
+    "not",
+    "no longer",
+    "isn't",
+    "isn\u{2019}t",
+    "aren't",
+    "aren\u{2019}t",
+    "no need to",
+];
+
+/// Whether the phrase at `at` in `lower` (a lowercased paragraph) is negated: a [`NEGATIONS`] entry ends, as whole
+/// words, just before it in the same sentence.
+fn negated(lower: &str, at: usize) -> bool {
+    let start = lower[..at].rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
+    let before = lower[start..at].trim_end();
+    NEGATIONS.iter().any(|n| {
+        before.strip_suffix(n).is_some_and(|rest| rest.chars().next_back().is_none_or(|c| !c.is_alphanumeric()))
+    })
+}
+
 /// Words on a link's line that hand the link to the reader to open.
 const LOOKING: &[&str] =
     &["page", "screenshot", "mock-up", "mockup", "report", "video", "preview", "look at", "have a look", "take a look"];
@@ -114,8 +142,10 @@ pub(crate) fn asks(text: &str) -> Option<String> {
     }
     for p in tail.iter().rev() {
         let lower = p.to_lowercase();
-        if let Some(phrase) = ASKING.iter().find(|a| lower.contains(*a)) {
-            return Some(excerpt(sentence_with(p, &lower, phrase)));
+        let asked =
+            ASKING.iter().flat_map(|a| lower.match_indices(a)).map(|(at, _)| at).find(|&at| !negated(&lower, at));
+        if let Some(at) = asked {
+            return Some(excerpt(sentence_with(p, &lower, at)));
         }
     }
     prose
@@ -163,13 +193,12 @@ fn question(p: &str) -> Option<&str> {
     Some(p[start..=end].trim())
 }
 
-/// The sentence of `p` holding `phrase` (found at its place in `lower`, `p` lowercased).
-fn sentence_with<'a>(p: &'a str, lower: &str, phrase: &str) -> &'a str {
+/// The sentence of `p` holding the phrase at `at` in `lower` (`p` lowercased).
+fn sentence_with<'a>(p: &'a str, lower: &str, at: usize) -> &'a str {
     // Lowercasing can change a character's length: then the whole paragraph is the quote.
-    if lower.len() != p.len() {
+    if lower.len() != p.len() || !p.is_char_boundary(at) {
         return p;
     }
-    let at = lower.find(phrase).unwrap_or(0);
     let start = p[..at].rfind(['.', '!', '?', '\n']).map_or(0, |i| i + 1);
     let end = p[at..].find(['.', '!', '?', '\n']).map_or(p.len(), |i| at + i + 1);
     p[start..end].trim()
@@ -225,9 +254,34 @@ mod tests {
         assert_eq!(asks(t), None);
     }
 
+    /// A phrase that says nothing is waiting doesn't wait (three sessions' closes were refused for these).
+    #[test]
+    fn a_negated_request_does_not_wait() {
+        assert_eq!(asks("Nothing is waiting on you from this session."), None);
+        assert_eq!(asks("Merged and deployed.\n\nNothing is waiting on you."), None);
+        assert_eq!(asks("Nothing\u{2019}s waiting on you, and nothing else is waiting for you."), None);
+        assert_eq!(asks("The fix is live, so there's no need to take a look."), None);
+        assert_eq!(asks("The branch isn't waiting on you any more."), None);
+        assert_eq!(asks("It's no longer waiting on you: CI approved it."), None);
+    }
+
+    #[test]
+    fn a_request_beside_a_negated_one_still_waits() {
+        assert_eq!(asks("Two things are waiting on you.").as_deref(), Some("Two things are waiting on you."));
+        assert_eq!(asks("Let me know if it breaks.").as_deref(), Some("Let me know if it breaks."));
+        assert_eq!(
+            asks("Nothing is waiting on you here. The release notes are waiting for your review.").as_deref(),
+            Some("The release notes are waiting for your review.")
+        );
+        // "not" only as a whole word.
+        assert!(asks("I can't merge the knot. Waiting on you.").is_some());
+        assert!(asks("Nothing else is blocked, but the release is waiting on you.").is_some());
+    }
+
     #[test]
     fn a_long_question_is_cut_to_fit_80_columns() {
-        let long = format!("{} or should I wait?", "Shall I merge the branch now that every check has passed ".repeat(3));
+        let long =
+            format!("{} or should I wait?", "Shall I merge the branch now that every check has passed ".repeat(3));
         let q = asks(&long).unwrap();
         assert_eq!(q.chars().count(), EXCERPT + 1, "{q}");
         assert!(q.ends_with('…'));
