@@ -23,6 +23,7 @@ use fleetlayer_plane::envelope::{self, Envelope, Letter, Reader};
 use fleetlayer_protocol::rpc::RpcError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::time::Duration;
 
 use fleetlayer_protocol::link as l;
 
@@ -164,24 +165,47 @@ pub fn start(node: &Node) {
     }
 }
 
+/// How long [`sealing`] waits for the control plane's welcome (a node that just started or relinked) before refusing.
+const WELCOME_WAIT: Duration = Duration::from_secs(10);
+
 /// Whether a send from here must seal its address: this node seals names already, or the control plane says it does
 /// now. Its last welcome answers that without asking again, so a send goes through while the plane restarts or is slow
 /// (sc-11763); a plane that comes back sealing stops what this worked out in the clear (sc-10145). Asked from the
-/// fleet only before any welcome, and refused when the plane can't be asked then, rather than sending a name it may
-/// expect sealed.
+/// fleet only before any welcome, waiting up to [`WELCOME_WAIT`] for one, and refused when the plane can't be asked
+/// then, rather than sending a name it may expect sealed.
 pub async fn sealing(node: &Node) -> Result<bool, RpcError> {
     let generation = node.link.sealed_generation();
     if on(node) {
         return Ok(true);
     }
-    if node.link.welcomed_unsealed() {
-        crate::link::named_clear(generation);
-        return Ok(false);
-    }
-    let Some(f) = crate::sealed::fleet(node).await else {
-        return Err(RpcError::not_here(
-            "this node couldn't ask the control plane whether session names are sealed, so it sent nothing",
-        ));
+    // Just after the node starts or relinks there's no welcome yet and no plane to ask: wait a little for the link's
+    // welcome, asking again, before refusing.
+    let until = tokio::time::Instant::now() + WELCOME_WAIT;
+    let f = loop {
+        if on(node) {
+            return Ok(true);
+        }
+        if node.link.welcomed_unsealed() {
+            crate::link::named_clear(generation);
+            return Ok(false);
+        }
+        if let Some(f) = crate::sealed::fleet(node).await {
+            break f;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= until {
+            return Err(RpcError::not_here(
+                "this node couldn't ask the control plane whether session names are sealed, so it sent nothing",
+            ));
+        }
+        let next = until.min(now + Duration::from_millis(500));
+        if node.link.peer().await.is_some() {
+            // Linked, but the plane didn't answer: ask again in a moment.
+            tokio::time::sleep_until(next).await;
+        } else {
+            // Woken by the link's welcome. A refusal (the node began sealing meanwhile) is seen as `on` next time round.
+            let _ = node.link.peer_within(next).await;
+        }
     };
     if f["sealedNames"] == json!(true) {
         start(node);
@@ -893,14 +917,16 @@ mod tests {
 
     /// A send doesn't ask the control plane again whether names are sealed when its welcome already said they aren't, so
     /// it goes through while the plane restarts (sc-11763: sends refused on a node during a deploy). With no welcome yet,
-    /// and no plane to ask, it's refused as before; once the node begins sealing, it seals.
-    #[tokio::test]
+    /// and no plane to ask within [`super::WELCOME_WAIT`], it's refused as before; once the node begins sealing, it seals.
+    #[tokio::test(start_paused = true)]
     async fn a_welcome_without_sealing_answers_while_the_plane_cant_be_asked() {
         let home = tempfile::tempdir().unwrap();
         let node = crate::Node::for_test(home.path());
         crate::sealed::forget_fleet();
+        let asked = tokio::time::Instant::now();
         let e = super::sealing(&node).await.unwrap_err();
         assert!(e.message.contains("couldn't ask the control plane"), "{}", e.message);
+        assert!(asked.elapsed() >= super::WELCOME_WAIT, "it waited for a welcome first");
 
         node.link.set_welcomed_unsealed(true);
         assert!(!super::sealing(&node).await.unwrap(), "the welcome's answer, with no link to ask");
@@ -913,5 +939,24 @@ mod tests {
         })
         .await;
         assert!(super::sealing(&node).await.unwrap(), "sealed from then on");
+    }
+
+    /// A send just after the node restarts or relinks, before the control plane's welcome, waits for it rather than
+    /// refusing: a plain retry used to go through.
+    #[tokio::test(start_paused = true)]
+    async fn a_send_before_the_welcome_waits_for_it() {
+        let home = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(home.path());
+        let welcomed = {
+            let node = node.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                node.link.set_welcomed_unsealed(true);
+            })
+        };
+        let asked = tokio::time::Instant::now();
+        assert!(!super::sealing(&node).await.unwrap(), "the welcome's answer");
+        assert!(asked.elapsed() < super::WELCOME_WAIT);
+        welcomed.await.unwrap();
     }
 }

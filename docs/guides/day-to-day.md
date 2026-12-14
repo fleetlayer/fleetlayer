@@ -108,7 +108,8 @@ Or, once they've dealt with it: fleetlayer session close taste@laptop --force
 ```
 
 A session that asked with `fleetlayer ask` closes: its questions stay on your list, and answering one resumes it.
-`--force` closes it anyway.
+`--force` closes it anyway. A message that says the opposite ("Nothing is waiting on you", "no need to take a look")
+doesn't hold a close up.
 
 `fleetlayer fleet` shows only what this node may read. The access policy's `read` verb covers the fleet view: a node
 that may read nothing of another node doesn't see it at all. See [access control](../access-control.md).
