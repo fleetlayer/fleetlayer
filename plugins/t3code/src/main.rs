@@ -460,6 +460,7 @@ impl Handler for Shared {
                     keys: false,
                     own_messages: vec![],
                     groups: false,
+                    rename: false,
                     harnesses: vec![],
                 };
                 let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
