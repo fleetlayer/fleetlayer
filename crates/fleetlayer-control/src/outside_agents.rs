@@ -272,7 +272,8 @@ pub async fn add(
             if let Some(words) = claim_refusal(&e, &format!("@{label}")) {
                 anyhow::bail!(words);
             }
-            if format!("{e:#}").contains("outside_agents_address") {
+            // SQLite names the columns, not the index.
+            if format!("{e:#}").contains("UNIQUE constraint failed: outside_agents.tenant, outside_agents.name_norm") {
                 anyhow::bail!("{name}@{label} is already an outside agent");
             }
             return Err(e);
