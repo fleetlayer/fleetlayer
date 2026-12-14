@@ -1408,7 +1408,7 @@ pub fn session_status(x: &Session, now: i64) -> String {
         sub.push(esc(m));
     }
     if let Some(p) = x.prompt_line() {
-        sub.push(format!(r#"<span class="tag is-warn">{}</span>"#, esc(&p)));
+        sub.push(format!(r#"<span class="tag is-warn" title="{0}">{0}</span>"#, esc(&p)));
     }
     if let Some(p) = x.share_line() {
         sub.push(esc(&p));
