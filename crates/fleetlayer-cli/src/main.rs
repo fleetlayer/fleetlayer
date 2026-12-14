@@ -2181,7 +2181,6 @@ fn address_width(addresses: impl Iterator<Item = String>) -> usize {
 
 fn started_by(s: &Value) -> String {
     match (s["parent"]["subject"].as_str(), s["parent"]["via"].as_str()) {
-        (Some(p), Some("resume")) => format!(" (resumed by {p})"),
         (Some(p), Some("handoff")) => format!(" (handed off by {p})"),
         (Some(p), _) => format!(" (started by {p})"),
         _ => String::new(),

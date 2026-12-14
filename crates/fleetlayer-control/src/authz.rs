@@ -2448,6 +2448,15 @@ mod tests {
             .await
             .unwrap();
         assert!(close("other@laptop", "job@laptop").await.is_err(), "another tenant's record");
+
+        // Resumed while its parent still runs: that parent stands again as the session that started it, never as the
+        // one that resumed it (sc-12826: a session the account rotation moved read "resumed by" its old starter).
+        set(vec![listed("r0", "recipes"), listed("s5", "notes")]).await;
+        started("notes", Some("s5"), "recipes@laptop", "start").await.unwrap();
+        crate::parents::resumed(&app, "default", "laptop", "s5", "notes", Some("s5")).await.unwrap();
+        let p = crate::parents::of(&app, "default", "laptop", "s5", Some("notes")).await.unwrap();
+        assert_eq!((p.parent.as_str(), p.via.as_str()), ("recipes@laptop", "start"));
+        assert!(close("recipes@laptop", "notes@laptop").await.is_ok(), "its starter, restored");
     }
 
     /// A session parent is kept by its ID (sc-9581): renamed, it still has its children; a fresh session that takes its
