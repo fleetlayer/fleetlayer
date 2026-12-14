@@ -250,6 +250,16 @@ async fn another_tenants_machine_named_like_a_label_keeps_its_messages() {
     assert!(crate::outside_inbox::read(&app.db, &theirs.id, 0).await.unwrap().is_empty());
     crate::acl::log_message(&app.db, "default", "kiwi@muse", "review@home").await.unwrap();
     assert!(crate::acl::replying(&app.db, "default", "review@home", "kiwi@muse").await.unwrap());
+
+    // The other tenant's rules and the outside agents' own cap never bind this tenant's session (hosted audit).
+    crate::authz::store(&app.db, &other, "version: 2\ndefault: allow\nask: []\nlimits:\n  - { who: kiwi@muse, messages_per_hour: 1 }\n")
+        .await
+        .unwrap();
+    assert!(!crate::authz::untrusted(&app, "default", "kiwi@muse").await);
+    assert!(crate::authz::untrusted(&app, &other, "kiwi@muse").await);
+    for n in 0..crate::authz::OUTSIDE_AGENT_PER_HOUR + 2 {
+        assert!(crate::authz::within_limits(&app, "default", "kiwi@muse", "review@home").await.is_ok(), "message {n}");
+    }
 }
 
 /// Rules for single sessions decide an answer: a session whose `only` list leaves the outside agent out can't answer

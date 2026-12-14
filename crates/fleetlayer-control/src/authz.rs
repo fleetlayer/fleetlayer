@@ -1150,7 +1150,16 @@ async fn decide_in(
         })
     };
     if tenants.is_empty() {
-        let because = format!("neither {who} nor {target} is a member of any tenant");
+        // An outside agent is never a member: say what refused it, for whoever reads the audit log.
+        let outside = home.is_some_and(|h| fleet.tenant(h).is_some_and(|t| t.outside_agent(who).is_some()));
+        let because = if outside {
+            format!(
+                "{target} isn't a member of any tenant, and {who} is an outside agent, which reaches only sessions a \
+                 rule names"
+            )
+        } else {
+            format!("neither {who} nor {target} is a member of any tenant")
+        };
         if let Some(h) = home {
             record(h.to_string(), entry("denied", because.clone())).await?;
             crate::route::denied(app, h, who, target, verb).await;
@@ -1700,8 +1709,9 @@ async fn policies_of(app: &App, home: &str, who: &str) -> anyhow::Result<Vec<Arc
     if crate::directory::is_service_sender(who) {
         tenants.retain(|t| t.id == home);
     }
-    // An outside agent is no tenant's member, but its tenant's `untrusted:` and `limits:` bind it (sc-12800).
-    tenants.extend(fleet.tenants.iter().filter(|t| t.outside_agent(who).is_some()));
+    // An outside agent is no tenant's member, but its tenant's `untrusted:` and `limits:` bind it (sc-12800). Only
+    // `home`'s: another tenant's machine may share its label, and that tenant's rules never bind this one's sessions.
+    tenants.extend(fleet.tenant(home).filter(|t| t.outside_agent(who).is_some()));
     for t in tenants {
         out.push(app.authz.policy(&app.db, &t.id).await?);
     }
@@ -1716,7 +1726,7 @@ pub const OUTSIDE_AGENT_PER_HOUR: u32 = 60;
 pub async fn within_limits(app: &App, home: &str, who: &str, to: &str) -> Result<(), RpcError> {
     let (mut per_hour, mut distinct): (Option<u32>, Option<u32>) = (None, None);
     let outside = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
-    if outside.tenants.iter().any(|t| t.outside_agent(who).is_some()) {
+    if outside.tenant(home).is_some_and(|t| t.outside_agent(who).is_some()) {
         per_hour = Some(OUTSIDE_AGENT_PER_HOUR);
     }
     for p in policies_of(app, home, who).await.map_err(RpcError::internal)? {
@@ -1945,7 +1955,7 @@ pub async fn try_owner_of(app: &App, tenant: &str, name: &str) -> anyhow::Result
 pub async fn untrusted(app: &App, home: &str, who: &str) -> bool {
     // An outside agent always is, whatever the policy says (sc-12800).
     match app.authz.fleet(&app.db).await {
-        Ok(f) if f.tenants.iter().any(|t| t.outside_agent(who).is_some()) => return true,
+        Ok(f) if f.tenant(home).is_some_and(|t| t.outside_agent(who).is_some()) => return true,
         Ok(_) => {}
         Err(_) => return true,
     }
