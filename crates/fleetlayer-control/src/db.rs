@@ -1899,20 +1899,22 @@ pub async fn note_delivery_miss(db: &Db, tenant: &str, channel: &str, repo: &str
     Ok(())
 }
 
+/// [`had_ci_result`]'s query: tenant, channel, since, repo, repo. The kinds are named, not `LIKE 'circleci.%'`, so
+/// it reads only those kinds' events since then, from `events_kind_at`.
+pub(crate) const CI_RESULT_SINCE: &str = "SELECT 1 FROM events WHERE tenant = ? AND channel = ? AND at >= ?
+   AND kind IN ('github.workflow_run', 'circleci.workflow-completed', 'circleci.job-completed')
+   AND (json_extract(body, '$.repository') = ? OR json_extract(body, '$.project') = ?) LIMIT 1";
+
 /// Whether a CI result of `repo` (a GitHub workflow run, CircleCI's) came on `channel` since `since` (ms).
 pub async fn had_ci_result(db: &Db, tenant: &str, channel: &str, repo: &str, since: i64) -> anyhow::Result<bool> {
-    let found: Option<i64> = sqlx::query_scalar(
-        "SELECT 1 FROM events WHERE tenant = ? AND channel = ? AND at >= ?
-           AND (kind = 'github.workflow_run' OR kind LIKE 'circleci.%')
-           AND (json_extract(body, '$.repository') = ? OR json_extract(body, '$.project') = ?) LIMIT 1",
-    )
-    .bind(tenant)
-    .bind(channel)
-    .bind(since)
-    .bind(repo)
-    .bind(repo)
-    .fetch_optional(db)
-    .await?;
+    let found: Option<i64> = sqlx::query_scalar(CI_RESULT_SINCE)
+        .bind(tenant)
+        .bind(channel)
+        .bind(since)
+        .bind(repo)
+        .bind(repo)
+        .fetch_optional(db)
+        .await?;
     Ok(found.is_some())
 }
 
@@ -2250,6 +2252,33 @@ mod tests {
                 sqlx::query(sql).fetch_all(&db).await.unwrap().iter().map(|r| r.get::<String, _>(3)).collect();
             assert!(plan.iter().any(|p| p.contains("events_tenant")), "{sql}: {plan:?}");
             assert!(!plan.iter().any(|p| p.contains("TEMP B-TREE")), "{sql}: {plan:?}");
+        }
+    }
+
+    /// A commit's stored CI events are read by their kind from `events_kind_at`, only those of the last day, never by
+    /// walking every event of the channel and parsing each body: that ran on every CircleCI commit status and took
+    /// seconds on a production database, holding the commits lock (the memory alarm of 14 Dec 2026).
+    #[tokio::test]
+    async fn a_commits_ci_events_are_read_by_kind_from_an_index() {
+        use sqlx::Row;
+        let db = super::open_memory().await.unwrap();
+        for (sql, params) in [
+            (super::commits::JOBS_OF_COMMIT, 5),
+            (super::commits::STATUSES_OF_COMMIT, 5),
+            (super::commits::NEWER_COMMIT, 6),
+            (super::CI_RESULT_SINCE, 5),
+        ] {
+            // The statements are this crate's own constants.
+            let mut q = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN QUERY PLAN {sql}")));
+            for _ in 0..params {
+                q = q.bind("x");
+            }
+            let plan: Vec<String> = q.fetch_all(&db).await.unwrap().iter().map(|r| r.get::<String, _>(3)).collect();
+            let events: Vec<&String> = plan.iter().filter(|p| p.contains("events")).collect();
+            assert!(!events.is_empty(), "{sql}: {plan:?}");
+            for p in events {
+                assert!(p.contains("USING INDEX events_kind_at (tenant=? AND channel=? AND kind=? AND at>?)"), "{p}");
+            }
         }
     }
 

@@ -241,6 +241,9 @@ too busy to find the endpoint within 5 seconds (well inside GitHub's 10), the se
 `Retry-After`: senders that retry send it again, and a GitHub delivery that failed can be sent again from the
 webhook's Recent Deliveries (or by a job that redelivers failed ones).
 
+**A backlog.** An endpoint has at most 64 deliveries being handled at once. Past that, the next gets the same 503
+instead of waiting in memory, except a CI run's own event, which is always taken.
+
 ## People: mentions and shares
 
 The control plane tells people of what concerns them on the `people` channel, for notifiers to deliver:

@@ -36,6 +36,9 @@ mod circleci;
 #[path = "hooks_holds.rs"]
 mod holds;
 
+#[path = "hooks_queue.rs"]
+mod queue;
+
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
@@ -56,6 +59,9 @@ pub struct Limits {
     /// Held while a workflow run is recorded and delivered, or a commit subscription made: a subscription must not end
     /// between another run's delivery and its record.
     commits: Mutex<()>,
+    /// The commits whose approval check waits for `commits`, and the places for each endpoint's deliveries.
+    holds: holds::Waiting,
+    handling: queue::Handling,
     /// Each endpoint's line of deliveries for its parser, read by one task in order.
     parse_queues: std::sync::Mutex<HashMap<String, tokio::sync::mpsc::Sender<Box<ParseJob>>>>,
     /// Parsers running now, per node: a node that hangs holds only its own slots, never other nodes' endpoints'.
@@ -208,11 +214,18 @@ async fn receive(
         }
         return StatusCode::OK.into_response();
     }
+    let place = app.hook_limits.handling.take(&id);
+    if place.is_none() && !run_event {
+        let n = queue::HANDLING_PER_ENDPOINT;
+        tracing::warn!(endpoint = %endpoint.label, "{n} deliveries still being handled; refused with a 503");
+        return busy("too many of this endpoint's deliveries were still being handled");
+    }
     let running = circleci::job_delivery(&endpoint, &headers, &query, &body);
     let events = read(&endpoint, &headers, &query, &body);
     let source = format!("{} webhook", endpoint.label);
     // Deliver in the background, in order: the sender gets its 200 at once.
     tokio::spawn(async move {
+        let _place = place;
         circleci::record_running(&app, &tenant, &endpoint.channel, running.as_ref()).await;
         for mut event in events {
             // A payload can carry the endpoint's own URL (GitHub's ping has it in hook.config.url): its path holds
