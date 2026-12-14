@@ -68,6 +68,14 @@ public enum Copy {
             public static let title = "All caught up"
         }
     }
+    public enum NewSession {
+        public enum Setup {
+            public static func command(tab: String) -> String { "fleetlayer attach \(tab)" }
+            public static func firstRun(harness: String, machine: String, command: String) -> String { "\(harness) needs its first-time setup on \(machine). To finish it, run \(command) there." }
+            public static func login(harness: String, machine: String, command: String) -> String { "\(harness) needs you to sign in on \(machine). To sign in, run \(command) there." }
+            public static func trust(harness: String, folder: String, machine: String, command: String) -> String { "\(harness) is asking whether to trust \(folder) on \(machine). To answer, run \(command) there." }
+        }
+    }
     public enum Prompt {
         public static let hasPlan = "Has a plan to approve"
         public static let hasQuestion = "Has a question"

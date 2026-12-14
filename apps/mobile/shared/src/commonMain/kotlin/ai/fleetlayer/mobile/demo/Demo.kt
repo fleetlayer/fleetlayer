@@ -410,10 +410,12 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         // has never run answers; `new.starting` never answers, so Start keeps its spinner.
         if (request.method == "POST" && path == "/v1/sessions/start") {
             if (options.page == "new.starting") awaitCancellation()
-            if (options.page == "new.setup") {
+            // `new.trust` stops at the folder trust question instead, in a long folder, to show how the words wrap.
+            if (options.page == "new.setup" || options.page == "new.trust") {
+                val screen = if (options.page == "new.trust") "trust" else "first-run"
                 return 403 to obj(
                     "code" to -32001, "message" to SETUP_REFUSAL,
-                    "data" to obj("mayHaveArrived" to true, "node" to (body.str("node") ?: "server"), "tab" to (body.str("tab") ?: "new"), "address" to "main:4"),
+                    "data" to obj("mayHaveArrived" to true, "node" to (body.str("node") ?: "server"), "tab" to (body.str("tab") ?: "new"), "address" to "main:4", "screen" to screen),
                 )
             }
         }

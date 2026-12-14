@@ -186,6 +186,32 @@ class NewSessionFormTests {
         assertTrue(waits != null && waits > 170_000L, "waits $waits")
     }
 
+    /** sc-12892: a computer that names the screen gets the phone's own words, with the command that reaches the session. */
+    @Test
+    fun aNamedSetupScreenIsSaidInThePhonesWords() = runTest {
+        val f = form(start = 403 to """{"code":-32001,"message":"Claude Code is showing its first-run setup for sam here.","data":{"mayHaveArrived":true,"node":"server","tab":"api","screen":"first-run"}}""")
+        f.load()
+        f.name = "api"
+        assertNull(f.start())
+        assertEquals(Started("server", "api", null, "first-run"), f.opened)
+        assertEquals(
+            Waits("Claude Code needs its first-time setup on server. To finish it, run fleetlayer attach api there.", "fleetlayer attach api"),
+            f.waits,
+        )
+    }
+
+    @Test
+    fun eachScreenHasItsWordsAndAnOddNameIsQuotedForTheShell() {
+        val login = Waits.of(Started("studio", "my tab", null, "login"), "claude", null)!!
+        assertEquals("fleetlayer attach 'my tab'", login.command)
+        assertEquals("Claude Code needs you to sign in on studio. To sign in, run fleetlayer attach 'my tab' there.", login.words)
+        val trust = Waits.of(Started("studio", "web", null, "trust"), "codex", "~/code/web")!!
+        assertEquals("Codex is asking whether to trust ~/code/web on studio. To answer, run fleetlayer attach web there.", trust.words)
+        assertNull(Waits.of(Started("studio", "web", null, "something-new"), "claude", "~/x"), "a screen the phone doesn't know")
+        assertEquals("'it'\\''s'", Waits.shellWord("it's"))
+        assertEquals("fleetlayer\u00A0attach\u00A0'my\u00A0tab'", login.shown, "the shown command doesn't break across lines")
+    }
+
     /** sc-12519 and sc-12521: a start that stops at Claude Code's first-run setup opened its session, so it's a warning. */
     @Test
     fun aStartThatStopsAtASetupScreenSaysWhichAndThatItOpened() = runTest {
@@ -196,6 +222,7 @@ class NewSessionFormTests {
         assertNull(f.start())
         assertEquals(says, f.failed)
         assertEquals(Started("server", "api", null), f.opened)
+        assertNull(f.waits, "an older computer names no screen: its own words show")
 
         // A plain refusal opened nothing, and a node that seals its names leaves the tab out.
         for (body in listOf("""{"message":"no"}""", """{"message":"no","data":{"mayHaveArrived":true,"node":"server"}}""")) {

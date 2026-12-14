@@ -335,8 +335,9 @@ sealed class APIError(message: String) : Exception(message) {
         private val NODE_OFFLINE = Regex("""^node \S.* is offline$""")
 
         /**
-         * The session a refused start opened anyway: the error's `data` says `mayHaveArrived` and names its node and
-         * tab. Null when it doesn't, or names no tab (a node that seals its names leaves the tab out).
+         * The session a refused start opened anyway: the error's `data` says `mayHaveArrived` and names its node, its tab
+         * and, from sc-12890, the `screen` it waits at. Null when it doesn't, or names no tab (a node that seals its names
+         * leaves the tab out).
          */
         private fun opened(body: ByteArray): Started? = lenient {
             readJson(body.decodeToString()) { json ->
@@ -344,7 +345,7 @@ sealed class APIError(message: String) : Exception(message) {
                 if (data.optional("mayHaveArrived") { it.asBoolean() } != true) return@readJson null
                 val node = data.optional("node") { it.asString() } ?: return@readJson null
                 val tab = data.optional("tab") { it.asString() } ?: return@readJson null
-                Started(node, tab, null)
+                Started(node, tab, null, data.optional("screen") { it.asString() })
             }
         }
 

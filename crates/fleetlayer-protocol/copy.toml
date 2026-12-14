@@ -150,3 +150,11 @@ filtered = "No sessions here"
 # Needs you with nothing waiting (one quiet line).
 [empty.todo]
 title = "All caught up"
+
+# New Session, when a start opened its session at a screen only someone at the computer can answer (sc-12892). The
+# {command} is `command` below, shown in mono with a Copy button beside it.
+[new_session.setup]
+first_run = "{harness} needs its first-time setup on {machine}. To finish it, run {command} there."
+login = "{harness} needs you to sign in on {machine}. To sign in, run {command} there."
+trust = "{harness} is asking whether to trust {folder} on {machine}. To answer, run {command} there."
+command = "fleetlayer attach {tab}"
