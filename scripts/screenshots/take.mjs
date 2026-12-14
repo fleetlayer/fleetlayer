@@ -422,7 +422,9 @@ async function composerDraft(page, theme, width) {
 // at 768, and a session's page as Fleetlayer for Chrome's side panel shows it (400 wide, the panel's header: src/panel.rs).
 const listAndDetail = ["needs-you", "needs-you-approval", "needs-you-reveal"];
 const panelPages = ["session", "session-asked", "session-prompt", "session-question"];
+// They go in mid/, so the public gallery's patterns (overview-light*, at 1440 and 390) never take them in.
 async function midWidths(browser, theme) {
+  mkdirSync(`${out}/mid`, { recursive: true });
   const runs = [
     { width: 1024, height: 768, names: pages.map(([n]) => n) },
     { width: 768, height: 1024, names: listAndDetail },
@@ -454,7 +456,7 @@ async function midWidths(browser, theme) {
       });
       await atTop(page);
       await page.screenshot({
-        path: `${out}/${name}${panel ? "-panel" : ""}-${theme}-${width}.png`,
+        path: `${out}/mid/${name}${panel ? "-panel" : ""}-${theme}-${width}.png`,
         fullPage: true,
         animations: "disabled",
         caret: "hide",
