@@ -78,6 +78,7 @@ const firstPages = {
     ["first-none-overview", "/"],
     ["first-none-sessions", "/sessions"],
     ["first-none-machines", "/machines"],
+    ["first-none-outside-agents", "/outside-agents"],
   ],
 };
 const pages = firstRun

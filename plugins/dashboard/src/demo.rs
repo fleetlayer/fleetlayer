@@ -127,6 +127,14 @@ fn iso(ms: i64) -> String {
 }
 
 impl Demo {
+    /// `GET /v1/outside-agents`: the made-up agents, or none on a first run's fleet.
+    pub fn outside_agents(&self) -> Value {
+        match self.fleet {
+            Fleet::Full => outside_agents(),
+            _ => json!({"admin": true, "agents": []}),
+        }
+    }
+
     #[cfg(test)]
     pub fn new() -> Demo {
         Demo::of(Fleet::Full)

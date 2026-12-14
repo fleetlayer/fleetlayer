@@ -23,7 +23,7 @@ fn enc_path(s: &str) -> String {
 /// it first or wipe it while the person copies it (hosted audit).
 pub(super) async fn page(app: &App, v: &Viewer, inbox: Option<&str>, whole: bool) -> String {
     let got = match &app.source {
-        Source::Demo(_) => Ok(crate::demo::outside_agents()),
+        Source::Demo(d) => Ok(d.outside_agents()),
         Source::Control(c) => c.get_for("/v1/outside-agents", app.acting_as(v)).await,
     };
     let list = match got {
@@ -106,7 +106,7 @@ pub(super) fn render(
     if agents.is_empty() {
         let _ = write!(
             o,
-            r#"<div class="first"><h2>Agents in other apps show up here</h2><p>Add one to get its key. A rule then lets it message your sessions.</p>{}</div>"#,
+            r#"<div class="first"><h2>Agents in other apps show up here</h2><p>Add one to get its key. A rule then lets it message your sessions.</p></div><div class="list"><div class="row">{}</div></div>"#,
             add_form(csrf)
         );
         return o;
@@ -204,8 +204,10 @@ fn inbox(csrf: &str, address: &str, got: &Result<Value, String>, now: i64) -> St
 
 fn add_form(csrf: &str) -> String {
     format!(
-        r#"{}<div class="row-body form-fields"><label class="field"><span class="label">Name</span><input class="input" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}" placeholder="kiwi" autocomplete="off" spellcheck="false"></label><label class="field"><span class="label">App</span><input class="input" name="app" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}" placeholder="muse" autocomplete="off" spellcheck="false"></label></div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">{}Add outside agent</button></div></form>"#,
+        r#"{}{}<div class="row-body form-fields"><label class="field"><span class="label">Name</span><input class="input" name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}" placeholder="kiwi" autocomplete="off" spellcheck="false"></label><label class="field"><span class="label">App</span><input class="input" name="app" required pattern="[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}" placeholder="muse" autocomplete="off" spellcheck="false"></label></div><div class="row-end"><span class="label form-spacer" aria-hidden="true">&nbsp;</span><button class="btn btn-primary">{}Add outside agent</button></div></form>"#,
         form(csrf, "add", "add-form"),
+        // The row's grid wants its tile first, or the button falls off a narrow screen.
+        tile("plus", ""),
         icon("plus")
     )
 }
