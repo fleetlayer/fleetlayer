@@ -18,6 +18,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.coroutines.CoroutineScope
@@ -75,6 +76,16 @@ private class Offering(private val inner: Transport, private val relays: String)
     }
 }
 
+/** The made-up fleet with no sessions, as a computer that has just been set up shows it. */
+private class NoSessions(private val inner: Transport) : Transport {
+    override suspend fun send(request: APIRequest): TransportResponse {
+        val answer = inner.send(request)
+        if (request.path != "v1/fleet" || answer.status != 200) return answer
+        val fleet = Json.parseToJsonElement(answer.body.decodeToString()).jsonObject
+        return TransportResponse(answer.status, JsonObject(fleet + ("sessions" to JsonArray(emptyList()))).toString().encodeToByteArray())
+    }
+}
+
 /**
  * sc-11101: the app asks about notifications with its reason first, and the system's own question (which [PushPlatform.token]
  * brings up) comes only after the person's Allow.
@@ -91,14 +102,14 @@ class PushAskTests {
         DisplayClock.fixed = null
     }
 
-    private fun TestScope.model(push: AskingPush, later: Boolean = false, relays: String = """["$relay"]"""): AppModel {
+    private fun TestScope.model(push: AskingPush, later: Boolean = false, relays: String = """["$relay"]""", empty: Boolean = false): AppModel {
         DisplayClock.fixed = options.launched
         val server = DemoServer(options, backgroundScope)
         val scope = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
         val relayAnswers = Scripted { r -> if (r.method == "POST") 201 to """{"handle":"ph_one","key":"k1"}""" else 200 to "{}" }
         return AppModel(
             scope,
-            { if (it.address == relay) relayAnswers else Offering(DemoTransport(server, it.address), relays) },
+            { if (it.address == relay) relayAnswers else Offering(DemoTransport(server, it.address).let { t -> if (empty) NoSessions(t) else t }, relays) },
             emptyList(),
             jitter = { 0.0 },
             tokens = MemoryTokens(),
@@ -125,6 +136,27 @@ class PushAskTests {
         assertEquals(PushPermission.ALLOWED, model.pushPermission)
         assertEquals(relay, push.kept.values.single().relay)
         assertEquals(listOf(false), keptLater)
+    }
+
+    @Test
+    fun aFleetWithNoSessionYetWaitsToAskUntilItsFirstSession() = runTest {
+        val push = AskingPush(PushPermission.NOT_ASKED)
+        val model = model(push, empty = true)
+        assertNull(model.connect(fleet, "fld_one"))
+        runCurrent()
+        assertTrue(model.fleet.sessions.isEmpty(), "${model.fleet.sessions}")
+        assertTrue(model.asksPush, "the fleet offers push")
+        assertFalse(model.asksPushNow, "nothing to notify about until a session starts (sc-12894)")
+        assertEquals(0, push.asked)
+    }
+
+    @Test
+    fun aFleetWithSessionsAsksRightAway() = runTest {
+        val model = model(AskingPush(PushPermission.NOT_ASKED))
+        assertNull(model.connect(fleet, "fld_one"))
+        runCurrent()
+        assertTrue(model.fleet.sessions.isNotEmpty())
+        assertTrue(model.asksPushNow)
     }
 
     @Test
