@@ -334,7 +334,10 @@ fn the_plugin_lists_reaches_and_streams_agents_in_a_real_tmux() {
     assert!(message.contains("first-run setup") && message.contains("window stays open"), "{e}");
     assert_eq!(e["data"]["mayHaveArrived"], true, "{e}");
     assert!(e["data"]["address"].as_str().is_some_and(|a| !a.is_empty()), "{e}");
+    assert_eq!(e["data"]["screen"], "first-run", "{e}");
     assert!(sb.tmux(&["list-windows", "-t", "agents", "-F", "#{window_name}"]).contains("newcomer"));
+    // Listed as waiting for a person, though Claude Code has registered nothing yet (sc-12890).
+    d.wait_status("newcomer", "blocked");
 
     // Closing it closes its window; the session ends as a closed tab.
     d.call("session/close", json!({"sessionId": w})).unwrap();

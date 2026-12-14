@@ -814,20 +814,42 @@ fn no_workspace(stderr: &[u8]) -> bool {
     t.contains("workspace_not_found") || t.contains("no active workspace")
 }
 
+/// Why a start failed, and the kind of screen its agent waits for a person at when that's why
+/// (`fleetlayer_plugin::claude::FIRST_RUN` and the others), which its refusal gives in `data.screen` (sc-12890).
+#[derive(Debug)]
+pub struct OpenError {
+    pub message: String,
+    pub screen: Option<&'static str>,
+}
+
+impl From<String> for OpenError {
+    fn from(message: String) -> Self {
+        OpenError { message, screen: None }
+    }
+}
+
+impl From<&str> for OpenError {
+    fn from(message: &str) -> Self {
+        message.to_string().into()
+    }
+}
+
 /// herdr's error for a start, with what its pane shows when that explains it ([`why_not_ready`]).
-async fn start_error(herdr: &str, harness: &str, stderr: &[u8]) -> String {
+async fn start_error(herdr: &str, harness: &str, stderr: &[u8]) -> OpenError {
     let e = herdr_error(stderr);
     let pane = serde_json::from_slice::<Value>(stderr)
         .ok()
         .and_then(|v| v.pointer("/error/pane_id").and_then(Value::as_str).map(str::to_string));
-    let Some(pane) = pane else { return e };
-    match screen(herdr, &pane, 60, false).await.ok().and_then(|s| why_not_ready(&s, harness)) {
+    let Some(pane) = pane else { return e.into() };
+    let shown = screen(herdr, &pane, 60, false).await.unwrap_or_default();
+    let screen = (harness == "claude").then(|| fleetlayer_plugin::claude::waiting_screen(&shown)).flatten();
+    match why_not_ready(&shown, harness) {
         // herdr leaves a start-up screen's tab open for the person on purpose.
         Some(why) if String::from_utf8_lossy(stderr).contains("agent_startup_screen") => {
-            format!("{why}. The tab is left open for it")
+            OpenError { message: format!("{why}. The tab is left open for it"), screen }
         }
-        Some(why) => why,
-        None => e,
+        Some(why) => OpenError { message: why, screen },
+        None => e.into(),
     }
 }
 
@@ -835,7 +857,7 @@ async fn start_error(herdr: &str, harness: &str, stderr: &[u8]) -> String {
 /// agent reported it already, or with herdr's own message for a start-up screen or a failed start (or what the pane
 /// shows, when that says why: a first-run setup, a login screen). A herdr with no workspace gets one first. When herdr
 /// stops waiting while the agent is still starting, the start waits on ([`ready_after_slow_start`]).
-pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Option<String>), String> {
+pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Option<String>), OpenError> {
     use std::sync::atomic::Ordering;
     let began = tokio::time::Instant::now();
     if AGENT_FLAG.load(Ordering::Relaxed) == 2 {
@@ -849,7 +871,8 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
                 "herdr here has no workspace, and creating one failed: {}. Open herdr once, or create one (herdr \
                  workspace create)",
                 herdr_error(&ws.stderr)
-            ));
+            )
+            .into());
         }
         // The new workspace comes with a numbered tab of its own: leave it, the agent gets a tab of its name.
         out = herdr_output(herdr, &tab_create(open)).await?;
@@ -877,8 +900,8 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
         // so a retry doesn't find the tab name taken and nobody is left a stray tab.
         if let Some(tab) = left_open(&out.stderr) {
             match close_tab(herdr, &tab).await {
-                Ok(()) => e.push_str(". The tab it opened is closed."),
-                Err(c) => e.push_str(&format!(". Closing the tab it opened failed too: {}", c.message())),
+                Ok(()) => e.message.push_str(". The tab it opened is closed."),
+                Err(c) => e.message.push_str(&format!(". Closing the tab it opened failed too: {}", c.message())),
             }
         }
         return Err(e);
@@ -898,7 +921,7 @@ async fn create_tab_then_start(
     herdr: &str,
     open: &OpenSession,
     began: tokio::time::Instant,
-) -> Result<(String, Option<String>), String> {
+) -> Result<(String, Option<String>), OpenError> {
     let mut out = herdr_output(herdr, &plain_tab_create(open)).await?;
     // A herdr older than `tab create --env` starts the session without its variables (its account): on Claude Code's
     // own sign-in, as before they were passed.
@@ -912,11 +935,11 @@ async fn create_tab_then_start(
     } else if String::from_utf8_lossy(&out.stderr).contains("workspace_not_found") {
         let ws = herdr_output(herdr, &workspace_create(open)).await?;
         if !ws.status.success() {
-            return Err(herdr_error(&ws.stderr));
+            return Err(herdr_error(&ws.stderr).into());
         }
         ws.stdout
     } else {
-        return Err(herdr_error(&out.stderr));
+        return Err(herdr_error(&out.stderr).into());
     };
     let v: Value = serde_json::from_slice(&created).map_err(|e| format!("reading herdr's answer: {e}"))?;
     let (Some(tab), Some(pane)) = (
@@ -944,8 +967,8 @@ async fn create_tab_then_start(
     if !out.status.success() {
         let mut e = start_error(herdr, &open.harness, &out.stderr).await;
         match close_tab(herdr, &tab).await {
-            Ok(()) => e.push_str(". The tab it opened is closed."),
-            Err(c) => e.push_str(&format!(". Closing the tab it opened failed too: {}", c.message())),
+            Ok(()) => e.message.push_str(". The tab it opened is closed."),
+            Err(c) => e.message.push_str(&format!(". Closing the tab it opened failed too: {}", c.message())),
         }
         return Err(e);
     }
@@ -1776,6 +1799,19 @@ mod tests {
 
     /// A herdr whose `tab create --agent` gives up waiting at once (as after its 30 seconds), and whose `agent list`
     /// and `agent read` answer from `agents` and `screen` in `dir`. `tab close` is noted in `closed`.
+    #[tokio::test]
+    async fn a_start_stopped_at_claude_s_first_run_says_which_screen() {
+        let dir = TestDir::new("first-run");
+        let herdr = slow_herdr(dir.path());
+        std::fs::write(dir.path().join("agents"), "none").unwrap();
+        let picker = " Let's get started.\n\n Choose the text style that looks best with your terminal\n\n ❯ ✔ Auto (match \
+                      terminal)\n     Dark mode\n";
+        std::fs::write(dir.path().join("screen"), picker).unwrap();
+        let e = create_tab(&herdr, &worker()).await.expect_err("it waits at the theme picker");
+        assert_eq!(e.screen, Some(fleetlayer_plugin::claude::FIRST_RUN), "{}", e.message);
+        assert!(e.message.contains("first-run setup"), "{}", e.message);
+    }
+
     fn slow_herdr(dir: &std::path::Path) -> String {
         let script = dir.join("herdr");
         let src = dir.join("herdr.src");
@@ -1866,6 +1902,7 @@ esac
         let t = std::time::Instant::now();
         let e = create_tab(&herdr, &worker()).await.expect_err("the agent isn't there");
         assert!(t.elapsed() < std::time::Duration::from_secs(10), "no extra wait for a start that failed");
+        let e = e.message;
         assert!(e.contains("never showed it ready") && e.contains("The tab it opened is closed"), "{e}");
         assert_eq!(std::fs::read_to_string(dir.path().join("closed")).unwrap().trim(), "w1:t1");
     }

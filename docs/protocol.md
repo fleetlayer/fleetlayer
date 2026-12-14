@@ -1174,8 +1174,9 @@ other token is refused (401), and a delegate token naming nobody too:
   isn't recorded as its parent. Answers like `link/session_start`; a full node's refusal names the nodes with room.
   A start whose agent opened but stopped at a screen only a person can answer (Claude Code's first-run setup, its
   login, the folder trust question) is refused within seconds with what to do, its tab left open, and
-  `data: {mayHaveArrived: true, node, tab}` (`address` too under tmux), so the caller can open that tab's terminal
-  (sc-12519). A node that seals its names leaves `tab` out.
+  `data: {mayHaveArrived: true, node, tab, screen}` (`address` too under tmux), so the caller can open that tab's
+  terminal (sc-12519). `screen` is `first-run`, `login` or `trust`, for an app to say it in its own words (sc-12890);
+  the session is listed as `blocked` meanwhile. A node that seals its names leaves `tab` out.
 
 The model, harness and session manager are what the node takes for `fleetlayer session start`; its permission mode is
 the node's own (`harnesses:` in node.yaml), never the caller's.
