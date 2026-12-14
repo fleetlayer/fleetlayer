@@ -419,7 +419,12 @@ const HARNESSES: &[(&str, &[&str], &str)] = &[
     ("pi", &["pi"], "pi: messages through pi's own API, its transcripts and dialogs"),
     ("codex", &["codex"], "Codex: through its app-server daemon, its status, approvals, messages and transcripts"),
     ("opencode", &["opencode"], "OpenCode: messages through its own API, its transcripts, permissions and questions"),
-    ("gemini", &["gemini"], "Gemini CLI: its transcripts and permission prompts, from its hooks"),
+    ("agy", &["agy"], "Antigravity CLI: its status, transcripts and messages while it works, from its hooks"),
+    (
+        "gemini",
+        &["gemini"],
+        "Gemini CLI (replaced by the Antigravity CLI): its transcripts and permission prompts, from its hooks",
+    ),
     ("cursor", &["cursor-agent", "agent"], "Cursor's CLI: its transcripts, from its hooks"),
 ];
 

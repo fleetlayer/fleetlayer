@@ -130,6 +130,7 @@ const PLUGINS: &[(&str, &str, &str)] = &[
     ("opencode", "OpenCode", "fleetlayer-harness opencode"),
     ("gemini", "Gemini CLI", "fleetlayer-harness gemini"),
     ("cursor", "Cursor", "fleetlayer-harness cursor"),
+    ("agy", "Antigravity CLI", "fleetlayer-harness agy"),
 ];
 
 /// Why a session of `harness` can't reach Fleetlayer, when no plugin on this node speaks for that harness and

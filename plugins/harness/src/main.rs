@@ -13,8 +13,10 @@
 //!
 //! Config (all optional): `dir`, the harness's own folder (pi: `~/.pi/agent` or `$PI_CODING_AGENT_DIR`; OpenCode:
 //! `~/.config/opencode`; Gemini CLI: `~/.gemini`; Cursor: `~/.cursor`); `install: false` takes the shim or hooks out
-//! again; `program`, the `opencode` command for transcripts (default `opencode`).
+//! again; `program`, the `opencode` command for transcripts (default `opencode`), or the `agy` command for usage
+//! (default `~/.local/bin/agy` where agy installed itself, else `agy`).
 
+mod agy;
 mod codex;
 mod codex_local;
 mod codex_tabs;
@@ -57,6 +59,7 @@ pub enum Kind {
     Opencode,
     Gemini,
     Cursor,
+    Agy,
 }
 
 impl Kind {
@@ -67,6 +70,7 @@ impl Kind {
             "opencode" => Some(Kind::Opencode),
             "gemini" => Some(Kind::Gemini),
             "cursor" => Some(Kind::Cursor),
+            "agy" => Some(Kind::Agy),
             _ => None,
         }
     }
@@ -79,6 +83,7 @@ impl Kind {
             Kind::Opencode => "opencode",
             Kind::Gemini => "gemini",
             Kind::Cursor => "cursor",
+            Kind::Agy => "agy",
         }
     }
 
@@ -89,6 +94,7 @@ impl Kind {
             Kind::Opencode => "OpenCode",
             Kind::Gemini => "Gemini CLI",
             Kind::Cursor => "Cursor",
+            Kind::Agy => "Antigravity CLI",
         }
     }
 
@@ -104,7 +110,7 @@ impl Kind {
         let kinds = match self {
             Kind::Pi | Kind::Opencode | Kind::Codex => vec![PromptKind::Question, PromptKind::Permission],
             Kind::Gemini => vec![PromptKind::Permission],
-            Kind::Cursor => vec![],
+            Kind::Cursor | Kind::Agy => vec![],
         };
         ext::SessionCapabilities {
             say: api.then(|| ext::SayCapabilities {
@@ -178,6 +184,8 @@ impl Kind {
             Kind::Opencode => env("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")).join("opencode"),
             Kind::Gemini => home.join(".gemini"),
             Kind::Cursor => env("CURSOR_CONFIG_DIR").unwrap_or_else(|| home.join(".cursor")),
+            // Its settings and conversations are in `antigravity-cli/`, its hooks and MCP servers in `config/`.
+            Kind::Agy => home.join(".gemini"),
         }
     }
 }
@@ -316,10 +324,23 @@ impl Plugin {
             let mut t = self.tracker.lock().expect("tracker");
             t.prune();
             for (id, sess) in &t.sessions {
+                let agy = self.kind == Kind::Agy;
                 let meta = SessionMeta {
                     harness: harness.clone(),
                     address: sess.address.clone(),
-                    deliverable: Some(false),
+                    // agy: through its Stop hook. The others: typed in.
+                    deliverable: Some(agy),
+                    queued: agy.then(|| {
+                        sess.pending
+                            .iter()
+                            .map(|p| ext::QueuedMessage {
+                                text: p.text.clone(),
+                                at: p.at,
+                                from: p.from.clone(),
+                                message_id: None,
+                            })
+                            .collect()
+                    }),
                     prompt: sess.prompt.clone().map(Some),
                     ..Default::default()
                 };
@@ -348,6 +369,10 @@ impl Plugin {
                 Err(codex::SayError::Refused(m)) => Err(RpcError::refused(m)),
                 Err(codex::SayError::Unsure(m)) => Err(RpcError::internal(m)),
             };
+        }
+        if self.kind == Kind::Agy {
+            let mut t = self.tracker.lock().expect("tracker");
+            return agy::deliver(&mut t, &s.state.join("sessions.json"), d);
         }
         if !self.kind.uses_shim() {
             return Err(RpcError::new(
@@ -515,6 +540,9 @@ impl Plugin {
             Kind::Cursor => self.tracked_transcript(id).or_else(|| {
                 subfiles(&s.dir.join("projects"), 3).into_iter().find(|p| file_name(p) == format!("{id}.jsonl"))
             }),
+            Kind::Agy => {
+                self.tracked_transcript(id).or_else(|| Some(agy::transcript_file(&s.dir, id)).filter(|p| p.is_file()))
+            }
             Kind::Opencode => None,
         }
     }
@@ -551,6 +579,7 @@ impl Plugin {
                 // A tree: only the path the session is on now.
                 Kind::Pi => transcript::convert_pi(&source, &out, id),
                 Kind::Gemini => transcript::convert_jsonl(&source, &out, id, transcript::from_gemini),
+                Kind::Agy => agy::convert_file(&source, &out, id),
                 _ => transcript::convert_jsonl(&source, &out, id, transcript::from_cursor),
             };
             r.map_err(RpcError::refused)?;
@@ -626,6 +655,7 @@ impl Plugin {
                 })
                 .map(|p| file_name(p).trim_end_matches(".jsonl").to_string())
                 .collect(),
+            Kind::Agy => agy::transcript_ids(&s.dir),
             // OpenCode keeps no files of its own: the copies made so far, and the sessions running now.
             Kind::Opencode => {
                 let mut ids: Vec<String> = shim::registrations(&s.state)
@@ -689,6 +719,14 @@ impl Plugin {
                 serde_json::from_str::<Value>(&first).ok()?["payload"]["cwd"].as_str().map(str::to_string)
             }
             Kind::Opencode => opencode_export(&s.program, id)?["info"]["directory"].as_str().map(str::to_string),
+            Kind::Agy => self
+                .tracker
+                .lock()
+                .expect("tracker")
+                .sessions
+                .get(id)
+                .and_then(|t| t.cwd.clone())
+                .or_else(|| agy::workspace_of(&s.dir, id)),
             Kind::Gemini | Kind::Cursor => {
                 if let Some(cwd) = self.tracker.lock().expect("tracker").sessions.get(id).and_then(|t| t.cwd.clone()) {
                     return Some(cwd);
@@ -718,8 +756,9 @@ impl Plugin {
         let _one = trust_lock();
         // pi's trust covers every folder below (the nearest trusted folder wins) and Gemini CLI's TRUST_FOLDER its
         // subfolders: trusting `/` or the home folder would trust every project in it, and pi would run their code.
-        // Codex's covers a Git repository from its root: never one that big either.
-        if matches!(self.kind, Kind::Pi | Kind::Gemini | Kind::Codex) {
+        // Codex's covers a Git repository from its root, and agy's trusted workspaces their subfolders: never one that
+        // big either.
+        if matches!(self.kind, Kind::Pi | Kind::Gemini | Kind::Codex | Kind::Agy) {
             narrow_enough(cwd, &s.home)?;
         }
         ours_alone(cwd, &s.home)?;
@@ -739,6 +778,7 @@ impl Plugin {
                 }
             }
             Kind::Codex => codex_trust(&s.dir.join("config.toml"), cwd)?,
+            Kind::Agy => agy::trust(&s.dir, cwd)?,
             Kind::Opencode => false,
         };
         if added {
@@ -762,6 +802,7 @@ impl Plugin {
             Kind::Pi => json_key(&s.dir.join("trust.json"), cwd)? == Some(Value::Bool(true)),
             Kind::Gemini => json_key(&s.dir.join("trustedFolders.json"), cwd)? == Some(json!("TRUST_FOLDER")),
             Kind::Cursor => s.dir.join("projects").join(cursor_slug(cwd)).join(".workspace-trusted").exists(),
+            Kind::Agy => agy::trusts(&s.dir, cwd)?,
             Kind::Codex => {
                 let file = s.dir.join("config.toml");
                 match std::fs::read_to_string(&file) {
@@ -798,6 +839,7 @@ impl Plugin {
                 Kind::Cursor => {
                     files::remove(&s.dir.join("projects").join(cursor_slug(dir)).join(".workspace-trusted"))?;
                 }
+                Kind::Agy => agy::untrust(&s.dir, dir)?,
                 Kind::Opencode => {}
             }
         }
@@ -807,8 +849,9 @@ impl Plugin {
     /// Put the shim or the hooks in place (or take them out), where the harness is installed.
     fn install(&self, exe: Option<&Path>) -> Result<bool, String> {
         let s = self.settings.get().ok_or("initialize first")?;
-        if !s.dir.is_dir() {
-            return Ok(false); // the harness isn't set up for this user (yet)
+        // the harness isn't set up for this user (yet); `~/.gemini` alone may be Gemini CLI's
+        if !s.dir.is_dir() || (self.kind == Kind::Agy && !s.dir.join("antigravity-cli").is_dir()) {
+            return Ok(false);
         }
         match self.kind {
             // Nothing to install: the plugin attaches to Codex's own daemon. `install: false` still takes back the
@@ -831,7 +874,7 @@ impl Plugin {
                     files::remove(&file)
                 }
             }
-            Kind::Gemini | Kind::Cursor => {
+            Kind::Gemini | Kind::Cursor | Kind::Agy => {
                 let command = match (s.install, exe) {
                     (false, _) => {
                         self.untrust(None)?;
@@ -842,6 +885,8 @@ impl Plugin {
                 };
                 if self.kind == Kind::Gemini {
                     hooks::edit_gemini(&s.dir.join("settings.json"), command.as_deref())
+                } else if self.kind == Kind::Agy {
+                    hooks::edit_agy(&s.dir.join("config/hooks.json"), command.as_deref())
                 } else {
                     hooks::edit_cursor(&s.dir.join("hooks.json"), command.as_deref())
                 }
@@ -1552,13 +1597,21 @@ async fn follow_hooks(plugin: Arc<Plugin>, peer: Peer) {
     while let Ok((stream, _)) = listener.accept().await {
         let (plugin, peer, saved) = (plugin.clone(), peer.clone(), saved.clone());
         tokio::spawn(async move {
-            use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+            use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
             let mut line = String::new();
-            let mut r = tokio::io::BufReader::new(stream).take(4 << 20);
+            let (read, mut write) = stream.into_split();
+            let mut r = tokio::io::BufReader::new(read).take(4 << 20);
             if r.read_line(&mut line).await.is_err() {
                 return;
             }
             let Ok(v) = serde_json::from_str::<Value>(&line) else { return };
+            // agy's Stop hook waits for the messages kept for its conversation, which carry the turn on.
+            if plugin.kind == Kind::Agy && v["hookEventName"] == "Stop" {
+                let answer = agy::stop(&mut plugin.tracker.lock().expect("tracker"), &v, &saved);
+                let _ = write.write_all(format!("{answer}\n").as_bytes()).await;
+                peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
+                return;
+            }
             let mut t = plugin.tracker.lock().expect("tracker");
             match t.event(plugin.kind, &v, jiff::Timestamp::now()) {
                 hooks::Change::None => {}
@@ -1599,9 +1652,11 @@ impl Handler for Shared {
                         })
                         .unwrap_or_else(|| kind.default_dir(&home)),
                     state: files::state_dir(&home, kind.name()),
-                    program: config
-                        .program
-                        .unwrap_or_else(|| (if kind == Kind::Codex { "codex" } else { "opencode" }).into()),
+                    program: config.program.unwrap_or_else(|| match kind {
+                        Kind::Codex => "codex".into(),
+                        Kind::Agy => agy::program(&home),
+                        _ => "opencode".into(),
+                    }),
                     install: config.install.unwrap_or(true),
                     home,
                 };
@@ -1611,10 +1666,13 @@ impl Handler for Shared {
                         tokio::spawn(follow_codex(plugin.clone(), peer.clone()));
                         tokio::spawn(follow_codex_local(plugin.clone(), peer.clone()));
                         tokio::spawn(watch_codex_signin(plugin.clone(), peer.clone()));
-                    } else if kind == Kind::Cursor || kind == Kind::Gemini {
+                    } else if matches!(kind, Kind::Cursor | Kind::Gemini | Kind::Agy) {
                         let s = plugin.s()?;
                         *plugin.tracker.lock().expect("tracker") = hooks::Tracker::load(&s.state.join("sessions.json"));
                         tokio::spawn(follow_hooks(plugin.clone(), peer.clone()));
+                        if kind == Kind::Agy {
+                            tokio::spawn(agy::follow_usage(s.program.clone(), s.state.clone(), peer.clone()));
+                        }
                     } else {
                         let _ = files::make_private_dir(&plugin.s()?.state);
                         tokio::spawn(follow_shims(plugin.clone(), peer.clone()));
@@ -1976,7 +2034,7 @@ mod tests {
                 Kind::Pi => ".pi/agent",
                 Kind::Codex => ".codex",
                 Kind::Opencode => ".config/opencode",
-                Kind::Gemini => ".gemini",
+                Kind::Gemini | Kind::Agy => ".gemini",
                 Kind::Cursor => ".cursor",
             }),
             state: files::state_dir(home, kind.name()),
