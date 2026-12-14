@@ -750,11 +750,12 @@ pub async fn deliver(
     // carried on but is still being handed what was held gets it after those, in the order it was sent.
     if !hold.pass
         && let Some((why, n)) =
-            node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key, hold.sealed)).await
+            node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key.clone(), hold.sealed)).await
     {
         return Err(match why {
             crate::hold::Waiting::Paused(p) => held(session, &node.name, &p, n),
             crate::hold::Waiting::Draining => behind_held(n),
+            crate::hold::Waiting::ForBox => held_for_box(session, &node.name, None, n),
         });
     }
     if !queue && node.blocked_messages == crate::config::BlockedMessages::Refuse && blocked(session) {
@@ -786,6 +787,16 @@ pub async fn deliver(
         Err(_) => Some(Seen::Unsure),
     };
     node.deliveries.settle(&d.delivery_id, outcome).await;
+    // Its input box couldn't take it now (its person's text is there, or a menu): held until it can. A release that
+    // hits this stops, and holds what it has left (`release`).
+    if !hold.pass
+        && let Err(e) = &r
+        && let Some(why) = crate::act::waits_for_box(e)
+    {
+        let n = node.holds.hold_for_box(&session.session_id, d.clone(), (hold.repeat_key, hold.sealed)).await;
+        tracing::info!(session = %session.session_id, why, "a message waits for the session's input box");
+        return Err(held_for_box(session, &node.name, Some(why), n));
+    }
     match r {
         Ok(delivered) => {
             node.registry.note_turn(&session.session_id, turn_of(d, jiff::Timestamp::now())).await;
@@ -809,6 +820,32 @@ pub fn held(session: &Session, node: &str, p: &fleetlayer_protocol::link::Paused
         p.why
     );
     let data = serde_json::json!({"session": who, "until": p.until, "held": n});
+    RpcError { code: code::HELD, message, data: Some(data) }
+}
+
+/// What a sender hears when its message waits for the session's input box: why it can't be typed in now (`why`, None
+/// when it waits behind earlier ones that do), and that it goes in once the box is empty. The person's own text is
+/// never quoted to the sender.
+fn held_for_box(session: &Session, node: &str, why: Option<&str>, n: usize) -> RpcError {
+    let who = match (session.tab(), &session.meta.address) {
+        (Some(t), _) => format!("{t}@{node}"),
+        (None, Some(a)) => a.clone(),
+        _ => session.session_id.clone(),
+    };
+    let now = match why {
+        Some("typing") => format!("{who} has unsent text in its input box (its person may be writing there)"),
+        Some("menu" | "prompt") => format!("{who} is showing a prompt or menu over its input box"),
+        Some("working" | "digit_while_working") => {
+            format!("{who} is working, and its terminal takes typing only when idle")
+        }
+        Some(_) => format!("{who}'s input box can't be read right now"),
+        None => format!("earlier messages to {who} are waiting for its input box"),
+    };
+    let message = format!(
+        "{now}, so your message wasn't typed in. It's held ({n} held for it now) and goes in once its input box is \
+         empty."
+    );
+    let data = serde_json::json!({"session": who, "held": n, "waitsForBox": why.unwrap_or("behind")});
     RpcError { code: code::HELD, message, data: Some(data) }
 }
 
@@ -891,6 +928,11 @@ pub async fn release(node: &Node, session_id: String) {
             deliver(node, &session, &h.deliver, true, Hold { sealed: h.sealed, ..pass.clone() }).await
             && not_delivered(&e)
         {
+            // Its input box is taken again: this one and the rest wait for it to empty.
+            if crate::act::waits_for_box(&e).is_some() {
+                node.holds.wait_for_box(&session_id).await;
+                return;
+            }
             // a certain refusal is reported; one that may have arrived counts as handed over
             tracing::warn!(session = %session_id, "a held message couldn't be delivered: {}", e.message);
             tell_dropped(node, &session_id, 1, vec![h.deliver.from.label.clone()], "failed").await;
@@ -1033,6 +1075,15 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
     let Some(m) = &session.manager else {
         return Err(RpcError::not_here(format!("no plugin runs session {}", session.session_id)));
     };
+    // A manager that reads screens and presses keys: typed only into an input box the node can read, never over its
+    // person's own text (`act/typed.rs`). Others deliver through their app's own API (Orca, T3 Code).
+    if let Some(p) = node.plugin(m)
+        && p.roles().await.session_manager.is_some_and(|r| r.keys)
+    {
+        let peer =
+            p.peer().await.ok_or_else(|| RpcError::new(code::NO_CHANNEL, format!("plugin {m} isn't running")))?;
+        return crate::act::type_message(node, &peer, session, &d.text, within).await;
+    }
     // The manager by the ID it knows (a session a harness named by its pane is still `@<pane>` to it).
     if session.manager_id.is_some() {
         let mut d = d.clone();
