@@ -866,6 +866,11 @@ pub fn html(src: &str, space: &Path, page: &Path) -> Rendered {
     if has_event_handler(&lower) {
         problems.push(Problem::new("The mock-up has an on…= attribute (a script), which never runs here."));
     }
+    if has_rel_opener(&lower) {
+        problems.push(Problem::new(
+            "The mock-up has a rel=\"opener\" link, which lets the site it opens change this page: remove it.",
+        ));
+    }
     let mut seen = std::collections::BTreeSet::new();
     for r in references(src) {
         if !seen.insert(r.clone()) {
@@ -976,6 +981,53 @@ pub(crate) fn has_event_handler(lower: &str) -> bool {
             }
         }
         i = at;
+    }
+    false
+}
+
+/// Whether a tag in `lower` (the page in lower case) has a `rel` naming `opener` among its words (sc-12823). A link
+/// opened in a new tab gets no `window.opener` unless it asks for one, and with it the site it opens could send the
+/// mock-up's frame elsewhere. `noopener` and `noreferrer` are other words, never this one. It's a hint to the page's
+/// author (the frame's sandbox is the control): `rel=opener` inside another attribute's value is flagged too.
+pub(crate) fn has_rel_opener(lower: &str) -> bool {
+    let b = lower.as_bytes();
+    let mut i = 0;
+    while let Some(p) = lower[i..].find("rel") {
+        let at = i + p;
+        i = at + 3;
+        // An attribute of its own: after a space (a tab or line break too) or straight after another attribute's closing
+        // quote, which browsers read the same way, and inside a tag.
+        if at == 0 || !(b[at - 1].is_ascii_whitespace() || matches!(b[at - 1], b'"' | b'\'')) {
+            continue;
+        }
+        let (lt, gt) = (lower[..at].rfind('<'), lower[..at].rfind('>'));
+        if lt.is_none() || gt > lt {
+            continue;
+        }
+        let mut k = i;
+        while k < b.len() && b[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        if b.get(k) != Some(&b'=') {
+            continue;
+        }
+        k += 1;
+        while k < b.len() && b[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        let value = match b.get(k) {
+            Some(&q @ (b'"' | b'\'')) => {
+                let rest = &lower[k + 1..];
+                &rest[..rest.find(q as char).unwrap_or(rest.len())]
+            }
+            _ => {
+                let rest = &lower[k..];
+                &rest[..rest.find(|c: char| c.is_ascii_whitespace() || c == '>').unwrap_or(rest.len())]
+            }
+        };
+        if value.split_ascii_whitespace().any(|w| w == "opener") {
+            return true;
+        }
     }
     false
 }
@@ -1322,6 +1374,31 @@ mod tests {
         let h = chat_html("Merged: https://github.com/o/r/pull/340. Not `https://c.example`.");
         assert!(h.contains(r#"<a href="https://github.com/o/r/pull/340">https://github.com/o/r/pull/340</a>."#), "{h}");
         assert!(h.contains("<code>https://c.example</code>"), "{h}");
+    }
+
+    /// A link asking for `window.opener` is a problem (sc-12823); `noopener`, `noreferrer`, `data-rel`, a `rel` in the
+    /// page's text, and `rel="stylesheet"` are not.
+    #[test]
+    fn a_link_asking_for_its_opener_is_a_problem() {
+        for bad in [
+            r#"<a href="https://x.example/" target="_blank" rel="opener">x</a>"#,
+            "<a href=https://x.example/ rel=opener>x</a>",
+            "<a href=\"https://x.example/\"\n   REL = 'noreferrer Opener'>x</a>",
+            "<area rel=\"opener\" href=\"https://x.example/\">",
+            r#"<a href="https://x.example/"rel="opener">x</a>"#,
+        ] {
+            assert!(has_rel_opener(&bad.to_ascii_lowercase()), "{bad}");
+        }
+        for fine in [
+            r#"<a href="https://x.example/" target="_blank" rel="noopener noreferrer">x</a>"#,
+            r#"<link rel="stylesheet" href="s.css"><p>rel="opener" in the text</p>"#,
+            r#"<a data-rel="opener" href="x.html">x</a>"#,
+        ] {
+            assert!(!has_rel_opener(&fine.to_ascii_lowercase()), "{fine}");
+        }
+        let d = space();
+        let r = html(r#"<title>M</title><a href="https://x.example/" rel="opener">x</a>"#, d.path(), Path::new("p"));
+        assert!(r.problems.iter().any(|p| p.message.contains("rel=\"opener\"")), "{:?}", r.problems);
     }
 
     #[test]
