@@ -812,8 +812,8 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
         overflow_events(app, tenant, harness, pool, now).await?;
         crate::overflow_cap::check(app, tenant, harness, &pool["overflow"], now).await;
-        let gap = pool["atAvg"]["gapHours"].as_f64().unwrap_or(0.0);
-        let dry = !pool["atAvg"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
+        let gap = pool["outlook"]["gapHours"].as_f64().unwrap_or(0.0);
+        let dry = !pool["outlook"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
         let key = format!("{tenant}/{harness}");
         let since: Option<i64> = sqlx::query_scalar("SELECT since FROM usage_alerts WHERE tenant = ?")
             .bind(&key)
