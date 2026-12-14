@@ -398,8 +398,9 @@ pub struct Guard {
     /// Each tab's main frame (its target ID), from [`Guard::inspected`]: only a navigation of that frame gets
     /// [`refused_page`], so the page never lands in a frame inside another site's page.
     main_frames: HashMap<i64, String>,
-    /// Tabs given [`refused_page`] for this address, until their main frame next navigates.
-    refusing: HashMap<i64, String>,
+    /// Tabs given [`refused_page`]: the navigation's loader ID (the request's `networkId`) and its address, until the
+    /// tab's main frame next commits. Only a commit of that navigation counts, never a later one of the same address.
+    refusing: HashMap<i64, (String, String)>,
     /// Of the blocked tabs, those whose page is [`refused_page`] itself, committed from [`Guard::refusing`]: read like
     /// any page, since it holds nothing of the fleet's (sc-12812).
     on_refused_page: BTreeSet<i64>,
@@ -842,7 +843,11 @@ impl Guard {
                     let (method, params) = if main {
                         // Refused from now on, before the page commits: nothing of the agent's runs in it.
                         self.blocked_tabs.insert(d.0);
-                        self.refusing.insert(d.0, url.to_string());
+                        // With no loader ID the commit can't be tied to this navigation: the tab stays refused.
+                        match params["networkId"].as_str() {
+                            Some(loader) => self.refusing.insert(d.0, (loader.to_string(), url.to_string())),
+                            None => self.refusing.remove(&d.0),
+                        };
                         ("Fetch.fulfillRequest", fulfil_refused(&request, url))
                     } else {
                         ("Fetch.failRequest", json!({"requestId": request, "errorReason": "BlockedByClient"}))
@@ -871,9 +876,13 @@ impl Guard {
                 let frame = &params["frame"];
                 let url = frame["url"].as_str().unwrap_or_default();
                 let log = if d.1.is_none() && frame["parentId"].is_null() {
-                    // The page the guard wrote, committed by the navigation it answered: never a page the
-                    // back-forward cache brings back, which could be the fleet's own.
-                    let ours = self.refusing.remove(&d.0).is_some_and(|u| u == url)
+                    // The page the guard wrote, committed by the navigation it answered (its loader and address):
+                    // never a later navigation to the same address, nor a page the back-forward cache brings back,
+                    // either of which could be the fleet's own.
+                    let ours = self
+                        .refusing
+                        .remove(&d.0)
+                        .is_some_and(|(loader, u)| frame["loaderId"].as_str() == Some(loader.as_str()) && u == url)
                         && params["type"] != "BackForwardCacheRestore";
                     let log = self.page_at(d.0, url);
                     if ours && self.blocked_tabs.contains(&d.0) && !self.off_web_tabs.contains(&d.0) {
@@ -1188,11 +1197,18 @@ mod tests {
             7,
             None,
             "Fetch.requestPaused",
-            json!({"requestId": "r1", "frameId": "MAIN", "resourceType": "Document", "request": {"url": url}}),
+            json!({"requestId": "r1", "networkId": "L1", "frameId": "MAIN", "resourceType": "Document",
+                "request": {"url": url}}),
         );
-        let committed = |url: &str, kind: &str| {
-            event(7, None, "Page.frameNavigated", json!({"frame": {"id": "MAIN", "url": url}, "type": kind}))
+        let commit = |url: &str, loader: &str, kind: &str| {
+            event(
+                7,
+                None,
+                "Page.frameNavigated",
+                json!({"frame": {"id": "MAIN", "url": url, "loaderId": loader}, "type": kind}),
+            )
         };
+        let committed = |url: &str, kind: &str| commit(url, "L1", kind);
         let reads = [
             "Runtime.callFunctionOn",
             "Runtime.evaluate",
@@ -1226,6 +1242,20 @@ mod tests {
         assert!(reads.iter().all(|m| refused(&mut g, m)), "another page");
         g.on_event(&committed(url, "Navigation"));
         assert!(reads.iter().all(|m| refused(&mut g, m)), "no answer from the guard for this one");
+        // The guard's navigation never committed (stopped, or overtaken): a later commit of the same address, another
+        // navigation, is refused, and so is one whose request carried no loader ID.
+        g.on_event(&paused);
+        g.on_event(&commit(url, "L2", "Navigation"));
+        assert!(reads.iter().all(|m| refused(&mut g, m)), "another navigation to the same address");
+        let no_loader = event(
+            7,
+            None,
+            "Fetch.requestPaused",
+            json!({"requestId": "r2", "frameId": "MAIN", "resourceType": "Document", "request": {"url": url}}),
+        );
+        g.on_event(&no_loader);
+        g.on_event(&commit(url, "", "Navigation"));
+        assert!(reads.iter().all(|m| refused(&mut g, m)), "no loader ID to tie the commit to");
         // Where the tab is can't be learned: refused, whatever it showed before.
         g.on_event(&paused);
         g.on_event(&committed(url, "Navigation"));
