@@ -93,7 +93,8 @@ pub async fn begin(
                 .await
                 .map_err(RpcError::internal)?;
             return match state.as_str() {
-                "sent" => Ok(Begun::Already(id)),
+                // Waiting for its session is as good as sent: it's delivered once, when the session runs.
+                "sent" | "waiting" => Ok(Begun::Already(id)),
                 "sending" if !stuck => Err(RpcError::new(
                     fleetlayer_protocol::rpc::code::BUSY,
                     format!("the message {c} is being sent now: try again in a moment"),
@@ -103,7 +104,7 @@ pub async fn begin(
                     // STUCK_MS, so its ID isn't blocked until the prune.
                     let r = sqlx::query(
                         "UPDATE outside_sent SET state = 'sending', at = ?1 WHERE id = ?2
-                         AND (state = 'failed' OR (state = 'sending' AND at < ?1 - ?3))",
+                         AND (state IN ('failed', 'expired') OR (state = 'sending' AND at < ?1 - ?3))",
                     )
                     .bind(now_ms())
                     .bind(&id)
@@ -298,6 +299,20 @@ async fn store(
     Ok(())
 }
 
+/// A line from Fleetlayer itself in `agent`'s inbox about its message `id` (one that waited and wasn't delivered).
+pub async fn note(db: &Db, agent: &OutsideAgent, id: &str, text: &str) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO outside_inbox (agent_id, from_address, from_title, in_reply_to, text, at) VALUES (?, 'fleetlayer', 'Fleetlayer', ?, ?, ?)",
+    )
+    .bind(&agent.id)
+    .bind(id)
+    .bind(text)
+    .bind(now_ms())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// `agent`'s answers after row `after`, oldest first, at most [`PAGE`].
 pub async fn read(db: &Db, agent_id: &str, after: i64) -> anyhow::Result<Vec<Value>> {
     let rows = sqlx::query(
@@ -328,6 +343,7 @@ pub async fn read(db: &Db, agent_id: &str, after: i64) -> anyhow::Result<Vec<Val
 pub async fn forget(tx: &mut sqlx::SqliteConnection, agent_id: &str) -> anyhow::Result<()> {
     sqlx::query("PRAGMA secure_delete = ON").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM outside_inbox WHERE agent_id = ?").bind(agent_id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM outside_waiting WHERE agent_id = ?").bind(agent_id).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM outside_sent WHERE agent_id = ?").bind(agent_id).execute(&mut *tx).await?;
     sqlx::query("PRAGMA secure_delete = OFF").execute(&mut *tx).await?;
     Ok(())
@@ -352,6 +368,10 @@ pub async fn prune(db: &Db) -> anyhow::Result<u64> {
     sqlx::query("PRAGMA secure_delete = ON").execute(&mut *conn).await?;
     let deleted = async {
         let a = sqlx::query("DELETE FROM outside_inbox WHERE at < ?").bind(before).execute(&mut *conn).await?;
+        sqlx::query("DELETE FROM outside_waiting WHERE id IN (SELECT id FROM outside_sent WHERE at < ?)")
+            .bind(before)
+            .execute(&mut *conn)
+            .await?;
         let b = sqlx::query("DELETE FROM outside_sent WHERE at < ?").bind(before).execute(&mut *conn).await?;
         anyhow::Ok(a.rows_affected() + b.rows_affected())
     }

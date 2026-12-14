@@ -13,7 +13,9 @@
 use std::time::Duration;
 
 use fleetlayer_protocol::ext;
-use fleetlayer_protocol::forms::{AnsweredBy, Form, FormAnswer, FormAnswered, QuestionAnswer, SessionForms};
+use fleetlayer_protocol::forms::{
+    AnsweredBy, Form, FormAnswer, FormAnswered, FormTyping, QuestionAnswer, SessionForms,
+};
 use fleetlayer_protocol::link::SessionActed;
 use fleetlayer_protocol::rpc::RpcError;
 
@@ -96,6 +98,17 @@ pub async fn session_of(node: &Node, name: &str, form_id: &str) -> Result<Sessio
         }
     }
     crate::deliver::resolve(node, name).await
+}
+
+/// A person typing an answer to one of a session's forms, from the control plane: passed to the form's plugin, which
+/// holds off withdrawing or replacing it for a moment (sc-12196). Nothing to do when the form or its plugin is gone.
+pub async fn typing(node: &Node, t: FormTyping) {
+    let Ok(session) = session_of(node, &t.session, &t.form_id).await else { return };
+    let Some(form) = session.meta.forms.iter().flatten().find(|f| f.id == t.form_id) else { return };
+    let Some(peer) = node.plugin(&form.plugin).map(|p| p.peer()) else { return };
+    if let Some(peer) = peer.await {
+        peer.notify(ext::method::FORM_TYPING, &FormTyping { session: session.session_id.clone(), ..t });
+    }
 }
 
 /// A person's answer to a form on `session` (or its dismissal), from the control plane: the form's plugin decides.

@@ -114,6 +114,10 @@ pub mod method {
     pub const READING_LATEST: &str = "link/reading_latest";
     /// Control plane → node (notification): new readings of kinds it subscribed to. `{readings}`.
     pub const READING_UPDATE: &str = "link/reading_update";
+    /// Control plane → node (notification): the addresses of the tenant's outside agents (`kiwi@muse`, sc-12802),
+    /// `{addresses}`, replacing the earlier list. Sent when the node links and when the list changes. With names
+    /// sealed, a message to one of them goes to the plane unsealed: it's no node's session, and the plane decides it.
+    pub const OUTSIDE_AGENTS: &str = "link/outside_agents";
     /// Control plane → node: deliver to one of its sessions. `DeliverRequest` → `Delivered`.
     pub const DELIVER: &str = "link/deliver";
     /// Control plane → node: the session a sealed address names there (sc-9581: with `sealed_names`, the plane never
@@ -206,6 +210,9 @@ pub mod method {
     /// Node → control plane (notification): a session this node started or resumed itself for one of its sessions or
     /// its shell, to record as that caller's child. `SessionParent`.
     pub const SESSION_PARENT: &str = "link/session_parent";
+    /// Node → control plane (notification): the node's account rotation moved one of its sessions to another account
+    /// (closed it, then resumed it there). `SessionMoved`.
+    pub const SESSION_MOVED: &str = "link/session_moved";
     /// Node → control plane: close a session on another node, after `close` on `<session>@<node>`.
     /// `SessionActRequest` (action `close`) → `SessionActed`.
     pub const SESSION_CLOSE: &str = "link/session_close";
@@ -282,6 +289,10 @@ pub mod method {
     /// Node → control plane: an answer typed in a session's terminal (`forms::TerminalAnswer`, sc-10596) →
     /// `SessionActed`, as a person's answer gets.
     pub const FORM_ANSWER: &str = "link/form_answer";
+    /// Control plane → node, a notification: a signed-in person is typing an answer to one of a session's forms
+    /// (`forms::FormTyping`, with `session` its tab or ID), no content (sc-12196). The node passes it to the form's
+    /// plugin, which holds off withdrawing or replacing that question for a moment unless told to anyway.
+    pub const FORM_TYPING: &str = "link/form_typing";
     /// Node → control plane: what the node's owner answered on Needs you to its own sessions, newest first (sc-11953).
     /// `{q?, limit?, before?}` → `{items}`, as `GET /v1/todo/done` answers them; refused on a node no person owns.
     pub const TODO_DONE: &str = "link/todo_done";
@@ -1773,6 +1784,15 @@ pub struct SessionParent {
     /// It started with a first prompt from the caller (which the child may answer, as any message).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub prompted: bool,
+}
+
+/// `link/session_moved` (node → control plane, notification): the node's account rotation moved session
+/// `session_id` to another account, so the control plane credits the move to the rotation (`session.moved` on
+/// `session.status`, sc-12960). It names no actor: the node's own rotation is the only sender.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMoved {
+    pub session_id: String,
 }
 
 /// `link/session_start`

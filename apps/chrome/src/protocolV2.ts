@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 // Modified by Fleetlayer (2026): a tab Chrome detached attaches again as the same tab (sc-11973), and onDetach carries
-// the real reason; the client can let go of a tab (sc-12203).
+// the real reason; the client can let go of a tab (sc-12203), or detach it for a moment and keep it.
 
 
 import type { Channel, ClientChannel } from './channel';
@@ -121,6 +121,13 @@ export class ProtocolV2Channel implements ClientChannel {
         await this._sendCdp('Fleetlayer.releaseTab', { tabId: params[0]?.tabId });
         return;
       }
+      case 'chrome.debugger.detach': {
+        // Fleetlayer: the client lets go of a tab for a moment and keeps it, to attach it again (the node's browser
+        // bridge, when a tab doesn't answer after an attach). As with chrome.debugger's own detach, no onDetach follows.
+        this._tab(params[0]);
+        await this._sendCdp('Fleetlayer.detachTab', { tabId: params[0].tabId });
+        return;
+      }
       case 'chrome.debugger.sendCommand': {
         const [target, cdpMethod, cdpParams] = params;
         const tab = this._tab(target);
@@ -185,9 +192,12 @@ export class ProtocolV2Channel implements ClientChannel {
       }
       this._unannouncedTabs = this._unannouncedTabs.filter(tab => tab.id !== tabId);
       const reason = typeof params.detachReason === 'string' ? params.detachReason : 'target_closed';
-      // One the extension let go of is gone for good; one Chrome detached may come back.
+      // One the extension let go of is gone for good; one Chrome or the client detached may come back.
       if (reason !== 'released')
         this._detachedTabIds.add(tabId);
+      // The client's own detach: it asked, so it isn't told.
+      if (reason === 'detached')
+        return;
       this._sendEvent('chrome.debugger.onDetach', [{ tabId }, reason]);
     }
   }

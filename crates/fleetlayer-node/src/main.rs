@@ -211,6 +211,8 @@ pub struct Node {
     pub says: says::Says,
     /// Sessions paused for usage and the messages held for them (`hold.rs`).
     pub holds: hold::Holds,
+    /// The addresses of the tenant's outside agents (`kiwi@muse`), as the plane last sent them (sc-12802).
+    pub outside_agents: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Switches under way, kept through a restart (`switch.rs`).
     pub switches: switch::Switches,
     /// The full-text index of this node's transcripts (`index.rs`).
@@ -294,6 +296,7 @@ impl Node {
             windows: window::Windows::new(vec![]),
             says: says::Says::new(home.join(".local/state/fleetlayer")),
             holds: hold::Holds::new(home.join(".local/state/fleetlayer")),
+            outside_agents: Default::default(),
             switches: switch::Switches::new(home.join(".local/state/fleetlayer")),
             transcript_index: Arc::new(index::TranscriptIndex::open(
                 &home.join(".local/state/fleetlayer"),
@@ -498,6 +501,7 @@ async fn run(cfg: NodeConfig, config_path: PathBuf) -> anyhow::Result<()> {
         windows: window::Windows::new(cfg.windows.clone()),
         says: says::Says::new(config::home().join(".local/state/fleetlayer")),
         holds: hold::Holds::new(config::home().join(".local/state/fleetlayer")),
+        outside_agents: Default::default(),
         switches: switch::Switches::new(config::home().join(".local/state/fleetlayer")),
         transcript_index: Arc::new(index::TranscriptIndex::open(
             &config::home().join(".local/state/fleetlayer"),

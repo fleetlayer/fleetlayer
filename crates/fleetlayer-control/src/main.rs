@@ -58,6 +58,7 @@ mod notifications;
 mod notify;
 mod outside_agents;
 mod outside_inbox;
+mod outside_waiting;
 mod overflow;
 mod overflow_cap;
 mod pages;
@@ -1318,6 +1319,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(streams::run_recheck(app.clone()));
             tokio::spawn(checkpoint::run(app.db.clone()));
             tokio::spawn(status::prune_events(app.clone()));
+            tokio::spawn(outside_waiting::run(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
             push::start(app.clone());
             tokio::spawn(watches::run(app.clone()));
@@ -3203,6 +3205,7 @@ async fn serve(
         .route("/v1/sessions/start", get(new_session::get).post(new_session::post))
         .route("/v1/sessions/answer", axum::routing::post(devices::post_answer))
         .route("/v1/sessions/form-answer", axum::routing::post(forms::post_form_answer))
+        .route("/v1/sessions/form-typing", axum::routing::post(forms::post_form_typing))
         .route("/v1/sessions/mark", axum::routing::post(devices::post_mark))
         .route("/v1/me/view", get(devices::get_view).put(devices::put_view))
         .route("/v1/me/notifications", get(notifications::get).put(notifications::put))

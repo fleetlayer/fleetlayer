@@ -252,7 +252,8 @@ Every session Fleetlayer starts or resumes (`fleetlayer session start|resume`, t
 starts on the account with the most room by those readings, never on one that's spent: the node asks the plugin and
 gives the agent that account as it opens it (`CLAUDE_SECURESTORAGE_CONFIG_DIR`). A session that meets its account's
 limit anyway and stops on Claude Code's usage-limit menu is moved: the node closes it and resumes it on an account with
-room, telling it to carry on. If it can't be resumed after two tries, it stays closed and the node says so on the
+room, telling it to carry on. The move shows as a `session.moved` event on the `session.status` channel, credited to
+the account rotation ([Events](../events.md#session-status-sessionstatus)). If it can't be resumed after two tries, it stays closed and the node says so on the
 `accounts` channel, with the command that resumes it ([Events](../events.md#sessions-a-move-left-closed-accounts)). A
 session left on the menu until its own account resets carries on there. It never
 answers the menu's "Add funds". Sessions started by hand in a terminal, outside

@@ -385,8 +385,17 @@ async fn call(door: &Door, agent: &OutsideAgent, client: &str, params: &Value) -
             let own = args.get("id").and_then(Value::as_str);
             match send(app, agent, client, to, text, own).await {
                 Ok(id) => {
-                    let mut r = tool_result(format!("Sent to {to}. Its message ID is {id}."), false);
-                    r["structuredContent"] = json!({"id": id});
+                    let waiting = crate::outside_waiting::is_waiting(&app.db, &id).await;
+                    let text = if waiting {
+                        format!(
+                            "{to} isn't running now. Your message waits for it for up to a day, and is delivered when it \
+                             starts. Its message ID is {id}."
+                        )
+                    } else {
+                        format!("Sent to {to}. Its message ID is {id}.")
+                    };
+                    let mut r = tool_result(text, false);
+                    r["structuredContent"] = json!({"id": id, "waiting": waiting});
                     r
                 }
                 Err(text) => tool_result(text, true),

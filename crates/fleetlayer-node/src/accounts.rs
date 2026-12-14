@@ -306,6 +306,15 @@ async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: 
     .await;
     let Err(failed) = resumed else {
         tracing::info!(session = %id, %tab, to = %account, "moved a session off its full account");
+        // The plane credits the move to the account rotation (sc-12960): the notice names only the session, never an
+        // actor or an account.
+        match node.link.peer_or_wait(&node.name).await {
+            Ok(peer) => {
+                let moved = fleetlayer_protocol::link::SessionMoved { session_id: id.clone() };
+                peer.notify(fleetlayer_protocol::link::method::SESSION_MOVED, &moved);
+            }
+            Err(e) => tracing::warn!(session = %id, "couldn't tell the control plane about the move: {}", e.message),
+        }
         return;
     };
     tracing::error!(session = %id, %tab, "a session closed to move it couldn't be resumed: {failed}");

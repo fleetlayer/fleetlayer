@@ -164,6 +164,8 @@ pub(super) mod start {
         pub(in crate::route) served: Mutex<Vec<Value>>,
         /// Refuse transcript reads, as a node that seals refuses one without a nonce.
         pub(in crate::route) sealed: std::sync::atomic::AtomicBool,
+        /// Refuse every delivery as a session that isn't running would.
+        pub(in crate::route) asleep: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait]
@@ -194,6 +196,9 @@ pub(super) mod start {
                 return Ok(json!({"node": "home", "hits": [hit("private"), ended, sub, hit("review")], "searched": 3}));
             }
             if method == l::method::DELIVER {
+                if self.asleep.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(RpcError::not_here("review on home isn't running"));
+                }
                 return Ok(json!({"via": "harness_channel"}));
             }
             // An ended session the plane lists no more: the tab it last had, as the node kept it (sc-12076).

@@ -545,31 +545,40 @@ async fn send_as(
             }
             _ => None,
         };
-        let a = crate::sealed_names::Address {
-            to: name.to_string(),
-            from_session: from.session_id.clone(),
-            delivery: Some(delivery_id.clone()),
-            purpose: None,
-            from_name: sealed_from.as_ref().map(|(n, _, _)| n.clone()),
-            from_label: sealed_from.as_ref().map(|(_, l, _)| l.clone()),
-            // Its words too, so the plane never reads them (sc-10391).
-            text: Some(text.to_string()),
-        };
-        if text.len() > crate::sealed_names::TEXT_MAX {
-            return Err(RpcError::invalid_params(format!(
-                "a message sealed to its node is at most {} MiB, so nothing was sent",
-                crate::sealed_names::TEXT_MAX >> 20
-            )));
-        }
-        sealed_text = true;
-        address = Some(within(deadline, crate::sealed_names::seal(node, n, &a)).await?);
-        if let Some(id) = &from.session_id {
-            sent_by = Some((id.clone(), n.to_string(), name.to_string()));
-        }
-        to = format!("@{n}");
-        if let Some((_, _, id)) = sealed_from {
-            from.label = crate::sealed_names::wire_label(&id, &node.name);
-            from.name = Some(id);
+        // To an outside agent (`kiwi@muse`, sc-12802): no node's session, so nothing to seal it to. The plane decides
+        // it, and its text goes to the agent's inbox. The sender still goes by its session ID, never its name.
+        if unsealed_to_outside(node, n, &to).await {
+            if let Some((_, _, id)) = &sealed_from {
+                from.label = crate::sealed_names::wire_label(id, &node.name);
+                from.name = Some(id.clone());
+            }
+        } else {
+            let a = crate::sealed_names::Address {
+                to: name.to_string(),
+                from_session: from.session_id.clone(),
+                delivery: Some(delivery_id.clone()),
+                purpose: None,
+                from_name: sealed_from.as_ref().map(|(n, _, _)| n.clone()),
+                from_label: sealed_from.as_ref().map(|(_, l, _)| l.clone()),
+                // Its words too, so the plane never reads them (sc-10391).
+                text: Some(text.to_string()),
+            };
+            if text.len() > crate::sealed_names::TEXT_MAX {
+                return Err(RpcError::invalid_params(format!(
+                    "a message sealed to its node is at most {} MiB, so nothing was sent",
+                    crate::sealed_names::TEXT_MAX >> 20
+                )));
+            }
+            sealed_text = true;
+            address = Some(within(deadline, crate::sealed_names::seal(node, n, &a)).await?);
+            if let Some(id) = &from.session_id {
+                sent_by = Some((id.clone(), n.to_string(), name.to_string()));
+            }
+            to = format!("@{n}");
+            if let Some((_, _, id)) = sealed_from {
+                from.label = crate::sealed_names::wire_label(&id, &node.name);
+                from.name = Some(id);
+            }
         }
     }
     if let Some(n) = target_node
@@ -1141,8 +1150,42 @@ async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) ->
     peer.request_within(ext::method::SESSION_DELIVER, d, within).await
 }
 
+/// Whether a message to `to` (on `n`) goes to the plane unsealed, as to an outside agent: the plane lists it as one,
+/// and `n` is neither this node nor any node this node holds keys for. The list comes from the plane, which must never
+/// choose what a sealing node sends in the clear: a plane that listed `review@home` for a real node `home` would read
+/// that message. Labels can't be node names (`name_claims`), so an honest plane never lists one (hosted audit).
+async fn unsealed_to_outside(node: &Node, n: &str, to: &str) -> bool {
+    if n.eq_ignore_ascii_case(&node.name)
+        || !node.outside_agents.lock().unwrap_or_else(|e| e.into_inner()).contains(&to.to_lowercase())
+    {
+        return false;
+    }
+    let known = {
+        let _guard = node.sync.lock.lock().await;
+        crate::sync::read_map(&crate::sync::state_dir(node).join("known-keys.json"))
+    };
+    !known.keys().any(|k| k.eq_ignore_ascii_case(n))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Hosted audit on sc-12802: a plane that lists a real node's session as an outside agent gets nothing in the
+    /// clear. Only an address the plane lists, on no node this node holds keys for, goes unsealed.
+    #[tokio::test]
+    async fn only_a_listed_address_on_no_known_node_goes_unsealed() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(dir.path());
+        let state = crate::sync::state_dir(&node);
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("known-keys.json"), r#"{"home": {"pq": "x"}}"#).unwrap();
+        *node.outside_agents.lock().unwrap() =
+            ["kiwi@muse", "review@home", format!("x@{}", node.name).as_str()].map(str::to_string).into();
+        assert!(super::unsealed_to_outside(&node, "muse", "Kiwi@Muse").await);
+        assert!(!super::unsealed_to_outside(&node, "home", "review@home").await, "a known node stays sealed");
+        assert!(!super::unsealed_to_outside(&node, &node.name, &format!("x@{}", node.name)).await, "nor this node");
+        assert!(!super::unsealed_to_outside(&node, "other", "billing@other").await, "an unlisted address");
+    }
+
     use super::*;
 
     /// A harness's own `typing` wins over the node's `typing_fallback`, either way; without one, the node's applies.

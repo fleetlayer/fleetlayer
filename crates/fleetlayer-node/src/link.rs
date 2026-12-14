@@ -1036,6 +1036,16 @@ impl Handler for FromControl {
             }
             return;
         }
+        if method == l::method::FORM_TYPING {
+            match serde_json::from_value::<fleetlayer_protocol::forms::FormTyping>(p) {
+                Ok(t) => {
+                    let node = self.node.clone();
+                    tokio::spawn(async move { crate::forms::typing(&node, t).await });
+                }
+                Err(e) => tracing::warn!("a form_typing the node can't read: {e}"),
+            }
+            return;
+        }
         if method == l::method::USAGE_PAUSED {
             match serde_json::from_value::<l::UsagePaused>(p) {
                 Ok(u) => {
@@ -1045,6 +1055,16 @@ impl Handler for FromControl {
                     }
                 }
                 Err(e) => tracing::warn!("a usage pause list the node can't read: {e}"),
+            }
+            return;
+        }
+        if method == l::method::OUTSIDE_AGENTS {
+            let list = p["addresses"].as_array().map(|a| {
+                a.iter().filter_map(|v| v.as_str()).map(str::to_lowercase).collect::<std::collections::HashSet<_>>()
+            });
+            match list {
+                Some(l) => *self.node.outside_agents.lock().unwrap_or_else(|e| e.into_inner()) = l,
+                None => tracing::warn!("an outside agents list the node can't read"),
             }
             return;
         }
@@ -1518,6 +1538,21 @@ mod tests {
         let (plane_end, _) = fleetlayer_plugin::connect(br, bw, Arc::new(plane));
         std::mem::forget(plane_end);
         node_end
+    }
+
+    /// sc-12802: the plane's list of outside agents replaces the node's, in lower case, and a list it can't read
+    /// leaves the one it had.
+    #[tokio::test]
+    async fn the_planes_outside_agents_replace_the_nodes_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let node = crate::Node::for_test(dir.path());
+        let h = FromControl { node: node.clone() };
+        let peer = plane(Nothing);
+        h.notification(&peer, l::method::OUTSIDE_AGENTS, json!({"addresses": ["Kiwi@Muse", "x@y"]})).await;
+        h.notification(&peer, l::method::OUTSIDE_AGENTS, json!({"addresses": ["kiwi@muse"]})).await;
+        h.notification(&peer, l::method::OUTSIDE_AGENTS, json!({"addresses": 3})).await;
+        let list = node.outside_agents.lock().unwrap().clone();
+        assert_eq!(list, ["kiwi@muse".to_string()].into_iter().collect());
     }
 
     /// sc-10036: a request that waited for the link while the node began sealing names isn't sent (it may name a

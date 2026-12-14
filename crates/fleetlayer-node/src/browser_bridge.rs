@@ -414,7 +414,9 @@ enum Own {
         tab: i64,
     },
     /// Letting go of a tab whose probe failed, before trying again.
-    Release,
+    Release {
+        tab: i64,
+    },
     /// Closing a tab the agent stopped using (`browser_bridge_idle.rs`).
     Close {
         tab: i64,
@@ -1343,7 +1345,7 @@ impl Bridge {
             t.worlds.clear();
             self.events.push(format!("another extension's frame blocks tab {tab}: letting go and getting it back"));
             self.next += 1;
-            self.own.insert(self.next, Own::Release);
+            self.own.insert(self.next, Own::Release { tab });
             out.extension.push(
                 json!({"id": self.next, "method": "chrome.debugger.detach", "params": [{"tabId": tab}]}).to_string(),
             );
@@ -1376,7 +1378,7 @@ impl Bridge {
                         back.next = Some(Instant::now() + REATTACH_EVERY);
                     }
                     self.next += 1;
-                    self.own.insert(self.next, Own::Release);
+                    self.own.insert(self.next, Own::Release { tab });
                     out.extension.push(
                         json!({"id": self.next, "method": "chrome.debugger.detach", "params": [{"tabId": tab}]})
                             .to_string(),
@@ -1456,7 +1458,7 @@ impl Bridge {
                         back.next = Some(Instant::now() + REATTACH_EVERY);
                     }
                     self.next += 1;
-                    self.own.insert(self.next, Own::Release);
+                    self.own.insert(self.next, Own::Release { tab });
                     out.extension.push(
                         json!({"id": self.next, "method": "chrome.debugger.detach", "params": [{"tabId": tab}]})
                             .to_string(),
@@ -1468,7 +1470,14 @@ impl Bridge {
                         self.reattached(tab, &mut out);
                     }
                 }
-                Own::Release => {}
+                // An extension that can't detach a tab and keep it (one before Fleetlayer's chrome.debugger.detach) leaves
+                // the debugger attached, and the next attach finds the same stuck tab.
+                Own::Release { tab } if failed => {
+                    let error = serde_json::from_str::<Value>(&text).unwrap_or_default()["error"].to_string();
+                    let words: String = error.trim_matches('"').chars().take(160).collect();
+                    self.events.push(format!("couldn't let go of tab {tab} before getting it back: {words}"));
+                }
+                Own::Release { .. } => {}
                 Own::Close { tab } => self.closed(tab, failed),
                 Own::LetGo { tab } => self.released(tab, failed),
                 Own::Replay { tab, script } => {

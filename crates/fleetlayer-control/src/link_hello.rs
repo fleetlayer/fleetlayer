@@ -112,6 +112,8 @@ impl FromNode {
             }
             // The fleet's instructions, again: it may have been opted out, or its files edited, meanwhile.
             crate::instructions::push_to(&app2, &tenant2, &me).await;
+            // The outside agents' addresses, which a node with names sealed sends to the plane unsealed (sc-12802).
+            crate::outside_waiting::push_addresses(&app2, &tenant2, &me, true).await;
         });
         // The node's link from here, before its welcome goes out, so nothing sent to the node then finds no link.
         if let Some(peer) = self.peer.get() {
