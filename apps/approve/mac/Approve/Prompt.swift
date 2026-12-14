@@ -134,11 +134,12 @@ import SwiftUI
     }
 }
 
-/// Touch ID's own mark, live: a touch while it shows answers the context it was made with.
+/// Touch ID's own mark, live: a touch while it shows answers the context it was made with. Small (32 pt): the regular
+/// one is 64 pt, twice the height of the Refuse button beside it.
 struct TouchMark: NSViewRepresentable {
     let context: LAContext
 
-    func makeNSView(context: Context) -> LAAuthenticationView { LAAuthenticationView(context: self.context, controlSize: .regular) }
+    func makeNSView(context: Context) -> LAAuthenticationView { LAAuthenticationView(context: self.context, controlSize: .small) }
     func updateNSView(_ view: LAAuthenticationView, context: Context) {}
 }
 
