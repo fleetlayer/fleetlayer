@@ -1076,6 +1076,65 @@ mod relay_tests {
         assert_eq!(task.await.unwrap().2, "its tool became sensitive");
     }
 
+    /// A page push of a 250 MB film (`fleetlayer pages push`): 64 KB frames for many minutes one way, only the hosting
+    /// node's pings the other. The relay holds a frame at a time, waiting on the slower leg before reading the next,
+    /// so the plane's memory doesn't grow with the file; and the quiet leg's pings keep the push from being cut off.
+    #[tokio::test(start_paused = true)]
+    async fn a_long_push_holds_a_frame_at_a_time_and_is_never_cut_off() {
+        use std::sync::atomic::AtomicU64;
+        const FRAMES: u64 = 4000; // 250 MB of 64 KB frames
+        let read = Arc::new(AtomicU64::new(0));
+        let r = read.clone();
+        // The pushing node's frames, one every 100 ms: about seven minutes, made as they're read.
+        let use_rx = Box::pin(futures::stream::unfold(0u64, move |i| {
+            let r = r.clone();
+            async move {
+                if i == FRAMES {
+                    return None;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                r.store(i + 1, Ordering::SeqCst);
+                Some((Ok::<_, ()>(Message::Binary(vec![0u8; 64 * 1024].into())), i + 1))
+            }
+        }));
+        let (use_tx, _use_out) = mpsc::unbounded::<Message>();
+        // The hosting node's leg: a sink with room for one frame, and nothing but a ping every 30 seconds back.
+        let (serve_tx, mut serve_out) = mpsc::channel::<Message>(0);
+        let (serve_feed, serve_rx) = mpsc::unbounded::<Message>();
+        let serve_rx = serve_rx.map(Ok::<_, ()>);
+        let pings = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                if serve_feed.unbounded_send(Message::Ping(Vec::new().into())).is_err() {
+                    break;
+                }
+            }
+        });
+        let (_closing_tx, closing) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(relay(use_tx, use_rx, serve_tx, serve_rx, closing, (None, never())));
+        let mut got = 0u64;
+        while let Some(m) = serve_out.next().await {
+            if matches!(m, Message::Binary(_)) {
+                got += 1;
+                // Read from the pushing leg at most a frame or two past what the hosting leg has taken.
+                assert!(
+                    read.load(Ordering::SeqCst) <= got + 2,
+                    "{} read, {got} delivered",
+                    read.load(Ordering::SeqCst)
+                );
+                if got.is_multiple_of(500) {
+                    // The hosting node's disk is slow for a moment: the relay waits instead of reading on.
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    assert!(read.load(Ordering::SeqCst) <= got + 2);
+                }
+            }
+        }
+        assert_eq!(got, FRAMES, "every frame arrived: nothing cut the push off");
+        let (to_tool, _, _) = task.await.unwrap();
+        assert_eq!(to_tool, i64::try_from(FRAMES * 64 * 1024).unwrap());
+        pings.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_leg_that_goes_quiet_is_closed_with_the_other() {
         let (_use_feed, use_rx, use_tx, mut use_out) = leg();
