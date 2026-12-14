@@ -272,9 +272,11 @@ data class UsageTrend(
         val ratePerHour: Double? = null,
         val avgPerHour: Double? = null,
         val nextResetAt: String? = null,
-        /** At the rate now, and at the last day's average: null when it lasts. */
-        val atRate: Forecast? = null,
-        val atAvg: Forecast? = null,
+        /** The pace the outlook goes by, chosen by the control plane, and what it's called. */
+        val pacePerHour: Double? = null,
+        val basis: String? = null,
+        /** When every account runs out at that pace: null when it lasts. */
+        val outlook: Forecast? = null,
         val costPerHour: Double? = null,
         val avgCostPerHour: Double? = null,
         val apiCostToNextReset: Double? = null,
@@ -289,14 +291,12 @@ data class UsageTrend(
                 return minOf(100.0, maxOf(0.0, left / capacity * 100))
             }
 
-        /** The forecast to show: at the rate now when that runs dry, else at the day's average when that does. */
-        val outlook: Outlook?
+        /** When the pool runs dry, as the control plane forecasts it: null when it lasts. */
+        val runsDry: Outlook?
             get() {
-                fun read(f: Forecast?, average: Boolean): Outlook? {
-                    val dry = parseTime(f?.dryAt) ?: return null
-                    return Outlook(dry = dry, back = parseTime(f?.backAt), gapHours = f?.gapHours, apiCost = f?.apiCost, atAverage = average)
-                }
-                return read(atRate, average = false) ?: read(atAvg, average = true)
+                val f = outlook ?: return null
+                val dry = parseTime(f.dryAt) ?: return null
+                return Outlook(dry = dry, back = parseTime(f.backAt), gapHours = f.gapHours, apiCost = f.apiCost)
             }
 
         /** What's left over time, oldest first, for a chart. */
@@ -317,8 +317,9 @@ data class UsageTrend(
                     ratePerHour = o.optional("ratePerHour") { it.asDouble() },
                     avgPerHour = o.optional("avgPerHour") { it.asDouble() },
                     nextResetAt = o.optional("nextResetAt") { it.asString() },
-                    atRate = o.optional("atRate") { Forecast.fromJson(it) },
-                    atAvg = o.optional("atAvg") { Forecast.fromJson(it) },
+                    pacePerHour = o.optional("pacePerHour") { it.asDouble() },
+                    basis = o.optional("basis") { it.asString() },
+                    outlook = o.optional("outlook") { Forecast.fromJson(it) },
                     costPerHour = o.optional("costPerHour") { it.asDouble() },
                     avgCostPerHour = o.optional("avgCostPerHour") { it.asDouble() },
                     apiCostToNextReset = o.optional("apiCostToNextReset") { it.asDouble() },
@@ -333,8 +334,6 @@ data class UsageTrend(
         val back: Instant? = null,
         val gapHours: Double? = null,
         val apiCost: Double? = null,
-        /** True when it's the last day's average that runs dry, not the rate now. */
-        val atAverage: Boolean,
     )
 
     /** A pool and its harness's name. */

@@ -37,6 +37,36 @@ pub fn sessions(codex_home: &Path, served: &HashSet<String>) -> Vec<Local> {
     out.into_values().collect()
 }
 
+/// Scans in a row a session may be missing from before it's dropped. One scan can miss a TUI that still runs (`lsof`
+/// answering late or in part); dropped at once, its pane split off as an entry of its own under the same tab until the
+/// next scan, and messages and check-ins went to that entry (sc-12859).
+const MISSES: u8 = 2;
+
+/// `found`, with each session of `held` it misses kept for up to [`MISSES`] scans in a row, unless the daemon serves its
+/// thread now. `missed` counts each one's misses.
+pub fn keep_missed(
+    held: &[Local],
+    mut found: Vec<Local>,
+    served: &HashSet<String>,
+    missed: &mut std::collections::HashMap<String, u8>,
+) -> Vec<Local> {
+    missed.retain(|id, _| held.iter().any(|l| &l.id == id) && !found.iter().any(|l| &l.id == id));
+    for l in held {
+        if found.iter().any(|f| f.id == l.id) || served.contains(&l.id) {
+            continue;
+        }
+        let n = missed.entry(l.id.clone()).or_insert(0);
+        *n += 1;
+        if *n <= MISSES {
+            found.push(l.clone());
+        } else {
+            missed.remove(&l.id);
+        }
+    }
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    found
+}
+
 /// The rollouts under `root` that a running Codex TUI holds open (never the daemon's: `codex app-server`), each with
 /// the TUI's pane.
 fn held(root: &Path) -> Vec<(PathBuf, Option<String>)> {
@@ -246,6 +276,35 @@ mod tests {
     fn a_tuis_pane_comes_from_its_environment() {
         assert_eq!(pane_of(["PATH=/bin", "HERDR_PANE_ID=w1:pM"].into_iter()).as_deref(), Some("w1:pM"));
         assert_eq!(pane_of(["HERDR_PANE_ID=", "TERM=x"].into_iter()), None);
+    }
+
+    #[test]
+    fn a_session_one_scan_misses_stays_until_it_misses_three() {
+        let l = |id: &str| Local {
+            id: id.into(),
+            cwd: Some("/w".into()),
+            model: None,
+            status: Status::Idle,
+            address: Some("w1:p1".into()),
+        };
+        let (none, mut missed) = (HashSet::new(), std::collections::HashMap::new());
+        let mut held = vec![l("a"), l("b")];
+        for scan in 1..=3 {
+            held = keep_missed(&held, vec![l("b")], &none, &mut missed);
+            let ids: Vec<&str> = held.iter().map(|l| l.id.as_str()).collect();
+            assert_eq!(ids, if scan < 3 { vec!["a", "b"] } else { vec!["b"] }, "scan {scan}");
+        }
+        assert!(missed.is_empty(), "nothing left counted");
+        // Found again after a miss: its count starts over.
+        let mut held = vec![l("a")];
+        held = keep_missed(&held, vec![], &none, &mut missed);
+        held = keep_missed(&held, vec![l("a")], &none, &mut missed);
+        assert!(missed.is_empty());
+        held = keep_missed(&held, vec![], &none, &mut missed);
+        assert_eq!(held.len(), 1, "a fresh first miss");
+        // The daemon serving it now: gone from here at once.
+        let served: HashSet<String> = ["a".to_string()].into();
+        assert!(keep_missed(&held, vec![], &served, &mut missed).is_empty());
     }
 
     #[test]

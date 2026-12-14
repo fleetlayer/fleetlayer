@@ -784,6 +784,11 @@ pub fn rollout_id(path: &str) -> Option<String> {
 /// while it offers "esc to interrupt", blocked on an approval menu, otherwise idle. Unknown agents are only ever
 /// working or unknown, so nothing is typed into a screen this can't read.
 pub fn screen_status(harness: &str, screen: &str) -> Status {
+    // Claude Code registers no session while it shows its first-run setup, login or folder trust question, so its
+    // status comes from here: a person has to answer it (sc-12890).
+    if harness == "claude" && fleetlayer_plugin::claude::waiting_screen(screen).is_some() {
+        return Status::Blocked;
+    }
     let text = screen.to_ascii_lowercase();
     if text.contains("esc to interrupt") || text.contains("esc to cancel") {
         return Status::Working;
@@ -1006,6 +1011,9 @@ mod tests {
             Status::Blocked
         );
         assert_eq!(screen_status("codex", "› Ask Codex to do anything"), Status::Idle);
+        let picker =
+            " Choose the text style that looks best with your terminal\n ❯ ✔ Auto (match terminal)\n     Dark mode";
+        assert_eq!(screen_status("claude", picker), Status::Blocked, "a first-run screen waits for a person");
         assert_eq!(screen_status("claude", " Do you want to proceed?\n ❯ 1. Yes"), Status::Blocked);
         assert_eq!(screen_status("aider", "> "), Status::Unknown, "an agent whose screen isn't known is never idle");
     }

@@ -33,10 +33,13 @@ mod styles;
 use styles::{Cell, styled_lines};
 mod model;
 mod readback;
+mod rename;
 pub(crate) use readback::*;
 mod say;
 pub(crate) use say::claim_restored;
 use say::*;
+mod typed;
+pub(crate) use typed::{release_drafts, type_message, waits_for_box};
 
 use crate::Node;
 use crate::sessions::{Change, Session};
@@ -54,6 +57,9 @@ pub async fn act(
         return Err(RpcError::refused(
             "only a signed-in person can answer a question, through the control plane: nothing on a node can",
         ));
+    }
+    if matches!(action, SessionAction::Rename { .. }) {
+        return Err(RpcError::refused("only a signed-in person can rename a session, through the control plane"));
     }
     if matches!(
         action,
@@ -87,7 +93,8 @@ pub async fn act(
                 | SessionAction::Withdraw { .. }
                 | SessionAction::ClearInput
                 | SessionAction::SendLeft { .. }
-                | SessionAction::FormAnswer { .. } => {
+                | SessionAction::FormAnswer { .. }
+                | SessionAction::Rename { .. } => {
                     unreachable!("refused above")
                 }
             };
@@ -268,6 +275,7 @@ pub(crate) async fn here(
         | SessionAction::Withdraw { .. }
         | SessionAction::ClearInput
         | SessionAction::SetModel { .. }
+        | SessionAction::Rename { .. }
         | SessionAction::FormAnswer { .. }
         | SessionAction::Restart { .. } => None,
         SessionAction::Answer { .. } => Some("answered"),
@@ -452,6 +460,11 @@ pub(crate) async fn here(
             let mut done = acted(node, &session, if changed { "model_set" } else { "unchanged" });
             done.model = Some(now);
             return Ok(done);
+        }
+        // Only from the control plane, for a signed-in person, allowed there (sc-12754).
+        SessionAction::Rename { tab } => {
+            let roles = plugin.roles().await.session_manager.unwrap_or_default();
+            return rename::rename(node, &peer, &roles, &session, &tab, caller).await;
         }
         // Only from the control plane, for the person whose message it was.
         SessionAction::FormAnswer { .. } => unreachable!("a form's answer went to its plugin above"),
@@ -1395,7 +1408,8 @@ async fn type_in(
         Some((first, rest)) => (first, Some(format!("\n{rest}"))),
         None => (text, None),
     };
-    if rest.is_some() && !session.capabilities().say.is_some_and(|s| s.multiline) {
+    // A message Fleetlayer types (`typed.rs`) into the Antigravity CLI, which takes no say but takes a paste.
+    if rest.is_some() && !session.capabilities().say.is_some_and(|s| s.multiline) && harness != "agy" {
         return Err(why(
             "harness",
             RpcError::refused(format!("{name} runs {harness}: only one line can be said there, so nothing was typed")),
@@ -1950,7 +1964,7 @@ fn offers_interrupt(shown: &str, harness: &str) -> bool {
 fn interrupt_keys(harness: &str) -> (&'static [&'static str], Vec<KeyStep>) {
     let esc = || KeyStep::Key("esc".into());
     match harness {
-        "gemini" => (&["esc to cancel"], vec![esc()]),
+        "gemini" | "agy" => (&["esc to cancel"], vec![esc()]),
         "opencode" => (&["esc interrupt", "esc again to interrupt"], vec![esc(), esc()]),
         _ => (&["esc to interrupt"], vec![esc()]),
     }
@@ -2018,7 +2032,7 @@ pub fn input_state(screen: &str, harness: &str) -> Option<(ext::InputState, Stri
 }
 
 /// The rows inside the input box at the bottom of a Claude Code screen (between the last two rules), the first from
-/// just after its `❯` mark, or None when no such box shows.
+/// just after its `❯` mark, or None when no such box shows. The Antigravity CLI draws its box the same way, with `>`.
 fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     let lines = styled_lines(screen);
     let plain = |l: &[Cell]| l.iter().map(|c| c.ch).collect::<String>();
@@ -2029,7 +2043,7 @@ fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     let inside = &lines[top + 1..bottom];
     let first = inside.first()?;
     let mark = first.iter().position(|c| !c.ch.is_whitespace())?;
-    if first[mark].ch != '❯' {
+    if !matches!(first[mark].ch, '❯' | '>') {
         return None;
     }
     let mut rows = vec![first[mark + 1..].to_vec()];
@@ -2037,10 +2051,10 @@ fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     Some(rows)
 }
 
-/// Whether the node reads this session's input line: Claude Code's or Codex's, through a session manager that shows
-/// its screen (`keys`).
+/// Whether the node reads this session's input line: Claude Code's, Codex's or the Antigravity CLI's, through a session
+/// manager that shows its screen (`keys`).
 pub(crate) fn reads_input(session: &Session, keys: bool) -> bool {
-    keys && matches!(session.meta.harness.as_deref(), Some("claude" | "codex"))
+    keys && matches!(session.meta.harness.as_deref(), Some("claude" | "codex" | "agy"))
 }
 
 /// Refuse a close while the session's input line holds a draft, naming it. Read fresh off the screen; when no box
@@ -3313,6 +3327,7 @@ mod tests {
         // Codex: the hint is enough, its input box isn't read. Each harness has its own hint.
         assert_eq!(stoppable("• Working (3s • esc to interrupt)\n› \n", "codex"), Ok(()));
         assert_eq!(stoppable("⠋ Thinking (esc to cancel, 12s)\n> \n", "gemini"), Ok(()));
+        assert_eq!(stoppable("⠋ Working (esc to cancel)\n", "agy"), Ok(()));
         assert!(stoppable("⠋ Thinking (esc to cancel, 12s)\n> \n", "pi").is_err());
         assert_eq!(stoppable("working · esc interrupt\n", "opencode"), Ok(()));
         assert_eq!(interrupt_keys("opencode").1.len(), 2);
@@ -3973,6 +3988,7 @@ pub(crate) mod live_tests {
                 transcript: true,
                 missing_plugin: None,
                 mcp: true,
+                rename: false,
             }),
             ..Default::default()
         }

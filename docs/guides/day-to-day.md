@@ -108,7 +108,8 @@ Or, once they've dealt with it: fleetlayer session close taste@laptop --force
 ```
 
 A session that asked with `fleetlayer ask` closes: its questions stay on your list, and answering one resumes it.
-`--force` closes it anyway.
+`--force` closes it anyway. A message that says the opposite ("Nothing is waiting on you", "no need to take a look")
+doesn't hold a close up.
 
 `fleetlayer fleet` shows only what this node may read. The access policy's `read` verb covers the fleet view: a node
 that may read nothing of another node doesn't see it at all. See [access control](../access-control.md).
@@ -276,7 +277,8 @@ fleetlayer session resume 45be65c7-…
 Fleetlayer finds the machine from the fleet's lists (or the summaries, for a session long gone); `--on` says it
 yourself. The tab gets the session's old name unless you give `--tab`. If the agent can't resume it (Claude Code
 says "No conversation found with session ID"), the tab it opened closes again and the error ends with the agent's
-own last line.
+own last line. herdr stops waiting for the agent's ready screen after 30 seconds. If the agent still runs in the tab, or
+the tab shows only an empty frame, the start keeps waiting for up to about two minutes in all.
 
 **What it won't do.** It refuses a tab name a running session already has, a session that's already running, and the
 home folder. A tab's name is up to 64 characters, with no `@`, backtick or control characters, and can't be `*` or

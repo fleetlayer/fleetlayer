@@ -72,6 +72,9 @@ pub mod method {
     /// by its ID (Codex: a thread made through its daemon, opened with `codex resume <id>`). `HarnessCreate` →
     /// `HarnessCreated`. Asked only of a plugin whose harness role says `create`.
     pub const HARNESS_CREATE: &str = "_fleetlayer.dev/harness/create";
+    /// Node → a session's harness plugin, once its tab was renamed (sc-12754): `{sessionId, tab}` → `{}`. Codex's
+    /// plugin records the new tab, so the thread rejoins it after a restart. A plugin without it says method not found.
+    pub const HARNESS_TAB: &str = "_fleetlayer.dev/harness/tab";
     /// Node → harness plugin: stop the session's running turn through the agent's own API (Codex: `turn/interrupt`).
     /// `{sessionId}` → `{}`; `-32012` (busy) when no turn is running. Asked only of a plugin whose harness role says
     /// `interrupt`.
@@ -175,6 +178,9 @@ pub mod method {
     /// Node → session manager, a notification: show a session under this project in the manager's own list
     /// (`SessionGroup`). Sent only to a manager whose role says `groups`, whenever a session's project changes.
     pub const SESSION_GROUP: &str = "_fleetlayer.dev/session/group";
+    /// Node → session manager: rename a session's tab (sc-12754). `{sessionId, tab}` → `{tab}`. Only to a manager whose
+    /// role says `rename`.
+    pub const SESSION_RENAME: &str = "_fleetlayer.dev/session/rename";
     pub const READING_SUBSCRIBE: &str = "_fleetlayer.dev/reading/subscribe";
     pub const READING_UPDATE: &str = "_fleetlayer.dev/reading/update";
     /// Plugin → node: may this person or agent do this? `link::AccessCheck` → `link::AccessDecision`, decided by the
@@ -366,6 +372,9 @@ pub struct SessionManagerRole {
     /// shows only in Fleetlayer's own views.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub groups: bool,
+    /// It renames a session's tab when asked (`SESSION_RENAME`), and its sessions' names follow their tabs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rename: bool,
     /// Harnesses it starts by name itself, checked by the manager against a fixed list of its own (herdr's agent
     /// kinds: `codex`, `gemini`, …), so a start may name them though no harness plugin speaks for them. Never a
     /// manager that runs the name as a program (tmux, Rex): those offer only what a harness plugin declares.
@@ -512,6 +521,9 @@ pub struct SessionCapabilities {
     /// A session the node starts or resumes gets Fleetlayer's MCP tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp: bool,
+    /// Its tab can be renamed (`POST /v1/sessions/rename`): its session manager renames tabs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rename: bool,
 }
 
 /// A slash command a session takes with no arguments, which acts without opening anything in its terminal.
@@ -1471,6 +1483,10 @@ pub fn frame_ends(token: &str) -> String {
     format!("[outside data {token} ends]")
 }
 
+/// `_meta` key of a delivery the node may type in itself: a harness that could only hold it for later (an idle agy)
+/// declines it with `NO_CHANNEL`, so the node types it in and wakes the session.
+pub const MAY_TYPE_META: &str = "fleetlayer.dev/mayType";
+
 /// `_meta` for a delivery whose text holds outside data framed with `token`.
 pub fn outside_meta(token: &str) -> serde_json::Value {
     serde_json::json!({"fleetlayer.dev/outsideData": {
@@ -1611,6 +1627,17 @@ pub fn reserved_tab(tab: &str) -> bool {
 /// can't be named so.
 pub fn reserved_session_tab(tab: &str) -> bool {
     reserved_tab(tab) || matches!(tab.trim(), "*" | "-")
+}
+
+/// Why `tab` can't be a session's new name (sc-12754), or None: a tab's limits (up to 64 characters, no `@`, backtick or
+/// control character), not reserved ([`reserved_session_tab`]), and not starting with `-`, which a session manager's
+/// command line would read as an option.
+pub fn rename_problem(tab: &str) -> Option<String> {
+    let bad = |c: char| c == '@' || c == '`' || c.is_control() || hidden(c) || matches!(c, '\u{2028}' | '\u{2029}');
+    let ok = !tab.trim().is_empty() && tab == tab.trim() && !tab.starts_with('-') && tab.chars().count() <= 64;
+    (!ok || tab.chars().any(bad) || reserved_session_tab(tab)).then(|| {
+        format!("{tab:?} can't be a session's name: up to 64 characters, no '@', '`' or control characters, not starting with '-', and not a reserved name")
+    })
 }
 
 /// A name that's shown to agents as Fleetlayer's own words (a sender, a node, a channel): no control characters or

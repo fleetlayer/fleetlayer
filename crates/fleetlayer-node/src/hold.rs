@@ -1,4 +1,5 @@
-//! Messages held for sessions paused for usage (`docs/usage.md`, "Pausing"). The control plane decides which of this
+//! Messages held for sessions paused for usage (`docs/usage.md`, "Pausing"), and messages to be typed into a session
+//! whose input box can't take them now (its person's text is there, or a menu: `act/typed.rs`, sc-12874). The control plane decides which of this
 //! node's sessions are paused and sends the whole set (`link/usage_paused`); the node holds every message and event
 //! to them until they carry on, then delivers what it held, oldest first. Only the control plane's own usage notices,
 //! which arrive over the link marked as such (`usage_notice`), get past a hold: nothing a session or plugin here sends
@@ -52,6 +53,10 @@ struct State {
     /// restart cut short may have gone in, even once its delivery ID is forgotten.
     #[serde(default)]
     handing: BTreeMap<String, String>,
+    /// Sessions whose held messages wait to be typed until their input box reads empty: not the control plane's to
+    /// set, so a new pause list leaves them waiting.
+    #[serde(default)]
+    for_box: BTreeSet<String>,
     /// The sessions a release is running for now (in this process).
     #[serde(skip)]
     running: BTreeSet<String>,
@@ -62,6 +67,8 @@ struct State {
 pub enum Waiting {
     Paused(PausedSession),
     Draining,
+    /// Earlier messages wait for the session's input box.
+    ForBox,
 }
 
 /// What a release does next for a session.
@@ -121,12 +128,60 @@ impl Holds {
         let mut st = self.state.lock().await;
         let why = match st.paused.get(session_id) {
             Some(p) => Waiting::Paused(p.clone()),
+            None if st.for_box.contains(session_id) => Waiting::ForBox,
             None if st.draining.contains(session_id) => Waiting::Draining,
             None => return None,
         };
         let n = Self::push(&mut st, session_id, deliver, (repeat_key, sealed));
         self.save(&st);
         Some((why, n))
+    }
+
+    /// Hold a delivery that couldn't be typed into its session's input box now, at the back of what's held for it, until
+    /// the box reads empty ([`Holds::box_free`]). Answers how many are held for it now.
+    pub async fn hold_for_box(
+        &self,
+        session_id: &str,
+        deliver: Deliver,
+        (repeat_key, sealed): (Option<String>, bool),
+    ) -> usize {
+        let mut st = self.state.lock().await;
+        let n = Self::push(&mut st, session_id, deliver, (repeat_key, sealed));
+        st.for_box.insert(session_id.to_string());
+        self.save(&st);
+        n
+    }
+
+    /// A release found the session's input box taken again: it stops, and what's left waits for the box, the message
+    /// it was handing first.
+    pub async fn wait_for_box(&self, session_id: &str) {
+        let mut st = self.state.lock().await;
+        st.for_box.insert(session_id.to_string());
+        st.draining.remove(session_id);
+        st.running.remove(session_id);
+        st.handing.remove(session_id);
+        self.save(&st);
+    }
+
+    /// The sessions whose held messages wait for their input box.
+    pub async fn waiting_for_box(&self) -> Vec<String> {
+        self.state.lock().await.for_box.iter().cloned().collect()
+    }
+
+    /// Session `session_id`'s input box reads empty: its held messages are drained, unless it's paused for usage. True
+    /// when the caller should start the release.
+    pub async fn box_free(&self, session_id: &str) -> bool {
+        let mut st = self.state.lock().await;
+        if !st.for_box.remove(session_id) {
+            return false;
+        }
+        st.draining.insert(session_id.to_string());
+        let go = !st.paused.contains_key(session_id) && !st.running.contains(session_id);
+        if go {
+            st.running.insert(session_id.to_string());
+        }
+        self.save(&st);
+        go
     }
 
     /// Hold a delivery for a paused session: a newer one with the same repeat key replaces the older, and past the cap
@@ -178,11 +233,16 @@ impl Holds {
         let gone: Vec<String> = st.paused.keys().filter(|k| !new.contains_key(*k)).cloned().collect();
         st.draining.extend(gone);
         st.paused = new;
-        let strays: Vec<String> = st.held.keys().filter(|k| !st.paused.contains_key(*k)).cloned().collect();
+        let strays: Vec<String> =
+            st.held.keys().filter(|k| !st.paused.contains_key(*k) && !st.for_box.contains(*k)).cloned().collect();
         st.draining.extend(strays);
         let paused: BTreeSet<String> = st.paused.keys().cloned().collect();
-        let out: Vec<String> =
-            st.draining.iter().filter(|k| !paused.contains(*k) && !st.running.contains(*k)).cloned().collect();
+        let out: Vec<String> = st
+            .draining
+            .iter()
+            .filter(|k| !paused.contains(*k) && !st.running.contains(*k) && !st.for_box.contains(*k))
+            .cloned()
+            .collect();
         st.running.extend(out.iter().cloned());
         self.save(&st);
         out
@@ -202,7 +262,7 @@ impl Holds {
     /// The oldest message still held for a session being drained.
     pub async fn next(&self, session_id: &str) -> Next {
         let mut st = self.state.lock().await;
-        if st.paused.contains_key(session_id) {
+        if st.paused.contains_key(session_id) || st.for_box.contains(session_id) {
             st.running.remove(session_id);
             return Next::Paused;
         }
@@ -274,6 +334,7 @@ impl Holds {
         st.draining.remove(session_id);
         st.running.remove(session_id);
         st.handing.remove(session_id);
+        st.for_box.remove(session_id);
         self.save(&st);
         (held, n, from)
     }

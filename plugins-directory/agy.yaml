@@ -1,0 +1,33 @@
+name: agy
+summary: Google's Antigravity CLI sessions in your fleet through its hooks - status, transcripts and usage; messages handed over when a turn ends.
+kind: plugin
+roles: [harness]
+ships_with_fleetlayer: true
+status: experimental
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/harness
+install: bundled
+command: fleetlayer-harness
+platforms: [linux, macos]
+min_fleetlayer: 0.4.33
+protocol: 1
+needs: [Antigravity CLI]
+grants: [reading.publish]
+config: |
+  plugins:
+    - name: agy
+      command: fleetlayer-harness
+      args: [agy]
+      grants: [reading.publish]
+security: >-
+  Adds a named set of hooks to agy's config/hooks.json that pass events to the plugin's Unix socket, never a
+  PreToolUse hook. Writes transcript copies under ~/.local/state/fleetlayer/harness/agy/, trusts the folder a session
+  is started in (trustedWorkspaces), and runs agy usage while agy is in use.
+docs: plugins/agy
+description: |
+  The Antigravity CLI replaces Gemini CLI as Google's agent CLI. Its hooks report each conversation's folder, turns and
+  transcript. A message that comes while it works is handed over by its Stop hook when the turn ends, with nothing
+  typed into its terminal; an idle session keeps the message for its next turn. Usage readings for the signed-in
+  account, folder trust before a start, resume by conversation ID. For sessions that must take messages at any time,
+  run agy acp through the ACP plugin.

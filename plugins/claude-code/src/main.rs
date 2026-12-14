@@ -587,5 +587,7 @@ fn capabilities(hooks: bool) -> SessionCapabilities {
         transcript: true,
         missing_plugin: None,
         mcp: true,
+        // The session manager's to say (its tab), not the agent's.
+        rename: false,
     }
 }

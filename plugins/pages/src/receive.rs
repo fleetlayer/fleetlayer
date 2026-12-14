@@ -21,7 +21,9 @@ use sha2::{Digest, Sha256};
 use crate::space::{self, SpaceConfig};
 
 pub const MAX_FILES: usize = 200;
-pub const MAX_BYTES: u64 = 50 * 1024 * 1024;
+/// A page's whole size, so a 250 MB film fits with its notes. No file is held in memory on its way here: each is
+/// copied to disk 64 KB at a time as it arrives, so this bounds the disk a push takes, never memory.
+pub const MAX_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Entry {
@@ -163,12 +165,13 @@ fn push<R: BufRead, W: Write>(req: &Request, input: &mut R, out: &mut W) -> anyh
     let m: Manifest = serde_json::from_str(&first).map_err(|e| anyhow::anyhow!("reading the manifest: {e}"))?;
     anyhow::ensure!(!m.manifest.is_empty(), "the page has no files");
     anyhow::ensure!(m.manifest.len() <= MAX_FILES, "the page has {} files; the limit is {MAX_FILES}", m.manifest.len());
-    let total: u64 = m.manifest.iter().map(|e| e.size).sum();
+    // Saturating: a manifest's sizes are the sender's to choose, and one near u64::MAX mustn't wrap the sum under.
+    let total = m.manifest.iter().fold(0u64, |t, e| t.saturating_add(e.size));
     anyhow::ensure!(
         total <= MAX_BYTES,
         "the page is {} MB; the limit is {} MB",
-        total / 1_000_000,
-        MAX_BYTES / 1_000_000
+        total.div_ceil(1 << 20),
+        MAX_BYTES >> 20
     );
     let site = m.manifest.iter().any(|e| e.path == crate::render::SITE_MARKER);
     let mut entries = BTreeMap::new();
@@ -504,6 +507,90 @@ mod tests {
         assert!(!valid_page_name("2026-11-27-qa"));
         assert!(!valid_page_name("Q A"));
         assert!(valid_page_name("signing-flow-qa"));
+    }
+
+    fn req(cfg: &SpaceConfig) -> Request<'_> {
+        Request { space_name: "s", space: cfg, base_url: None, name: "film", new: false, today: "2026-12-14" }
+    }
+
+    /// The limit is on the manifest, before a byte of any file is asked for: a page of exactly 512 MB is asked for
+    /// (and this one then breaks off, changing nothing), one byte more is refused with both sizes, and sizes that
+    /// would wrap a sum past u64::MAX can't sneak under it.
+    #[test]
+    fn a_page_up_to_512_mb_is_asked_for_and_a_bigger_one_refused() {
+        let (_d, cfg) = space();
+        let index = entry("index.md", MD);
+        let film = |size: u64| Entry { path: "film.mp4".into(), size, sha256: "a".repeat(64) };
+        let ask = |entries: Vec<Entry>| {
+            let mut out = vec![];
+            let input = format!("{}\n", json!({ "manifest": entries }));
+            let r = run(&req(&cfg), &mut std::io::Cursor::new(input), &mut out);
+            (r.map_err(|e| e.to_string()), String::from_utf8(out).unwrap())
+        };
+        let (r, out) = ask(vec![index.clone(), film(MAX_BYTES - index.size)]);
+        let asked: serde_json::Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(asked, json!({"folder": "2026-12-14-film", "want": ["film.mp4", "index.md"]}));
+        assert_eq!(r.unwrap_err(), "the push ended before every file arrived");
+        assert!(!cfg.dir.join("2026-12-14-film").exists());
+        let (r, out) = ask(vec![index.clone(), film(MAX_BYTES - index.size + 1)]);
+        assert_eq!(r.unwrap_err(), "the page is 513 MB; the limit is 512 MB");
+        assert!(!out.contains("want"), "{out}");
+        let (r, _) = ask(vec![index.clone(), film(u64::MAX), film(2)]);
+        assert!(r.unwrap_err().contains("the limit is 512 MB"));
+    }
+
+    /// Bytes that come from nowhere, `n` of them, without holding them: what a big file looks like on the stream.
+    struct Generated {
+        left: u64,
+        /// The most asked for in one read: the receiver copies through a fixed buffer, never the whole file.
+        biggest: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Read for Generated {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.biggest.set(self.biggest.get().max(buf.len()));
+            let n = buf.len().min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            for (i, b) in buf[..n].iter_mut().enumerate() {
+                *b = (self.left.wrapping_sub(i as u64) % 251) as u8;
+            }
+            self.left -= n as u64;
+            Ok(n)
+        }
+    }
+
+    /// A film over the old 50 MB limit streams through to disk: it's never in memory as a whole, only in reads of at
+    /// most 64 KB, and arrives whole and checked.
+    #[test]
+    fn a_film_past_the_old_limit_streams_to_disk() {
+        let (_d, cfg) = space();
+        const SIZE: u64 = 60 << 20;
+        let biggest = std::rc::Rc::new(std::cell::Cell::new(0));
+        let film = || Generated { left: SIZE, biggest: biggest.clone() };
+        let mut h = Sha256::new();
+        let (mut f, mut buf) = (film(), vec![0u8; 64 * 1024]);
+        loop {
+            let n = f.read(&mut buf).unwrap();
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        let sha = hex::encode(h.finalize());
+        biggest.set(0);
+        let manifest = vec![entry("index.md", MD), Entry { path: "film.mp4".into(), size: SIZE, sha256: sha.clone() }];
+        let mut head = format!("{}\n", json!({ "manifest": manifest })).into_bytes();
+        head.extend(format!("{}\n", json!({"file": "index.md", "size": MD.len()})).bytes());
+        head.extend_from_slice(MD);
+        head.extend(format!("{}\n", json!({"file": "film.mp4", "size": SIZE})).bytes());
+        // A small buffer in front, as the node's pipe gives: the film itself is never more than one read.
+        let mut input = std::io::BufReader::with_capacity(8 * 1024, std::io::Cursor::new(head).chain(film()));
+        let mut out = vec![];
+        let done = run(&req(&cfg), &mut input, &mut out).unwrap();
+        assert_eq!(done["written"], 2, "{done}");
+        let path = cfg.dir.join("2026-12-14-film/film.mp4");
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), SIZE);
+        assert_eq!(sha256_file(&path).as_deref(), Some(sha.as_str()));
+        assert!(biggest.get() <= 64 * 1024, "read {} bytes at once", biggest.get());
     }
 
     #[test]

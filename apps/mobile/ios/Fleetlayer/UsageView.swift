@@ -91,7 +91,7 @@ private struct PoolSection: View {
                     .frame(height: 56)
                     .accessibilityHidden(true)
                 }
-                if let outlook = pool.outlook {
+                if let outlook = pool.runsDry {
                     let soon = outlook.dry.timeIntervalSince(DisplayClock.now) < 6 * 3600
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(soon ? .red : .orange)
@@ -122,13 +122,10 @@ private struct PoolSection: View {
         "\(rate.formatted(.number.precision(.fractionLength(1))))% an hour"
     }
 
-    /// How long there'd be nothing, and which pace says so.
+    /// How long there'd be nothing.
     private func away(_ outlook: UsageTrend.Outlook) -> String {
-        var parts: [String] = []
-        if let gap = outlook.gapHours, gap > 0 { parts.append("Back \(hoursInWords(gap)) later") }
-        if outlook.atAverage { parts.append("at the last day's pace") }
-        let text = parts.joined(separator: ", ")
-        return text.prefix(1).uppercased() + text.dropFirst()
+        guard let gap = outlook.gapHours, gap > 0 else { return "" }
+        return "Back \(hoursInWords(gap)) later"
     }
 }
 

@@ -52,6 +52,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [A closed session resumed by its ID comes back under its old tab name, so messages to it still arrive](guides/day-to-day.md)
 - [A session can't be closed while its last message still waits on you, unless you say so](guides/day-to-day.md)
 - [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone, and stop a roll partway](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
+- [Rename a session from your phone or the dashboard: its herdr tab and its name in the fleet change together](guides/phone-app.md#renaming-a-session)
 - [Move a running session to another model from your phone or the dashboard, when one model's limits run low, or have an agent do it with `fleetlayer session model`](harnesses.md#changing-a-running-sessions-model)
 - [Run a session's slash commands (`/compact`, `/clear`) from its menu on your phone](guides/phone-app.md#running-a-sessions-slash-commands)
 - [See how many sessions are on each model beside each account's limits for it, and change several sessions' settings at once (model, context window, permission mode, effort) from one panel](dashboard.md#the-pages)
@@ -74,7 +75,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Questions in Claude Code's terminal: this session's above the prompt, every other session's one key away, answered in place](plugins/claude-code-terminal.md)
 - [Search everything your agents said, across every machine](guides/day-to-day.md#5-search-what-your-agents-did); a machine whose search index breaks rebuilds it by itself
 - [Watches: your session hears once when something happens](events.md)
-- [Any ACP agent (Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)
+- [Any ACP agent (the Antigravity CLI, Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)
 
 ### Events from outside
 
@@ -183,8 +184,10 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 - [herdr, Rex and tmux as session managers](requirements.md)
 - [Orca's agents in the fleet, in its terminals and its chat panel: their status, messages by name, sessions started and resumed in Orca's worktrees, close and interrupt from anywhere, and `fleetlayer attach` on its terminals, while you keep working in Orca](plugins/orca.md)
+- [T3 Code's threads in the fleet: their status, messages by name, Claude Code threads started in T3 Code's projects, and interrupt and settle from anywhere, while you keep working in T3 Code](plugins/t3code.md)
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
-- [Claude Code, Codex, pi, OpenCode, Gemini CLI and Cursor's CLI as agents](harnesses.md)
+- [Claude Code, Codex, pi, OpenCode, the Antigravity CLI, Gemini CLI and Cursor's CLI as agents](harnesses.md)
+- [Google's Antigravity CLI in the fleet: its status, transcripts and usage, and messages handed over when a turn ends, with nothing typed into its terminal](plugins/agy.md)
 - [Codex's approvals answered from your phone and Needs You, MCP tools and servers' forms included, and its bypass flag honoured on sessions Fleetlayer starts](plugins/codex.md#answering-its-prompts)
 - [Codex sessions started, resumed and closed like Claude Code's, kept through a restart of the node, and listed even when you started Codex by hand in a terminal](plugins/codex.md#starting-and-resuming-sessions)
 - [A machine that runs an agent's sessions without that agent's plugin says so on the Machines page, with the command that adds it](harnesses.md#setting-them-up)

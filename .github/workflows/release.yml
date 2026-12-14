@@ -36,7 +36,7 @@ jobs:
       # The commit every binary reports (`--version`, the node's hello, `/version`).
       FLEETLAYER_COMMIT: ${{ github.sha }}
       BINARIES: >-
-        fleetlayer fleetlayer-node fleetlayer-control fleetlayer-herdr fleetlayer-rex fleetlayer-orca fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries
+        fleetlayer fleetlayer-node fleetlayer-control fleetlayer-herdr fleetlayer-rex fleetlayer-orca fleetlayer-t3code fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries
         fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-gateway
         fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-questions fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-matrix fleetlayer-slack fleetlayer-approve-mac fleetlayer-cells fleetlayer-sync-server
     steps:
@@ -62,7 +62,7 @@ jobs:
         run: >
           cargo build --release --locked --target ${{ matrix.target }}
           -p fleetlayer-cli -p fleetlayer-node -p fleetlayer-control
-          -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-orca -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-acp -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-ai-auth -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-gateway -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-machines -p fleetlayer-presence -p fleetlayer-questions -p fleetlayer-mail -p fleetlayer-plane-signer -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-slack -p fleetlayer-approve-mac -p fleetlayer-cells -p fleetlayer-sync-server
+          -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-orca -p fleetlayer-t3code -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-acp -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-ai-auth -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-gateway -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-machines -p fleetlayer-presence -p fleetlayer-questions -p fleetlayer-mail -p fleetlayer-plane-signer -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-slack -p fleetlayer-approve-mac -p fleetlayer-cells -p fleetlayer-sync-server
       # A workspace of its own, built into the same target folder.
       - name: Build fleetlayer-matrix
         run: >
@@ -167,6 +167,47 @@ jobs:
           pre=""
           case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes $pre
+
+  # Fleetlayer for Chrome's store zip, uploaded to the Chrome Web Store and submitted for review
+  # (apps/chrome/scripts/store-publish.mjs; docs/chrome.md). Signed in as the store publisher's service account through
+  # workload identity federation, so no key or token is stored anywhere. Google's provider accepts only this workflow
+  # run for a v* tag in the chrome-web-store environment, by the repository's numeric ID (docs/chrome.md). Off until the repository's CWS_* variables are set,
+  # and never for a prerelease. It runs after `publish`, so the store gets only a zip the release attested.
+  chrome-store:
+    needs: [chrome, publish]
+    if: vars.CWS_PUBLISHER_ID != '' && !contains(github.ref_name, '-')
+    runs-on: ubuntu-24.04
+    environment: chrome-web-store
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chrome
+          path: dist
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        id: google
+        with:
+          workload_identity_provider: ${{ vars.CWS_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.CWS_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_scopes: https://www.googleapis.com/auth/chromewebstore
+          access_token_lifetime: 900s
+          create_credentials_file: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Upload and submit for review
+        env:
+          CWS_ACCESS_TOKEN: ${{ steps.google.outputs.access_token }}
+          CWS_PUBLISHER_ID: ${{ vars.CWS_PUBLISHER_ID }}
+        run: node apps/chrome/scripts/store-publish.mjs dist/fleetlayer-chrome-store-*.zip --submit
 
   images:
     needs: publish

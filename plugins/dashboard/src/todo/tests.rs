@@ -52,7 +52,8 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
         "no line under the heading: {o}"
     );
     assert!(o.contains(r#"<span class="todo-title">Paste the staging token</span>"#), "{o}");
-    assert!(!o.contains("ago") && !o.contains("<time"), "no times on rows: {o}");
+    // How long ago each was asked, at the end of its row (Nathan, 10 Dec, in place of none).
+    assert!(o.contains(r#"<span class="todo-age""#) && !o.contains("<time"), "short ages on rows: {o}");
     assert!(
         o.contains(r#"href="/needs-you?item=approval%2Fa1" data-kind="approvals" data-needs="" aria-current="true""#),
         "the first is open: {o}"
@@ -244,4 +245,37 @@ fn with_no_sessions_yet_the_empty_state_offers_to_start_one() {
     let f = Filter { fleet: Some((0, 0)), ..Filter::default() };
     let o = page(&[], None, None, f, Ok(()), &c);
     assert!(o.contains(r#"Nothing's running yet · <a href="/sessions/new">Start a session</a>"#), "{o}");
+}
+
+/// How long ago each thing was asked (Nathan, 10 Dec): short at the end of its row, after the asker in the open one's
+/// header, the exact time in the tooltip.
+#[test]
+fn each_row_and_the_open_one_say_how_long_ago_it_was_asked() {
+    let now = chrono_ms("2026-12-10T12:00:00Z");
+    let min = 60_000;
+    assert_eq!(short_ago(now - 20_000, now), "just now");
+    assert_eq!(short_ago(now - 5 * min, now), "5m ago");
+    assert_eq!(short_ago(now - 125 * min, now), "2h ago");
+    assert_eq!(short_ago(now - 30 * 60 * min, now), "yesterday");
+    assert!(short_ago(chrono_ms("2026-12-03T12:00:00Z"), now).ends_with("Dec"), "a day this year");
+    assert!(
+        short_ago(chrono_ms("2025-12-03T12:00:00Z"), now).ends_with("2025"),
+        "with the year when it isn't this one"
+    );
+
+    let mut x = crate::model::Session { session_id: "s7".into(), node: "studio".into(), ..Default::default() };
+    x.meta.tab = Some("release".into());
+    let sessions = vec![x];
+    let a: Approval = serde_json::from_value(json!({"id": "a1", "status": "pending", "from": "release@studio",
+        "verb": "start", "to": "deploy@edge", "createdAt": now - 125 * min, "mayDecide": true}))
+    .unwrap();
+    let approvals = vec![&a];
+    let none = |_: &str| None;
+    let c = Ctx { can_act: true, csrf: "tok", now, stepup: &none, here: "/needs-you" };
+    let o = page(&entries(&[], &approvals, &sessions), None, None, Filter::default(), Ok(()), &c);
+    assert!(
+        o.contains(r#"<span class="todo-age" data-asked=""#) && o.contains(r#"">2h ago</span></span>"#),
+        "the row: {o}"
+    );
+    assert!(o.contains(r#"</span> · <span class="todo-when" data-asked=""#), "the open one's header: {o}");
 }

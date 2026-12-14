@@ -35,7 +35,9 @@ scripts. They may be deferred: look one up by name before its first use.
 
 - **A node** is one machine, or one Unix user on a shared machine. `fleetlayer status` names yours.
 - **A session** is one agent in one tab of a session manager (a herdr tab, a session in Rex, or a tmux pane). Its address is
-  `<tab>@<node>`: `planning@laptop`. The tab name survives restarts; the harness's own session ID doesn't. When a tab
+  `<tab>@<node>`: `planning@laptop`. The tab name survives restarts; the harness's own session ID doesn't. A person can
+  rename a session from their phone or the dashboard, and then a message to the old name fails: `fleetlayer fleet`
+  shows the new one. When a tab
   name is unique in the fleet, the `@<node>` can be left out, except on a fleet whose session names are sealed (the control plane's `sealed_names`, or `names: {sealed:
   true}` in your node's node.yaml): there a bare name reaches only sessions on your own node, and a refusal saying "name its node too" means add `@<node>`. A refusal saying a node's "keys aren't anchored" means your node can't name sessions there yet: `fleetlayer identity status` lists the nodes it anchored, and `--fleet` every node's; nodes are checked at the sign-in service every ten minutes, so if `fleetlayer identity status` gives a reason (no binding: not enrolled), tell the person, since anchoring follows a key an admin confirmed there.
 - **A shared tool** is `<tool>@<node>`: `browser@laptop`, `shared-folders@laptop`.
@@ -148,7 +150,10 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 - It's **held** (exit 75, "held") when the session is paused for usage, or for a moment while it's handed what was
   held: it gets it when it carries on, normally after the accounts reset, and a newer message with the same repeat
   key replaces it. If it can't wait, start a new session for the work (`fleetlayer session start`, briefed) and leave
-  the paused one a note.
+  the paused one a note. An idle Antigravity CLI (`agy`) session on a node where typing is off holds your message too,
+  until its next turn ends: to reach agy at any time, start it as an ACP agent (`agy-acp`) instead.
+- It's also **held** when the message has to be typed into the session's terminal and its input box can't take it
+  now: its person has unsent text there, or a menu covers it. It goes in once the box is empty. Don't send it again.
 - A message from another session names its sender once, as `<tab> (<node>)`: in Claude Code, the message's sender;
   elsewhere, a first line `Message from <tab> (<node>) via Fleetlayer:`. Reply with `fleetlayer msg send --to
   '<tab>@<node>' "…"`. You may always answer a session that wrote to you in the last 24 hours.
@@ -249,7 +254,7 @@ itself); a tab name already running is refused (in herdr, so is a tab of that na
 it: close it with `herdr tab close <id>`, as the refusal says, and try again), and so is one on another node with `@`, `:`, line breaks or invisible
 characters (emoji made with zero-width joiners or variation selectors, like ✔️, count; ✅ is fine). `--model` and `--effort` (low, medium, high, xhigh, max) choose the
 agent's model and thinking effort, on start and resume; left out, the agent's own defaults. `--harness` takes
-`claude` (the default), `codex`, `pi`, `omp`, `opencode`, `cursor` or `gemini` (docs/harnesses.md says what works with
+`claude` (the default), `codex`, `pi`, `omp`, `opencode`, `cursor`, `agy` (the Antigravity CLI, which replaces Gemini CLI) or `gemini` (docs/harnesses.md says what works with
 each), or a name an ACP plugin's agents give; `fleetlayer me` lists each node's harnesses in brackets ("no terminal"
 for an ACP agent's), and a harness the target node doesn't offer is refused, with the list it does offer (with herdr, every agent kind herdr starts; under tmux or Rex, only what a harness plugin speaks for); OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. `--preset <name>` starts it the way one of that
 node's presets says (`presets:` in its node.yaml: harness, model, effort and arguments); `fleetlayer me` doesn't list

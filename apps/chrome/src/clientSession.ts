@@ -16,7 +16,7 @@
 // Modified by Fleetlayer (2026): an agent closing a tab the person gave it lets go of it; an agent's first new tab
 // closes the blank tab it was given if it never used it; a tab Chrome detached for a moment attaches again when the
 // client asks (sc-11973), and the client hears why a tab was detached; no command takes a tab to the extension's own
-// pages (sc-12017).
+// pages (sc-12017); the client can let go of a tab it holds (sc-12203).
 
 
 import { checkOwnPageCommand } from './ownOrigin';
@@ -147,6 +147,10 @@ export class ClientSession {
         if (sessionId)
           break;
         return await this._reattach(params?.tabId);
+      case 'Fleetlayer.releaseTab':
+        if (sessionId)
+          break;
+        return await this._release(params?.tabId);
       case 'Target.createTarget':
         await checkOwnPageCommand(method, params, async () => ({}));
         return await this._createTarget(params?.url, params?.background);
@@ -237,6 +241,20 @@ export class ClientSession {
       throw new Error(`No tab with given id ${tabId}.`);
     await this._attach(tabId);
     this._attachableTabIds.add(tabId);
+    return {};
+  }
+
+  // Fleetlayer (sc-12203): the node's browser bridge leaves a tab open for the person when the agent closes one it
+  // showed them or one they were using. It lets go of the tab here too, as an agent closing a tab the person gave it
+  // does: the tab is no longer this client's, its debugger detaches and it leaves the agent's group. Otherwise the tab
+  // would still be the agent's in the extension, and a restarted bridge, which no longer knows it let go, could use it.
+  private async _release(tabId: unknown): Promise<object> {
+    if (typeof tabId !== 'number')
+      throw new Error('No tab id');
+    if (this._registry.ownerOf(tabId) !== this)
+      throw new Error(`Tab ${tabId} is not owned by this client`);
+    await this._registry.release(tabId);
+    await chrome.tabs.ungroup(tabId).catch(() => {});
     return {};
   }
 

@@ -27,6 +27,9 @@ pub struct Registration {
     /// The background job this session parked its conversation as (the first characters of the job's session ID).
     #[serde(default)]
     pub parked_job_id: Option<String>,
+    /// What started it: `cli` for a terminal, `t3-code` for a T3 Code thread, and so on.
+    #[serde(default)]
+    pub entrypoint: Option<String>,
 }
 
 /// Every registration in `dir` (`<claude dir>/sessions`); files that aren't one are skipped.
@@ -50,11 +53,15 @@ pub async fn read_registrations<T: serde::de::DeserializeOwned>(dir: &std::path:
     out
 }
 
-/// What a Claude Code pane that waits for a person before it takes input shows, as a reason anyone can act on: its
-/// login screen, its first-run setup, or the folder trust question. None for anything else. Shared by the session
-/// managers that open sessions, so a start stops as soon as one of these shows instead of waiting out its time.
-pub fn waits_for_person(screen: &str) -> Option<String> {
-    let user = std::env::var("USER").unwrap_or_else(|_| "the node's user".into());
+/// The screens before Claude Code takes input that wait for a person, by kind: the names a start's refusal gives in
+/// `data.screen` (sc-12890), so an app can put it in its own words.
+pub const FIRST_RUN: &str = "first-run";
+pub const LOGIN: &str = "login";
+pub const TRUST: &str = "trust";
+
+/// Which of those screens a Claude Code pane shows, with what it is (for the first-run setup): [`LOGIN`],
+/// [`FIRST_RUN`] or [`TRUST`]. None for anything else.
+fn waiting(screen: &str) -> Option<(&'static str, &'static str)> {
     let has = |s: &str| screen.contains(s);
     let first_run = [
         ("Choose the text style", "its theme picker"),
@@ -64,24 +71,41 @@ pub fn waits_for_person(screen: &str) -> Option<String> {
         ("Detected a custom API key", "its API key question"),
     ];
     if has("Select login method") || has("Claude account with subscription") || has("/login") && has("Not logged in") {
-        return Some(format!(
-            "Claude Code isn't signed in for {user} here: it shows its login screen. Sign it in once (run claude as \
-             {user} and log in), or give this machine a Claude token (the Claude accounts guide)"
-        ));
+        return Some((LOGIN, ""));
     }
     if let Some((_, what)) = first_run.iter().find(|(m, _)| has(m)) {
-        return Some(format!(
-            "Claude Code is showing its first-run setup for {user} here ({what}), so it waits for a person: run claude \
-             once as {user} and finish it, or set \"hasCompletedOnboarding\": true in {user}'s ~/.claude.json"
-        ));
+        return Some((FIRST_RUN, what));
     }
     if has("Is this a project you created or one you trust?") || has("Do you trust the files in this folder?") {
-        return Some(format!(
-            "Claude Code asks whether to trust this folder, and waits for a person: run claude there once as {user} \
-             and trust it, or start in a folder it already trusts"
-        ));
+        return Some((TRUST, ""));
     }
     None
+}
+
+/// The kind of screen a Claude Code pane waits for a person at ([`LOGIN`], [`FIRST_RUN`] or [`TRUST`]), if it does.
+pub fn waiting_screen(screen: &str) -> Option<&'static str> {
+    waiting(screen).map(|(kind, _)| kind)
+}
+
+/// What a Claude Code pane that waits for a person before it takes input shows, as a reason anyone can act on: its
+/// login screen, its first-run setup, or the folder trust question. None for anything else. Shared by the session
+/// managers that open sessions, so a start stops as soon as one of these shows instead of waiting out its time.
+pub fn waits_for_person(screen: &str) -> Option<String> {
+    let user = std::env::var("USER").unwrap_or_else(|_| "the node's user".into());
+    Some(match waiting(screen)? {
+        (LOGIN, _) => format!(
+            "Claude Code isn't signed in for {user} here: it shows its login screen. Sign it in once (run claude as \
+             {user} and log in), or give this machine a Claude token (the Claude accounts guide)"
+        ),
+        (FIRST_RUN, what) => format!(
+            "Claude Code is showing its first-run setup for {user} here ({what}), so it waits for a person: run claude \
+             once as {user} and finish it, or set \"hasCompletedOnboarding\": true in {user}'s ~/.claude.json"
+        ),
+        _ => format!(
+            "Claude Code asks whether to trust this folder, and waits for a person: run claude there once as {user} \
+             and trust it, or start in a folder it already trusts"
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -114,6 +138,13 @@ mod tests {
         let trust = " Quick safety check: Is this a project you created or one you trust? (Like your own code, …)";
         assert!(r(trust).contains("asks whether to trust this folder"), "{}", r(trust));
         assert_eq!(super::waits_for_person("nathan@host:~$ "), None);
+        // The theme picker as Claude Code showed it on a computer where it never ran (14 Dec 2026): no numbered menu.
+        let picker = " Let's get started.\n\n Choose the text style that looks best with your terminal\n To change this \
+                      later, run /theme\n\n ❯ ✔ Auto (match terminal)\n     Dark mode\n     Light mode";
+        assert_eq!(super::waiting_screen(picker), Some(super::FIRST_RUN));
+        assert_eq!(super::waiting_screen(login), Some(super::LOGIN));
+        assert_eq!(super::waiting_screen(trust), Some(super::TRUST));
+        assert_eq!(super::waiting_screen("> \n  ? for shortcuts"), None);
         assert_eq!(super::waits_for_person("> \n  ? for shortcuts"), None, "ready for input");
     }
 }

@@ -180,7 +180,8 @@ Ask with the reason first, and only when there's something to notify about. The 
 without asking (`PushPlatform.permission`) and asks the system (`token()`, whose first call brings up its question)
 only after the person says yes to its own question: "Turn on notifications? So your agents can reach you.", with a made-up
 notification showing what one looks like (DESIGN.md: show what a notification will be before the system asks). It asks once a fleet offers a push relay (`push.relays` in `GET /v1/me`), never on a fleet that doesn't
-push. "Not now" is kept (`push.later` in its preferences), and from then on Settings offers "Turn on notifications"
+push, and only once the fleet shown has a session: someone who has just set up their first computer is asked after
+starting their first session, not between pairing and starting it (sc-12894). "Not now" is kept (`push.later` in its preferences), and from then on Settings offers "Turn on notifications"
 instead. A refusal at the system's question leaves only the system's settings, which Settings opens. The system asks
 only once, so asking with no reason spends that one chance (sc-11101).
 
@@ -204,6 +205,13 @@ and the form names the team ("everyone" for `tenant`). The person's own machines
 on a fleet of one there's nobody else, and with several people only admins read an unowned machine.
 When the control plane suggests no machine (every one with room is shared), the form picks one of the person's own or
 an unowned one with room, and otherwise none: the person chooses a shared machine themselves.
+
+Nothing needs typing (sc-12517). A control plane from sc-12518 on sends each machine's `defaultTabs` (the name a start
+with none gets, per harness) and `folderRoot`, and the empty Name and Folder fields show them as placeholders: the
+harness's next name ("claude-3"), and "New folder: ~/fleetlayer/claude-3", which follows the name typed by the control
+plane's own rule (`StartNode.folderFor`, a copy of `scratch::folder`). A start sends them blank and the computer fills
+them in. A folder typed is a path on the computer, starting with `/` or `~/`. An older control plane sends no
+defaults, and then a name and a folder are both needed, as before.
 
 The new session isn't in the fleet the moment the start answers: the pane waits for the fleet to list it (a few
 seconds at most) before opening its conversation, or the conversation would open on "This session is gone".
@@ -306,6 +314,17 @@ the session is working. A refusal is an error notice in the fleet's own words (i
 unsent text in its input box, its harness doesn't offer that model); a control plane without the route says the fleet
 can't change models yet. `core/Models.kt` (`SessionModel`, `Capabilities.Models`), `Chats.setModel`,
 `ui/SessionScreen.kt`. The made-up fleet's onboarding session offers four models and refuses one.
+
+## Renaming a session
+
+A session's menu has **Rename** (sc-12754) when its machine says the session's tab can be renamed
+(`meta.capabilities.rename`: herdr's sessions). It opens a sheet with the name filled in, and a note under the field: messages and approvals sent to the old name won't arrive. Save sends `POST
+/v1/sessions/rename` (`{to, tab}`) as the person and stays busy until the machine has renamed the tab, then closes. The
+session keeps its place on the screen, since the app follows it by its session ID. The sheet checks the name as the
+machine does (up to 64 characters, no `@` or backtick, not starting with `-`), so Save is off for a name that would be
+refused. A refusal (another session has the name, the person may not start a session by that name) shows in the
+sheet in the fleet's words. `ui/RenameSheet.kt`, `Chats.rename`; the made-up onboarding session renames, and refuses
+`docs` and `api`.
 
 ## Running a session's slash commands
 

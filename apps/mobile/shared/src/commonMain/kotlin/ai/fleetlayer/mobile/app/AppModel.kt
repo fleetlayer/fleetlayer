@@ -669,6 +669,12 @@ class AppModel(
     var asksPush: Boolean by mutableStateOf(false)
         private set
 
+    /**
+     * Whether the question shows now: [asksPush], once the fleet shown has a session (sc-12894). On a fleet just set up
+     * it would come between pairing and starting the first session, before there's anything to notify about.
+     */
+    val asksPushNow: Boolean get() = asksPush && fleet.sessions.isNotEmpty()
+
     /** What the system says about this app's notifications, as last read; null where the app doesn't get them. */
     var pushPermission: PushPermission? by mutableStateOf(null)
         private set

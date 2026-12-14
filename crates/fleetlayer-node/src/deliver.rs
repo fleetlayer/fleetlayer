@@ -750,11 +750,12 @@ pub async fn deliver(
     // carried on but is still being handed what was held gets it after those, in the order it was sent.
     if !hold.pass
         && let Some((why, n)) =
-            node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key, hold.sealed)).await
+            node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key.clone(), hold.sealed)).await
     {
         return Err(match why {
             crate::hold::Waiting::Paused(p) => held(session, &node.name, &p, n),
             crate::hold::Waiting::Draining => behind_held(n),
+            crate::hold::Waiting::ForBox => held_for_box(session, &node.name, None, n),
         });
     }
     if !queue && node.blocked_messages == crate::config::BlockedMessages::Refuse && blocked(session) {
@@ -786,6 +787,16 @@ pub async fn deliver(
         Err(_) => Some(Seen::Unsure),
     };
     node.deliveries.settle(&d.delivery_id, outcome).await;
+    // Its input box couldn't take it now (its person's text is there, or a menu): held until it can. A release that
+    // hits this stops, and holds what it has left (`release`).
+    if !hold.pass
+        && let Err(e) = &r
+        && let Some(why) = crate::act::waits_for_box(e)
+    {
+        let n = node.holds.hold_for_box(&session.session_id, d.clone(), (hold.repeat_key, hold.sealed)).await;
+        tracing::info!(session = %session.session_id, why, "a message waits for the session's input box");
+        return Err(held_for_box(session, &node.name, Some(why), n));
+    }
     match r {
         Ok(delivered) => {
             node.registry.note_turn(&session.session_id, turn_of(d, jiff::Timestamp::now())).await;
@@ -809,6 +820,32 @@ pub fn held(session: &Session, node: &str, p: &fleetlayer_protocol::link::Paused
         p.why
     );
     let data = serde_json::json!({"session": who, "until": p.until, "held": n});
+    RpcError { code: code::HELD, message, data: Some(data) }
+}
+
+/// What a sender hears when its message waits for the session's input box: why it can't be typed in now (`why`, None
+/// when it waits behind earlier ones that do), and that it goes in once the box is empty. The person's own text is
+/// never quoted to the sender.
+fn held_for_box(session: &Session, node: &str, why: Option<&str>, n: usize) -> RpcError {
+    let who = match (session.tab(), &session.meta.address) {
+        (Some(t), _) => format!("{t}@{node}"),
+        (None, Some(a)) => a.clone(),
+        _ => session.session_id.clone(),
+    };
+    let now = match why {
+        Some("typing") => format!("{who} has unsent text in its input box (its person may be writing there)"),
+        Some("menu" | "prompt") => format!("{who} is showing a prompt or menu over its input box"),
+        Some("working" | "digit_while_working") => {
+            format!("{who} is working, and its terminal takes typing only when idle")
+        }
+        Some(_) => format!("{who}'s input box can't be read right now"),
+        None => format!("earlier messages to {who} are waiting for its input box"),
+    };
+    let message = format!(
+        "{now}, so your message wasn't typed in. It's held ({n} held for it now) and goes in once its input box is \
+         empty."
+    );
+    let data = serde_json::json!({"session": who, "held": n, "waitsForBox": why.unwrap_or("behind")});
     RpcError { code: code::HELD, message, data: Some(data) }
 }
 
@@ -891,6 +928,11 @@ pub async fn release(node: &Node, session_id: String) {
             deliver(node, &session, &h.deliver, true, Hold { sealed: h.sealed, ..pass.clone() }).await
             && not_delivered(&e)
         {
+            // Its input box is taken again: this one and the rest wait for it to empty.
+            if crate::act::waits_for_box(&e).is_some() {
+                node.holds.wait_for_box(&session_id).await;
+                return;
+            }
             // a certain refusal is reported; one that may have arrived counts as handed over
             tracing::warn!(session = %session_id, "a held message couldn't be delivered: {}", e.message);
             tell_dropped(node, &session_id, 1, vec![h.deliver.from.label.clone()], "failed").await;
@@ -1012,8 +1054,10 @@ pub fn turn_of(d: &Deliver, at: jiff::Timestamp) -> ext::Turn {
 }
 
 async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Duration) -> Result<Delivered, RpcError> {
+    let may = may_type(node.typing_fallback, &node.harnesses, session.meta.harness.as_deref());
+    let typing = may && session.manager.is_some();
     if let Some(h) = &session.harness_plugin {
-        match try_plugin(node, h, d, within).await {
+        match try_plugin(node, h, &marked(d, typing), within).await {
             // Only a running session without a usable channel is typed into. A harness that says the session has
             // gone (NOT_HERE) means its terminal may be a plain shell now, where typed text would run as commands.
             Err(e) if e.code == code::NO_CHANNEL => {
@@ -1022,7 +1066,7 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
             other => return other,
         }
     }
-    if !node.typing_fallback {
+    if !may {
         return Err(RpcError::not_here(format!(
             "session {} has no messaging channel now, and typing into its terminal is off on {} (typing_fallback)",
             session.session_id, node.name
@@ -1031,6 +1075,16 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
     let Some(m) = &session.manager else {
         return Err(RpcError::not_here(format!("no plugin runs session {}", session.session_id)));
     };
+    // A manager that reads screens and presses keys: typed only into an input box the node can read, never over its
+    // person's own text (`act/typed.rs`). Others deliver through their app's own API (Orca, T3 Code).
+    if let Some(p) = node.plugin(m)
+        && p.roles().await.session_manager.is_some_and(|r| r.keys)
+    {
+        let peer =
+            p.peer().await.ok_or_else(|| RpcError::new(code::NO_CHANNEL, format!("plugin {m} isn't running")))?;
+        // Boxed: typing's future is large, and every request the node handles would carry it on its stack.
+        return Box::pin(crate::act::type_message(node, &peer, session, &d.text, within)).await;
+    }
     // The manager by the ID it knows (a session a harness named by its pane is still `@<pane>` to it).
     if session.manager_id.is_some() {
         let mut d = d.clone();
@@ -1038,6 +1092,35 @@ async fn put_in_front(node: &Node, session: &Session, d: &Deliver, within: Durat
         return try_plugin(node, m, &d, within).await;
     }
     try_plugin(node, m, d, within).await
+}
+
+/// `d` as its harness plugin gets it: marked when the node may type it in instead ([`ext::MAY_TYPE_META`]).
+/// A key the request already carried is taken out where the node may not type it in.
+fn marked(d: &Deliver, typing: bool) -> std::borrow::Cow<'_, Deliver> {
+    let carried = d.meta.as_ref().is_some_and(|m| m.get(ext::MAY_TYPE_META).is_some());
+    if !typing && !carried {
+        return std::borrow::Cow::Borrowed(d);
+    }
+    let mut d = d.clone();
+    let meta = d.meta.get_or_insert_with(|| serde_json::json!({}));
+    if let Some(m) = meta.as_object_mut() {
+        if typing {
+            m.insert(ext::MAY_TYPE_META.into(), true.into());
+        } else {
+            m.remove(ext::MAY_TYPE_META);
+        }
+    }
+    std::borrow::Cow::Owned(d)
+}
+
+/// Whether a message may be typed into a session of `harness`: its `harnesses:` entry's `typing`, else the node's
+/// `typing_fallback`.
+fn may_type(
+    fallback: bool,
+    harnesses: &std::collections::BTreeMap<String, crate::config::HarnessConfig>,
+    harness: Option<&str>,
+) -> bool {
+    harness.and_then(|h| harnesses.get(h)).and_then(|h| h.typing).unwrap_or(fallback)
 }
 
 async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) -> Result<Delivered, RpcError> {
@@ -1052,6 +1135,39 @@ async fn try_plugin(node: &Node, plugin: &str, d: &Deliver, within: Duration) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A harness's own `typing` wins over the node's `typing_fallback`, either way; without one, the node's applies.
+    #[test]
+    fn a_harness_can_turn_typing_on_or_off_for_its_sessions() {
+        let entry = |typing| crate::config::HarnessConfig { typing, ..Default::default() };
+        let harnesses: std::collections::BTreeMap<_, _> = [
+            ("agy".to_string(), entry(Some(true))),
+            ("pi".to_string(), entry(Some(false))),
+            ("x".to_string(), entry(None)),
+        ]
+        .into();
+        assert!(may_type(false, &harnesses, Some("agy")));
+        let d: Deliver = serde_json::from_value(serde_json::json!({"sessionId": "s", "address": "", "deliveryId": "d",
+            "kind": "message", "from": {"label": "a@n"}, "text": "hi",
+            "_meta": {"fleetlayer.dev/outsideData": {"token": "t"}}}))
+        .unwrap();
+        assert!(
+            marked(&d, false).meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(),
+            "unmarked where it may not"
+        );
+        let m = marked(&d, true);
+        assert_eq!(m.meta.as_ref().unwrap()[ext::MAY_TYPE_META], true, "marked where it may");
+        assert_eq!(m.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t", "keeping its other _meta");
+        let mut forged = d.clone();
+        forged.meta.as_mut().unwrap()[ext::MAY_TYPE_META] = true.into();
+        let cleaned = marked(&forged, false);
+        assert!(cleaned.meta.as_ref().unwrap().get(ext::MAY_TYPE_META).is_none(), "a carried key is taken out");
+        assert_eq!(cleaned.meta.as_ref().unwrap()["fleetlayer.dev/outsideData"]["token"], "t");
+        assert!(!may_type(true, &harnesses, Some("pi")));
+        assert!(!may_type(false, &harnesses, Some("x")));
+        assert!(may_type(true, &harnesses, Some("claude")));
+        assert!(!may_type(false, &harnesses, None));
+    }
 
     /// A send by tab name to a session that ended moments ago waits for one running in that tab again (a close and a
     /// resume, sc-8584), and one that ended a while ago is refused at once, saying how and when (sc-8584).

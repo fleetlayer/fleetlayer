@@ -124,7 +124,7 @@ person it names (`POST /v1/sessions/resume`
 `{node, sessionId}`): checked as their `start` on `<sessionId>@<node>`, rate-limited the same
 way, and audited as them. They stop a session's turn (`POST /v1/sessions/interrupt` `{to}`, the person's Esc) and have
 it read its queued messages now (`POST /v1/sessions/send-now`), empty its input line (`POST
-/v1/sessions/clear-input`), send a message of theirs held there as it stands (`POST /v1/sessions/send-anyway`), run one of its slash commands (`POST /v1/sessions/command`) and move it to another model (`POST /v1/sessions/model`), checked as that person's `attach`: what they could do at its terminal. An agent or a service moves a session to another model as its `close` (above), and stops its turn or presses send now with `interrupt` on the session, asked for each press by
+/v1/sessions/clear-input`), send a message of theirs held there as it stands (`POST /v1/sessions/send-anyway`), run one of its slash commands (`POST /v1/sessions/command`) and move it to another model (`POST /v1/sessions/model`), checked as that person's `attach`: what they could do at its terminal. A person renames a session's tab (`POST /v1/sessions/rename`) as their `close` on it and their `start` on the new name: rules are decided by a session's name, so renaming a session to `deploy` would otherwise bring it the rules written for `deploy@<node>`. An agent or a service moves a session to another model as its `close` (above), and stops its turn or presses send now with `interrupt` on the session, asked for each press by
 default (the person sees `press Esc in review@home to stop its turn`), and the node presses nothing while a prompt
 or menu shows, or (in Claude Code) someone is typing.
 

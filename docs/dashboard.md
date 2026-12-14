@@ -90,7 +90,8 @@ own address as before:
 - **Needs you**: everything waiting on you, in one list in the order it was asked, with its number in the sidebar: the
   questions agents asked without stopping and the steps they left for you (`fleetlayer ask`, `--done`,
   [fleetlayer-questions](plugins/questions.md)), sessions stopped on a harness question or permission prompt, and
-  requests waiting for your approval ([Approvals](approvals.md)). Each row is a title and who asked; the selected one
+  requests waiting for your approval ([Approvals](approvals.md)). Each row is a title, who asked and how long ago ("5m ago", "yesterday", "3 Dec"; the exact time
+  when you point at it), kept current by the live updates; the selected one
   opens beside the list (on a phone, on its own) at once, with no wait, with the card that answers it. A bar above the
   list filters it: All, Questions, Tasks (steps for you to do) or Approvals, and Anywhere, Away from desk or At my
   desk, from where each question's agent said it can be done and what it needs (Touch ID, 1Password, a passkey, the
@@ -152,7 +153,7 @@ own address as before:
   ends the conversation, a card you scroll to like any message, answered there as on the phone: the command or tool it asks to run with its menu (a refusal
   can say what to do instead), each question of a form with its options, previews and "Type something", or the plan
   to approve or say what to change. The session's name and status stay at the top of the window, the message box at
-  the bottom. Its summary, folder, session ID, handoffs, Share, Model, Commands and Restart are under Details, at the right of its name.
+  the bottom. Its summary, folder, session ID, handoffs, Share, Model, Commands, Name (rename its tab, for a session manager that renames tabs) and Restart are under Details, at the right of its name.
   A Claude Code session's model shows beside its status. Model moves it to another one (Opus, Fable, Sonnet or
   Haiku) for that session only, while it's idle or working, for when one model's limits run low; Commands runs
   `/compact` or `/clear` in it.

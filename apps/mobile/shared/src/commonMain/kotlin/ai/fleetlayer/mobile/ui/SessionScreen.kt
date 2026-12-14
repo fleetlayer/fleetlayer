@@ -151,6 +151,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     var sharingShown by remember { mutableStateOf(false) }
     val secrets = remember(session.id, model.client, model.approvals?.enrolment) { model.secretSender(session) }
     var secretShown by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
     // What a Restart from the menu did, shown for a few seconds (sc-10353).
     var restartSaid by remember(session.id) { mutableStateOf<String?>(null) }
     // The models on offer, open from the menu; and how a change went: on its way, done, or why not (sc-10673).
@@ -167,6 +168,10 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
         sharing?.load()
         if (startPage == "share" && sharing?.mayShare == true) sharingShown = true
         if (startPage == "secret" && secrets != null) secretShown = true
+    }
+    // The pictures' Rename sheet (`-demoPage rename`), once the session's machine says it renames.
+    LaunchedEffect(session.capabilities?.rename) {
+        if (startPage == "rename" && session.capabilities?.rename == true) renaming = true
     }
     // Raised to bring the list back to the newest message; a search's hit to bring into view.
     var jump by remember { mutableStateOf(0) }
@@ -261,6 +266,9 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                             if (secrets != null) add(MenuItem("Send a secret", Symbols.lockFill) { secretShown = true })
                             if (standing !is Standing.Ended && session.running && session.capabilities?.model != null) {
                                 add(MenuItem(session.model?.let { "Model: ${it.name}" } ?: "Model") { choosingModel = true })
+                            }
+                            if (standing !is Standing.Ended && session.running && session.capabilities?.rename == true) {
+                                add(MenuItem("Rename", Symbols.pencil) { renaming = true })
                             }
                             if (standing !is Standing.Ended && session.running && session.capabilities?.commandList?.isNotEmpty() == true) {
                                 add(MenuItem("Commands") { choosingCommand = true })
@@ -377,6 +385,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     looking?.let { ToolDetail(session, agent, it, user) { looking = null } }
     if (sharingShown && sharing != null) ShareSheet(sharing) { sharingShown = false }
     if (secretShown && secrets != null) SecretSheet(session, secrets) { secretShown = false }
+    if (renaming) RenameSheet(session, { tab -> chats.rename(session, tab) }) { renaming = false }
 
     // A search's hit: its conversation (a subagent's, if it's there), older pages until the hit's line is held, then
     // the row it's in, brought into view.

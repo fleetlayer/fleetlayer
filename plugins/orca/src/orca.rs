@@ -1293,7 +1293,7 @@ mod tests {
             session_id: None,
             host: None,
         };
-        let reg = |pid, id: &str| Registration { pid, session_id: id.into(), parked_job_id: None };
+        let reg = |pid, id: &str| Registration { pid, session_id: id.into(), parked_job_id: None, entrypoint: None };
         let at = |pane: &str, handle: &str| Place {
             pane_key: Some(pane.into()),
             handle: Some(handle.into()),

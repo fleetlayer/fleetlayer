@@ -134,7 +134,9 @@ What each line is for:
   is still running, and the agent hears so at its next call. These stay open: a tab the agent showed you with
   `browser_focus` and hasn't touched since, one you clicked or typed in since it last did, one you hold from your
   phone, and one the agent is recording. A tab of yours that you gave an agent leaves its group instead of closing.
-  The same tabs stay when a session ends and `on_close` closes the rest, for you to finish.
+  The same tabs stay when a session ends and `on_close` closes the rest, for you to finish. A tab left open that way
+  leaves the agent's group and is no longer the agent's, so it stays yours after the node restarts. The agent can
+  use it again only if you give it back.
   `FLEETLAYER_BROWSER_CLOSE_IDLE_TABS: "60"` in the browser tool's `env:` sets the minutes, and `"0"` turns it off.
 - **Nothing runs until it's used:** a session connects at launch whether or not it will use the browser. The
   node answers a new connection from what Playwright MCP answered last time (kept in
@@ -399,7 +401,8 @@ Fleetlayer's browser bridge enforces it, in the path between Playwright and its 
 - When the tab itself goes there (a link clicked, a redirect, an address you typed into a tab in the agent's group),
   it shows a Fleetlayer page saying why, with the address to open in a tab of your own, in place of Chrome's bare
   "This page has been blocked by Chrome" (`ERR_BLOCKED_BY_CLIENT`). The bridge writes that page itself: nothing
-  reaches the service, and the page runs no script.
+  reaches the service, and the page runs no script. The agent can read that page, so it hears why at once. The usual
+  cause is a site whose sign-in in your browser has expired, which sends the tab to the sign-in service.
 - A tab that's already on one of those pages (one you gave the agent, or one restored by Back) takes no clicks or
   typing, runs no script, and gives no snapshot or screenshot until it's somewhere else.
 - A request to go there (`browser_navigate`, a new tab) is refused at once. The agent is told why: those pages are

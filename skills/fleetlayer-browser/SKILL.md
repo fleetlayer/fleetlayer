@@ -97,7 +97,8 @@ or passkey)", and an earlier ordinary approval doesn't count.
   back, as you left them: carry on. The call that was running when the link dropped failed; make it again.
 - **A tab you haven't used for 30 minutes closes by itself,** even while your session runs, and your next browser
   call says so: open the page again if you still need it. A tab you showed the person with `browser_focus` stays open
-  until you act in it again, and so does one they're using; those also stay when your tabs close at the end. Close a
+  until you act in it again, and so does one they're using; those also stay when your tabs close at the end. Once you
+  close such a tab it's the person's: you can't use it again unless they hand it back. Close a
   tab yourself as soon as you've finished in it, unless the person still has something to do there.
 - **"Target page, context or browser has been closed" or "No open pages available":** read what Fleetlayer added
   under the error.
@@ -122,8 +123,9 @@ or passkey)", and an earlier ordinary approval doesn't count.
   control plane, the sign-in service or the dashboard. There you'd be acting as the person on Fleetlayer itself
   (approving requests, adding devices). A call there fails with "Fleetlayer refused this: it's one of the fleet's own
   control pages…" or `ERR_BLOCKED_BY_CLIENT` with that note. A link or redirect that takes your tab there leaves it
-  on a page telling the person why, and your next call in that tab is refused: go back or use another tab for
-  anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
+  on Fleetlayer's page saying why, which you can read. Most often a site sent you to sign in because its sign-in in
+  this browser has expired. Only the person signs in: ask them to open the site in a tab of their own, then try
+  again. Go back or use another tab for anything else. Tell your person what you wanted to do there and let them do it. Never try another route: another tab, a redirect, a copy of the page, the API with their cookies.
 - **Your own dev server on the same machine is refused too, under that machine's refused name.** The guard refuses a
   name on every port, because cookies ignore ports: a page on another port would get the person's dashboard sign-in.
   Open your server under a name the dashboard never uses, which has its own cookies: `http://10-0-0-5.nip.io:4330/`

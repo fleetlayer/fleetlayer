@@ -713,6 +713,7 @@ impl Registry {
             Role::Harness => self.take_names(plugin, &list, &mut sessions),
         }
         let listed: std::collections::HashSet<String> = list.iter().map(|i| i.session_id.clone()).collect();
+        let new: Vec<String> = listed.iter().filter(|id| !sessions.contains_key(*id)).cloned().collect();
         for info in list {
             let meta = meta_of(&info);
             let entry = sessions.entry(info.session_id.clone()).or_insert_with(|| Session {
@@ -862,6 +863,7 @@ impl Registry {
         });
         self.prune_aliases(&sessions);
         sessions.values_mut().for_each(settle_refused);
+        new.iter().for_each(|id| note_tab_taken(plugin, &sessions, id));
         drop(sessions);
         self.emit(Change::Reset);
         repaired
@@ -951,6 +953,7 @@ impl Registry {
         let meta: SessionMeta = ext::get_meta(u.meta.as_ref(), meta_key::SESSION).ok().flatten().unwrap_or_default();
         let session_id = &self.named(session_id);
         let mut sessions = self.sessions.write().await;
+        let inserted = !sessions.contains_key(session_id.as_str());
         let s = match sessions.get_mut(session_id) {
             Some(s) => s,
             None if meta.harness.is_some() && meta.address.is_some() => {
@@ -1007,6 +1010,9 @@ impl Registry {
             s.updated_at = u.updated_at;
         }
         let session = Box::new(s.clone());
+        if inserted {
+            note_tab_taken(plugin, &sessions, session_id);
+        }
         drop(sessions);
         self.emit(Change::Updated { session });
         true
@@ -1543,6 +1549,28 @@ impl Registry {
 
 /// A session at a start-up screen (its prompt read off the screen) waits for its person: blocked, though its manager
 /// may see an agent idle at a menu (Codex's hooks review, Gemini CLI's sign-in).
+/// Log a new entry whose tab another running session already holds: two entries under one name split its messages and
+/// check-ins between them (sc-12859), and nothing else says which plugin listed the second one, or where.
+fn note_tab_taken(plugin: &str, sessions: &BTreeMap<String, Session>, id: &str) {
+    let Some(new) = sessions.get(id) else { return };
+    let Some(tab) = new.tab().filter(|t| !fleetlayer_protocol::ext::reserved_session_tab(t)) else { return };
+    for (other_id, other) in sessions.iter().filter(|(o, s)| *o != id && s.running() && s.tab() == Some(tab)) {
+        tracing::warn!(
+            %tab,
+            %plugin,
+            session = %id,
+            address = ?new.meta.address,
+            harness = ?new.meta.harness,
+            running = new.running(),
+            holder = %other_id,
+            holder_address = ?other.meta.address,
+            holder_manager = ?other.manager,
+            holder_harness_plugin = ?other.harness_plugin,
+            "a new session entry has a tab another running session holds"
+        );
+    }
+}
+
 fn startup_blocks(s: &mut Session) {
     let shown = s.meta.blocked_prompt().filter(|p| p.kind == PromptKind::Startup && p.source == "screen").map(|p| p.at);
     if let Some(at) = shown

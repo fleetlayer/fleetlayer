@@ -215,13 +215,14 @@ private fun AddsALinkedFleet(model: AppModel) {
 
 /**
  * Asks about notifications once a fleet offers them and the system hasn't asked yet (sc-11101): the reason first, and
- * the system's own question only after Allow. `-demoPage notifications` shows it for the screenshots.
+ * the system's own question only after Allow, and only once the fleet shown has a session ([AppModel.asksPushNow]).
+ * `-demoPage notifications` shows it for the screenshots.
  */
 @Composable
 private fun AsksForNotifications(model: AppModel, shown: Boolean) {
     val startPage = LocalStartPage.current
     var picture by remember { mutableStateOf(startPage == "notifications") }
-    if (!shown || !(model.asksPush || picture)) return
+    if (!shown || !(model.asksPushNow || picture)) return
     Ask(
         "Turn on notifications?",
         "So your agents can reach you.",

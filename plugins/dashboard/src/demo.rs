@@ -41,7 +41,7 @@ fn now_ms() -> i64 {
 }
 
 /// What every made-up session can do from elsewhere, as a Claude Code session's node says: pictures and files with a
-/// message, and its prompts answered.
+/// message, its prompts answered, and its tab renamed (herdr's).
 fn capabilities() -> Value {
     json!({"say": {"multiline": true, "whileWorking": "queue",
             "pictures": {"max": 4, "maxBytes": 5242880, "totalBytes": 8388608, "types": ["image/png", "image/jpeg"]},
@@ -52,7 +52,8 @@ fn capabilities() -> Value {
             {"command": "/compact", "description": "Summarise the conversation so far to free up context"},
             {"command": "/clear", "description": "Start a new conversation in this session"}],
         "model": {"models": [{"value": "opus", "name": "Opus"}, {"value": "fable", "name": "Fable"},
-            {"value": "sonnet", "name": "Sonnet"}, {"value": "haiku", "name": "Haiku"}]}})
+            {"value": "sonnet", "name": "Sonnet"}, {"value": "haiku", "name": "Haiku"}]},
+        "rename": true})
 }
 
 /// The Leases page's rows (sc-10266): the build server's two holders and three in line, a merge queue for main, and a
@@ -1239,7 +1240,8 @@ fn trend(now: i64) -> Value {
         "now": iso(now), "since": iso(since), "accounts": out_accounts,
         "fleets": {"claude": {"accounts": 3, "capacity": 300.0, "left": left, "ratePerHour": round2(r),
             "avgPerHour": round2(avg), "nextResetAt": iso(now + 20 * hour),
-            "atAvg": match (dry, back) {
+            "pacePerHour": round2(avg), "basis": "the last 3 days' pace",
+            "outlook": match (dry, back) {
                 (Some(d), Some(b)) => {
                     let gap = (b - d) as f64 / hour as f64;
                     json!({"dryAt": iso(d), "backAt": iso(b), "gapHours": round2(gap),
@@ -1247,7 +1249,6 @@ fn trend(now: i64) -> Value {
                 }
                 _ => Value::Null,
             },
-            "atRate": Value::Null,
             "tokensPerHour": (r * tokens_per_pt).round(), "avgTokensPerHour": (avg * tokens_per_pt).round(),
             "costPerHour": round2(r * dollars_per_pt), "avgCostPerHour": round2(avg * dollars_per_pt),
             "apiCostToNextReset": round2(avg * dollars_per_pt * 20.0),

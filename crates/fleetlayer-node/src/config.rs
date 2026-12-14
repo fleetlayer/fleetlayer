@@ -329,6 +329,10 @@ pub struct HarnessConfig {
     /// Default: Fleetlayer's list for the harness (Claude Code's `opus`, `fable`, `sonnet`, `haiku`); none for the others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
+    /// Whether a message to this harness's session with no messaging channel is typed into its terminal. Default: the
+    /// node's `typing_fallback`. Lets a machine that turns typing off keep it for one harness that has no channel yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typing: Option<bool>,
 }
 
 /// A named way to start a session (`presets:`): its harness, and the model, effort and extra arguments it runs with.

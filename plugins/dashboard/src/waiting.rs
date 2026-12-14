@@ -41,11 +41,8 @@ pub(crate) fn with_counts(page: String, n: Counts) -> String {
     if n.waiting > 0 {
         let w = n.waiting;
         let label = if w > 99 { "99+".to_string() } else { w.to_string() };
-        page = page.replacen(
-            r#"<body class="app" data-waiting="0">"#,
-            &format!(r#"<body class="app" data-waiting="{w}">"#),
-            1,
-        );
+        // The body's attribute alone, whatever else the body carries (framed, the assets' build).
+        page = page.replacen(r#" data-waiting="0">"#, &format!(r#" data-waiting="{w}">"#), 1);
         page = page.replacen("<title>", &format!("<title>({label}) "), 1);
     }
     page
