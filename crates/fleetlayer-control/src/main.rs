@@ -58,6 +58,7 @@ mod notifications;
 mod notify;
 mod outside_agents;
 mod outside_inbox;
+mod outside_waiting;
 mod overflow;
 mod pages;
 mod pair_asks;
@@ -1317,6 +1318,7 @@ async fn main() -> anyhow::Result<()> {
             tokio::spawn(streams::run_recheck(app.clone()));
             tokio::spawn(checkpoint::run(app.db.clone()));
             tokio::spawn(status::prune_events(app.clone()));
+            tokio::spawn(outside_waiting::run(app.clone()));
             tokio::spawn(status::resume_pending(app.clone()));
             push::start(app.clone());
             tokio::spawn(watches::run(app.clone()));

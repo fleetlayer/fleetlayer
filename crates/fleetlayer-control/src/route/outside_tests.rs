@@ -250,6 +250,20 @@ async fn another_tenants_machine_named_like_a_label_keeps_its_messages() {
     assert!(crate::outside_inbox::read(&app.db, &theirs.id, 0).await.unwrap().is_empty());
     crate::acl::log_message(&app.db, "default", "kiwi@muse", "review@home").await.unwrap();
     assert!(crate::acl::replying(&app.db, "default", "review@home", "kiwi@muse").await.unwrap());
+
+    // The other tenant's rules and the outside agents' own cap never bind this tenant's session (hosted audit).
+    crate::authz::store(
+        &app.db,
+        &other,
+        "version: 2\ndefault: allow\nask: []\nlimits:\n  - { who: kiwi@muse, messages_per_hour: 1 }\n",
+    )
+    .await
+    .unwrap();
+    assert!(!crate::authz::untrusted(&app, "default", "kiwi@muse").await);
+    assert!(crate::authz::untrusted(&app, &other, "kiwi@muse").await);
+    for n in 0..crate::authz::OUTSIDE_AGENT_PER_HOUR + 2 {
+        assert!(crate::authz::within_limits(&app, "default", "kiwi@muse", "review@home").await.is_ok(), "message {n}");
+    }
 }
 
 /// Rules for single sessions decide an answer: a session whose `only` list leaves the outside agent out can't answer
@@ -285,4 +299,77 @@ async fn a_send_that_never_finished_can_be_retried() {
     sqlx::query("UPDATE outside_sent SET at = ?").bind(old).execute(&app.db).await.unwrap();
     assert_eq!(crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "hi", Some("s1")).await.unwrap(), id);
     assert_eq!(deliveries(&home).await.len(), 2, "decided and handed over again, under the same delivery ID");
+}
+
+/// A message to a session that isn't running waits for it (sc-12802), and is delivered once the session runs. Decided
+/// again then: a rule taken away while it waits stops it, and the agent's inbox says so. A replay of a waiting message
+/// under its own ID delivers nothing more.
+#[tokio::test]
+async fn a_message_waits_for_its_session_and_is_decided_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (app, home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    crate::db::upsert_session(
+        &app.db,
+        "default",
+        "home",
+        &serde_json::json!({"sessionId": "s-review", "meta": {"tab": "review"}}),
+    )
+    .await
+    .unwrap();
+    home.asleep.store(true, SeqCst);
+    let id = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "strap?", Some("w1")).await.unwrap();
+    assert!(crate::outside_waiting::is_waiting(&app.db, &id).await);
+    assert_eq!(crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "strap?", Some("w1")).await.unwrap(), id);
+    crate::outside_waiting::round(&app).await.unwrap();
+    assert!(crate::outside_waiting::is_waiting(&app.db, &id).await, "still asleep");
+
+    home.asleep.store(false, SeqCst);
+    let before = deliveries(&home).await.len();
+    crate::outside_waiting::round(&app).await.unwrap();
+    assert!(!crate::outside_waiting::is_waiting(&app.db, &id).await);
+    assert_eq!(deliveries(&home).await.len(), before + 1, "delivered once it runs");
+    send(&app, "default", "home", answer("review", "kiwi@muse", Some(&id), "shipped")).await.unwrap();
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_waiting").await, 0);
+
+    // A rule taken away while a message waits: never delivered, and the agent hears why.
+    home.asleep.store(true, SeqCst);
+    let id2 = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "and the band?", None).await.unwrap();
+    assert!(crate::outside_waiting::is_waiting(&app.db, &id2).await);
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    home.asleep.store(false, SeqCst);
+    let before = deliveries(&home).await.len();
+    crate::outside_waiting::round(&app).await.unwrap();
+    assert_eq!(deliveries(&home).await.len(), before, "the policy said no this time");
+    let inbox = crate::outside_inbox::read(&app.db, &kiwi.id, 0).await.unwrap();
+    let last = inbox.last().unwrap();
+    assert_eq!(last["from"], "fleetlayer");
+    assert_eq!(last["inReplyTo"], id2.as_str());
+    assert!(last["text"].as_str().unwrap().contains("any more"), "{last}");
+}
+
+/// Waiting is bounded: five messages for one session, twenty for one agent; past that the agent is told to try later.
+/// A message waiting longer than a day expires, with a line in the inbox.
+#[tokio::test]
+async fn waiting_is_bounded_and_expires() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (app, home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    home.asleep.store(true, SeqCst);
+    for n in 0..crate::outside_waiting::PER_TARGET {
+        crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", &format!("m{n}"), None).await.unwrap();
+    }
+    let e = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "one more", None).await.unwrap_err();
+    assert!(e.contains("try later"), "{e}");
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_waiting").await, crate::outside_waiting::PER_TARGET);
+
+    sqlx::query("UPDATE outside_waiting SET until = 0").execute(&app.db).await.unwrap();
+    crate::outside_waiting::round(&app).await.unwrap();
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_waiting").await, 0);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_sent WHERE state = 'expired'").await, 5);
+    let inbox = crate::outside_inbox::read(&app.db, &kiwi.id, 0).await.unwrap();
+    assert_eq!(inbox.len(), 5);
+    assert!(inbox[0]["text"].as_str().unwrap().contains("within a day"), "{}", inbox[0]);
 }
