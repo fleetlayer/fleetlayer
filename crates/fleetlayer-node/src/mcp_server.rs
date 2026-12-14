@@ -372,7 +372,7 @@ fn plan(name: &str, a: &Args, caller: &Value) -> Result<Plan, String> {
                 .find_map(|v| v.as_str().filter(|t| !t.trim().is_empty()))
                 .ok_or("text is required")?;
             let params = json!({"to": to, "text": text, "why": a.s("why"), "queue": a.b("queue"),
-                "untrusted": a.b("untrusted"), "caller": caller});
+                "untrusted": a.b("untrusted"), "replyTo": a.s("reply_to"), "caller": caller});
             local("_fleetlayer.dev/message/send", params, Shape::Delivered(to))
         }
         "sessions" => {

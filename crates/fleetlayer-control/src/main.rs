@@ -57,6 +57,7 @@ mod node_tokens;
 mod notifications;
 mod notify;
 mod outside_agents;
+mod outside_inbox;
 mod overflow;
 mod overflow_cap;
 mod pages;
@@ -1036,6 +1037,13 @@ enum OutsideAgentCommand {
     Remove { address: String },
     /// Every outside agent, with its person and title. Keys are never shown again.
     List,
+    /// The answers waiting in an outside agent's inbox, oldest first (kept 14 days).
+    Inbox {
+        address: String,
+        /// Only answers after this one (an answer's number, as listed).
+        #[arg(long, default_value_t = 0)]
+        after: i64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1851,6 +1859,27 @@ async fn main() -> anyhow::Result<()> {
                         a.owner,
                         a.title,
                         node_tokens::when(a.created_at)
+                    );
+                }
+                Ok(())
+            }
+            OutsideAgentCommand::Inbox { address, after } => {
+                let agent = outside_agents::get(&db, t, &address)
+                    .await?
+                    .ok_or_else(|| anyhow::anyhow!("no outside agent is {address}"))?;
+                let answers = outside_inbox::read(&db, &agent.id, after).await?;
+                if answers.is_empty() {
+                    println!("No answers waiting for {address}.");
+                }
+                for a in &answers {
+                    let to = a["inReplyTo"].as_str().map(|m| format!(", answering {m}")).unwrap_or_default();
+                    println!(
+                        "#{} {} from {} ({}){to}\n{}\n",
+                        a["id"],
+                        node_tokens::when(a["at"].as_i64().unwrap_or_default()),
+                        a["from"].as_str().unwrap_or_default(),
+                        a["fromTitle"].as_str().unwrap_or_default(),
+                        a["text"].as_str().unwrap_or_default()
                     );
                 }
                 Ok(())
@@ -3410,7 +3439,7 @@ fn reads_only(c: &Command) -> bool {
             | Command::Node { command: NodeCommand::List }
             | Command::Role { command: RoleCommand::List }
             | Command::Endpoint { command: EndpointCommand::List }
-            | Command::OutsideAgent { command: OutsideAgentCommand::List }
+            | Command::OutsideAgent { command: OutsideAgentCommand::List | OutsideAgentCommand::Inbox { .. } }
             | Command::Token { command: TokenCommand::List }
             | Command::Device { command: DeviceCommand::List { .. } }
             | Command::Signin { command: SigninCommand::Tokens }

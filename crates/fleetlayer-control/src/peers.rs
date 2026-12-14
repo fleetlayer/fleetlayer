@@ -1809,6 +1809,7 @@ pub(crate) mod tests {
             queue: false,
             repeat_key: None,
             address: None,
+            reply_to: None,
         }
     }
 

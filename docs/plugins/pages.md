@@ -96,6 +96,8 @@ change.
 
 - HTML and CSS only: no `<script>`, no `on…=` attributes, no `javascript:` links. The frame has no `allow-scripts`
   and the file is served with a policy that forbids scripts, so nothing would run anyway.
+- No `rel="opener"` on a link. A link opens a new tab without a way back to the page unless it asks for one, and with
+  it the site it opens could replace the mock-up in its frame.
 - Its own files (CSS, images, fonts) by relative path from the page's folder. Nothing from other sites.
 - A `<title>`: it's the page's title in the list. `<meta name="description" content="…">` is its summary.
 - `<meta name="fleetlayer-session" content="review@server">` names who made it, for its chat. A mock-up's
@@ -127,7 +129,8 @@ the page:
   pushed it, so nobody can chat about the page (unless it says `chat: off`);
 - an image or link to a file that isn't in the folder, or a path that points outside the space's folder;
 - raw HTML in Markdown (shown as text);
-- in `index.html`: a script, an `on…=` attribute, a `javascript:` link, or a file from another site;
+- in `index.html`: a script, an `on…=` attribute, a `javascript:` link, a `rel="opener"` link, or a file from another
+  site;
 - an image over 5 MB (audio and video have no cap);
 - neither `index.md` nor `index.html` in the folder.
 
@@ -582,7 +585,8 @@ control plane can push, whether or not it has the vault.
   (`signing-qa`), or `--name`. A first push makes `<today>-<name>/`. `--new` starts a fresh dated folder.
 - **Left out:** hidden (`.`) and private (`_`) files, `node_modules`, and symbolic links. Up to 200 files and 512 MB
   in all, so a 250 MB film fits with its notes. Every machine on the way passes the bytes on as they arrive, so a big
-  push takes disk on the pages node but no extra memory anywhere.
+  push takes disk on the pages node but no extra memory anywhere. A push is refused when the files it sends wouldn't
+  leave 1 GB free on that node's disk.
   A [static site](#a-static-site) (a `.nojekyll` at its top) sends that file and its `_` files too.
 - **It prints the page's problems** (a missing image, no title), the same ones the page shows.
 - **Who may push:** it's a `write` on `page:<space>/<name>`, checked by the control plane and recorded in the audit

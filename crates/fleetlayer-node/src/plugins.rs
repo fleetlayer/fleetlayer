@@ -859,6 +859,7 @@ impl Handler for FromPlugin {
                         subkind: m.subkind.clone(),
                         queue: !m.refuse_if_blocked,
                         repeat_key: m.repeat_key.clone(),
+                        reply_to: None,
                     };
                     // plugins wait 20 to 30 seconds for this answer: nothing here outlasts that (sc-9944)
                     let budget = crate::deliver::SHORT_SEND_BUDGET;

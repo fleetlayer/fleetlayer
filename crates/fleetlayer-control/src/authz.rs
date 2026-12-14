@@ -610,6 +610,21 @@ pub async fn check_names(
     decide_in(app, &fleet, &deciders, Some(home), (who, verb, canonical), why, (reply, child), call).await
 }
 
+/// Decide `who` answering the outside agent `target` (sc-12802): [`check_names`] with the answer counted as a reply,
+/// which only the default permit for outside agents reads (`outside_reply`). The caller has checked the message it
+/// answers (`crate::outside_agents::answer`). Forbids decide as for any message.
+pub async fn check_outside_reply(app: &App, home: &str, who: &str, target: &str) -> Result<(), RpcError> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
+    let names = vec![target.to_string()];
+    let deciders = name_deciders(&fleet, home, who, &names);
+    let out =
+        decide_in(app, &fleet, &deciders, Some(home), (who, "message", target), None, (true, false), None).await?;
+    match out.refusal {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// The tenants that decide `who` doing something to a session that goes by `names`: those of its canonical name, then
 /// those of its other names (membership is recorded under a session's tab name).
 pub(crate) fn name_deciders(fleet: &Fleet, home: &str, who: &str, names: &[String]) -> Vec<String> {
@@ -2449,6 +2464,15 @@ mod tests {
             .await
             .unwrap();
         assert!(close("other@laptop", "job@laptop").await.is_err(), "another tenant's record");
+
+        // Resumed while its parent still runs: that parent stands again as the session that started it, never as the
+        // one that resumed it (sc-12826: a session the account rotation moved read "resumed by" its old starter).
+        set(vec![listed("r0", "recipes"), listed("s5", "notes")]).await;
+        started("notes", Some("s5"), "recipes@laptop", "start").await.unwrap();
+        crate::parents::resumed(&app, "default", "laptop", "s5", "notes", Some("s5")).await.unwrap();
+        let p = crate::parents::of(&app, "default", "laptop", "s5", Some("notes")).await.unwrap();
+        assert_eq!((p.parent.as_str(), p.via.as_str()), ("recipes@laptop", "start"));
+        assert!(close("recipes@laptop", "notes@laptop").await.is_ok(), "its starter, restored");
     }
 
     /// A session parent is kept by its ID (sc-9581): renamed, it still has its children; a fresh session that takes its
