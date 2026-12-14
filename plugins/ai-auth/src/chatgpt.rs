@@ -404,7 +404,15 @@ mod tests {
         let first = lock(dir.path()).expect("free");
         assert!(lock(dir.path()).is_none(), "held");
         drop(first);
-        assert!(lock(dir.path()).is_some(), "free again");
+        // Another test may be starting a process right now, which holds a copy of the lock's file until it runs its
+        // program (see lock_soon), so give it the same second the hub does.
+        let again = (0..20).find_map(|_| {
+            lock(dir.path()).or_else(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                None
+            })
+        });
+        assert!(again.is_some(), "free again");
     }
 
     #[test]
