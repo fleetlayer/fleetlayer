@@ -84,8 +84,7 @@ fn mint(id: &str) -> String {
 }
 
 /// The agent ID in `key`, when it's shaped like a key and its checksum holds. Nothing is looked up before this.
-#[allow(dead_code, reason = "the door outside agents connect through (sc-12801) calls it")]
-fn key_id(key: &str) -> Option<&str> {
+pub(crate) fn key_id(key: &str) -> Option<&str> {
     let rest = key.strip_prefix(KEY_PREFIX)?;
     let (id, tail) = rest.split_once('_')?;
     let ok_id = id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
@@ -364,7 +363,6 @@ pub async fn remove(db: &Db, tenant: &str, address: &str, by: &str) -> anyhow::R
 
 /// The outside agent `key` belongs to: its shape and checksum first, then its ID, then its hash compared in constant
 /// time.
-#[allow(dead_code, reason = "the door outside agents connect through (sc-12801) calls it")]
 pub async fn for_key(db: &Db, key: &str) -> anyhow::Result<Option<OutsideAgent>> {
     let Some(id) = key_id(key) else { return Ok(None) };
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -383,20 +381,18 @@ pub async fn for_key(db: &Db, key: &str) -> anyhow::Result<Option<OutsideAgent>>
 }
 
 /// The longest message an outside agent may send, in bytes.
-#[allow(dead_code, reason = "the door outside agents connect through (sc-12801) calls it")]
 pub const OUTSIDE_AGENT_MAX_TEXT: usize = 16 * 1024;
 
-/// A message from outside agent `agent` (sc-12800) to `to` (`<tab>@<node>`), for the door it connects through. The
+/// A message from outside agent `agent` (sc-12800) to `to` (`<tab>@<node>`), from the door (`crate::door`), with its ID. The
 /// policy decides it like any message, and a permit takes an outside agent in only where it names it. It always
 /// arrives as outside data, under the agent's address and title from the plane's own record: nothing the agent sends
 /// sets either.
-#[allow(dead_code, reason = "the door outside agents connect through (sc-12801) calls it")]
 pub async fn send(
     app: &crate::App,
     agent: &OutsideAgent,
     to: &str,
     text: String,
-) -> Result<fleetlayer_protocol::ext::Delivered, fleetlayer_protocol::rpc::RpcError> {
+) -> Result<String, fleetlayer_protocol::rpc::RpcError> {
     let tenant = agent.tenant.as_str();
     let from = agent.address();
     if text.len() > OUTSIDE_AGENT_MAX_TEXT {
@@ -411,9 +407,11 @@ pub async fn send(
     crate::authz::check_why(app, tenant, &from, "message", to, None).await?;
     let rules = crate::session_rules::for_message(app, tenant, &from, to).await?;
     crate::authz::within_limits(app, tenant, &from, to).await?;
+    // The message's ID, which the agent gets back and an answer will name (sc-12802).
+    let id = format!("m_{}", random_base62(16));
     let d = fleetlayer_protocol::link::DeliverRequest {
         name: String::new(),
-        delivery_id: format!("{}-{}", agent.id, jiff::Timestamp::now().as_millisecond()),
+        delivery_id: id.clone(),
         deadline_ms: None,
         kind: fleetlayer_protocol::ext::DeliveryKind::Message,
         subkind: None,
@@ -434,7 +432,8 @@ pub async fn send(
         child_last: None,
         session_rules: None,
     };
-    crate::session_rules::deliver(app, tenant, &from, to, d, rules).await
+    crate::session_rules::deliver(app, tenant, &from, to, d, rules).await?;
+    Ok(id)
 }
 
 /// What every route but an outside agent's own answers to one of its keys.

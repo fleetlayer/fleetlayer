@@ -5,6 +5,8 @@
 //! db: ~/.local/state/fleetlayer/control/control.db
 //! listen: 127.0.0.1:7600
 //! hooks_listen: 127.0.0.1:7601
+//! door_listen: 127.0.0.1:7602              # optional: where outside agents connect (docs/outside-agents.md)
+//! door_trusted_proxies: [127.0.0.1, ::1]  # optional: proxies whose CF-Connecting-IP names a door client
 //! admin_token_file: ~/.local/state/fleetlayer/control/admin-token
 //! audit_key_file: ~/.local/state/fleetlayer/control/audit-key
 //! audit_anchor_dir: ~/audit-anchors      # optional
@@ -81,6 +83,8 @@ struct File {
     db: Option<String>,
     listen: Option<SocketAddr>,
     hooks_listen: Option<SocketAddr>,
+    door_listen: Option<SocketAddr>,
+    door_trusted_proxies: Option<Vec<String>>,
     admin_token_file: Option<String>,
     audit_key_file: Option<String>,
     audit_anchor_dir: Option<String>,
@@ -235,6 +239,11 @@ pub struct Settings {
     pub db: Option<PathBuf>,
     pub listen: Option<SocketAddr>,
     pub hooks_listen: Option<SocketAddr>,
+    /// `door_listen`: where outside agents connect (`crate::door`, sc-12801). None: the door is closed.
+    pub door_listen: Option<SocketAddr>,
+    /// `door_trusted_proxies`: the proxies (addresses or CIDR ranges) whose CF-Connecting-IP names a door client, for
+    /// its limit on bad keys. Loopback when unset.
+    pub door_trusted_proxies: Vec<(std::net::IpAddr, u8)>,
     pub admin_token_file: Option<PathBuf>,
     pub audit_key_file: Option<PathBuf>,
     pub audit_anchor_dir: Option<PathBuf>,
@@ -416,6 +425,15 @@ impl Settings {
             db: f.db.as_deref().map(expand),
             listen: f.listen,
             hooks_listen: f.hooks_listen,
+            door_listen: f.door_listen,
+            door_trusted_proxies: f
+                .door_trusted_proxies
+                .unwrap_or_else(|| vec!["127.0.0.1".into(), "::1".into()])
+                .iter()
+                .map(|r| {
+                    crate::node_tokens::parse_range(r).map_err(|e| anyhow::anyhow!("door_trusted_proxies: {r}: {e}"))
+                })
+                .collect::<anyhow::Result<_>>()?,
             admin_token_file: f.admin_token_file.as_deref().map(expand),
             audit_key_file: f.audit_key_file.as_deref().map(expand),
             audit_anchor_dir: f.audit_anchor_dir.as_deref().map(expand),

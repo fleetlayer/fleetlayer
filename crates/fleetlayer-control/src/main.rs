@@ -28,6 +28,7 @@ mod ct;
 mod db;
 mod devices;
 mod directory;
+mod door;
 mod endpoint_config;
 mod find;
 mod fleet_view;
@@ -156,6 +157,9 @@ enum Command {
         /// Default 127.0.0.1:7601.
         #[arg(long, env = "FLEETLAYER_CONTROL_HOOKS_LISTEN")]
         hooks_listen: Option<SocketAddr>,
+        /// Where outside agents connect (docs/outside-agents.md). Closed unless this or door_listen is set.
+        #[arg(long, env = "FLEETLAYER_CONTROL_DOOR_LISTEN")]
+        door_listen: Option<SocketAddr>,
         /// A file holding the admin token for the read API, read again every 10 s (emptied or unreadable: the admin token
         /// is refused). Without one, the API refuses every call.
         #[arg(long, env = "FLEETLAYER_CONTROL_ADMIN_TOKEN_FILE")]
@@ -1202,7 +1206,15 @@ async fn main() -> anyhow::Result<()> {
     .await?;
     let t = DEFAULT_TENANT;
     match cli.command {
-        Command::Serve { listen, hooks_listen, admin_token_file, audit_key_file, audit_anchor_dir, policy_files } => {
+        Command::Serve {
+            listen,
+            hooks_listen,
+            door_listen,
+            admin_token_file,
+            audit_key_file,
+            audit_anchor_dir,
+            policy_files,
+        } => {
             let listen = listen.or(settings.listen).unwrap_or(([127, 0, 0, 1], 7600).into());
             let hooks_listen = hooks_listen.or(settings.hooks_listen).unwrap_or(([127, 0, 0, 1], 7601).into());
             let admin_token_file = admin_token_file.or(settings.admin_token_file.clone());
@@ -1342,7 +1354,8 @@ async fn main() -> anyhow::Result<()> {
                 }
             }
             let tls = tls::start(settings.tls.as_ref(), &app.db, db_path.as_deref()).await?;
-            serve(app, listen, hooks_listen, moved_to, tls).await
+            let door = door_listen.or(settings.door_listen).map(|a| (a, settings.door_trusted_proxies.clone()));
+            serve(app, listen, hooks_listen, door, moved_to, tls).await
         }
         Command::Node { command: NodeCommand::Add { name, owner, no_owner, no_admit, join_token, for_ } } => {
             let tenant = people::tenant_or_first(&db, cli.tenant.as_deref()).await?;
@@ -2419,12 +2432,18 @@ async fn main() -> anyhow::Result<()> {
                         );
                     }
                     if can == "message" {
-                        let (per_hour, distinct) = p.limits_for(&from);
+                        let (mut per_hour, distinct) = p.limits_for(&from);
+                        // An outside agent: always untrusted, and held to its own hourly cap (sc-12800, sc-12801).
+                        let outside = tenant.outside_agent(&from).is_some();
+                        if outside {
+                            let cap = authz::OUTSIDE_AGENT_PER_HOUR;
+                            per_hour = Some(per_hour.map_or(cap, |n| n.min(cap)));
+                        }
                         if per_hour.is_some() || distinct.is_some() {
                             let n = |v: Option<u32>| v.map_or("no limit".to_string(), |n| n.to_string());
                             println!("  limits: {} messages an hour, {} recipients an hour", n(per_hour), n(distinct));
                         }
-                        if p.untrusted(&from) {
+                        if outside || p.untrusted(&from) {
                             println!("  delivered as outside data (untrusted)");
                         }
                     }
@@ -3059,6 +3078,7 @@ async fn serve(
     app: Arc<App>,
     listen: SocketAddr,
     hooks_listen: SocketAddr,
+    door: Option<(SocketAddr, Vec<(std::net::IpAddr, u8)>)>,
     moved_to: Option<PathBuf>,
     tls: Option<tls::Started>,
 ) -> anyhow::Result<()> {
@@ -3259,6 +3279,15 @@ async fn serve(
     // The addresses bound, so port 0 (any free port) says which one it got.
     let (listen, hooks_listen) = (api_listener.local_addr()?, hooks_listener.local_addr()?);
     tracing::info!(%listen, %hooks_listen, "fleetlayer-control listening");
+    // The door (sc-12801): outside agents' own listener, on only when it's set.
+    let door = match door {
+        Some((addr, trusted)) => {
+            let l = tokio::net::TcpListener::bind(addr).await?;
+            tracing::info!(door_listen = %l.local_addr()?, "the door for outside agents is open");
+            Some((l, door::router(app.clone(), trusted)))
+        }
+        None => None,
+    };
     tokio::spawn({
         let app = app.clone();
         async move {
@@ -3289,6 +3318,18 @@ async fn serve(
                     .with_graceful_shutdown(stop(app.clone()))
                     .await
                     .map_err(anyhow::Error::from)
+            },
+            async {
+                match door {
+                    // The connection's address: the door's limit on bad keys is per client.
+                    Some((l, router)) => {
+                        axum::serve(l, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                            .with_graceful_shutdown(stop(app.clone()))
+                            .await
+                            .map_err(anyhow::Error::from)
+                    }
+                    None => Ok(()),
+                }
             },
         )
     };

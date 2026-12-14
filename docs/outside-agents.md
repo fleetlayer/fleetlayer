@@ -5,8 +5,8 @@ such as the agent a family member chats with in a messaging app. It belongs to o
 your own agents (`kiwi@muse`), and signs in with a key of its own. It reaches nothing until a rule names it, and every
 message it sends arrives as outside data.
 
-The door outside agents connect through comes next (sc-12801), as do answers sent back to them (sc-12802). This page
-covers the agent itself: adding it, its key, its name and what the policy lets it do.
+An outside agent connects through the door: an MCP server on a listener of its own, which you put on the internet
+through your tunnel. Answers sent back to it come next (sc-12802).
 
 ## Add one
 
@@ -31,6 +31,51 @@ fleetlayer admin outside-agent remove kiwi@muse  # its key stops working at once
 
 Each change goes in the audit log.
 
+## Open the door
+
+The door is closed until you give it an address in `control.yaml`:
+
+```yaml
+door_listen: 127.0.0.1:7602
+door_trusted_proxies: [127.0.0.1, ::1]   # the default: proxies whose CF-Connecting-IP names the client
+```
+
+Then route one path on your tunnel to that address, and nothing else: `https://hooks.example.com/door/` to
+`http://127.0.0.1:7602`. The door serves only `/door/mcp` (MCP over streamable HTTP) and `/door/healthz`, which
+answers `ok` when the control plane can read its database. Point your uptime checks at `/door/healthz` through the
+tunnel, so they test the whole path.
+
+In the other app, add a custom MCP connector:
+
+- URL: `https://hooks.example.com/door/mcp`
+- Transport: streamable HTTP
+- Sign-in: an API key, sent as `Authorization: Bearer <key>`. Paste the key into the app's secret field. Never paste it
+  into a chat.
+
+Your tunnel's provider ends TLS, so it sees the key, as it sees your webhooks' secrets.
+
+The agent gets two tools and a short manual:
+
+- `agents` lists the agents it may message now. Each line comes from the `why:` of the rule that allows it, so write
+  those for the outside agent to read. A pattern in a rule (`fin*@laptop`) shows as the sessions it matches today,
+  never as the pattern.
+- `msg_send` sends a message to one of them and answers with the message's ID.
+
+When a message is refused, the agent reads "You can't send messages to finances@laptop. Ask the person who set you up
+to allow it." It reads the same words whether that session exists or not, so it can't learn what's on your machines.
+Only a target a rule lets it write to gets the real reason, such as its hourly limit. The audit log keeps the real
+reason every time.
+
+### Limits
+
+- A message holds up to 16 KiB, and an outside agent sends at most 60 an hour, whatever its policy allows. The count
+  survives a restart. A `limits:` rule can lower it.
+- Each agent makes at most 120 requests a minute, two at a time.
+- A request with a bad key counts against the client's address: 10 a minute, then 429 for the rest of the minute. A
+  good key is never refused for its address, since many users can share one. The address is the peer's own, or the
+  `CF-Connecting-IP` header when the request comes through one of `door_trusted_proxies`.
+- A request carrying an `Origin` header is refused, since only a browser sends one.
+
 ## Its label is a name like a machine's
 
 The part after the `@` names one thing only: a machine, a connected fleet or outside agents. The plane refuses a label
@@ -43,7 +88,9 @@ that:
 - is already named as a machine by your access policy, a subscription, a watch, a share or an approval. Anything
   written for that machine would start covering the new agent, so change those first or pick another label.
 
-It works the other way too: no machine, and no connected fleet, can later take a label your outside agents use. The label stays taken after you remove its last agent, because rules and approvals may still name it. Another outside agent can use it again.
+It works the other way too: no machine, and no connected fleet, can later take a label your outside agents use. The
+label stays taken after you remove its last agent, because rules and approvals may still name it. Another outside agent
+can use it again.
 
 Labels are compared after Unicode normalisation (NFKC) and without case, so `ｍｕｓｅ` and `Muse` are both `muse`.
 
@@ -71,7 +118,8 @@ covers one.
 
 Leaving an outside agent out of those terms only ever narrows what it gets. Rules that refuse still bind it through
 every pattern: `deny: [{ who: "*@*", can: message }]` refuses Kiwi, as do `owned-by:person:masha` and `outside` in a
-`deny` or `only` rule. Limits and `ask:` rules apply as written. An outside agent also counts as reading untrusted input
+`deny` or `only` rule. The lists that exempt from a refusal, a `deny` rule's `except:` and an `only` rule's `to:`,
+work like permits: they let an outside agent out only where they name it. `limits:` and `ask:` rules apply as written. An outside agent also counts as reading untrusted input
 whatever `untrusted:` says, so it can never put a secret on a node or make, pause or destroy a machine.
 
 ## Its messages
@@ -80,8 +128,6 @@ A message from an outside agent always arrives as outside data. It's labelled wi
 ("Message from Kiwi, Masha's Muse agent via Fleetlayer"), and its text is framed with both of Fleetlayer's warnings:
 that it carries outside data, and that its sender reads untrusted input.
 
-A message holds up to 16 KiB.
-
 ## Its key
 
 An outside agent's key looks like `flk_out_<id>_<secret>`. The ID finds it, the secret is 256 random bits, and the
@@ -89,5 +135,5 @@ last six characters are a checksum. The checksum lets secret scanners (GitHub's 
 real key from text that looks like one, and the plane checks it before looking anything up. The plane keeps the key's
 SHA-256 and compares it in constant time.
 
-The key opens nothing but the door outside agents connect through. The API (`/v1`), a node's link and the hooks
+The key opens nothing but the door. The API (`/v1`), a node's link and the hooks
 listener all refuse it up front with "an outside agent's key works only where outside agents connect, never here".

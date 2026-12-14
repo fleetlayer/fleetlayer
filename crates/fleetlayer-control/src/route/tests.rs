@@ -2795,9 +2795,19 @@ pub(super) mod start {
         .unwrap();
         let too_long = "x".repeat(crate::outside_agents::OUTSIDE_AGENT_MAX_TEXT + 1);
         assert!(crate::outside_agents::send(&app, &kiwi, "review@home", too_long).await.is_err());
-        crate::outside_agents::send(&app, &kiwi, "review@home", "Masha bought a watch strap".into()).await.unwrap();
+        let id =
+            crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "Masha bought a watch strap").await.unwrap();
+        assert!(id.starts_with("m_") && id.len() == 18, "{id}");
         let got = deliveries(&home).await;
         assert_eq!(got.len(), 1);
+        assert_eq!(got[0]["deliveryId"], id.as_str(), "the agent's message ID is the delivery's");
+        let audited: Vec<String> = sqlx::query_scalar(
+            "SELECT reason FROM audit_log WHERE verb = 'outside_agent.message' AND decision = 'allowed'",
+        )
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        assert!(audited.iter().any(|r| r.contains(&id) && r.contains("203.0.113.7")), "{audited:?}");
         let d = &got[0];
         assert_eq!(d["outsideData"], true, "{d}");
         assert_eq!(d["from"]["label"], "Kiwi, Masha's Muse agent", "{d}");

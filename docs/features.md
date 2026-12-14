@@ -62,7 +62,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Invite your family or your team: each person's machines, sessions and pages stay their own, and an invite can hand machines over](guides/working-with-your-team.md#what-each-person-sees)
 - [A household and a company on one fleet, each with its own members, rules and audit log](guides/household-and-company.md)
 - [In a session your team shares, the agent knows which of you is speaking](guides/working-with-your-team.md)
-- [Outside agents: a person's agent in another company's app gets an address and a key of its own, and reaches only what a rule names it for](outside-agents.md)
+- [Outside agents: a person's agent in another company's app connects to your fleet over MCP with a key of its own, and messages only the agents a rule names it for](outside-agents.md)
 - [Connected fleets: link your fleet with another (your company's, a partner's), each side still in charge of its own](connected-fleets.md)
 - [Messages between agents of connected fleets, only between agents both admins paired, always as outside data](connected-fleets.md#messages-across)
 - [A front desk: one agent any collaborator fleet's agents may write to, held in on its own machine](connected-fleets.md#the-front-desk-an-agent-open-to-collaborators)

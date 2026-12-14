@@ -1685,16 +1685,25 @@ async fn policies_of(app: &App, home: &str, who: &str) -> anyhow::Result<Vec<Arc
     if crate::directory::is_service_sender(who) {
         tenants.retain(|t| t.id == home);
     }
+    // An outside agent is no tenant's member, but its tenant's `untrusted:` and `limits:` bind it (sc-12800).
+    tenants.extend(fleet.tenants.iter().filter(|t| t.outside_agent(who).is_some()));
     for t in tenants {
         out.push(app.authz.policy(&app.db, &t.id).await?);
     }
     Ok(out)
 }
 
+/// The most messages an outside agent sends in an hour, whatever its policy allows (sc-12801).
+pub const OUTSIDE_AGENT_PER_HOUR: u32 = 60;
+
 /// Whether `who` sending to `to` now stays within its rate limits (the tightest of its tenants'); records the message
 /// when it does. `home` is where a refusal is published.
 pub async fn within_limits(app: &App, home: &str, who: &str, to: &str) -> Result<(), RpcError> {
     let (mut per_hour, mut distinct): (Option<u32>, Option<u32>) = (None, None);
+    let outside = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
+    if outside.tenants.iter().any(|t| t.outside_agent(who).is_some()) {
+        per_hour = Some(OUTSIDE_AGENT_PER_HOUR);
+    }
     for p in policies_of(app, home, who).await.map_err(RpcError::internal)? {
         let (h, d) = p.limits_for(who);
         per_hour = h.map_or(per_hour, |h| Some(per_hour.map_or(h, |p| p.min(h))));
@@ -2124,6 +2133,22 @@ pub async fn may_quietly(app: &App, home: &str, who: &str, verb: &str, target: &
         }
     }
     true
+}
+
+/// The `why:` of the rule that lets `who` do `verb` to `target` in `tenant`, if one says: shown to an outside agent
+/// beside each agent it may message (sc-12801). None when no rule allows it or the rule has no `why:`.
+pub async fn allowed_because(app: &App, tenant: &str, who: &str, verb: &str, target: &str) -> Option<String> {
+    let fleet = app.authz.fleet(&app.db).await.ok()?;
+    let t = fleet.tenant(tenant)?;
+    let p = app.authz.policy(&app.db, tenant).await.ok()?;
+    let d = p.decide_in(Some(Scope::from_home(&fleet, t, Some(tenant))), who, verb, target, false).ok()?;
+    if !d.allowed {
+        return None;
+    }
+    d.because
+        .iter()
+        .filter(|b| b.starts_with("allow["))
+        .find_map(|b| b.split_once(" (").and_then(|(_, n)| n.strip_suffix(')')).map(str::to_string))
 }
 
 /// Whether what `who` was allowed to do to `target` with `verb` when something long-lived opened (a tool, command,
