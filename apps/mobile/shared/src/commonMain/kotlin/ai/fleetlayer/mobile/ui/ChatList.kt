@@ -298,6 +298,7 @@ fun EntryView(entry: ChatEntry, session: Session, agent: String?, user: String?,
         is ChatEntry.Kind.FormNote -> FormNoteLine(kind.text)
         ChatEntry.Kind.Working -> WorkingLine(session.changedAt)
         is ChatEntry.Kind.Done -> DoneLine(kind.at)
+        is ChatEntry.Kind.Moved -> Txt(movedLine(kind.by, kind.at), Type.caption, colours.secondary, Modifier.fillMaxWidth(), align = TextAlign.Center)
         ChatEntry.Kind.Older -> Box(Modifier.fillMaxWidth().height(20.dp), contentAlignment = Alignment.Center) {
             if (conversation.loadingOlder) Spinner()
         }

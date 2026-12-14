@@ -188,6 +188,8 @@ data class Session(
     val resolvedSays: Map<String, String>? = null,
     /** Questions the agent asked without stopping, oldest first (sc-10149): it keeps working while they wait. */
     val forms: List<SessionForm>? = null,
+    /** Its latest move to another Claude account (sc-12967), kept while the control plane keeps the event (7 days). */
+    val moved: Move? = null,
 ) {
     val hasPrompt: Boolean get() = prompt != null
 
@@ -200,6 +202,18 @@ data class Session(
     val address: String get() = "${tab ?: sessionId}@$node"
 
     val changedAt: Instant? get() = parseTime(statusChangedAt)
+
+    /** A move to another Claude account: when, and by whom (`account rotation`, as the control plane's event says). */
+    data class Move(val at: String, val by: String? = null) {
+        val date: Instant? get() = parseTime(at)
+
+        companion object {
+            fun fromJson(json: JsonElement): Move {
+                val o = json.asObject()
+                return Move(at = o.required("at") { it.asString() }, by = o.optional("by") { it.asString() }?.takeIf { it.isNotBlank() })
+            }
+        }
+    }
 
     data class UsagePause(
         val since: String? = null,
@@ -318,10 +332,13 @@ data class Session(
             val sealedDirectory = c["directory"]?.takeIf { it !is JsonNull }
             val ended = c["ended"].let { it != null && it !is JsonNull }
             val reconnecting = lenient { c.optional("reconnecting") { it.asBoolean() } }
+            // Set by the control plane, beside `sharedBy`; one this version can't read is left out.
+            val moved = lenient { c.optional("moved") { Move.fromJson(it) } }?.takeIf { it.date != null }
             val m = c["meta"] as? JsonObject
                 ?: return Session(
                     node = node, sessionId = sessionId, title = title, cwd = cwd, running = !ended, ended = ended, summary = summary,
                     sealedSummary = sealedSummary, sealedDirectory = sealedDirectory, mark = mark, usageTier = usageTier, pausedForUsage = pausedForUsage, sharedBy = sharedBy, reconnecting = reconnecting,
+                    moved = moved,
                 )
             return Session(
                 node = node,
@@ -356,6 +373,7 @@ data class Session(
                 },
                 // Each read on its own: one this version can't read doesn't hide the others.
                 forms = (m["forms"] as? JsonArray)?.mapNotNull { f -> lenient { SessionForm.fromJson(f) } }?.ifEmpty { null },
+                moved = moved,
             )
         }
     }

@@ -255,6 +255,13 @@ data class ToolRow(val call: TimelineItem, val result: TimelineItem? = null) {
 sealed interface TimelineRow {
     val id: String
 
+    /** When it happened, as far as its items say: a fold's first call has no time here. */
+    val at: Instant? get() = when (this) {
+        is Item -> item.date
+        is Tool -> row.call.date
+        is Folded -> null
+    }
+
     /** `final`: an assistant item that is its turn's last word so far. */
     data class Item(val item: TimelineItem, val final: Boolean) : TimelineRow {
         override val id: String get() = item.id.toString()

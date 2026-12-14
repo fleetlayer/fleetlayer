@@ -36,6 +36,12 @@ other = "Other"
 on_machine = "{name} on {machine}"
 every_on_machine = "every session on {machine}"
 
+# A session moved to another Claude account, at its place in the conversation (sc-12966, sc-12967). Each surface adds
+# " · " and the time. Today only the account rotation moves sessions; `by` is for a mover named some other way.
+[session.moved]
+by_rotation = "Moved to another account by the account rotation"
+by = "Moved to another account by {who}"
+
 # Approval requests: the sentence a person reads first, built only from access control's own names, and the buttons.
 # A sentence is its subject and its ask; a screen that shows who's asking on its own shows the ask alone, capitalised
 # ("Wants to use laptop's browser").
