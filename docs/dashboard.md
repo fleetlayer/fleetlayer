@@ -146,7 +146,8 @@ own address as before:
   conversation as a chat that updates while you watch (every second and a half while the agent works), with your
   words and other sessions' as bubbles, the agent's answers in Markdown with the pictures it shows, each run of tool
   calls and reasoning folded into one line ("Ran 3 shell commands · 12s") that opens into each call and its result,
-  and Done where a turn ended. It stays where you scrolled, with a Latest button back to the bottom, and older
+  and Done where a turn ended. Where the account rotation moved the session to another account, a line says so, with
+  the time. It stays where you scrolled, with a Latest button back to the bottom, and older
   messages load as you scroll up. Under it, a message box writes to the session as you (Enter sends, Shift+Enter
   starts a new line, and your draft stays in the browser until you send it or sign out), with pictures and files if you
   like: pick, paste or drop them, see them before they go and take any back. While the agent works, the conversation ends

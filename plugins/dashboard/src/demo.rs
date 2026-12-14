@@ -590,6 +590,12 @@ impl Demo {
         );
         shared["sharedBy"] = json!("dana");
         sessions.push(shared);
+        // The account rotation moved api-refactor to another account 25 minutes ago (sc-12966): its conversation says
+        // so between the passing tests and the compaction. Timed to the minute, as the conversation is.
+        if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "d1f0") {
+            let minute = now_ms() / 60_000 * 60_000;
+            x["moved"] = json!({"at": iso(minute - 25 * min), "by": "account rotation"});
+        }
         // Projects (sc-9141): each node groups its sessions by folder; the shared session's node is someone else's.
         for x in sessions.iter_mut() {
             let project = match x["meta"]["tab"].as_str().unwrap_or_default() {

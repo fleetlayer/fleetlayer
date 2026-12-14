@@ -155,6 +155,8 @@ pub struct Session {
     pub paused_for_usage: Option<Value>,
     /// Who shared it with the viewer, when they see it only through a share (its node isn't theirs to see).
     pub shared_by: Option<String>,
+    /// Its latest move to another Claude account (`{at, by}`), while the control plane keeps it (sc-12966).
+    pub moved: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
