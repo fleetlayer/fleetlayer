@@ -518,7 +518,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             "GET" to "/v1/contracts" -> 200 to obj(
                 "contracts" to JsonArray(listOf(obj("name" to "app-api", "stability" to "alpha", "versions" to JsonArray(listOf(JsonPrimitive(1), JsonPrimitive(1)))))),
             )
-            "GET" to "/v1/sessions/start" -> 200 to START_OPTIONS
+            "GET" to "/v1/sessions/start" -> 200 to if (options.one) FIRST_START_OPTIONS else START_OPTIONS
             "POST" to "/v1/sessions/start" -> lock.withLock {
                 val node = body.str("node") ?: "server"
                 val tab = body.str("tab") ?: "new"
@@ -1468,6 +1468,25 @@ private const val SETUP_REFUSAL = "Claude Code is showing its first-run setup fo
     "run claude once as sam and finish it, or set \"hasCompletedOnboarding\": true in sam's ~/.claude.json. " +
     "The tmux window stays open, so someone at the computer can finish setup there"
 
+/**
+ * A fresh computer's New Session (`-demoFleet one`, sc-12517): one harness, no folders yet, so nothing to type.
+ */
+private val FIRST_START_OPTIONS = obj(
+    "suggested" to "laptop",
+    "nodes" to JsonArray(
+        listOf(
+            obj(
+                "node" to "laptop", "harnesses" to JsonArray(listOf(JsonPrimitive("claude"))),
+                "managers" to JsonArray(listOf(JsonPrimitive("tmux"))), "folders" to JsonArray(emptyList()),
+                "full" to null, "room" to "0 of 8 sessions", "sessions" to 0, "maxSessions" to 8,
+                "memAvailable" to 11_811_160_064L, "memTotal" to 17_179_869_184L, "ask" to false, "owner" to "yours",
+                "models" to obj("claude" to JsonArray(listOf("opus", "sonnet", "haiku").map(::JsonPrimitive))),
+                "defaultTabs" to obj("claude" to "claude-1"), "defaultFolder" to "~/fleetlayer/claude-1", "folderRoot" to "~/fleetlayer",
+            ),
+        ),
+    ),
+)
+
 private val START_OPTIONS = obj(
     "suggested" to "server",
     "nodes" to JsonArray(
@@ -1481,6 +1500,9 @@ private val START_OPTIONS = obj(
                 "models" to obj("claude" to JsonArray(listOf("opus", "sonnet", "haiku").map(::JsonPrimitive))),
                 "presets" to JsonArray(listOf(obj("name" to "Long review", "harness" to "claude", "model" to "opus", "effort" to "high"))),
                 "owner" to "yours",
+                // What a start with no name or folder gets (sc-12518).
+                "defaultTabs" to obj("claude" to "claude-3", "codex" to "codex-1", "pi" to "pi-1"),
+                "defaultFolder" to "~/fleetlayer/claude-3", "folderRoot" to "~/fleetlayer",
             ),
             obj(
                 "node" to "studio", "harnesses" to JsonArray(listOf("claude", "codex").map(::JsonPrimitive)),
@@ -1489,6 +1511,8 @@ private val START_OPTIONS = obj(
                 "full" to "6 of its 6 sessions are open (capacity.max_sessions)", "room" to "6 of 6 sessions", "sessions" to 6, "maxSessions" to 6,
                 "memAvailable" to 3_221_225_472L, "memTotal" to 34_359_738_368L, "ask" to false,
                 "owner" to "team:design",
+                "defaultTabs" to obj("claude" to "claude-1", "codex" to "codex-2"),
+                "defaultFolder" to "~/fleetlayer/claude-1", "folderRoot" to "~/fleetlayer",
             ),
         ),
     ),

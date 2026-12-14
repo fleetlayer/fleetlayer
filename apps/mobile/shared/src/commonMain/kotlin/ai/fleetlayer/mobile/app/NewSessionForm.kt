@@ -65,7 +65,32 @@ class NewSessionForm(
     /** Why the chosen node has no room; it can still be chosen. */
     val warning: String? get() = chosen?.full
 
-    val canStart: Boolean get() = !starting && chosen != null && name.isNotBlank() && folder.trim().startsWith("/")
+    /**
+     * The harness the start runs: the preset's, else the one chosen.
+     */
+    private val runs: String? get() = preset?.let { p -> chosen?.presets?.firstOrNull { it.name == p }?.harness } ?: harness
+
+    /** The name the computer gives a start with none typed (sc-12517), shown in the empty Name field. */
+    val defaultName: String? get() = runs?.let { chosen?.defaultTabs?.get(it) }
+
+    /** The folder the computer makes for a start with none chosen: under the name typed, else the default name. */
+    val defaultFolder: String? get() {
+        val node = chosen?.takeIf { it.namesItself } ?: return null
+        val named = name.trim().ifEmpty { defaultName } ?: return null
+        return node.folderFor(named)
+    }
+
+    /**
+     * A folder typed is a path on the computer (`/…` or `~/…`). A computer that names its own sessions takes a start
+     * with no name and no folder; an older control plane needs both.
+     */
+    val canStart: Boolean get() {
+        val node = chosen ?: return false
+        if (starting) return false
+        val typed = folder.trim()
+        val folderOk = if (typed.isEmpty()) node.namesItself else typed.startsWith("/") || typed.startsWith("~/")
+        return folderOk && (name.isNotBlank() || node.namesItself)
+    }
 
     /**
      * Asks the fleet what it offers. A failure that may pass (the control plane restarting, a dropped connection) is
@@ -164,6 +189,8 @@ class NewSessionForm(
 
     /** The session `asked` would have made, if the fleet lists it within [LOOK_FOR] tries. */
     private suspend fun lookFor(asked: NewSession): Started? {
+        // With no name typed, the computer named it: nothing to know it by.
+        if (asked.tab.isBlank()) return null
         repeat(LOOK_FOR) { attempt ->
             listed().firstOrNull { it.node == asked.node && it.tab == asked.tab && it.running }?.let { return Started(it.node, asked.tab, it.sessionId) }
             if (attempt < LOOK_FOR - 1) wait(LOOK_EVERY)

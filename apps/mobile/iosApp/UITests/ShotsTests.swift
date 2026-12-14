@@ -92,6 +92,8 @@ final class ShotsTests: XCTestCase {
         // The question before the system's own about notifications (sc-11101).
         Screen(name: "notifications", arguments: ["-demoPage", "notifications"], shows: "Should the release ship as 2.0.0?"),
         Screen(name: "newsession", arguments: ["-demoPage", "new"], shows: "Session manager"),
+        // A fresh computer's first session (sc-12517): nothing to type, the name and folder the computer will make.
+        Screen(name: "newsession-first", arguments: ["-demoFleet", "one", "-demoPage", "new"], shows: "Usage tier"),
         // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
         // Then a start still waiting for its answer: Start's spinner.
         Screen(name: "new-session-setup", arguments: ["-demoPage", "new.setup"], shows: "finish setup there"),

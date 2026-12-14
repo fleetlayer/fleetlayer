@@ -205,6 +205,13 @@ on a fleet of one there's nobody else, and with several people only admins read 
 When the control plane suggests no machine (every one with room is shared), the form picks one of the person's own or
 an unowned one with room, and otherwise none: the person chooses a shared machine themselves.
 
+Nothing needs typing (sc-12517). A control plane from sc-12518 on sends each machine's `defaultTabs` (the name a start
+with none gets, per harness) and `folderRoot`, and the empty Name and Folder fields show them as placeholders: the
+harness's next name ("claude-3"), and "New folder: ~/fleetlayer/claude-3", which follows the name typed by the control
+plane's own rule (`StartNode.folderFor`, a copy of `scratch::folder`). A start sends them blank and the computer fills
+them in. A folder typed is a path on the computer, starting with `/` or `~/`. An older control plane sends no
+defaults, and then a name and a folder are both needed, as before.
+
 The new session isn't in the fleet the moment the start answers: the pane waits for the fleet to list it (a few
 seconds at most) before opening its conversation, or the conversation would open on "This session is gone".
 
