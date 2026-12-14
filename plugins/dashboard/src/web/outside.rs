@@ -97,7 +97,7 @@ pub(super) fn render(
     if let Some((address, key)) = made {
         let _ = write!(
             o,
-            r#"<div class="notice is-ok key-once" role="status">{}<div><p class="notice-text"><strong>Key for {}.</strong> Paste it into the app's settings now: it isn't shown again.</p>{}</div></div>"#,
+            r#"<div class="notice is-ok key-once" role="status" data-keep="key-once" data-keep-always>{}<div><p class="notice-text"><strong>Key for {}.</strong> Paste it into the app's settings now: it isn't shown again.</p>{}</div></div>"#,
             icon("key"),
             esc(address),
             crate::first_run::command(key)
