@@ -90,7 +90,8 @@ own address as before:
 - **Needs you**: everything waiting on you, in one list in the order it was asked, with its number in the sidebar: the
   questions agents asked without stopping and the steps they left for you (`fleetlayer ask`, `--done`,
   [fleetlayer-questions](plugins/questions.md)), sessions stopped on a harness question or permission prompt, and
-  requests waiting for your approval ([Approvals](approvals.md)). Each row is a title and who asked; the selected one
+  requests waiting for your approval ([Approvals](approvals.md)). Each row is a title, who asked and how long ago ("5m ago", "yesterday", "3 Dec"; the exact time
+  when you point at it), kept current by the live updates; the selected one
   opens beside the list (on a phone, on its own) at once, with no wait, with the card that answers it. A bar above the
   list filters it: All, Questions, Tasks (steps for you to do) or Approvals, and Anywhere, Away from desk or At my
   desk, from where each question's agent said it can be done and what it needs (Touch ID, 1Password, a passkey, the
