@@ -109,8 +109,8 @@ enum Command {
     /// A new QR code for your phone: scan it with the camera to answer your agents from there. With --json, the QR
     /// code's link instead, to open on the phone (from an SSH app there, say).
     Phone {
-        /// Print an address and token to paste in instead. They go into the app (today's App Store app, until its next
-        /// update pairs by code). The token is shown once.
+        /// Print an address and token to type in instead. They're for a phone that can't scan the code, and the token
+        /// is shown once.
         #[arg(long)]
         token: bool,
         /// The control plane's port, as given to `up`.
