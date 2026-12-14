@@ -100,6 +100,15 @@ export class OwnedTab {
       throw new Error(OWN_PAGE_ERROR);
   }
 
+  // Fleetlayer: the client lets go of the tab for a moment, and keeps it. It's announced again as a detached tab is,
+  // and the client can attach it again.
+  async detach(): Promise<void> {
+    if (!this._attached)
+      return;
+    this._setAttached(false);
+    await this._detachDebugger();
+  }
+
   async dispose(): Promise<void> {
     this._disposed = true;
     if (!this._attached)
