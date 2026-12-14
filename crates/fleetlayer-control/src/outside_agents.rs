@@ -52,7 +52,7 @@ pub fn is_key(token: &str) -> bool {
 }
 
 /// `len` base62 characters, unbiased: bytes from the system's randomness, those of 248 and over dropped.
-fn random_base62(len: usize) -> String {
+pub(crate) fn random_base62(len: usize) -> String {
     let mut out = String::with_capacity(len);
     while out.len() < len {
         let bytes: [u8; 64] = rand::random();
@@ -319,6 +319,30 @@ pub async fn get(db: &Db, tenant: &str, address: &str) -> anyhow::Result<Option<
     Ok(r.as_ref().map(from_row))
 }
 
+/// The outside agent at `address`, in whichever tenant has it (labels are claimed per tenant: the first by ID).
+pub async fn find(db: &Db, address: &str) -> anyhow::Result<Option<OutsideAgent>> {
+    let Ok((_, name_norm, label)) = parse_address(address) else { return Ok(None) };
+    let r = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT {COLUMNS} FROM outside_agents WHERE name_norm = ? AND label = ? ORDER BY id LIMIT 1"
+    )))
+    .bind(name_norm)
+    .bind(label)
+    .fetch_optional(db)
+    .await?;
+    Ok(r.as_ref().map(from_row))
+}
+
+/// Whether `address` is an outside agent's, in any tenant: labels are the plane's (`name_claims`).
+pub async fn is_outside(db: &Db, address: &str) -> anyhow::Result<bool> {
+    let Ok((_, name_norm, label)) = parse_address(address) else { return Ok(false) };
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM outside_agents WHERE name_norm = ? AND label = ?")
+        .bind(name_norm)
+        .bind(label)
+        .fetch_one(db)
+        .await?;
+    Ok(n > 0)
+}
+
 /// Every outside agent in `tenant`, by address.
 pub async fn list(db: &Db, tenant: &str) -> anyhow::Result<Vec<OutsideAgent>> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -351,6 +375,16 @@ pub async fn rotate(db: &Db, tenant: &str, address: &str, by: &str) -> anyhow::R
 pub async fn remove(db: &Db, tenant: &str, address: &str, by: &str) -> anyhow::Result<bool> {
     let Some(agent) = get(db, tenant, address).await? else { return Ok(false) };
     let mut tx = db.begin().await?;
+    crate::outside_inbox::forget(&mut tx, &agent.id).await?;
+    // Its own messages' reply-window rows: kept, they'd name its label as a machine's and refuse adding it again.
+    sqlx::query(
+        "DELETE FROM message_log WHERE tenant = ?1 AND (lower(from_subject) = lower(?2) OR lower(to_subject) = lower(?2)
+         OR lower(from_label) = lower(?2) OR lower(to_label) = lower(?2))",
+    )
+    .bind(tenant)
+    .bind(agent.address())
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("DELETE FROM outside_agents WHERE id = ? AND tenant = ?")
         .bind(&agent.id)
         .bind(tenant)
@@ -392,9 +426,9 @@ pub async fn send(
     agent: &OutsideAgent,
     to: &str,
     text: String,
+    client_id: Option<&str>,
 ) -> Result<String, fleetlayer_protocol::rpc::RpcError> {
     let tenant = agent.tenant.as_str();
-    let from = agent.address();
     if text.len() > OUTSIDE_AGENT_MAX_TEXT {
         return Err(fleetlayer_protocol::rpc::RpcError::invalid_params(format!(
             "a message from an outside agent is at most {} KiB",
@@ -404,20 +438,42 @@ pub async fn send(
     if crate::route::split_target(to).is_none() {
         return Err(fleetlayer_protocol::rpc::RpcError::invalid_params(format!("{to} isn't <tab>@<node>")));
     }
+    // The message's ID, which the agent gets back and an answer names (sc-12802). A retry under the agent's own ID of
+    // one already delivered answers that ID, unchecked: it tells the agent nothing new.
+    let id = match crate::outside_inbox::begin(&app.db, agent, client_id, to, &text).await? {
+        crate::outside_inbox::Begun::Already(id) => return Ok(id),
+        crate::outside_inbox::Begun::Deliver(id) => id,
+    };
+    let out = deliver(app, agent, to, text, &id).await;
+    let to_session = crate::db::session_subject(&app.db, tenant, to).await;
+    crate::outside_inbox::finish(&app.db, &id, to_session.as_deref(), out.is_ok())
+        .await
+        .map_err(fleetlayer_protocol::rpc::RpcError::internal)?;
+    out.map(|()| id)
+}
+
+/// Decide and deliver message `id`: every time, a retry of a failed one included.
+async fn deliver(
+    app: &crate::App,
+    agent: &OutsideAgent,
+    to: &str,
+    text: String,
+    id: &str,
+) -> Result<(), fleetlayer_protocol::rpc::RpcError> {
+    let tenant = agent.tenant.as_str();
+    let from = agent.address();
     crate::authz::check_why(app, tenant, &from, "message", to, None).await?;
     let rules = crate::session_rules::for_message(app, tenant, &from, to).await?;
     crate::authz::within_limits(app, tenant, &from, to).await?;
-    // The message's ID, which the agent gets back and an answer will name (sc-12802).
-    let id = format!("m_{}", random_base62(16));
     let d = fleetlayer_protocol::link::DeliverRequest {
         name: String::new(),
-        delivery_id: id.clone(),
+        delivery_id: id.to_string(),
         deadline_ms: None,
         kind: fleetlayer_protocol::ext::DeliveryKind::Message,
         subkind: None,
         untrusted: true,
         from: fleetlayer_protocol::ext::From {
-            label: agent.title.clone(),
+            label: reply_label(&agent.title, id),
             name: Some(from.clone()),
             ..Default::default()
         },
@@ -433,7 +489,19 @@ pub async fn send(
         session_rules: None,
     };
     crate::session_rules::deliver(app, tenant, &from, to, d, rules).await?;
-    Ok(id)
+    Ok(())
+}
+
+/// The sender's label on a message from an outside agent: its title and the message's ID, which an answer names
+/// (`--reply-to`). A title too long to leave room is cut, never the ID.
+fn reply_label(title: &str, id: &str) -> String {
+    let hint = format!(" (message {id})");
+    let room = fleetlayer_protocol::ext::MAX_NAME.saturating_sub(hint.len());
+    let mut cut: String = title.chars().take(room).collect();
+    while cut.len() > room {
+        cut.pop();
+    }
+    format!("{cut}{hint}")
 }
 
 /// What every route but an outside agent's own answers to one of its keys.

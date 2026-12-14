@@ -317,10 +317,12 @@ fn judge(
 /// The event a session hears.
 fn event(channel: &str, repo: &str, f: &Found) -> ext::Event {
     let what = match f.why {
-        Why::Conflict => "it conflicts with the default branch, so it won't merge (and can't stay in the merge queue). \
+        Why::Conflict => {
+            "it conflicts with the default branch, so it won't merge (and can't stay in the merge queue). \
                           Rebase onto the default branch, push, and turn auto-merge on again if it went off \
                           (gh pr merge --auto)."
-            .to_string(),
+                .to_string()
+        }
         Why::Unqueued => format!(
             "its checks are green and auto-merge is on, but it has been outside the merge queue for {} minutes. Queue \
              it by hand (gh api graphql with the enqueuePullRequest mutation), whose error says why when it can't.",
@@ -484,6 +486,7 @@ async fn tell(node: &Node, target: &str, e: &ext::Event, key: &str) -> Result<()
         subkind: Some(BLOCKED.into()),
         queue: true,
         repeat_key: Some(format!("pr-check:{key}")),
+        reply_to: None,
     };
     let from = ext::From { label: "pull request check".into(), ..Default::default() };
     let id = format!("pr-check-{:x}", {
@@ -501,7 +504,10 @@ async fn tell(node: &Node, target: &str, e: &ext::Event, key: &str) -> Result<()
         text,
         Some(ext::outside_meta(&token)),
     );
-    crate::deliver::deliver(node, &session, &d, true, crate::deliver::Hold::default()).await.map(|_| ()).map_err(|e| e.message)
+    crate::deliver::deliver(node, &session, &d, true, crate::deliver::Hold::default())
+        .await
+        .map(|_| ())
+        .map_err(|e| e.message)
 }
 
 #[cfg(test)]
@@ -555,7 +561,10 @@ mod tests {
         ]);
         let (default, found, undecided) = judge("acme/app", &a, &all, &mut green, 0);
         assert_eq!(default.as_deref(), Some("main"));
-        assert_eq!(found.iter().map(|f| (f.number, f.why)).collect::<Vec<_>>(), [(1, Why::Conflict), (2, Why::Conflict)]);
+        assert_eq!(
+            found.iter().map(|f| (f.number, f.why)).collect::<Vec<_>>(),
+            [(1, Why::Conflict), (2, Why::Conflict)]
+        );
         assert_eq!(found[0].title, "Fix\u{FFFD}login");
         assert!(undecided, "#4 waits for its five minutes");
         let (_, found, _) = judge("acme/app", &a, &all, &mut green, UNQUEUED_FOR_MS);
@@ -590,7 +599,11 @@ mod tests {
         };
         let e = event("ci", "acme/app", &f);
         assert_eq!(e.subject.as_deref(), Some("acme/app@fix-login"));
-        assert!(e.summary.starts_with("PR #51 blocked on acme/app@fix-login \"Fix login\": it conflicts"), "{}", e.summary);
+        assert!(
+            e.summary.starts_with("PR #51 blocked on acme/app@fix-login \"Fix login\": it conflicts"),
+            "{}",
+            e.summary
+        );
         assert_eq!(e.body["reason"], "CONFLICTING");
         assert!(takes(&[]) && takes(&["github.pull_request".into()]) && takes(&[BLOCKED.into()]));
         assert!(!takes(&["github.workflow_run".into()]));

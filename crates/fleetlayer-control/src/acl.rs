@@ -55,6 +55,11 @@ pub async fn log_message(db: &Db, tenant: &str, from: &str, to: &str) -> anyhow:
 /// A message written to a session before the plane knew it (a start's first prompt, before its node lists the new
 /// session) was kept under the name it was sent to, so that name is matched too.
 pub async fn replying(db: &Db, tenant: &str, from: &str, to: &str) -> anyhow::Result<bool> {
+    // An outside agent is answered only by its message's ID (`crate::outside_agents::answer`, sc-12802), never by
+    // the window: one message from it mustn't open a day of writing to it.
+    if crate::outside_agents::is_outside(db, to).await? {
+        return Ok(false);
+    }
     let from_id = crate::db::session_subject(db, tenant, from).await;
     let to_id = crate::db::session_subject(db, tenant, to).await;
     let at: Option<i64> = sqlx::query_scalar(

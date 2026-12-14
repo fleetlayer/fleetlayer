@@ -1239,6 +1239,17 @@ impl Compiled {
                     .into(),
             )?;
         }
+        // An answer to a message an outside agent sent this session, named by its ID (sc-12802): whatever the default.
+        // Forbids, only lists and limits still apply; writing to it first takes a rule that names it.
+        add(
+            &mut enforced,
+            &mut notes,
+            "default_outside_reply".into(),
+            Some("a session may answer a message an outside agent sent it, by the message's ID, within a day"),
+            "permit(principal, action == Action::\"message\", resource) when { !principal.person && \
+             !principal.outside_agent && resource.outside_agent && context.outside_reply };"
+                .into(),
+        )?;
         match people_default {
             "own" => add(
                 &mut enforced,
@@ -2090,7 +2101,10 @@ impl Compiled {
             && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner, self.names_owners(target));
         let member_of_team = !person && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
         let context = Context::from_pairs([
-            ("reply".to_string(), RestrictedExpression::new_bool(reply)),
+            // A reply to an outside agent is only ever one named by its message's ID (`outside_reply`, sc-12802): the
+            // reply window between sessions never reaches one, nor exempts a message to one from an only list.
+            ("reply".to_string(), RestrictedExpression::new_bool(reply && !outside_agent(target))),
+            ("outside_reply".to_string(), RestrictedExpression::new_bool(reply && outside_agent(target))),
             ("same_owner".to_string(), RestrictedExpression::new_bool(same_owner)),
             ("machine_owner".to_string(), RestrictedExpression::new_bool(self.machine_owner(scope, who, target))),
             ("child".to_string(), RestrictedExpression::new_bool(child)),

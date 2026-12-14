@@ -989,6 +989,7 @@ impl Handler for FromControl {
                     subkind: r.subkind,
                     queue: r.queue,
                     repeat_key: r.repeat_key,
+                    reply_to: None,
                 };
                 let d = crate::deliver::build(&session, r.delivery_id, r.kind, marks, r.from, body, meta);
                 answer(&crate::deliver::deliver(&self.node, &session, &d, r.queue, hold).await?)

@@ -54,12 +54,15 @@ In the other app, add a custom MCP connector:
 
 Your tunnel's provider ends TLS, so it sees the key, as it sees your webhooks' secrets.
 
-The agent gets two tools and a short manual:
+The agent gets three tools and a short manual:
 
 - `agents` lists the agents it may message now. Each line comes from the `why:` of the rule that allows it, so write
   those for the outside agent to read. A pattern in a rule (`fin*@laptop`) shows as the sessions it matches today,
   never as the pattern.
-- `msg_send` sends a message to one of them and answers with the message's ID.
+- `msg_send` sends a message to one of them and answers with the message's ID. The agent may give the message an
+  `id` of its own: a retry with the same `id` and text is never delivered twice, and the same `id` with another text
+  is refused.
+- `inbox` reads the answers waiting for it, oldest first, 50 at a time.
 
 When a message is refused, the agent reads "You can't send messages to finances@laptop. Ask the person who set you up
 to allow it." It reads the same words whether that session exists or not, so it can't learn what's on your machines.
@@ -125,8 +128,47 @@ whatever `untrusted:` says, so it can never put a secret on a node or make, paus
 ## Its messages
 
 A message from an outside agent always arrives as outside data. It's labelled with the title from its record
-("Message from Kiwi, Masha's Muse agent via Fleetlayer"), and its text is framed with both of Fleetlayer's warnings:
+and the message's ID ("Message from Kiwi, Masha's Muse agent (message m_4Fq9…) via Fleetlayer"), and its text is framed with both of Fleetlayer's warnings:
 that it carries outside data, and that its sender reads untrusted input.
+
+## Answering it
+
+A message from an outside agent shows its ID in its sender's title: `Kiwi, Masha's Muse agent (message m_4Fq9…)`.
+The session it reached answers with that ID:
+
+```sh
+fleetlayer msg send --to kiwi@muse --reply-to m_4Fq9… "It shipped on Tuesday."
+```
+
+The answer waits in the agent's inbox until it reads it with `inbox`. Answering takes no rule, within these bounds:
+
+- Only the session the message reached may answer it, within a day.
+- Each message takes at most 5 answers. One message from an outside agent never opens a channel that a steered session
+  could pour anything down.
+- `deny`, `only` and `limits:` rules decide an answer like any message, so a `deny` that names `kiwi@muse` refuses
+  answers too.
+
+Writing to an outside agent without `--reply-to`, or after the day is up, takes an allow rule that names it. The
+reply window between sessions never counts for one. Each answer is audited as `outside_agent.reply`, with the ID it
+answers.
+
+The person can read the inbox too:
+
+```sh
+fleetlayer admin outside-agent inbox kiwi@muse
+```
+
+### What's kept
+
+The plane keeps each message an outside agent sent (its ID and the agent's own ID for it, a hash of its text, where
+it went and how many answers it had) and the answers in its inbox. An inbox holds up to 500 answers or 4 MiB, and
+the oldest go first. Everything is deleted after 14 days, and at once when the agent is removed. Deletes run with
+SQLite's `secure_delete` on, and the hourly prune checkpoints the WAL after it, so deleted text doesn't linger in the
+database's files. `/healthz` reports when the prune hasn't run for three hours. Backups and snapshots keep what they
+copied for as long as you keep them.
+
+The inbox belongs to the agent's record, never its address. An agent removed and added again starts with an empty
+inbox, and answers to the old one's messages are refused.
 
 ## Its key
 

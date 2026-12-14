@@ -610,6 +610,21 @@ pub async fn check_names(
     decide_in(app, &fleet, &deciders, Some(home), (who, verb, canonical), why, (reply, child), call).await
 }
 
+/// Decide `who` answering the outside agent `target` (sc-12802): [`check_names`] with the answer counted as a reply,
+/// which only the default permit for outside agents reads (`outside_reply`). The caller has checked the message it
+/// answers (`crate::outside_agents::answer`). Forbids decide as for any message.
+pub async fn check_outside_reply(app: &App, home: &str, who: &str, target: &str) -> Result<(), RpcError> {
+    let fleet = app.authz.fleet(&app.db).await.map_err(RpcError::internal)?;
+    let names = vec![target.to_string()];
+    let deciders = name_deciders(&fleet, home, who, &names);
+    let out =
+        decide_in(app, &fleet, &deciders, Some(home), (who, "message", target), None, (true, false), None).await?;
+    match out.refusal {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 /// The tenants that decide `who` doing something to a session that goes by `names`: those of its canonical name, then
 /// those of its other names (membership is recorded under a session's tab name).
 pub(crate) fn name_deciders(fleet: &Fleet, home: &str, who: &str, names: &[String]) -> Vec<String> {

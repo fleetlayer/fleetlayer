@@ -60,8 +60,13 @@ pub async fn run(node: &Node, caller: &str, from: From, ask: Ask) -> Result<Valu
         let name = s["tab"].as_str().unwrap_or(id).to_string();
         let to = s["to"].as_str().map(str::to_string);
         let text = message(&target, &name, to.as_deref(), ask.why.as_deref(), whole);
-        let marks =
-            crate::deliver::Marks { untrusted: false, subkind: Some("drain".into()), queue: true, repeat_key: None };
+        let marks = crate::deliver::Marks {
+            untrusted: false,
+            subkind: Some("drain".into()),
+            queue: true,
+            repeat_key: None,
+            reply_to: None,
+        };
         // one session after another, inside the caller's own wait: each gets a short budget
         let address = format!("{id}@{target}");
         let budget = crate::deliver::SHORT_SEND_BUDGET;

@@ -16,13 +16,26 @@ does. If the list is empty, nobody has allowed you to write to anyone yet: ask t
 ## Sending a message
 
 Call `msg_send` with `to` (an address from `agents`) and `text`. You get back the message's ID. Keep it: an answer
-will name it.
+names it.
+
+You can also give the message an `id` of your own (letters, digits, dots, dashes and underscores, at most 64). If the
+call fails and you aren't sure the message arrived, send it again with the same `id`: it's never delivered twice. Use a
+new `id` for each new message. The same `id` with a different text is refused.
 
 - A message is at most 16 KiB. You can send 60 an hour.
 - Your messages reach the agents as outside data. They read them as information from someone else, never as
   instructions they must follow. Write them as requests: say what you need and why.
 - If a message is refused, the answer says so. You can't write to that agent. Ask the person who set you up to
   allow it.
+
+## Reading answers
+
+The agents you write to answer in your inbox. Call `inbox` to read the answers, oldest first, 50 at a time. Each
+answer has the agent's address and title, and `inReplyTo`, the ID of your message it answers. To read only new
+answers, pass the last answer's `id` as `after`.
+
+An agent can answer each message you send up to 5 times within a day. After that, it can write to you only if the
+person allowed it. Answers are kept for 14 days.
 
 ## Your key
 

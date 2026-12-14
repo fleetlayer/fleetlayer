@@ -1,0 +1,231 @@
+//! Outside agents through the control plane's routes (sc-12800, sc-12802): what they send, and the answers sessions
+//! give them.
+
+use fleetlayer_protocol::ext::From;
+use fleetlayer_protocol::link::SendRequest;
+
+use super::start::{deliveries, fleet};
+use super::*;
+
+const KIWI_TO_REVIEW: &str =
+    "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: review@home }\n";
+
+async fn kiwi(app: &App) -> crate::outside_agents::OutsideAgent {
+    crate::people::person_add(&app.db, "default", "masha", Some("Masha"), "admin").await.unwrap();
+    let (kiwi, _) = crate::outside_agents::add(
+        &app.db,
+        "default",
+        "Kiwi@muse",
+        "person:masha",
+        Some("Kiwi, Masha's Muse agent"),
+        "admin",
+    )
+    .await
+    .unwrap();
+    kiwi
+}
+
+/// A session's message to `to`, sent from `node`, answering `reply_to`.
+fn answer(tab: &str, to: &str, reply_to: Option<&str>, text: &str) -> SendRequest {
+    SendRequest {
+        to: to.into(),
+        delivery_id: format!("d-{}", rand::random::<u32>()),
+        deadline_ms: None,
+        from: From { label: format!("{tab} (home)"), name: Some(tab.into()), ..Default::default() },
+        text: text.into(),
+        justification: None,
+        untrusted: false,
+        subkind: None,
+        queue: false,
+        repeat_key: None,
+        address: None,
+        reply_to: reply_to.map(String::from),
+    }
+}
+
+async fn count(app: &App, sql: &str) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string())).fetch_one(&app.db).await.unwrap()
+}
+
+/// An outside agent's message (sc-12800) is refused until a rule names it, then arrives as outside data under the
+/// title and address from its record.
+#[tokio::test]
+async fn an_outside_agents_message_needs_a_rule_and_arrives_as_outside_data() {
+    let (app, home) = fleet().await;
+    crate::people::person_add(&app.db, "default", "masha", Some("Masha"), "admin").await.unwrap();
+    let (kiwi, _) = crate::outside_agents::add(
+        &app.db,
+        "default",
+        "Kiwi@muse",
+        "person:masha",
+        Some("Kiwi, Masha's Muse agent"),
+        "admin",
+    )
+    .await
+    .unwrap();
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    let e = crate::outside_agents::send(&app, &kiwi, "review@home", "hi".into(), None).await.unwrap_err();
+    assert!(e.message.to_lowercase().contains("kiwi@muse"), "{}", e.message);
+    assert!(deliveries(&home).await.is_empty(), "the default lets it reach nothing");
+
+    crate::authz::store(
+        &app.db,
+        "default",
+        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: review@home }\n",
+    )
+    .await
+    .unwrap();
+    let too_long = "x".repeat(crate::outside_agents::OUTSIDE_AGENT_MAX_TEXT + 1);
+    assert!(crate::outside_agents::send(&app, &kiwi, "review@home", too_long, None).await.is_err());
+    let id =
+        crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "Masha bought a watch strap", None).await.unwrap();
+    assert!(id.starts_with("m_") && id.len() == 18, "{id}");
+    let got = deliveries(&home).await;
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0]["deliveryId"], id.as_str(), "the agent's message ID is the delivery's");
+    let audited: Vec<String> = sqlx::query_scalar(
+        "SELECT reason FROM audit_log WHERE verb = 'outside_agent.message' AND decision = 'allowed'",
+    )
+    .fetch_all(&app.db)
+    .await
+    .unwrap();
+    assert!(audited.iter().any(|r| r.contains(&id) && r.contains("203.0.113.7")), "{audited:?}");
+    let d = &got[0];
+    assert_eq!(d["outsideData"], true, "{d}");
+    assert_eq!(d["from"]["label"], format!("Kiwi, Masha's Muse agent (message {id})"), "{d}");
+    assert_eq!(d["from"]["name"], "Kiwi@muse", "{d}");
+    assert!(
+        crate::outside_agents::send(&app, &kiwi, "planning@laptop", "hi".into(), None).await.is_err(),
+        "only its target"
+    );
+    // Everything else the plane asks (outside-data marking, proposals, pages) counts it as untrusted, whatever
+    // the policy's `untrusted:` list says (hosted audit, #584).
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\nuntrusted: []\n").await.unwrap();
+    assert!(crate::authz::untrusted(&app, "default", "kiwi@muse").await);
+    assert!(crate::authz::untrusted(&app, "default", "KIWI@Muse").await);
+    assert!(!crate::authz::untrusted(&app, "default", "review@home").await);
+}
+
+/// A session answers an outside agent by the ID of a message it sent that session (sc-12802): never without one, never
+/// another session's, at most five answers a message. The answers wait in the agent's inbox, under the sender's
+/// address and the plane's label for it, and each is audited with what it answers.
+#[tokio::test]
+async fn a_session_answers_an_outside_agent_by_its_message_id() {
+    let (app, home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    let id =
+        crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "Has the strap shipped?", None).await.unwrap();
+    assert_eq!(deliveries(&home).await.len(), 1);
+
+    let e = send(&app, "default", "home", answer("review", "kiwi@muse", None, "yes")).await.unwrap_err();
+    assert!(e.message.to_lowercase().contains("kiwi@muse"), "writing first takes a rule: {}", e.message);
+    let e = send(&app, "default", "home", answer("review", "kiwi@muse", Some("m_nope"), "yes")).await.unwrap_err();
+    assert!(e.message.contains("isn't a message"), "{}", e.message);
+    let e = send(&app, "default", "laptop", answer("planning", "kiwi@muse", Some(&id), "yes")).await.unwrap_err();
+    assert!(e.message.contains("isn't a message"), "only the session it went to: {}", e.message);
+
+    for n in 0..crate::outside_inbox::REPLIES_PER_MESSAGE {
+        send(&app, "default", "home", answer("review", "Kiwi@Muse", Some(&id), &format!("answer {n}"))).await.unwrap();
+    }
+    let e = send(&app, "default", "home", answer("review", "kiwi@muse", Some(&id), "one more")).await.unwrap_err();
+    assert!(e.message.contains("isn't a message"), "five answers a message: {}", e.message);
+    assert_eq!(deliveries(&home).await.len(), 1, "an answer never goes to a node");
+
+    let inbox = crate::outside_inbox::read(&app.db, &kiwi.id, 0).await.unwrap();
+    assert_eq!(inbox.len(), 5);
+    assert_eq!(inbox[0]["from"], "review@home");
+    assert_eq!(inbox[0]["fromTitle"], "review (home)");
+    assert_eq!(inbox[0]["inReplyTo"], id.as_str());
+    assert_eq!(inbox[0]["text"], "answer 0");
+    let after = inbox[2]["id"].as_i64().unwrap();
+    assert_eq!(crate::outside_inbox::read(&app.db, &kiwi.id, after).await.unwrap().len(), 2);
+    let audited = count(&app, "SELECT COUNT(*) FROM audit_log WHERE verb = 'outside_agent.reply'").await;
+    assert!(audited >= 1, "answers are audited");
+    let reason: String = sqlx::query_scalar("SELECT reason FROM audit_log WHERE verb = 'outside_agent.reply' LIMIT 1")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert!(reason.contains(&id), "{reason}");
+
+    // The reply window between sessions never reaches an outside agent: a session it wrote to isn't "replying".
+    assert!(!crate::acl::replying(&app.db, "default", "review@home", "kiwi@muse").await.unwrap());
+    // A message that isn't to an outside agent takes no --reply-to.
+    let e = send(&app, "default", "home", answer("review", "planning@laptop", Some(&id), "x")).await.unwrap_err();
+    assert!(e.message.contains("--reply-to"), "{}", e.message);
+}
+
+/// Forbids still decide an answer: a deny naming the outside agent refuses one with a good `--reply-to` (hosted audit).
+#[tokio::test]
+async fn a_deny_naming_the_outside_agent_refuses_an_answer() {
+    let (app, _home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    let id = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "hi", None).await.unwrap();
+    let deny = format!("{KIWI_TO_REVIEW}deny:\n  - {{ who: review@home, can: message, to: kiwi@muse }}\n");
+    crate::authz::store(&app.db, "default", &deny).await.unwrap();
+    assert!(send(&app, "default", "home", answer("review", "kiwi@muse", Some(&id), "yes")).await.is_err());
+    assert!(crate::outside_inbox::read(&app.db, &kiwi.id, 0).await.unwrap().is_empty());
+    // A rule naming the agent allows writing to it first, with no message to answer.
+    let open = format!("{KIWI_TO_REVIEW}  - {{ who: review@home, can: message, to: kiwi@muse }}\n");
+    crate::authz::store(&app.db, "default", &open).await.unwrap();
+    send(&app, "default", "home", answer("review", "kiwi@muse", None, "news")).await.unwrap();
+    assert_eq!(crate::outside_inbox::read(&app.db, &kiwi.id, 0).await.unwrap().len(), 1);
+}
+
+/// The agent's own message ID: a retry of a delivered message answers its ID and delivers nothing, a retry of a refused
+/// one is decided again, and the same ID with another text is refused.
+#[tokio::test]
+async fn an_outside_agents_own_id_never_delivers_twice() {
+    let (app, home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    let send_o1 = |text: &'static str| {
+        let (app, kiwi) = (app.clone(), kiwi.clone());
+        async move { crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", text, Some("o1")).await }
+    };
+    assert!(send_o1("hi").await.is_err(), "no rule yet");
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    let id = send_o1("hi").await.unwrap();
+    assert_eq!(send_o1("hi").await.unwrap(), id, "the same message: its ID again");
+    assert_eq!(deliveries(&home).await.len(), 1, "delivered once");
+    let e = send_o1("bye").await.unwrap_err();
+    assert!(e.contains("another message"), "{e}");
+    // A rule taken away: the replay still answers the first ID (it tells the agent nothing new), nothing more is sent.
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    assert_eq!(send_o1("hi").await.unwrap(), id);
+    assert_eq!(deliveries(&home).await.len(), 1);
+    assert!(crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "x", Some("bad id")).await.is_err());
+}
+
+/// The inbox belongs to the agent, by its ID: removing it deletes its messages and answers, and an agent added again
+/// at the same address starts empty. The prune deletes what's older than 14 days.
+#[tokio::test]
+async fn a_removed_agent_takes_its_inbox_and_old_answers_go() {
+    let (app, _home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    let id = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "hi", None).await.unwrap();
+    send(&app, "default", "home", answer("review", "kiwi@muse", Some(&id), "yes")).await.unwrap();
+    assert!(crate::outside_agents::remove(&app.db, "default", "kiwi@muse", "admin").await.unwrap());
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_inbox").await, 0);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_sent").await, 0);
+    // Rules naming it go first (sc-12800): a label the policy names can't be taken again.
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    let (again, _) =
+        crate::outside_agents::add(&app.db, "default", "kiwi@muse", "person:masha", None, "admin").await.unwrap();
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    assert_ne!(again.id, kiwi.id);
+    assert!(crate::outside_inbox::read(&app.db, &again.id, 0).await.unwrap().is_empty());
+    let e = send(&app, "default", "home", answer("review", "kiwi@muse", Some(&id), "yes")).await.unwrap_err();
+    assert!(e.message.contains("isn't a message"), "the old agent's message: {}", e.message);
+
+    let id = crate::door::send(&app, &again, "203.0.113.7", "review@home", "hi", None).await.unwrap();
+    send(&app, "default", "home", answer("review", "kiwi@muse", Some(&id), "yes")).await.unwrap();
+    assert_eq!(crate::outside_inbox::prune(&app.db).await.unwrap(), 0, "nothing old yet");
+    let old = crate::db::now_ms() - 15 * 24 * 3600 * 1000;
+    sqlx::query("UPDATE outside_inbox SET at = ?").bind(old).execute(&app.db).await.unwrap();
+    sqlx::query("UPDATE outside_sent SET at = ?").bind(old).execute(&app.db).await.unwrap();
+    assert_eq!(crate::outside_inbox::prune(&app.db).await.unwrap(), 2);
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM outside_inbox").await, 0);
+}
