@@ -5,6 +5,8 @@
 //! passed, with nothing failed and no other run going, the commit's subscribers hear at once that it's green and
 //! waiting at the approval. That's the result they waited for: their subscriptions end, as with a summary.
 
+use std::collections::HashSet;
+
 use fleetlayer_protocol::ext::Event;
 use serde_json::Value;
 
@@ -94,13 +96,57 @@ pub fn text(channel: &str, repo: &str, sha: &str, st: &Statuses) -> String {
     )
 }
 
+/// The commits with a check waiting for the commits lock, as `<tenant> <channel> <repo@sha>`. A CircleCI pipeline
+/// posts a status for every job as it starts and ends, dozens in a minute for one commit: while a check waits its turn,
+/// the statuses after it leave the work to it, since it reads every status stored before it starts.
+#[derive(Default)]
+pub struct Waiting(std::sync::Mutex<HashSet<String>>);
+
+/// A commit's place in [`Waiting`], given up when its check starts (or never runs).
+struct Turn<'a> {
+    waiting: &'a Waiting,
+    key: Option<String>,
+}
+
+impl Waiting {
+    /// A turn for the commit's check, or none when one already waits.
+    fn join(&self, key: String) -> Option<Turn<'_>> {
+        let new = self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key.clone());
+        // `then`, not `then_some`: a turn made and dropped would give up the waiting check's place.
+        new.then(|| Turn { waiting: self, key: Some(key) })
+    }
+}
+
+impl Turn<'_> {
+    /// The check starts reading: a status stored from now on needs a check of its own.
+    fn start(&mut self) {
+        if let Some(key) = self.key.take() {
+            self.waiting.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.start();
+    }
+}
+
 /// After a CircleCI job's status for `repo@sha` was stored ([`status_of`]): tell the commit's subscribers it's green and
 /// waiting, and end their subscriptions, when every other CircleCI job passed, no workflow or job failed, and no run
 /// other than CircleCI's is still going. A subscriber that couldn't be told keeps its subscription, whose deadline then
 /// says it's most likely on hold.
 pub async fn tell_green_at_hold(app: &App, tenant: &str, channel: &str, repo: &str, sha: &str) {
     let commit = format!("{repo}@{sha}");
+    // Most statuses are for a commit nobody waits on: those never take the commits lock.
+    match db::gathering_subscriptions(&app.db, tenant, channel, &commit).await {
+        Ok(targets) if targets.is_empty() => return,
+        Ok(_) => {}
+        Err(e) => return tracing::warn!(%commit, "reading who waits on a commit: {e}"),
+    }
+    let Some(mut turn) = app.hook_limits.holds.join(format!("{tenant} {channel} {commit}")) else { return };
     let _one_at_a_time = app.hook_limits.commits.lock().await;
+    turn.start();
     let told = async {
         let targets = db::gathering_subscriptions(&app.db, tenant, channel, &commit).await?;
         if targets.is_empty() {
@@ -331,5 +377,62 @@ mod tests {
         let got = taken(&inbox).await;
         assert_eq!(got.len(), 1, "the summary: {got:?}");
         assert!(got[0].1.contains("is done: passed: test_build_deploy."), "{}", got[0].1);
+    }
+
+    /// A status for a commit nobody waits on never waits for the commits lock, which a workflow run or a slow lookup
+    /// may hold: before, every CircleCI status queued behind it (the memory alarm of 14 Dec 2026).
+    #[tokio::test]
+    async fn a_status_nobody_waits_on_never_takes_the_commits_lock() {
+        use super::super::tests::commits::fleet;
+        let (app, _inbox, ep) = fleet().await;
+        let _held = app.hook_limits.commits.lock().await;
+        let done = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            status(&app, &ep, 1, "test_build_deploy/approve_deploy_staging", "pending", HOLD),
+        )
+        .await;
+        assert!(done.is_ok(), "handled without the lock");
+        assert!(app.hook_limits.holds.0.lock().unwrap().is_empty());
+    }
+
+    /// A burst of statuses for one commit runs one check: while a check waits for the lock, the statuses after it
+    /// leave the work to it, and it reads them all.
+    #[tokio::test]
+    async fn a_burst_of_statuses_for_one_commit_runs_one_check() {
+        use super::super::tests::commits::{fleet, taken};
+        let (app, inbox, ep) = fleet().await;
+        let sub = db::Subscription {
+            channel: "ci".into(),
+            subject: Some(format!("org/app@{SHA}")),
+            target: "pusher@laptop".into(),
+            ..Default::default()
+        };
+        super::super::subscribe(&app, "default", &sub, None).await.unwrap();
+        let held = app.hook_limits.commits.lock().await;
+        let first = tokio::spawn({
+            let (app, ep) = (app.clone(), ep.clone());
+            async move { status(&app, &ep, 1, "test_build_deploy/approve_deploy_staging", "pending", HOLD).await }
+        });
+        let waiting = async {
+            while app.hook_limits.holds.0.lock().unwrap().is_empty() {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiting).await.expect("the first check waits");
+        // The rest come while it waits: each is stored and leaves the check to it.
+        for (n, job) in [(2, "rspec"), (3, "lint")] {
+            let later = status(&app, &ep, n, job, "success", "Job succeeded on CircleCI");
+            tokio::time::timeout(std::time::Duration::from_secs(5), later).await.expect("left to the waiting check");
+        }
+        drop(held);
+        first.await.unwrap();
+        let got = taken(&inbox).await;
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(
+            got[0].1.contains("Every other CircleCI job so far passed (2)"),
+            "it read the later statuses: {}",
+            got[0].1
+        );
+        assert!(app.hook_limits.holds.0.lock().unwrap().is_empty());
     }
 }
