@@ -1,7 +1,7 @@
 // Screenshots of the dashboard's main pages for VisualCI: `fleetlayer-dashboard demo --frozen` serves a made-up fleet
 // on a fixed clock, so two runs of the same commit are identical and a changed pixel means changed code.
 //
-//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none]
+//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none | fleet-unread]
 //
 // With `browser-keys`, against `demo --frozen --browser-keys`: a hosted plane's dashboard as its owner sees it, the page
 // that pairs a browser and the view-only pages signed in with a browser key (sc-9994).
@@ -69,6 +69,8 @@ const firstPages = {
     ["first-one-machines", "/machines"],
     ["first-one-needs-you", "/needs-you"],
   ],
+  // A machine whose questions can't be read, nothing waiting (sc-12174): the line naming it, and grey squares.
+  "fleet-unread": [["needs-you-unreadable", "/needs-you"]],
   "fleet-none": [
     ["first-none-overview", "/"],
     ["first-none-sessions", "/sessions"],

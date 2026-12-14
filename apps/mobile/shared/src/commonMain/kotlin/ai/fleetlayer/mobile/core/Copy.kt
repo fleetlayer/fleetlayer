@@ -66,6 +66,7 @@ object Copy {
             const val title: String = "Your sessions show up here"
         }
         object Todo {
+            const val partial: String = "Nothing waiting from your other machines"
             const val title: String = "All caught up"
         }
     }
