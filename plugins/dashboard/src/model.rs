@@ -243,7 +243,6 @@ impl Session {
         let p = self.parent.as_ref()?;
         let who = who_plain(p["subject"].as_str()?);
         Some(match p["via"].as_str() {
-            Some("resume") => format!("resumed by {who}"),
             Some("handoff") => format!("handed off from {who}"),
             // `session switch`: the same work, in another agent, still owed to whoever started it.
             Some("switch") => format!("switched to {} for {who}", self.harness()),

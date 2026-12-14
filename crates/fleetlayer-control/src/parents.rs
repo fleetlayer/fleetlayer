@@ -289,7 +289,7 @@ pub async fn resumed(
             sqlx::query(
                 "INSERT INTO session_parents (tenant, child_node, child_tab, child_session_id, parent, kind, via,
                                               notify, started_at, worked, listed_at_start, id_source)
-                 VALUES (?, ?, ?, ?, ?, ?, 'resume', ?, ?, 0, NULL, ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?)",
             )
             .bind(tenant)
             .bind(child_node)
@@ -297,6 +297,9 @@ pub async fn resumed(
             .bind(now_id)
             .bind(&p.parent)
             .bind(&p.kind)
+            // How it came about the first time (a start, a handoff): the resume itself is nobody's doing to show, so
+            // the session never reads as resumed by its starter (sc-12826).
+            .bind(&p.via)
             .bind(p.notify.as_str())
             .bind(db::now_ms())
             // Restored, not given by this start: what it was before (a start's own, or adopted).
@@ -542,16 +545,15 @@ async fn notify(app: &App, tenant: &str, p: &Parent, session_id: &str, session: 
     // Its words only to a parent the policy lets read it: being its parent grants nothing.
     let sid = Some(session_id).filter(|s| !s.starts_with('@'));
     let readable = crate::route::may_read_session(app, tenant, parent, &child, sid, &p.child_node).await;
-    let (last, summary, prompt) =
-        if readable {
-            (
-                last_text(app, tenant, &p.child_node, session_id, &child, parent).await,
-                summary_of(app, tenant, &p.child_node, session_id).await,
-                session["meta"]["prompt"].clone(),
-            )
-        } else {
-            (None, None, Value::Null)
-        };
+    let (last, summary, prompt) = if readable {
+        (
+            last_text(app, tenant, &p.child_node, session_id, &child, parent).await,
+            summary_of(app, tenant, &p.child_node, session_id).await,
+            session["meta"]["prompt"].clone(),
+        )
+    } else {
+        (None, None, Value::Null)
+    };
     // A child on a team's machine telling a parent on a person's own: anyone in the team steers it (sc-10310).
     let from_team = crate::authz::team_to_person(app, tenant, &child, parent).await;
     let untrusted = from_team || crate::authz::untrusted(app, tenant, &child).await;
