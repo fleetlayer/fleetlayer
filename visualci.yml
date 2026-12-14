@@ -13,11 +13,14 @@ threshold:
   # The iPhone app's shots come from a simulator, which renders a little differently from run to run.
   "ios/**": 0.1
 # The homepage hero's phone redrew its rounded corners a few pixels differently from run to run (5 to 22 pixels,
-# builds 5747, 5751, 5757 and 6041), stalling merge queue builds. The cause was the blurred glow under it, now drawn
-# on a layer of its own (site/src/styles/front.css): 12 runs in a row came out the same. These shots still don't
-# count anti-aliased pixels.
+# builds 5747, 5751, 5757 and 6041), stalling merge queue builds. The blurred glow under it now has a layer of its
+# own (site/src/styles/front.css), so one machine draws it the same every time (12 runs in a row). Two CI runners
+# still differ at the phone's bottom corners (8 to 12 pixels, builds 6233 and 6288). So these shots don't count
+# anti-aliased pixels, and up to 30 changed pixels pass. Moving a link or the picture changes far more than that.
 anti_aliasing:
   "site-showcase-*": ignore
+max_changed:
+  "site-showcase-*": 30px
 uploads:
   - path: screenshots
 # The iPhone app's tab bar is the shared app's own (sc-11874), drawn the same on every run, so every iPhone shot is
