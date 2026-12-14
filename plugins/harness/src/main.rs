@@ -1534,14 +1534,17 @@ async fn follow_codex(plugin: Arc<Plugin>, peer: Peer) {
 async fn follow_codex_local(plugin: Arc<Plugin>, peer: Peer) {
     let Ok(s) = plugin.s() else { return };
     let dir = s.dir.clone();
+    let mut missed = std::collections::HashMap::new();
     while !peer.is_closed() {
         // The threads the daemon lists: one it has loaded but left quiet, which a TUI resumed in-process, is listed
         // from its rollout instead.
         let served: HashSet<String> = plugin.codex.listed().into_iter().map(|(id, _)| id).collect();
         let d = dir.clone();
-        let found = tokio::task::spawn_blocking(move || codex_local::sessions(&d, &served)).await.unwrap_or_default();
+        let served2 = served.clone();
+        let found = tokio::task::spawn_blocking(move || codex_local::sessions(&d, &served2)).await.unwrap_or_default();
         let changed = {
             let mut held = plugin.codex_local.lock().expect("codex_local");
+            let found = codex_local::keep_missed(&held, found, &served, &mut missed);
             let changed = *held != found;
             *held = found;
             changed
