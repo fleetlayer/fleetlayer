@@ -349,6 +349,23 @@ pub async fn forget(tx: &mut sqlx::SqliteConnection, agent_id: &str) -> anyhow::
     Ok(())
 }
 
+/// Empty `agent`'s inbox, with `secure_delete` on, as `by` (audited as `outside_agent.inbox_clear`). Its sent messages
+/// stay, so answers to them still arrive. Answers how many were deleted.
+pub async fn clear(db: &Db, tenant: &str, agent: &OutsideAgent, by: &str) -> anyhow::Result<u64> {
+    let mut tx = db.begin().await?;
+    sqlx::query("PRAGMA secure_delete = ON").execute(&mut *tx).await?;
+    let n = sqlx::query("DELETE FROM outside_inbox WHERE agent_id = ?").bind(&agent.id).execute(&mut *tx).await;
+    sqlx::query("PRAGMA secure_delete = OFF").execute(&mut *tx).await?;
+    let n = n?.rows_affected();
+    crate::people::log(&mut *tx, tenant, by, "outside_agent.inbox_clear", &agent.address(), &format!("{n} answers"))
+        .await?;
+    tx.commit().await?;
+    if n > 0 {
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)").execute(db).await?;
+    }
+    Ok(n)
+}
+
 /// When the hourly prune started (milliseconds; 0 when it isn't running here, as in a command).
 static WATCHED_FROM: AtomicI64 = AtomicI64::new(0);
 
