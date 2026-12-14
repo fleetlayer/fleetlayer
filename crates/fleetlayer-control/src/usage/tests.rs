@@ -435,7 +435,19 @@ fn the_pools_pace_counts_use_from_before_a_reset() {
     assert!((pace - 4.0).abs() < 0.3, "both accounts' use counts, the reset's too: {pace}");
     let avg = f["avgPerHour"].as_f64().unwrap();
     assert!((avg - 4.0).abs() < 0.3, "{avg}");
-    assert_eq!(f["basis"], "the last 3 days' pace");
+    assert_eq!(f["basis"], "the last 2 days' pace", "two days of history: the basis says so");
+}
+
+#[test]
+fn the_basis_names_the_span_the_pace_covers() {
+    assert_eq!(basis(40 * MIN), "the last hour's pace");
+    assert_eq!(basis(HOUR), "the last hour's pace");
+    assert_eq!(basis(5 * HOUR + 10 * MIN), "the last 5 hours' pace");
+    assert_eq!(basis(DAY - 20 * MIN), "the last day's pace");
+    assert_eq!(basis(DAY + 5 * HOUR), "the last day's pace");
+    assert_eq!(basis(2 * DAY), "the last 2 days' pace");
+    assert_eq!(basis(3 * DAY), "the last 3 days' pace");
+    assert_eq!(basis(5 * DAY), "the last 3 days' pace", "never more than the window");
 }
 
 #[test]

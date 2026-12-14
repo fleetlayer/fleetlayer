@@ -33,8 +33,19 @@ const AVG_SPAN: i64 = HOUR;
 /// before a real run-out, December 2026), three days' pace named the run-out with a median error of 9 hours; the
 /// last day's, 18, and the last two hours', 19.
 const PACE_WINDOW: i64 = 3 * DAY;
-/// What the outlook calls that pace.
-const PACE_BASIS: &str = "the last 3 days' pace";
+/// What the outlook calls its pace, from how far back the figures it counts go: the whole window once there's that
+/// much history, and the hours or days there are until then (sc-12594).
+fn basis(covered: i64) -> String {
+    let hours = ((covered as f64 / HOUR as f64).round() as i64).max(1);
+    let days = ((covered as f64 / DAY as f64).round() as i64).clamp(1, PACE_WINDOW / DAY);
+    match (hours, days) {
+        (1, _) => "the last hour's pace".into(),
+        (h, _) if h < 24 => format!("the last {h} hours' pace"),
+        (_, 1) => "the last day's pace".into(),
+        (_, d) => format!("the last {d} days' pace"),
+    }
+}
+
 /// A figure this much lower than the one before starts a new stretch (a reset, a bigger plan): whole percentages from
 /// different sources differ by one now and then.
 const DROP: f64 = 1.5;
@@ -187,8 +198,9 @@ impl Track {
     /// window) up to the highest it reached, so figures from several sources that flip between each other add
     /// nothing, and a figure that drops without a reset is ignored. A reading with an older reset than the period's is
     /// a stale source, and is left out, as is one whose reset is further off than a window can be. Figures from before a plan change measure another allowance, so the pace
-    /// starts at the newest one. None without `span` of figures to tell.
-    fn pace(&self, t: i64, window: i64, span: i64) -> Option<f64> {
+    /// starts at the newest one. With the time of the first figure it counts from; None without `span` of figures to
+    /// tell.
+    fn pace(&self, t: i64, window: i64, span: i64) -> Option<(f64, i64)> {
         // A reset more than one window after its own reading can't be real (a clock or parsing slip): it would make
         // every right reading after it look stale.
         let real = |p: &&(i64, f64, Option<i64>, usize)| !p.2.is_some_and(|n| n > p.0 + self.period + 30 * MIN);
@@ -218,7 +230,7 @@ impl Track {
             }
         }
         used += (high - base).max(0.0);
-        Some(used / (t - first.0) as f64 * HOUR as f64)
+        Some((used / (t - first.0) as f64 * HOUR as f64, first.0))
     }
 
     /// The figure at `t`, and its next reset: 0 once the reset in the last reading has passed, with the one after.
@@ -688,13 +700,14 @@ fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
     let capacity = 100.0 * nows.len() as f64;
     let left: f64 = nows.iter().map(|(p, _)| (100.0 - p).max(0.0)).sum();
     // The pool's paces count each account's use across its resets (`Track::pace`).
-    let sum = |t: i64, window: i64, span: i64| -> Option<f64> {
-        let rates: Vec<f64> = weeks.iter().filter_map(|w| w.pace(t, window, span)).collect();
-        (!rates.is_empty()).then(|| rates.iter().sum())
+    let paces = |t: i64, window: i64, span: i64| -> Option<(f64, i64)> {
+        let rates: Vec<(f64, i64)> = weeks.iter().filter_map(|w| w.pace(t, window, span)).collect();
+        (!rates.is_empty()).then(|| (rates.iter().map(|r| r.0).sum(), rates.iter().map(|r| r.1).min().unwrap_or(t)))
     };
+    let sum = |t: i64, window: i64, span: i64| paces(t, window, span).map(|p| p.0);
     let rate = sum(now, NOW_WINDOW, NOW_SPAN);
     let avg = sum(now, AVG_WINDOW, AVG_SPAN);
-    let pace = sum(now, PACE_WINDOW, AVG_SPAN);
+    let (pace, pace_from) = paces(now, PACE_WINDOW, AVG_SPAN).unzip();
     let spending = |t: i64, window: i64| -> Option<(f64, f64)> {
         let rates: Vec<(f64, f64)> = accounts.iter().filter_map(|a| a.spend.as_ref()?.rate(t, window)).collect();
         (!rates.is_empty()).then(|| rates.iter().fold((0.0, 0.0), |acc, r| (acc.0 + r.0, acc.1 + r.1)))
@@ -742,7 +755,7 @@ fn pool(accounts: &[&Account], now: i64, since: i64, step: i64) -> Value {
         "avgPerHour": avg.map(round2),
         "nextResetAt": next_reset.map(iso),
         "pacePerHour": pace.map(round2),
-        "basis": PACE_BASIS,
+        "basis": basis(now - pace_from.unwrap_or(now - PACE_WINDOW)),
         "outlook": forecast(pace, cost_pace),
         "tokensPerHour": cost_now.map(|c| c.0.round()),
         "avgTokensPerHour": cost_avg.map(|c| c.0.round()),
@@ -810,8 +823,8 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
                     .await?;
                 let f = &pool["outlook"];
                 let summary = format!(
-                    "At {PACE_BASIS}, every {harness} account runs out {} ({}); the first one is back {}, {} hours \
-                     later.",
+                    "At {}, every {harness} account runs out {} ({}); the first one is back {}, {} hours later.",
+                    pool["basis"].as_str().unwrap_or("this pace"),
                     when(f["dryAt"].as_str(), now),
                     f["dryAt"].as_str().unwrap_or_default(),
                     f["backAt"].as_str().unwrap_or_default(),
@@ -821,7 +834,8 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
             }
             (false, Some(started)) => {
                 sqlx::query("DELETE FROM usage_alerts WHERE tenant = ?").bind(&key).execute(&app.db).await?;
-                let summary = format!("{harness} usage now lasts until its accounts reset, at {PACE_BASIS}.");
+                let basis = pool["basis"].as_str().unwrap_or("this pace");
+                let summary = format!("{harness} usage now lasts until its accounts reset, at {basis}.");
                 publish(app, tenant, "usage.ok", harness, started, summary, pool).await;
             }
             _ => {}
