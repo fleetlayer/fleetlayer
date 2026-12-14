@@ -55,6 +55,7 @@ mod node_statements;
 mod node_tokens;
 mod notifications;
 mod notify;
+mod outside_agents;
 mod overflow;
 mod pages;
 mod pair_asks;
@@ -219,6 +220,12 @@ enum Command {
     Endpoint {
         #[command(subcommand)]
         command: EndpointCommand,
+    },
+    /// Outside agents: a person's agent that runs on none of the plane's machines (an assistant in another app),
+    /// addressed `<name>@<label>` and signed in with a key of its own (`docs/outside-agents.md`).
+    OutsideAgent {
+        #[command(subcommand)]
+        command: OutsideAgentCommand,
     },
     /// Subscribe a session (`<tab>@<node>`) to a channel, optionally to one subject on it.
     Subscribe {
@@ -1005,6 +1012,28 @@ impl ConfigArgs {
 }
 
 #[derive(Subcommand)]
+enum OutsideAgentCommand {
+    /// Add an outside agent and print its key, shown once.
+    Add {
+        /// Its address, `<name>@<label>` (`kiwi@muse`). The label is yours to choose, but can't be a machine's name,
+        /// one a machine had, or a connected fleet's.
+        address: String,
+        /// The person it acts for: `person:<handle>`.
+        #[arg(long)]
+        owner: String,
+        /// What its messages say it is ("Kiwi, Masha's Muse agent"). Default: "<name>, <person>'s outside agent".
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// Give an outside agent a new key, printed once. Its old key stops working at once.
+    Rotate { address: String },
+    /// Remove an outside agent. Its key stops working at once.
+    Remove { address: String },
+    /// Every outside agent, with its person and title. Keys are never shown again.
+    List,
+}
+
+#[derive(Subcommand)]
 enum EndpointCommand {
     /// Add an endpoint and print its path (with its secret, shown once).
     Add {
@@ -1771,6 +1800,48 @@ async fn main() -> anyhow::Result<()> {
             println!("Removed endpoint {id}: its URL now answers 404. Remove the webhook at the sender too.");
             Ok(())
         }
+        Command::OutsideAgent { command } => match command {
+            OutsideAgentCommand::Add { address, owner, title } => {
+                let (agent, key) = outside_agents::add(&db, t, &address, &owner, title.as_deref(), &cli.actor).await?;
+                println!("{key}");
+                eprintln!(
+                    "Outside agent {} acts for {}, and its messages say \"{}\". The key above isn't shown again. It \
+                     reaches nothing until a rule names it (docs/outside-agents.md).",
+                    agent.address(),
+                    agent.owner,
+                    agent.title
+                );
+                Ok(())
+            }
+            OutsideAgentCommand::Rotate { address } => {
+                let key = outside_agents::rotate(&db, t, &address, &cli.actor).await?;
+                println!("{key}");
+                eprintln!("{address} has a new key, shown once. Its old key no longer works.");
+                Ok(())
+            }
+            OutsideAgentCommand::Remove { address } => {
+                anyhow::ensure!(
+                    outside_agents::remove(&db, t, &address, &cli.actor).await?,
+                    "no outside agent is {address}"
+                );
+                println!("Removed {address}. Its key no longer works.");
+                Ok(())
+            }
+            OutsideAgentCommand::List => {
+                for a in outside_agents::list(&db, t).await? {
+                    let rotated =
+                        a.rotated_at.map(|r| format!("  key replaced {}", node_tokens::when(r))).unwrap_or_default();
+                    println!(
+                        "{:<28} {:<16} {}  added {}{rotated}",
+                        a.address(),
+                        a.owner,
+                        a.title,
+                        node_tokens::when(a.created_at)
+                    );
+                }
+                Ok(())
+            }
+        },
         Command::Endpoint { command: EndpointCommand::List } => {
             for e in db::endpoints(&db, t).await? {
                 let signed = if e.signed { "  signed" } else { "" };
@@ -3176,10 +3247,12 @@ async fn serve(
         .route("/v1/signin/teams_sync", axum::routing::post(signin::post_teams_sync))
         .route("/v1/signin/secrets/put", axum::routing::post(secret_put::post_signin_put))
         .route("/", get(home))
+        .layer(axum::middleware::from_fn(outside_agents::refuse_keys))
         .layer(axum::middleware::from_fn(app_contract::layer))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .with_state(app.clone());
-    let hooks = hooks::router(app.clone());
+    // An outside agent's key is refused on the hooks' listener too (sc-12800).
+    let hooks = hooks::router(app.clone()).layer(axum::middleware::from_fn(outside_agents::refuse_keys));
     tls::spawn(tls, api.clone(), hooks.clone(), app.clone())?;
     let api_listener = tokio::net::TcpListener::bind(listen).await?;
     let hooks_listener = tokio::net::TcpListener::bind(hooks_listen).await?;
@@ -3295,6 +3368,7 @@ fn reads_only(c: &Command) -> bool {
             | Command::Node { command: NodeCommand::List }
             | Command::Role { command: RoleCommand::List }
             | Command::Endpoint { command: EndpointCommand::List }
+            | Command::OutsideAgent { command: OutsideAgentCommand::List }
             | Command::Token { command: TokenCommand::List }
             | Command::Device { command: DeviceCommand::List { .. } }
             | Command::Signin { command: SigninCommand::Tokens }

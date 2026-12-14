@@ -171,7 +171,14 @@ pub async fn enrol(db: &Db, tenant: &str, name: &str) -> anyhow::Result<String> 
     .bind(now_ms())
     .bind(crate::node_tokens::new_enrolment())
     .execute(db)
-    .await?;
+    .await
+    .map_err(|e| {
+        let e = anyhow::Error::from(e);
+        match crate::outside_agents::claim_refusal(&e, name) {
+            Some(words) => e.context(words),
+            None => e,
+        }
+    })?;
     Ok(token)
 }
 

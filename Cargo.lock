@@ -2159,6 +2159,7 @@ dependencies = [
  "base64 0.23.1",
  "cedar-policy",
  "clap",
+ "crc32fast",
  "flate2",
  "fleetlayer-plane",
  "fleetlayer-plugin",
@@ -2191,6 +2192,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
+ "unicode-normalization",
  "url",
  "yaml_serde",
 ]
