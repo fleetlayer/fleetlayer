@@ -33,7 +33,7 @@ const fail = (why) => {
 
 const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 const context = (viewport, extra = {}) =>
-  browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: "light", locale: "en-GB", timezoneId: "UTC", reducedMotion: "reduce", ...extra });
+  browser.newContext({ viewport, deviceScaleFactor: 2, colorScheme: "light", locale: "en-US", timezoneId: "UTC", reducedMotion: "reduce", ...extra });
 
 // 1. The panel: the session's page as the side panel shows it, scrolled to its newest message.
 const panelContext = await context(PANEL, { extraHTTPHeaders: { "X-Fleetlayer-Panel": "1" } });
@@ -76,7 +76,7 @@ const CHAT = `<!doctype html><html><head><meta charset="utf-8">${fonts}<style>${
   body { width: 1280px; height: 800px; overflow: hidden; background: #fff; }
   .tabs { height: 40px; background: #dee1e6; display: flex; align-items: flex-end; gap: 6px; padding: 0 8px; }
   .group { align-self: center; height: 22px; padding: 0 9px; border-radius: 7px; color: #fff; font-size: 13px; font-weight: 600; display: flex; align-items: center; }
-  .tab { height: 34px; width: 216px; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 13px; color: #3c4043; border-radius: 10px 10px 0 0; }
+  .tab { height: 34px; width: 232px; white-space: nowrap; overflow: hidden; display: flex; align-items: center; gap: 10px; padding: 0 12px; font-size: 13px; color: #3c4043; border-radius: 10px 10px 0 0; }
   .tab.on { background: #fff; color: #1b1f24; box-shadow: inset 0 -2px 0 #1a73e8; }
   .fav { width: 16px; height: 16px; border-radius: 4px; flex: none; }
   .bar { height: 40px; display: flex; align-items: center; gap: 18px; padding: 0 12px 0 14px; border-bottom: 1px solid #dadce0; color: #5f6368; font-size: 17px; }
@@ -126,7 +126,7 @@ const MARQUEE = `<!doctype html><html><head><meta charset="utf-8">${fonts}<style
   .copy { position: absolute; left: 96px; top: 152px; width: 640px; }
   .brand { display: flex; align-items: center; gap: 14px; font-family: "Space Grotesk"; font-weight: 500; font-size: 23px; }
   .brand img { width: 34px; height: 34px; }
-  h1 { font-family: "Space Grotesk"; font-weight: 600; font-size: 62px; line-height: 1.12; letter-spacing: -0.5px; margin: 34px 0 26px; }
+  h1 { font-family: "Space Grotesk"; font-weight: 600; font-size: 60px; line-height: 1.12; letter-spacing: -0.5px; margin: 34px 0 26px; }
   .tag { font-size: 23px; color: #4b5563; }
   .frame { position: absolute; left: 880px; top: 64px; width: ${PANEL.width}px; border: 1px solid #dadce0; border-radius: 22px;
     overflow: hidden; background: #fff; box-shadow: 0 24px 60px rgba(17, 24, 39, .12); }
