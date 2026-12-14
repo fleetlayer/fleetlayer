@@ -1,5 +1,5 @@
 name: gemini
-summary: Gemini CLI sessions in your fleet through its hooks - status, prompts and transcripts; messages typed in by herdr. Google is replacing Gemini CLI with the Antigravity CLI (agy).
+summary: Gemini CLI (replaced by the Antigravity CLI) in your fleet through its hooks - status, prompts and transcripts.
 kind: plugin
 roles: [harness]
 ships_with_fleetlayer: true

@@ -150,8 +150,8 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
 - It's **held** (exit 75, "held") when the session is paused for usage, or for a moment while it's handed what was
   held: it gets it when it carries on, normally after the accounts reset, and a newer message with the same repeat
   key replaces it. If it can't wait, start a new session for the work (`fleetlayer session start`, briefed) and leave
-  the paused one a note. An Antigravity CLI (`agy`) session that's idle in its terminal holds your message too, until
-  its next turn ends: to reach agy at any time, start it as an ACP agent (`agy-acp`) instead.
+  the paused one a note. An idle Antigravity CLI (`agy`) session on a node where typing is off holds your message too,
+  until its next turn ends: to reach agy at any time, start it as an ACP agent (`agy-acp`) instead.
 - A message from another session names its sender once, as `<tab> (<node>)`: in Claude Code, the message's sender;
   elsewhere, a first line `Message from <tab> (<node>) via Fleetlayer:`. Reply with `fleetlayer msg send --to
   '<tab>@<node>' "…"`. You may always answer a session that wrote to you in the last 24 hours.

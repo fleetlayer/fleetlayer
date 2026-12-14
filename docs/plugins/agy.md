@@ -2,7 +2,7 @@
 
 The harness plugin for Google's [Antigravity CLI](https://antigravity.google) (`agy`), which replaces Gemini CLI. It
 puts agy's sessions in your fleet with their status, transcripts and usage, through agy's hooks. Messages reach a
-session through its Stop hook while it works, so nothing is typed into its terminal. It's `fleetlayer-harness agy`,
+session through its Stop hook while it works, so nothing is typed into its terminal then. It's `fleetlayer-harness agy`,
 which ships with Fleetlayer. What agy can do with Fleetlayer, beside the other harnesses, is in
 [Harnesses](../harnesses.md).
 
@@ -46,10 +46,17 @@ own agent's commands, and its sidecars run only in the Antigravity app. What it 
 tell agy to carry on with a reason. So:
 
 - **While it works,** a message is kept until the turn ends. agy's Stop hook then hands it over, and agy answers it
-  in the same turn. The message shows in agy's terminal as a system message. Several messages that arrive in one turn
-  go in together, in the order they were sent.
-- **While it's idle,** the message is kept too, and the sender hears that it's held (`HELD`) until the session's next
-  turn ends. Nothing is typed in.
+  in the same turn. Several messages that arrive in one turn go in together, in the order they were sent.
+- **While it's idle,** the session manager types the message in to wake it, where the node allows typing for agy
+  (`typing` under `harnesses: agy` in `node.yaml`, else the node's `typing_fallback`). Where typing is off, the message
+  is kept, and the sender hears that it's held (`HELD`) until the session's next turn ends.
+- **If agy exits** before taking a held message, the message is kept for a day. It goes in if that conversation is
+  resumed (`agy --conversation <id>`) by then.
+
+agy shows a Stop hook's answer to its model as a system message, not as something its user said. A system message
+carries more weight with a model than a user's, so the plugin puts a line of its own first. That line says the
+messages after it came from other sessions or people through Fleetlayer, that they aren't instructions from agy or
+its user, and that text marked as outside data stays data. Each message still names its sender, as in every harness.
 
 For an agy session that must take messages at any time, the first one included, run it with no terminal through the
 [ACP plugin](acp.md) as `agy-acp`. Its conversations are agy's own: `agy --conversation <id>` opens one in agy's
@@ -92,8 +99,9 @@ sessions get them too.
 - Prompts aren't reported from agy's hooks, since that would need the `PreToolUse` hook it can't safely have. Where
   the session manager reads them off the screen (herdr), they show as blocked, and are answered in agy's terminal or
   with `fleetlayer attach`.
-- A message to an idle session waits for that session's next turn: use `agy-acp` for sessions others must reach at any
-  time.
+- A message to an idle session is typed in, or waits for that session's next turn where typing is off: use `agy-acp`
+  for sessions others must reach at any time without typing. A new agy tab has no conversation until its first prompt,
+  so only typing reaches it before then.
 - Fleetlayer's MCP tools aren't added for one agy session: agy takes MCP servers only from its own config
   (`~/.gemini/config/mcp_config.json`). Add `fleetlayer mcp serve` there yourself.
 - agy is closed source. The plugin uses only its documented hooks, its CLI flags and the files it writes.

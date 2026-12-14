@@ -18,7 +18,7 @@ two layers:
 | **Codex** | its own API, through its app-server daemon, steered into a running turn | yes | approvals and questions, with their choices, answered from anywhere | yes (its rollout), with subagents | yes, `--model`, `--effort` | `fleetlayer-harness codex`, Codex's app-server daemon |
 | **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialogs (select, confirm, input), answered from anywhere | yes: the branch it's on, with its compactions | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
 | **OpenCode** | its own API (`session.promptAsync`), shown in the TUI | yes | permissions (answered from anywhere, through its plugin API: allow once, always allow, reject) and questions (answered in its terminal), with the command | yes | yes, `--model` | `fleetlayer-harness opencode`, an OpenCode plugin |
-| **Antigravity CLI** | through its Stop hook while it works; an idle session keeps the message for its next turn, and `agy-acp` takes messages at any time ([below](#how-each-is-reached)) | yes | from the screen | yes | yes, `--model`, `--effort` | `fleetlayer-harness agy`, agy's hooks |
+| **Antigravity CLI** | through its Stop hook while it works; an idle session is typed into where the node allows typing, and otherwise keeps the message for its next turn; `agy-acp` takes messages at any time ([below](#how-each-is-reached)) | yes | from the screen | yes | yes, `--model`, `--effort` | `fleetlayer-harness agy`, agy's hooks |
 | **Gemini CLI** (replaced by the Antigravity CLI) | typed in, where herdr recognises it ([below](#how-each-is-reached)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
 | **Cursor's CLI** | typed in | yes | from the screen | yes | yes, `--model` | `fleetlayer-harness cursor`, Cursor's hooks |
 | **oh-my-pi** | typed in | yes | from the screen | no | yes, `--model`, `--effort` | the session manager |
@@ -301,8 +301,9 @@ API that the shim doesn't speak yet.
 **Antigravity CLI.** agy is Google's agent CLI, and it replaces Gemini CLI. The plugin adds a set of hooks to
 `~/.gemini/config/hooks.json`: they report each conversation, its folder, its turns and its transcript. agy takes no
 message from outside its terminal, but its Stop hook can tell it to carry on. So a message that comes while it works
-is kept and handed over when the turn ends, and agy answers it in the same turn. A message to an idle session is kept
-for that session's next turn, and the sender is told so. Nothing is typed in. For sessions that must take messages at
+is kept and handed over when the turn ends, and agy answers it in the same turn. A message to an idle session is typed
+in to wake it where the node allows typing for agy; where it doesn't, the message is kept for that session's next
+turn, and the sender is told so. For sessions that must take messages at
 any time, run agy through the [ACP plugin](plugins/acp.md) (`agy-acp`, below): `agy --conversation <id>` opens such a
 conversation in agy's terminal later. The plugin also reads agy's quotas (`agy usage`) into an `agy.usage` reading.
 
