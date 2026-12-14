@@ -121,7 +121,8 @@ async function shoot(page, name, fullPage = true) {
     await page.evaluate(() => document.querySelectorAll('.auth-token-code').forEach(code => {
       code.textContent = 'example-token-'.padEnd(43, '0');
     }));
-    await page.screenshot({ path: `${SHOTS}/${name}-${scheme}.png`, fullPage });
+    // Spinners and skeletons hold their first frame, so a shot is the same on every run.
+    await page.screenshot({ path: `${SHOTS}/${name}-${scheme}.png`, fullPage, animations: 'disabled' });
   }
 }
 
