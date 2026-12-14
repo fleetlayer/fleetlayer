@@ -738,6 +738,7 @@ mod tests {
             pid,
             session_id: id.into(),
             parked_job_id: parked.map(Into::into),
+            entrypoint: None,
         };
         let regs = vec![reg(7, "s7", None), reg(9, "s9", None)];
         assert_eq!(claude_session("claude", &fg("claude", 9), &regs).as_deref(), Some("s9"));

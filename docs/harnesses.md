@@ -3,7 +3,7 @@
 A harness is the agent program in a session: Claude Code, Codex, pi and the rest. Fleetlayer works with a session in
 two layers:
 
-- **The session manager** (herdr, tmux, Rex, Orca) knows where the session runs. Through it Fleetlayer lists the session
+- **The session manager** (herdr, tmux, Rex, Orca, T3 Code) knows where the session runs. Through it Fleetlayer lists the session
   with its status, opens and closes tabs, types into the terminal and shows the terminal elsewhere. That part works
   for every agent your session manager recognises.
 - **A harness plugin** knows the agent from the inside. Through it a message arrives through the agent's own API
