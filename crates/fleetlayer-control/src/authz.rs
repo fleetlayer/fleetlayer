@@ -1919,6 +1919,12 @@ pub async fn try_owner_of(app: &App, tenant: &str, name: &str) -> anyhow::Result
 
 /// Whether messages from `who` are delivered as outside data: any of its tenants says so.
 pub async fn untrusted(app: &App, home: &str, who: &str) -> bool {
+    // An outside agent always is, whatever the policy says (sc-12800).
+    match app.authz.fleet(&app.db).await {
+        Ok(f) if f.tenants.iter().any(|t| t.outside_agent(who).is_some()) => return true,
+        Ok(_) => {}
+        Err(_) => return true,
+    }
     match policies_of(app, home, who).await {
         Ok(ps) => ps.iter().any(|p| p.untrusted(who)),
         // Not knowing is treated as untrusted: the message still arrives, marked as outside data.

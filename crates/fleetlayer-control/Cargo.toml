@@ -39,6 +39,8 @@ ring = "0.17"
 rand = "0.10"
 age = { version = "=0.13.0", default-features = false, features = ["armor", "legacy"] }
 subtle = "2.6"
+crc32fast = "1.5"
+unicode-normalization = "0.1.26"
 futures = "0.3"
 yaml_serde = "0.10.7"
 cedar-policy = "4.15.0"

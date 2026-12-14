@@ -127,12 +127,13 @@ pub async fn invite(
     Ok(inv.encode())
 }
 
-/// A name is taken by a peer not removed, or by one of the tenant's nodes: `<tab>@<node>@<peer>` must never be
+/// A name is taken by a peer not removed, by one of the tenant's nodes, or by an outside agent's label (sc-12800): `<tab>@<node>@<peer>` must never be
 /// mistaken for a local `<tab>@<node>` (a tab's name may hold `@`).
 pub(crate) async fn name_taken(db: &Db, tenant: &str, name: &str) -> anyhow::Result<bool> {
     let n: i64 = sqlx::query_scalar(
         "SELECT (SELECT COUNT(*) FROM peers WHERE tenant = ?1 AND name = ?2 AND state != 'removed')
-              + (SELECT COUNT(*) FROM nodes WHERE tenant = ?1 AND name = ?2)",
+              + (SELECT COUNT(*) FROM nodes WHERE tenant = ?1 AND name = ?2)
+              + (SELECT COUNT(*) FROM name_claims WHERE tenant = ?1 AND name_norm = lower(?2) AND kind = 'label')",
     )
     .bind(tenant)
     .bind(name)
