@@ -36,6 +36,18 @@ const PICK_WITHIN: Duration = Duration::from_secs(10);
 const MOVE_EVERY: Duration = Duration::from_secs(30 * 60);
 /// How long a move waits for the closed session's tab to go.
 const CLOSED_WITHIN: Duration = Duration::from_secs(60);
+/// How many times a move tries to resume the session it closed, and how long it waits between tries (sc-12836).
+const RESUME_TRIES: u32 = 2;
+const RESUME_RETRY_AFTER: Duration = Duration::from_secs(15);
+/// After the node restarts, the account coordinator knows no session's account until each session's rotator registers
+/// again (it retries every few seconds). How long a menu that was already up then waits for that before the session
+/// moves anyway: without its account, a stale menu can't be told from a fresh one, and the session would be closed and
+/// resumed for nothing (sc-12836).
+const REGISTERED_WITHIN: Duration = Duration::from_secs(3 * 60);
+/// The channel a move that couldn't resume its session is told on.
+pub const CHANNEL: &str = "accounts";
+/// The kind of that event.
+pub const RESUME_FAILED: &str = "accounts.resume_failed";
 
 /// What a move says to the session it resumed: it was cut off mid-turn.
 pub fn moved_prompt(limit: &str, to: &str) -> String {
@@ -115,6 +127,28 @@ fn may_move(session_id: &str, now: Instant) -> bool {
     }
     moved.insert(session_id.to_string(), now);
     true
+}
+
+/// Lets a session be moved again at once: its move was put off, not made.
+fn unmark_move(session_id: &str) {
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).remove(session_id);
+}
+
+static UNREGISTERED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+/// Whether a move waits for the session's account to be known: the plugin named none (`current`), and the menu was
+/// already up when the node started (no `shown_at`), so this is most likely the first look after a restart, before the
+/// session registered again. Waits up to [`REGISTERED_WITHIN`] from the first such look, then the move goes ahead as
+/// before (a session with no rotator never registers).
+fn wait_for_account(session_id: &str, current: Option<&str>, menu: Limit, now: Instant) -> bool {
+    let mut seen = UNREGISTERED.lock().unwrap_or_else(|e| e.into_inner());
+    seen.retain(|_, at| now.duration_since(*at) < MOVE_EVERY);
+    if current.is_some() || menu.shown_at.is_some() {
+        seen.remove(session_id);
+        return false;
+    }
+    let first = *seen.entry(session_id.to_string()).or_insert(now);
+    now.duration_since(first) < REGISTERED_WITHIN
 }
 
 /// What to do with a session on the usage-limit menu, by the plugin's answer.
@@ -214,6 +248,11 @@ async fn take_menu_down(node: &Node, s: &Session) {
 async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: String, menu: Limit) {
     let id = s.session_id.clone();
     let Some(to) = pick(&node, "claude", Some(&id), Some(menu)).await else { return };
+    if wait_for_account(&id, to.current.as_deref(), menu, Instant::now()) {
+        tracing::info!(session = %id, %tab, "a session on a usage-limit menu from before the node started: waiting for its account to be known");
+        unmark_move(&id);
+        return;
+    }
     let account = match step(&to) {
         Step::Move(a) => a,
         Step::CarryOn(a) => return carry_on(&node, &s, &tab, &limit, &a).await,
@@ -248,10 +287,97 @@ async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: 
         manager: s.manager.clone(),
         ..Default::default()
     };
-    match crate::start::open(&node, spec, None, Some(why), None, None).await {
-        Ok(_) => tracing::info!(session = %id, %tab, to = %account, "moved a session off its full account"),
-        Err(e) => tracing::error!(session = %id, %tab, "a session closed to move it didn't resume: {}", e.message),
+    // A move never leaves the session closed and unknown: a failed resume is tried again, and one that still fails is
+    // told on the `accounts` channel, with how to resume it (sc-12836).
+    let resumed = retried(RESUME_TRIES, RESUME_RETRY_AFTER, |attempt| {
+        let (node, spec, why, id, tab) = (&node, spec.clone(), why.clone(), &id, &tab);
+        async move {
+            match crate::start::open(node, spec, None, Some(why), None, None).await {
+                Ok(_) => Ok(()),
+                // It may be up after all: a start the session manager left open at a start-up screen.
+                Err(_) if node.registry.get(id).await.is_some_and(|s| s.running()) => Ok(()),
+                Err(e) => {
+                    tracing::warn!(session = %id, %tab, attempt, "a session closed to move it didn't resume: {}", e.message);
+                    Err(e.message)
+                }
+            }
+        }
+    })
+    .await;
+    let Err(failed) = resumed else {
+        tracing::info!(session = %id, %tab, to = %account, "moved a session off its full account");
+        return;
+    };
+    tracing::error!(session = %id, %tab, "a session closed to move it couldn't be resumed: {failed}");
+    // The tab goes only while names aren't sealed, held to this request (crates/fleetlayer-node/AGENTS.md).
+    let published = crate::link::one_request(async {
+        let clear = !crate::sealed_names::on_for_request(&node);
+        let event = resume_failed(&node.name, &id, clear.then_some((tab.as_str(), failed.as_str())));
+        let peer = node.link.peer_or_wait(&node.name).await?;
+        peer.request_within::<_, serde_json::Value>(fleetlayer_protocol::link::method::PUBLISH, &event, PICK_WITHIN)
+            .await
+    })
+    .await;
+    if let Err(e) = published {
+        tracing::warn!(session = %id, "publishing {RESUME_FAILED}: {}", e.message);
     }
+}
+
+/// `attempt` up to `tries` times, `after` apart, until one succeeds: the last error when none does.
+async fn retried<F, Fut>(tries: u32, after: Duration, mut attempt: F) -> Result<(), String>
+where
+    F: FnMut(u32) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
+    let mut failed = String::new();
+    for n in 1..=tries {
+        if n > 1 {
+            tokio::time::sleep(after).await;
+        }
+        match attempt(n).await {
+            Ok(()) => return Ok(()),
+            Err(e) => failed = e,
+        }
+    }
+    Err(failed)
+}
+
+/// The trouble event for a session a move closed and couldn't resume: on [`CHANNEL`], subject `<session id>@<node>`,
+/// with the command that resumes it. `shown` is its tab and the resume's error, left out while names are sealed: the
+/// control plane mustn't read a tab then, and the error can name it.
+pub fn resume_failed(node: &str, session_id: &str, shown: Option<(&str, &str)>) -> ext::Event {
+    let command = format!("fleetlayer session resume {session_id}");
+    let (who, error) = match shown {
+        Some((tab, error)) => (format!("{tab} on {node} (session {session_id})"), Some(clip(error, 300))),
+        None => (format!("Session {session_id} on {node}"), None),
+    };
+    let why = error.as_deref().map(|e| format!(": {e}")).unwrap_or_default();
+    let now = jiff::Timestamp::now();
+    ext::Event {
+        channel: CHANNEL.into(),
+        kind: RESUME_FAILED.into(),
+        subject: Some(format!("{session_id}@{node}")),
+        at: now,
+        // One per move: a session moves once in 30 minutes.
+        dedupe_key: Some(format!("{RESUME_FAILED}:{node}:{session_id}:{}", now.as_second() / 60)),
+        summary: format!(
+            "{who} was closed to move it off its full Claude account, and resuming it failed{why}. It's still closed: \
+             resume it with {command}"
+        ),
+        body: serde_json::json!({
+            "severity": "error",
+            "node": node,
+            "sessionId": session_id,
+            "tab": shown.map(|(t, _)| t),
+            "error": error,
+            "command": command,
+        }),
+    }
+}
+
+/// `s` cut to `n` characters at most.
+fn clip(s: &str, n: usize) -> String {
+    if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n - 1).collect::<String>()) }
 }
 
 /// A stale menu, and the session's own account has room: take the menu down and tell the session to carry on there.
@@ -336,6 +462,75 @@ mod tests {
         assert_eq!(at("You've hit your weekly limit"), None);
         assert_eq!(at("You've hit your weekly limit · resets soon (UTC)"), None);
         assert_eq!(at("You've hit your weekly limit · resets Dec 19, 3am (Nowhere/Atlantis)"), None);
+    }
+
+    #[test]
+    fn a_menu_up_before_a_restart_waits_a_while_for_its_sessions_account() {
+        let t = Instant::now();
+        let at_start = Limit::default();
+        let seen = Limit { shown_at: Some(jiff::Timestamp::now()), ..Default::default() };
+        // The first looks after the restart: the coordinator doesn't know the account yet (sc-12836).
+        assert!(wait_for_account("restarted", None, at_start, t));
+        assert!(wait_for_account("restarted", None, at_start, t + Duration::from_secs(60)));
+        // A session that never registers (no rotator) moves as before, once the wait is over.
+        assert!(!wait_for_account("restarted", None, at_start, t + REGISTERED_WITHIN));
+        // Its account known, or a menu the node saw appear: no wait.
+        assert!(!wait_for_account("known", Some("account 2"), at_start, t));
+        assert!(!wait_for_account("fresh", None, seen, t));
+    }
+
+    #[test]
+    fn a_move_put_off_can_be_made_on_the_next_look() {
+        let t = Instant::now();
+        assert!(may_move("put-off", t));
+        unmark_move("put-off");
+        assert!(may_move("put-off", t + Duration::from_secs(2)), "nothing was moved: the next look may move it");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_resume_is_tried_again_once() {
+        crate::test_watchdog::watch();
+        let mut calls = vec![];
+        let r = retried(RESUME_TRIES, RESUME_RETRY_AFTER, |n| {
+            calls.push((n, tokio::time::Instant::now()));
+            async move {
+                if n == 1 { Err("the agent started, but its screen never showed it ready".into()) } else { Ok(()) }
+            }
+        })
+        .await;
+        assert_eq!(r, Ok(()));
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].1 - calls[0].1 >= RESUME_RETRY_AFTER, "the second try waits a moment");
+
+        let mut tries = 0;
+        let r = retried(RESUME_TRIES, RESUME_RETRY_AFTER, |n| {
+            tries += 1;
+            async move { Err(format!("try {n} failed")) }
+        })
+        .await;
+        assert_eq!(r, Err("try 2 failed".into()), "the last error is the one told");
+        assert_eq!(tries, RESUME_TRIES);
+    }
+
+    #[test]
+    fn a_session_left_closed_is_told_as_trouble_with_how_to_resume_it() {
+        let e = resume_failed("agents", "fe3c0000", Some(("talira worker", "its screen never showed it ready")));
+        assert_eq!((e.channel.as_str(), e.kind.as_str()), (CHANNEL, RESUME_FAILED));
+        assert_eq!(e.subject.as_deref(), Some("fe3c0000@agents"));
+        assert_eq!(e.body["severity"], "error", "trouble: someone hears it even with no subscriber");
+        assert_eq!(e.body["command"], "fleetlayer session resume fe3c0000");
+        assert!(e.summary.starts_with("talira worker on agents (session fe3c0000)"), "{}", e.summary);
+        assert!(
+            e.summary.contains("never showed it ready") && e.summary.ends_with("fleetlayer session resume fe3c0000")
+        );
+        assert!(e.dedupe_key.as_deref().is_some_and(|k| k.starts_with("accounts.resume_failed:agents:fe3c0000:")));
+
+        // With names sealed, the control plane reads no tab, nor an error that could name it.
+        let sealed = resume_failed("agents", "fe3c0000", None);
+        assert!(!sealed.summary.contains("talira") && sealed.summary.starts_with("Session fe3c0000 on agents"));
+        assert_eq!(sealed.body["tab"], serde_json::Value::Null);
+        assert_eq!(sealed.body["error"], serde_json::Value::Null);
+        assert!(clip(&"x".repeat(400), 300).chars().count() == 300);
     }
 
     #[test]

@@ -276,7 +276,8 @@ fleetlayer session resume 45be65c7-…
 Fleetlayer finds the machine from the fleet's lists (or the summaries, for a session long gone); `--on` says it
 yourself. The tab gets the session's old name unless you give `--tab`. If the agent can't resume it (Claude Code
 says "No conversation found with session ID"), the tab it opened closes again and the error ends with the agent's
-own last line.
+own last line. herdr stops waiting for the agent's ready screen after 30 seconds. If the agent still runs in the tab, or
+the tab shows only an empty frame, the start keeps waiting for up to about two minutes in all.
 
 **What it won't do.** It refuses a tab name a running session already has, a session that's already running, and the
 home folder. A tab's name is up to 64 characters, with no `@`, backtick or control characters, and can't be `*` or
