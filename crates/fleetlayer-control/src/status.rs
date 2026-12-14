@@ -527,6 +527,29 @@ fn moved_event(node: &str, session: &Value, session_id: &str, at: jiff::Timestam
     }
 }
 
+/// Each session's latest move by the account rotation (sc-12966), from its `session.moved` events still kept (at most
+/// [`KEEP`]): `(node, session ID)` to `{at, by}`, `at` in RFC 3339. The fleet lists it as the session's `moved`.
+pub async fn latest_moves(db: &db::Db, tenant: &str) -> anyhow::Result<HashMap<(String, String), Value>> {
+    let since = jiff::Timestamp::now().as_millisecond() - KEEP.as_millis() as i64;
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT body, at FROM events WHERE tenant = ? AND channel = ? AND kind = 'session.moved' AND at > ? ORDER BY at",
+    )
+    .bind(tenant)
+    .bind(CHANNEL)
+    .bind(since)
+    .fetch_all(db)
+    .await?;
+    let mut moves = HashMap::new();
+    for (body, at) in rows {
+        let Ok(b) = serde_json::from_str::<Value>(&body) else { continue };
+        let (Some(node), Some(id)) = (b["node"].as_str(), b["sessionId"].as_str()) else { continue };
+        let Ok(at) = jiff::Timestamp::from_millisecond(at) else { continue };
+        // Oldest first, so the newest of a session's moves is the one kept.
+        moves.insert((node.to_string(), id.to_string()), json!({"at": at.to_string(), "by": b["by"]}));
+    }
+    Ok(moves)
+}
+
 /// `<tab>@<node>`, or `<session ID>@<node>` for a session with no tab.
 pub fn subject(node: &str, session: &Value, session_id: &str) -> String {
     let name = session["meta"]["tab"].as_str().filter(|t| !t.is_empty()).unwrap_or(session_id);
@@ -816,12 +839,37 @@ mod tests {
         assert_eq!(kinds(&e), ["session.moved"], "{e:?}");
         assert_eq!(e[0]["subject"], json!("overseer@n"));
         assert_eq!(e[0]["summary"], json!("The account rotation moved overseer@n to another account"));
-        assert_eq!((e[0]["body"]["by"].clone(), e[0]["body"]["sessionId"].clone()), (json!("account rotation"), json!("m1")));
+        assert_eq!(
+            (e[0]["body"]["by"].clone(), e[0]["body"]["sessionId"].clone()),
+            (json!("account rotation"), json!("m1"))
+        );
         assert_eq!(e[0]["body"]["outside_data"], json!(["title", "tab", "cwd"]));
         // The next window's move is a move of its own.
         let next = start + jiff::SignedDuration::from_secs(MOVED_EVERY.as_secs() as i64);
         moved_at(&app, db::DEFAULT_TENANT, "n", "m1", next).await.unwrap();
         assert_eq!(kinds(&all_events(&app).await), ["session.moved", "session.moved"]);
+    }
+
+    /// The fleet lists a session's latest move by the rotation as its `moved` (sc-12966), and nothing for a session
+    /// the rotation never moved or whose move is older than the events kept.
+    #[tokio::test]
+    async fn the_fleet_lists_a_sessions_latest_move() {
+        let app = app().await;
+        for id in ["m1", "m2", "m3"] {
+            db::upsert_session(&app.db, db::DEFAULT_TENANT, "n", &s(id, "idle")).await.unwrap();
+        }
+        let now = jiff::Timestamp::now();
+        let earlier = now - jiff::SignedDuration::from_secs(3600);
+        let long_ago = now - jiff::SignedDuration::from_secs(KEEP.as_secs() as i64 + 60);
+        moved_at(&app, db::DEFAULT_TENANT, "n", "m1", earlier).await.unwrap();
+        moved_at(&app, db::DEFAULT_TENANT, "n", "m1", now).await.unwrap();
+        moved_at(&app, db::DEFAULT_TENANT, "n", "m3", long_ago).await.unwrap();
+        let fleet = crate::api::fleet(&app, db::DEFAULT_TENANT).await.unwrap();
+        let row =
+            |id: &str| fleet["sessions"].as_array().unwrap().iter().find(|s| s["sessionId"] == id).unwrap().clone();
+        let at = jiff::Timestamp::from_millisecond(now.as_millisecond()).unwrap().to_string();
+        assert_eq!(row("m1")["moved"], json!({"at": at, "by": "account rotation"}), "the newest move");
+        assert!(row("m2").get("moved").is_none() && row("m3").get("moved").is_none(), "{fleet}");
     }
 
     fn kinds(e: &[Value]) -> Vec<String> {

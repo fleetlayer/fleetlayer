@@ -838,6 +838,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   session's parent and the other end of a handoff only when they may read those too, and on each session their `mark: {unread, muted}`.
   A session they read on a node they may not (shared with them) carries `sharedBy` (the sharer's handle), and its node
   is listed as `{name, shared: true}` with nothing else about it.
+  A session the account rotation moved to another account carries `moved: {at, by}`: when its latest move happened
+  (RFC 3339) and who moved it (`account rotation`). It's there while the plane keeps that move's `session.moved`
+  event (seven days at most), and the session keeps its ID through a move (sc-12966).
   A node is `online` only while a link of its own is open and its hello was welcomed. One whose latest hello was
   refused (a key that doesn't match its pin, say) carries `linkRefused: {reason, at, unproven?}` until one is
   welcomed, so a deploy's health check can tell a node that can't link whatever it runs from a build that broke linking
