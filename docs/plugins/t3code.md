@@ -20,7 +20,7 @@ lists no sessions and isn't counted as failing. It picks the threads up again wh
 ### Signing in
 
 The plugin signs itself in to T3 Code the way T3 Code lets any outside agent in: it makes a one-time pairing code with
-`t3 auth pairing create`, as your user, and trades it for a sign-in. There's nothing to click. The sign-in lasts 30
+`t3 auth pairing create` (the `t3` on your `PATH`, else the running T3 Code's own), as your user, and trades it for a sign-in. There's nothing to click. The sign-in lasts 30
 days and the plugin renews it before then. It's kept in `token.json` in the plugin's state folder, readable only by your
 user.
 

@@ -57,9 +57,8 @@ pub fn t3_home(home: &Path) -> PathBuf {
 
 /// The `t3` command: on `PATH`, else where T3 Code's installer puts it.
 pub fn t3_program(home: &Path) -> PathBuf {
-    let on_path = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path).map(|d| d.join("t3")).find(|p| p.is_file())
-    });
+    let on_path = std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).map(|d| d.join("t3")).find(|p| p.is_file()));
     on_path.unwrap_or_else(|| home.join(".local/bin/t3"))
 }
 
@@ -67,6 +66,8 @@ pub fn t3_program(home: &Path) -> PathBuf {
 #[derive(Debug, Deserialize)]
 struct RuntimeFile {
     origin: String,
+    #[serde(default)]
+    pid: Option<u32>,
 }
 
 /// The sign-in the plugin keeps, in its state folder (`token.json`, readable only by its user).
@@ -119,9 +120,9 @@ impl T3 {
             *held = std::fs::read(self.token_path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
         }
         let now = jiff::Timestamp::now().as_second();
-        let good = held.as_ref().filter(|t| {
-            !fresh && t.origin == origin && t.expires_at - now > RENEW_BEFORE.as_secs() as i64
-        });
+        let good = held
+            .as_ref()
+            .filter(|t| !fresh && t.origin == origin && t.expires_at - now > RENEW_BEFORE.as_secs() as i64);
         if let Some(t) = good {
             return Ok(t.access_token.clone());
         }
@@ -137,11 +138,15 @@ impl T3 {
     /// the CLI, approve the sign-in with it, and trade the code T3 Code answers with for a token.
     async fn sign_in(&self, origin: &str) -> Result<Token, Failure> {
         let client: Value = self
-            .post_json(origin, "/oauth/mcp/register", &json!({
-                "client_name": "Fleetlayer",
-                "redirect_uris": [REDIRECT],
-                "token_endpoint_auth_method": "none",
-            }))
+            .post_json(
+                origin,
+                "/oauth/mcp/register",
+                &json!({
+                    "client_name": "Fleetlayer",
+                    "redirect_uris": [REDIRECT],
+                    "token_endpoint_auth_method": "none",
+                }),
+            )
             .await?;
         let client_id = client["client_id"].as_str().ok_or_else(|| other("T3 Code didn't register the plugin"))?;
         let verifier = random_token()?;
@@ -157,10 +162,14 @@ impl T3 {
             "resource": format!("{origin}/mcp"),
         });
         let decided: Value = self
-            .post_json(origin, "/oauth/mcp/decision", &json!({
-                "authorization": authorization,
-                "decision": {"_tag": "pairing-code", "access": self.access, "code": code},
-            }))
+            .post_json(
+                origin,
+                "/oauth/mcp/decision",
+                &json!({
+                    "authorization": authorization,
+                    "decision": {"_tag": "pairing-code", "access": self.access, "code": code},
+                }),
+            )
             .await?;
         let to = decided["redirectTo"].as_str().ok_or_else(|| other("T3 Code didn't approve the sign-in"))?;
         let code = query_value(to, "code").ok_or_else(|| other("T3 Code's approval carried no code"))?;
@@ -194,9 +203,24 @@ impl T3 {
         })
     }
 
+    /// The `t3` command to make pairing codes with: the configured or installed one, else the running server's own
+    /// program (T3 Code's desktop app and its updater keep it inside T3 Code's home, off `PATH`).
+    fn program(&self) -> PathBuf {
+        if self.program.is_file() {
+            return self.program.clone();
+        }
+        let path = self.home.join("userdata/server-runtime.json");
+        let pid =
+            std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<RuntimeFile>(&b).ok()).and_then(|r| r.pid);
+        pid.and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
+            .filter(|exe| exe.file_name().is_some_and(|n| n == "t3"))
+            .unwrap_or_else(|| self.program.clone())
+    }
+
     /// A one-time pairing code with the scopes the sign-in asks for, made by T3 Code's own CLI, good for 5 minutes.
     async fn pairing_code(&self) -> Result<String, Failure> {
-        let mut cmd = tokio::process::Command::new(&self.program);
+        let program = self.program();
+        let mut cmd = tokio::process::Command::new(&program);
         cmd.args(["auth", "pairing", "create", "--json", "--ttl", "5m", "--label", "Fleetlayer"]);
         let full = self.access == "full-access";
         for s in SCOPES.iter().chain(FULL_ACCESS_SCOPES.iter().filter(|_| full)) {
@@ -206,7 +230,9 @@ impl T3 {
         let out = tokio::time::timeout(CALL_TIMEOUT, cmd.output())
             .await
             .map_err(|_| other("`t3 auth pairing create` took too long"))?
-            .map_err(|e| other(&format!("can't run {}: {e}", self.program.display())))?;
+            .map_err(|e| {
+                other(&format!("can't run {} to sign in (set `t3` in the plugin's config): {e}", program.display()))
+            })?;
         let v: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         v["credential"].as_str().map(str::to_string).ok_or_else(|| {
             other(&format!(
@@ -217,11 +243,15 @@ impl T3 {
     }
 
     async fn post_json(&self, origin: &str, path: &str, body: &Value) -> Result<Value, Failure> {
-        let r = self.http.post(format!("{origin}{path}")).json(body).send().await.map_err(|e| unreachable(origin, &e))?;
+        let r =
+            self.http.post(format!("{origin}{path}")).json(body).send().await.map_err(|e| unreachable(origin, &e))?;
         let status = r.status();
         let v: Value = r.json().await.unwrap_or_default();
         if !status.is_success() {
-            return Err(other(&format!("T3 Code refused {path}: {}", v["message"].as_str().unwrap_or(status.as_str()))));
+            return Err(other(&format!(
+                "T3 Code refused {path}: {}",
+                v["message"].as_str().unwrap_or(status.as_str())
+            )));
         }
         Ok(v)
     }
@@ -529,7 +559,9 @@ mod tests {
     #[test]
     fn a_refused_tool_says_why_and_an_unknown_thread_is_gone() {
         let refused = json!({"isError": true, "content": [{"type": "text", "text": "capability_denied: modes"}]});
-        assert!(matches!(tool_answer("t3_thread_send", &refused), Err(Failure::Other(m)) if m.contains("capability_denied")));
+        assert!(
+            matches!(tool_answer("t3_thread_send", &refused), Err(Failure::Other(m)) if m.contains("capability_denied"))
+        );
         let gone = json!({"isError": true, "content": [{"type": "text", "text": "Thread not found."}]});
         assert!(matches!(tool_answer("t3_thread_send", &gone), Err(Failure::NotHere(_))));
         let ok = json!({"structuredContent": {"threadId": "a"}, "content": []});
