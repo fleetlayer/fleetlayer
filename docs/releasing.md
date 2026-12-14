@@ -11,6 +11,9 @@ build attestation for each tarball. Its container images follow a few minutes la
 in `IMAGES`, signed too. A tag with a `-` (`v0.4.0-rc.1`) is a prerelease: the installer and the nodes' own updates
 skip it.
 
+A release also carries Fleetlayer for Chrome's two zips, and sends the store's zip to the Chrome Web Store for review
+([Publishing to the Chrome Web Store](chrome.md#publishing-to-the-chrome-web-store)). A prerelease never goes there.
+
 ## Container images
 
 Each release also publishes five images (releases before v0.4.30 have only the first three) for Linux (x86-64 and ARM), built from that release's own Linux tarballs:
