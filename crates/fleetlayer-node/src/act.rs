@@ -38,6 +38,8 @@ pub(crate) use readback::*;
 mod say;
 pub(crate) use say::claim_restored;
 use say::*;
+mod typed;
+pub(crate) use typed::{release_drafts, type_message, waits_for_box};
 
 use crate::Node;
 use crate::sessions::{Change, Session};
@@ -1406,7 +1408,8 @@ async fn type_in(
         Some((first, rest)) => (first, Some(format!("\n{rest}"))),
         None => (text, None),
     };
-    if rest.is_some() && !session.capabilities().say.is_some_and(|s| s.multiline) {
+    // A message Fleetlayer types (`typed.rs`) into the Antigravity CLI, which takes no say but takes a paste.
+    if rest.is_some() && !session.capabilities().say.is_some_and(|s| s.multiline) && harness != "agy" {
         return Err(why(
             "harness",
             RpcError::refused(format!("{name} runs {harness}: only one line can be said there, so nothing was typed")),
@@ -2029,7 +2032,7 @@ pub fn input_state(screen: &str, harness: &str) -> Option<(ext::InputState, Stri
 }
 
 /// The rows inside the input box at the bottom of a Claude Code screen (between the last two rules), the first from
-/// just after its `❯` mark, or None when no such box shows.
+/// just after its `❯` mark, or None when no such box shows. The Antigravity CLI draws its box the same way, with `>`.
 fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     let lines = styled_lines(screen);
     let plain = |l: &[Cell]| l.iter().map(|c| c.ch).collect::<String>();
@@ -2040,7 +2043,7 @@ fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     let inside = &lines[top + 1..bottom];
     let first = inside.first()?;
     let mark = first.iter().position(|c| !c.ch.is_whitespace())?;
-    if first[mark].ch != '❯' {
+    if !matches!(first[mark].ch, '❯' | '>') {
         return None;
     }
     let mut rows = vec![first[mark + 1..].to_vec()];
@@ -2048,10 +2051,10 @@ fn input_rows(screen: &str) -> Option<Vec<Vec<Cell>>> {
     Some(rows)
 }
 
-/// Whether the node reads this session's input line: Claude Code's or Codex's, through a session manager that shows
-/// its screen (`keys`).
+/// Whether the node reads this session's input line: Claude Code's, Codex's or the Antigravity CLI's, through a session
+/// manager that shows its screen (`keys`).
 pub(crate) fn reads_input(session: &Session, keys: bool) -> bool {
-    keys && matches!(session.meta.harness.as_deref(), Some("claude" | "codex"))
+    keys && matches!(session.meta.harness.as_deref(), Some("claude" | "codex" | "agy"))
 }
 
 /// Refuse a close while the session's input line holds a draft, naming it. Read fresh off the screen; when no box

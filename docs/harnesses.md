@@ -19,9 +19,9 @@ two layers:
 | **pi** | its own API (`sendUserMessage`), steered into a running turn | yes | an extension's dialogs (select, confirm, input), answered from anywhere | yes: the branch it's on, with its compactions | yes, `--model`, `--effort` (pi's thinking level) | `fleetlayer-harness pi`, a pi extension |
 | **OpenCode** | its own API (`session.promptAsync`), shown in the TUI | yes | permissions (answered from anywhere, through its plugin API: allow once, always allow, reject) and questions (answered in its terminal), with the command | yes | yes, `--model` | `fleetlayer-harness opencode`, an OpenCode plugin |
 | **Antigravity CLI** | through its Stop hook while it works; an idle session is typed into where the node allows typing, and otherwise keeps the message for its next turn; `agy-acp` takes messages at any time ([below](#how-each-is-reached)) | yes | from the screen | yes | yes, `--model`, `--effort` | `fleetlayer-harness agy`, agy's hooks |
-| **Gemini CLI** (replaced by the Antigravity CLI) | typed in, where herdr recognises it ([below](#how-each-is-reached)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
-| **Cursor's CLI** | typed in | yes | from the screen | yes | yes, `--model` | `fleetlayer-harness cursor`, Cursor's hooks |
-| **oh-my-pi** | typed in | yes | from the screen | no | yes, `--model`, `--effort` | the session manager |
+| **Gemini CLI** (replaced by the Antigravity CLI) | not yet: Fleetlayer can't read its input box, so it doesn't type in ([below](#typing-a-message-in)) | yes | permission prompts, with the command | yes | yes, `--model` | `fleetlayer-harness gemini`, Gemini CLI's hooks |
+| **Cursor's CLI** | not yet, as Gemini CLI | yes | from the screen | yes | yes, `--model` | `fleetlayer-harness cursor`, Cursor's hooks |
+| **oh-my-pi** | not yet, as Gemini CLI | yes | from the screen | no | yes, `--model`, `--effort` | the session manager |
 | **Aider** | not yet | not yet | not yet | not yet | not yet | see [below](#aider) |
 
 "Status" is working, idle, done or blocked, from the session manager (herdr reads it off the screen or from the
@@ -181,9 +181,23 @@ global folders, `~/.cargo/bin`, mise's shims, Homebrew), or named under `harness
 name a kind that isn't found (`fleetlayer session start --harness`), since a program can live somewhere else. Name it
 under `harnesses:` (even with nothing set, `gemini: {}`) to offer it in the apps too.
 
-A machine where people work in the agents' tabs may turn typing off (`typing_fallback: false`), so a message to a
-session with no messaging channel fails instead of landing in what someone is typing. A harness's `typing:` overrides
-that for its own sessions, either way. Use it for a harness that has no plugin yet:
+### Typing a message in
+
+A session with no messaging channel can still get a message typed into its terminal's input box. Fleetlayer types
+only into a box it can read: Claude Code's and the Antigravity CLI's. Before it types, it reads the box. When the
+person has text there, or a menu or prompt covers the box, the message is held and the sender hears that it is.
+The node looks again every few seconds and types the held messages in once the box is empty. After typing, it reads
+the box back and presses Enter only when the box holds exactly the message. If anything else shows up there (someone
+started typing in the same moment), it takes its own text back out and holds the message. A held message is kept
+until it goes in, across node restarts too.
+
+In a harness whose box Fleetlayer can't read (Gemini CLI, Cursor's CLI, oh-my-pi, Codex without its daemon), a
+message with no channel isn't delivered, and the sender is told why. Neither are messages through a session manager
+that can't read screens (Rex).
+
+A machine where people work in the agents' tabs may turn typing off altogether (`typing_fallback: false`), so a
+message to a session with no messaging channel fails. A harness's `typing:` overrides that for its own sessions,
+either way:
 
 ```yaml
 typing_fallback: false
@@ -294,7 +308,8 @@ does for the other agents, so a new folder doesn't stop at Codex's "Folder acces
 inside each OpenCode process, through OpenCode's own `session.promptAsync`, so the message appears in the TUI like any
 other. It reports permission requests (with the command) and questions as they happen. OpenCode makes a session only
 at its first prompt, and its TUI takes no prompt from a plugin, so a message to an OpenCode tab that hasn't had one
-yet is typed in (where the node's `typing_fallback` allows it); every message after that arrives through the API. OpenCode keeps sessions in
+yet isn't delivered (Fleetlayer can't read OpenCode's input box to type it in safely); every message after that
+arrives through the API. OpenCode keeps sessions in
 SQLite; the plugin reads them with `opencode export`. Tested with OpenCode 1.19; OpenCode 2 (in beta) has a new plugin
 API that the shim doesn't speak yet.
 
@@ -302,7 +317,8 @@ API that the shim doesn't speak yet.
 `~/.gemini/config/hooks.json`: they report each conversation, its folder, its turns and its transcript. agy takes no
 message from outside its terminal, but its Stop hook can tell it to carry on. So a message that comes while it works
 is kept and handed over when the turn ends, and agy answers it in the same turn. A message to an idle session is typed
-in to wake it where the node allows typing for agy; where it doesn't, the message is kept for that session's next
+in to wake it where the node allows typing for agy, once its input box is empty ([below](#typing-a-message-in)); where
+it doesn't, the message is kept for that session's next
 turn, and the sender is told so. For sessions that must take messages at
 any time, run agy through the [ACP plugin](plugins/acp.md) (`agy-acp`, below): `agy --conversation <id>` opens such a
 conversation in agy's terminal later. The plugin also reads agy's quotas (`agy usage`) into an `agy.usage` reading.
@@ -310,15 +326,14 @@ conversation in agy's terminal later. The plugin also reads agy's quotas (`agy u
 **Gemini CLI.** Google is replacing Gemini CLI with the Antigravity CLI. The plugin keeps working for people still on
 it. Gemini CLI has hooks like Claude Code's, and the plugin adds a few to `~/.gemini/settings.json`:
 they report each session, its transcript and its permission prompts. Gemini CLI takes no message into a running
-session from outside, so the node types messages in. herdr doesn't recognise Gemini CLI's process on every system
+session from outside, and Fleetlayer can't read its input box to type a message in safely, so messages don't reach
+it yet. herdr doesn't recognise Gemini CLI's process on every system
 (it runs as `node`), and then shows no agent in that pane at all. For such a pane the hooks report the session's state
 to herdr through herdr's own reporting API (`herdr pane report-agent`), so the person's sidebar shows it working,
-idle or blocked and Fleetlayer lists it under its own ID. herdr still won't type into it then (Gemini CLI runs its
-work in a second `node` process, and herdr's `agent prompt` refuses an agent that isn't the pane's foreground
-process), so on such a machine a message to a Gemini CLI session fails with herdr's reason instead of arriving.
+idle or blocked and Fleetlayer lists it under its own ID.
 
 **Cursor's CLI.** Cursor's hooks (`~/.cursor/hooks.json`) report each session and its transcript. Like Gemini CLI it
-takes no message from outside, so messages are typed in. Cursor's CLI is closed source; the plugin uses only its
+takes no message from outside, and its input box isn't one Fleetlayer reads, so messages don't reach it yet. Cursor's CLI is closed source; the plugin uses only its
 documented hooks and the files it documents.
 
 ### ACP
