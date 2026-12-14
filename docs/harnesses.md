@@ -174,6 +174,17 @@ global folders, `~/.cargo/bin`, mise's shims, Homebrew), or named under `harness
 name a kind that isn't found (`fleetlayer session start --harness`), since a program can live somewhere else. Name it
 under `harnesses:` (even with nothing set, `gemini: {}`) to offer it in the apps too.
 
+A machine where people work in the agents' tabs may turn typing off (`typing_fallback: false`), so a message to a
+session with no messaging channel fails instead of landing in what someone is typing. A harness's `typing:` overrides
+that for its own sessions, either way. Use it for a harness that has no plugin yet:
+
+```yaml
+typing_fallback: false
+harnesses:
+  agy:
+    typing: true    # no messaging channel yet: type messages in
+```
+
 ### Changing a running session's model
 
 Each Claude Code session says which model it's on (`Opus 5.5`), in the phone app, on its page in the dashboard, in
