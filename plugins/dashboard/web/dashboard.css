@@ -591,6 +591,9 @@ main.wrap:has(> .session-top) {
 .framed .signed-out-wrap { top: var(--space-sm); }
 .session-details-body .facts { margin-bottom: 0; }
 .session-details-body section { margin-top: var(--space-md); }
+/* Rename (sc-12754): the button right beside its field, as Add comment beside its box. */
+.rename-form { display: flex; align-items: center; gap: var(--space-sm); margin-top: var(--space-xs); }
+.rename-form .input { width: 16rem; max-width: 100%; }
 .restart-form { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-sm); margin-top: var(--space-xs); }
 .restart-form .choice { align-items: center; }
 .restart-form .choice input { margin-top: 0; }

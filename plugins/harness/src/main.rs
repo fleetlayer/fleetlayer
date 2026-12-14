@@ -1768,6 +1768,21 @@ impl Handler for Shared {
                 tracing::info!(thread = %id, cwd = %r.cwd, mcp = r.mcp.is_some(), "created a Codex thread for a start");
                 answer(&ext::HarnessCreated { session_id: id })
             }
+            // A person renamed the session's tab (sc-12754): Codex's thread is for the new tab now, so it rejoins that one.
+            ext::method::HARNESS_TAB => {
+                let id =
+                    p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;
+                let tab = p.get("tab").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("tab"))?;
+                if kind != Kind::Codex {
+                    return Err(RpcError::method_not_found(method));
+                }
+                if check_id(id).is_err() || ext::rename_problem(tab).is_some() {
+                    return Err(RpcError::invalid_params("sessionId or tab"));
+                }
+                plugin.record_codex_tab(id, Some(tab));
+                tracing::info!(thread = %id, %tab, "recorded a renamed Codex thread's tab");
+                answer(&json!({}))
+            }
             ext::method::HARNESS_INTERRUPT => {
                 let id =
                     p.get("sessionId").and_then(Value::as_str).ok_or_else(|| RpcError::invalid_params("sessionId"))?;

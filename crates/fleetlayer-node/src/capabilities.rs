@@ -81,6 +81,8 @@ pub fn compute(
         // The registry sets it: it knows every plugin's role (`sessions::finish`)
         missing_plugin: None,
         mcp: mcp_server && (hosted || harness.is_some_and(crate::start::takes_mcp)),
+        // Its tab, through its session manager (sc-12754): never a session its harness plugin runs itself.
+        rename: manager.is_some_and(|m| m.rename) && !hosted,
     }
 }
 
@@ -219,6 +221,7 @@ mod tests {
             transcript: true,
             missing_plugin: None,
             mcp: true,
+            rename: false,
             command_list: default_commands(),
             model: Some(claude_models()),
         }
@@ -253,6 +256,17 @@ mod tests {
         assert_eq!(c.prompts.unwrap().answer, None);
         let none = compute(Some("claude"), Some(&role(claude_code())), None, None, false);
         assert!(!none.interrupt && none.say.is_none());
+    }
+
+    /// Rename is the session manager's to offer (sc-12754), and never for a session its harness plugin runs itself.
+    #[test]
+    fn a_session_can_be_renamed_only_where_its_manager_renames_tabs() {
+        let renames = SessionManagerRole { keys: true, rename: true, ..Default::default() };
+        assert!(compute(Some("claude"), Some(&role(claude_code())), Some(&renames), None, false).rename);
+        assert!(!compute(Some("claude"), Some(&role(claude_code())), Some(&herdr()), None, false).rename);
+        assert!(!compute(Some("claude"), Some(&role(claude_code())), None, None, false).rename);
+        let hosting = HarnessRole { hosts: true, ..role(claude_code()) };
+        assert!(!compute(Some("claude"), Some(&hosting), Some(&renames), None, false).rename);
     }
 
     #[test]

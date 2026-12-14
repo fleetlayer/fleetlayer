@@ -396,6 +396,8 @@ data class Capabilities(
     val model: Models? = null,
     /** The slash commands its person can type in from a menu (sc-10689); empty when there are none. */
     val commandList: List<Command> = emptyList(),
+    /** Its tab can be renamed from here (sc-12754): its session manager renames tabs. */
+    val rename: Boolean? = null,
 ) {
     /** A slash command as it's typed (`/compact`), and a few words on what it does. */
     data class Command(val command: String, val description: String? = null) {
@@ -537,6 +539,7 @@ data class Capabilities(
                 // One the phone can't read is left out, never the whole list; only commands as typed, with no arguments.
                 commandList = lenient { o.optional("commandList") { it.asList { c -> lenient { Command.fromJson(c) } } } }.orEmpty()
                     .filterNotNull().filter { it.command.startsWith("/") && it.command.none(Char::isWhitespace) }.distinctBy { it.command },
+                rename = o.optional("rename") { it.asBoolean() },
             )
         }
     }

@@ -307,6 +307,17 @@ unsent text in its input box, its harness doesn't offer that model); a control p
 can't change models yet. `core/Models.kt` (`SessionModel`, `Capabilities.Models`), `Chats.setModel`,
 `ui/SessionScreen.kt`. The made-up fleet's onboarding session offers four models and refuses one.
 
+## Renaming a session
+
+A session's menu has **Rename** (sc-12754) when its machine says the session's tab can be renamed
+(`meta.capabilities.rename`: herdr's sessions). It opens a sheet with the name filled in, and a note under the field: messages and approvals sent to the old name won't arrive. Save sends `POST
+/v1/sessions/rename` (`{to, tab}`) as the person and stays busy until the machine has renamed the tab, then closes. The
+session keeps its place on the screen, since the app follows it by its session ID. The sheet checks the name as the
+machine does (up to 64 characters, no `@` or backtick, not starting with `-`), so Save is off for a name that would be
+refused. A refusal (another session has the name, the person may not start a session by that name) shows in the
+sheet in the fleet's words. `ui/RenameSheet.kt`, `Chats.rename`; the made-up onboarding session renames, and refuses
+`docs` and `api`.
+
 ## Running a session's slash commands
 
 A session's menu has **Commands** (sc-10689) when its node lists the slash commands that can be typed into it

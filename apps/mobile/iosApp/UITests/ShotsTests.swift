@@ -96,6 +96,7 @@ final class ShotsTests: XCTestCase {
         // Then a start still waiting for its answer: Start's spinner.
         Screen(name: "new-session-setup", arguments: ["-demoPage", "new.setup"], shows: "finish setup there"),
         Screen(name: "new-session-starting", arguments: ["-demoPage", "new.starting"], shows: "Starting"),
+        Screen(name: "rename", arguments: ["-demoExtras", "-place.sessions", "onboarding-1@server", "-demoPage", "rename"], shows: "On server"),
         Screen(
             name: "prompt-form", arguments: ["-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"],
             shows: "Inline annotations"),

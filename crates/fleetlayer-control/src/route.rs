@@ -131,6 +131,7 @@ pub fn seal_names(on: bool) {
     SEALED_NAMES.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+mod rename;
 mod resume;
 pub use resume::{resume_as_person, resume_as_person_with};
 
@@ -1407,6 +1408,13 @@ async fn act_as_with(
             };
             check_bound(app, tenant, caller, verb, &target, key, &detail, why).await?
         }
+        // A person's only, with the new name decided as a start of it (`rename.rs`).
+        l::SessionAction::Rename { tab } if person => {
+            rename::check(app, tenant, caller, &target, node, tab, why).await?
+        }
+        l::SessionAction::Rename { .. } => {
+            return Err(RpcError::refused("only a signed-in person can rename a session"));
+        }
         l::SessionAction::Say { .. } if grant.is_some() => {}
         // A session share (sc-9038) opens a person's say and answer, never a press: Esc and send-now are decided with
         // shares left out, so only the person's own access lets them.
@@ -1492,6 +1500,9 @@ async fn act_as_with(
         l::SessionAction::SetModel { model } => {
             let model: String = model.chars().filter(|c| !c.is_control()).take(80).collect();
             Some(format!("open its model menu and choose {model} for this session"))
+        }
+        l::SessionAction::Rename { tab } => {
+            Some(format!("rename it to {}", serde_json::to_string(tab).unwrap_or_default()))
         }
         l::SessionAction::SendLeft { .. } => {
             Some("press Enter on what a say left in its input box (send anyway)".to_string())
@@ -1940,6 +1951,8 @@ use relink::{RELINK_WAIT, node_peer};
 mod model_tests;
 #[cfg(test)]
 mod relink_tests;
+#[cfg(test)]
+mod rename_tests;
 #[cfg(test)]
 mod resume_tab_tests;
 #[cfg(test)]
