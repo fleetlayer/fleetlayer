@@ -29,11 +29,14 @@ fn a_form_is_shown_only_to_whom_it_is_for() {
 #[test]
 fn an_answer_is_read_off_the_card_as_shown() {
     let f = one();
-    assert_eq!(answers(&f, &fields(&[("q0", "1")])).unwrap(), vec![QuestionAnswer { chosen: vec![1], text: None }]);
+    assert_eq!(
+        answers(&f, &fields(&[("q0", "1")])).unwrap(),
+        vec![QuestionAnswer { chosen: vec![1], text: None, sealed: None }]
+    );
     let words = answers(&f, &fields(&[("q0", "1"), ("t0", "  only on weekends ")])).unwrap();
     assert_eq!(
         words,
-        vec![QuestionAnswer { chosen: vec![], text: Some("only on weekends".into()) }],
+        vec![QuestionAnswer { chosen: vec![], text: Some("only on weekends".into()), sealed: None }],
         "words replace it"
     );
     assert_eq!(answers(&f, &fields(&[])).unwrap_err(), "Choose an answer first.");
@@ -43,7 +46,7 @@ fn an_answer_is_read_off_the_card_as_shown() {
         {"question": "Where?", "kind": "many", "options": [{"label": "a"}, {"label": "b"}, {"label": "c"}]},
         {"question": "Why?", "kind": "text"}]}));
     let a = answers(&many, &fields(&[("q0", "0"), ("q0", "2"), ("t0", "and d"), ("t1", "because")])).unwrap();
-    assert_eq!(a[0], QuestionAnswer { chosen: vec![0, 2], text: Some("and d".into()) });
+    assert_eq!(a[0], QuestionAnswer { chosen: vec![0, 2], text: Some("and d".into()), sealed: None });
     assert_eq!(answers(&many, &fields(&[("q0", "0")])).unwrap_err(), "Answer each question first.");
 }
 
@@ -197,11 +200,11 @@ fn a_lone_step_is_one_click_done_with_a_box_beside_it_and_in_a_form_a_box_to_tic
     let both = answers(&step, &fields(&[("q0", "0"), ("t0", "it's in the vault")])).unwrap();
     assert_eq!(
         both,
-        vec![QuestionAnswer { chosen: vec![0], text: Some("it's in the vault".into()) }],
+        vec![QuestionAnswer { chosen: vec![0], text: Some("it's in the vault".into()), sealed: None }],
         "words don't untick it"
     );
     let words = answers(&step, &fields(&[("t0", "the console is down")])).unwrap();
-    assert_eq!(words, vec![QuestionAnswer { chosen: vec![], text: Some("the console is down".into()) }]);
+    assert_eq!(words, vec![QuestionAnswer { chosen: vec![], text: Some("the console is down".into()), sealed: None }]);
     assert_eq!(answers(&step, &fields(&[])).unwrap_err(), "Choose an answer first.");
 }
 
@@ -231,6 +234,6 @@ fn every_question_has_a_box_for_the_persons_own_words() {
     assert!(card.contains(r#"<textarea name="t0""#), "{card}");
     assert_eq!(
         answers(&yes_no, &fields(&[("t0", "wait for the release")])).unwrap(),
-        vec![QuestionAnswer { chosen: vec![], text: Some("wait for the release".into()) }]
+        vec![QuestionAnswer { chosen: vec![], text: Some("wait for the release".into()), sealed: None }]
     );
 }

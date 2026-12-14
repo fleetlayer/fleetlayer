@@ -116,6 +116,14 @@ pub struct QuestionAnswer {
     pub chosen: Vec<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// The person's words and these same chosen options, sealed to the session's node (a [`SayPlain`] of
+    /// [`SayPlain::ANSWER_KIND`]), with `text` left out: the control plane passes it on unread, and the node opens it
+    /// before the form's plugin sees the answer (sc-12477).
+    ///
+    /// [`SayPlain`]: crate::sealed_say::SayPlain
+    /// [`SayPlain::ANSWER_KIND`]: crate::sealed_say::SayPlain::ANSWER_KIND
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed: Option<String>,
 }
 
 /// An answer typed in a session's terminal (Claude Code's Fleetlayer plugin, sc-10596), as its node sends it to the
@@ -145,6 +153,11 @@ pub struct AnsweredBy {
     /// The device's name ("Nathan's iPhone"), or `dashboard`, `web chat` or `terminal`.
     pub from: String,
     pub at: Timestamp,
+    /// The person's ID (`p_…`), as the control plane knows them: a sealed answer is taken only when the person who
+    /// signed it is this one (sc-12477), so a plane can't pass one person's sealed words on as another's. None for an
+    /// answer typed in a terminal, which is never sealed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
 }
 
 /// A person's answer to a form, as the session's node passes it to the form's plugin
@@ -298,6 +311,10 @@ impl Form {
     }
 }
 
+/// The most a sealed answer may be, base64: 8000 characters of words (up to 32 KB), signed and sealed to a node's
+/// two layers of keys.
+pub const MAX_SEALED_ANSWER: usize = 128 << 10;
+
 /// What's wrong with `answers` whatever form they answer: more than a form can ask, an option chosen twice, text
 /// past its limit. What the control plane checks before it records an answer, without the form.
 pub fn answers_problem(answers: &[QuestionAnswer]) -> Option<String> {
@@ -314,6 +331,17 @@ pub fn answers_problem(answers: &[QuestionAnswer]) -> Option<String> {
         }
         if a.text.as_deref().is_some_and(|t| t.chars().count() > 8000) {
             return Some(format!("answer {n} is over 8000 characters"));
+        }
+        if let Some(sealed) = &a.sealed {
+            if a.text.is_some() {
+                return Some(format!("answer {n} is sealed: its words go only inside"));
+            }
+            if sealed.is_empty() {
+                return Some(format!("answer {n} is sealed, but empty"));
+            }
+            if sealed.len() > MAX_SEALED_ANSWER {
+                return Some(format!("answer {n} is sealed in over {MAX_SEALED_ANSWER} characters"));
+            }
         }
     }
     None
@@ -509,11 +537,21 @@ pub fn ask_input(mut v: serde_json::Value) -> Result<serde_json::Value, String> 
 mod tests {
     #[test]
     fn an_answer_chooses_each_option_once_and_fits_its_bounds() {
-        let one = |chosen: Vec<u32>| QuestionAnswer { chosen, text: None };
+        let one = |chosen: Vec<u32>| QuestionAnswer { chosen, text: None, sealed: None };
         assert_eq!(answers_problem(&[one(vec![0, 1])]), None);
         assert!(answers_problem(&[one(vec![1, 1])]).unwrap().contains("twice"));
         assert!(answers_problem(&vec![one(vec![0]); 5]).unwrap().contains("at most 4"));
         assert!(answers_problem(&[one((0..9).collect())]).unwrap().contains("more than 8"));
+        // Sealed (sc-12477): the words only inside, never beside it; bounded.
+        let sealed = |text: Option<&str>, sealed: String| QuestionAnswer {
+            chosen: vec![0],
+            text: text.map(str::to_owned),
+            sealed: Some(sealed),
+        };
+        assert_eq!(answers_problem(&[sealed(None, "ENVELOPE".into())]), None);
+        assert!(answers_problem(&[sealed(Some("yes"), "ENVELOPE".into())]).unwrap().contains("only inside"));
+        assert!(answers_problem(&[sealed(None, String::new())]).unwrap().contains("empty"));
+        assert!(answers_problem(&[sealed(None, "x".repeat(MAX_SEALED_ANSWER + 1))]).unwrap().contains("over"));
     }
 
     use super::*;
@@ -601,7 +639,9 @@ mod tests {
     #[test]
     fn an_answer_fits_its_questions() {
         let f = form();
-        let one = |chosen: Vec<u32>, text: Option<&str>| vec![QuestionAnswer { chosen, text: text.map(str::to_owned) }];
+        let one = |chosen: Vec<u32>, text: Option<&str>| {
+            vec![QuestionAnswer { chosen, text: text.map(str::to_owned), sealed: None }]
+        };
         assert_eq!(f.answer_problem(&one(vec![1], None)), None);
         assert_eq!(f.answer_problem(&one(vec![], Some("only weekends"))), None, "their own words");
         assert!(f.answer_problem(&one(vec![0, 1], None)).is_some(), "one choice");
@@ -617,7 +657,9 @@ mod tests {
         f.questions[0].options.truncate(1);
         f.questions[0].recommended = None;
         assert_eq!(f.problem(), None);
-        let one = |chosen: Vec<u32>, text: Option<&str>| vec![QuestionAnswer { chosen, text: text.map(str::to_owned) }];
+        let one = |chosen: Vec<u32>, text: Option<&str>| {
+            vec![QuestionAnswer { chosen, text: text.map(str::to_owned), sealed: None }]
+        };
         assert_eq!(f.answer_problem(&one(vec![0], None)), None, "done");
         assert_eq!(f.answer_problem(&one(vec![0], Some("and the key's in"))), None, "done, with words");
         assert_eq!(f.answer_problem(&one(vec![], Some("I can't find the page"))), None, "words only");

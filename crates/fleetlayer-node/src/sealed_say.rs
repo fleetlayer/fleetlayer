@@ -107,22 +107,7 @@ pub async fn open(
     speaker: Option<&SaySpeaker>,
 ) -> Result<Opened, RpcError> {
     let refused = |why: String| RpcError::refused(format!("a sealed message wasn't taken: {why}"));
-    let opened = crate::pq::open(&node.identity, &node.pq_identity, sealed)
-        .map_err(|e| refused(format!("it doesn't open with this node's keys ({e})")))?;
-    let signed: SignedSay = serde_json::from_slice(&opened).map_err(|_| refused("not a signed message".into()))?;
-    drop(opened);
-    let plain: SayPlain = serde_json::from_str(&signed.body).map_err(|_| refused("not a person's message".into()))?;
-    check_plain(&plain, &node.name, session_id, id, now_ms()).map_err(refused)?;
-    match (&signed.device, &signed.node) {
-        (Some(device), None) => device_check(node, device, &plain, &signed).await.map_err(refused)?,
-        (None, Some(signer)) => node_check(node, signer, &plain, &signed).await.map_err(refused)?,
-        _ => return Err(refused("it's signed by a device or a node, one of them".into())),
-    }
-    // Counted only once its signature and signer check out: anyone with this node's public key can seal a message
-    // naming a person, and mustn't use up their minute. Before it's taken, so a message refused here can be tried again.
-    if !person_say_allowed(&plain.person, now_ms()) {
-        return Err(refused("too many sealed messages from this person this minute: try again shortly".into()));
-    }
+    let (plain, signed) = opened_and_checked(node, sealed, SayPlain::KIND, session_id, id).await.map_err(refused)?;
     // Taken once: the plane can't hand the same sealed copy over again.
     let hash = hex::encode(sha2::Sha256::digest(signed.body.as_bytes()));
     if node.deliveries.claim(&format!("say:{hash}"), true).await?.is_some() {
@@ -137,10 +122,80 @@ pub async fn open(
     Ok(Opened { text, images: plain.images, files: plain.files, speaker, signed: true })
 }
 
+/// A sealed say or answer opened with this node's keys, checked inside ([`check_plain`]: of `kind`, for this node,
+/// session `session_id` and message `id`, fresh), and its signer checked; counted against the person's minute. Why
+/// not, when it isn't.
+async fn opened_and_checked(
+    node: &Node,
+    sealed: &str,
+    kind: &str,
+    session_id: &str,
+    id: Option<&str>,
+) -> Result<(SayPlain, SignedSay), String> {
+    let opened = crate::pq::open(&node.identity, &node.pq_identity, sealed)
+        .map_err(|e| format!("it doesn't open with this node's keys ({e})"))?;
+    let signed: SignedSay = serde_json::from_slice(&opened).map_err(|_| "not a signed message".to_string())?;
+    drop(opened);
+    let plain: SayPlain = serde_json::from_str(&signed.body).map_err(|_| "not a person's message".to_string())?;
+    if plain.kind != kind {
+        return Err(if kind == SayPlain::KIND { "not a person's message" } else { "not a person's answer" }.into());
+    }
+    check_plain(&plain, &node.name, session_id, id, now_ms())?;
+    match (&signed.device, &signed.node) {
+        (Some(device), None) => device_check(node, device, &plain, &signed).await?,
+        (None, Some(signer)) => node_check(node, signer, &plain, &signed).await?,
+        _ => return Err("it's signed by a device or a node, one of them".into()),
+    }
+    // Counted only once its signature and signer check out: anyone with this node's public key can seal a message
+    // naming a person, and mustn't use up their minute. Before it's taken, so a message refused here can be tried again.
+    if !person_say_allowed(&plain.person, now_ms()) {
+        return Err("too many sealed messages from this person this minute: try again shortly".into());
+    }
+    Ok((plain, signed))
+}
+
+/// The words of a person's sealed answer to question `question` of version `version` of form `form_id` on session
+/// `session_id`, with the chosen options the plane passed on (`chosen`), opened and checked as a say is (sc-12477):
+/// sealed for this node and session as that question's answer
+/// ([`answer_id`](fleetlayer_protocol::sealed_say::answer_id), built here), fresh, signed by the
+/// person's device or vouched for, and with the same chosen options inside, so a plane can't move the words to another
+/// question or flip the choice beside them, and signed by the person the plane says answered (`by_id`, their ID), so
+/// it can't pass one person's sealed words on as another's. Not claimed once as a say is: the form's plugin takes only the first answer
+/// to a version, so a copy sent again (a retry after a lost reply) is answered as answered already, not refused.
+/// `None` for no words.
+pub async fn open_answer(
+    node: &Node,
+    session_id: &str,
+    form_id: &str,
+    version: u32,
+    question: usize,
+    chosen: &[u32],
+    by_id: Option<&str>,
+    sealed: &str,
+) -> Result<Option<String>, RpcError> {
+    let refused = |why: String| RpcError::refused(format!("a sealed answer wasn't taken: {why}"));
+    let id = fleetlayer_protocol::sealed_say::answer_id(form_id, version, question);
+    let (plain, _) =
+        opened_and_checked(node, sealed, SayPlain::ANSWER_KIND, session_id, Some(&id)).await.map_err(refused)?;
+    if plain.id != id {
+        return Err(refused("it was sealed for another question".into()));
+    }
+    if by_id != Some(plain.person.as_str()) {
+        return Err(refused("it was signed by another person than the one answering".into()));
+    }
+    if plain.chosen.as_deref().unwrap_or_default() != chosen {
+        return Err(refused("the options chosen aren't the ones the person sealed".into()));
+    }
+    if !plain.images.is_empty() || !plain.files.is_empty() {
+        return Err(refused("an answer carries words only".into()));
+    }
+    Ok(Some(plain.text).filter(|t| !t.trim().is_empty()))
+}
+
 /// The checks of what's inside that need nothing fetched: what it is, for this node, this session and this message,
 /// and sealed recently.
 fn check_plain(plain: &SayPlain, me: &str, session_id: &str, id: Option<&str>, now: i64) -> Result<(), String> {
-    if plain.kind != SayPlain::KIND {
+    if plain.kind != SayPlain::KIND && plain.kind != SayPlain::ANSWER_KIND {
         return Err("not a person's message".into());
     }
     if plain.node != me {
@@ -323,6 +378,9 @@ pub async fn seal(
     if s.id.is_empty() || s.id.len() > 64 || s.id.contains('/') {
         return Err(bad("its message ID (at most 64 characters, no /)"));
     }
+    if s.answer.is_some() && (!s.images.is_empty() || !s.files.is_empty()) {
+        return Err(RpcError::invalid_params("an answer to seal carries words only"));
+    }
     let targets = SealedTargets::of(node);
     let before = targets.has(&s.node);
     // Nothing shows the target takes sealed messages: the plugin may go clear, unless this node sealed to it before.
@@ -349,11 +407,12 @@ pub async fn seal(
     };
     // From here the target has proven its keys: whatever goes wrong, nothing goes in the clear.
     let detail = serde_json::json!({"person": s.for_person, "message": s.id, "plugin": plugin}).to_string();
-    if let Err(why) = crate::audit::record(node, "seal", &format!("say:{}@{}", s.session, s.node), &detail).await {
+    let what = if s.answer.is_some() { "answer" } else { "say" };
+    if let Err(why) = crate::audit::record(node, "seal", &format!("{what}:{}@{}", s.session, s.node), &detail).await {
         return Err(RpcError::refused(format!("{} couldn't record this in the audit log: {why}", node.name)));
     }
     let plain = SayPlain {
-        kind: SayPlain::KIND.into(),
+        kind: if s.answer.is_some() { SayPlain::ANSWER_KIND } else { SayPlain::KIND }.into(),
         node: target.clone(),
         session: s.session,
         id: s.id,
@@ -363,6 +422,7 @@ pub async fn seal(
         text: s.text,
         images: s.images,
         files: s.files,
+        chosen: s.answer,
     };
     let body = serde_json::to_string(&plain).map_err(|e| RpcError::internal(e.to_string()))?;
     drop(plain);
@@ -504,6 +564,7 @@ mod tests {
             text: "hello".into(),
             images: vec![],
             files: vec![],
+            chosen: None,
         }
     }
 

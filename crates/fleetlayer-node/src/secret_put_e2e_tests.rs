@@ -365,6 +365,7 @@ mod sealed_say {
             text: text.into(),
             images: vec![],
             files: vec![],
+            chosen: None,
         }
     }
 
@@ -533,6 +534,78 @@ mod sealed_say {
         let p = say("e2e-say-hers", "sid-2", "m-1", "p_a", "hello");
         let e = open(&hers, sealed_to(&hers, &p, &phone, device("p_a", "apk_a"))).await.unwrap_err();
         assert!(e.message.contains("another session"), "{}", e.message);
+    }
+
+    /// A person's answer sealed by their phone (sc-12477): opened by `sealed_say::open_answer` only as the answer to
+    /// the question it was sealed for (form, version, question and session, the node building its ID), with the same
+    /// chosen options the plane passes on, and of the answer kind; a copy sent again opens again (the plugin answers it
+    /// as answered already); a say can't pass for an answer, nor an answer for a say.
+    #[tokio::test]
+    async fn a_phones_sealed_answer_opens_only_for_its_question_and_choice() {
+        crate::test_watchdog::watch();
+        let phone = Phone::new();
+        let owners = HashMap::from([("e2e-answer-hers", Some("p_a"))]);
+        let issuer = sign_in(owners, vec![("apk_a", TENANT, "p_a", phone.public())]).await;
+        let home = tempfile::tempdir().unwrap();
+        let hers = node_at(home.path(), "e2e-answer-hers", &issuer, &[]);
+        let answer = |form: &str, version: u32, question: usize, chosen: Vec<u32>, text: &str| {
+            let id = fleetlayer_protocol::sealed_say::answer_id(form, version, question);
+            let mut p = say("e2e-answer-hers", "sid-1", &id, "p_a", text);
+            p.kind = SayPlain::ANSWER_KIND.into();
+            p.chosen = Some(chosen);
+            sealed_to(&hers, &p, &phone, device("p_a", "apk_a"))
+        };
+        let open = |sealed: String, version: u32, question: usize, chosen: Vec<u32>| {
+            let node = hers.clone();
+            async move {
+                crate::sealed_say::open_answer(
+                    &node,
+                    "sid-1",
+                    "f-deploy",
+                    version,
+                    question,
+                    &chosen,
+                    Some("p_a"),
+                    &sealed,
+                )
+                .await
+            }
+        };
+
+        // The words, for the question and the choice they were sealed with; again for a retry.
+        let s = answer("f-deploy", 2, 0, vec![1], "No, the migration isn't ready");
+        assert_eq!(open(s.clone(), 2, 0, vec![1]).await.unwrap().as_deref(), Some("No, the migration isn't ready"));
+        assert!(open(s.clone(), 2, 0, vec![1]).await.is_ok(), "a retry isn't refused");
+        // A choice and no words: nothing to type, the choice still bound.
+        assert_eq!(open(answer("f-deploy", 2, 1, vec![0], ""), 2, 1, vec![0]).await.unwrap(), None);
+
+        // The plane flips the choice, moves the words to another question or version, or to another form.
+        let e = open(s.clone(), 2, 0, vec![0]).await.unwrap_err();
+        assert!(e.message.contains("options chosen"), "{}", e.message);
+        let e = open(s.clone(), 2, 1, vec![1]).await.unwrap_err();
+        assert!(e.message.contains("another message") || e.message.contains("another question"), "{}", e.message);
+        let e = open(s, 3, 0, vec![1]).await.unwrap_err();
+        assert!(e.message.contains("another message") || e.message.contains("another question"), "{}", e.message);
+        let e = open(answer("f-other", 2, 0, vec![1], "no"), 2, 0, vec![1]).await.unwrap_err();
+        assert!(e.message.contains("another message") || e.message.contains("another question"), "{}", e.message);
+
+        // The plane says someone else answered (or no one): the signer settles who said it.
+        let s = answer("f-deploy", 2, 0, vec![1], "not yet");
+        for who in [Some("p_b"), None] {
+            let e = crate::sealed_say::open_answer(&hers, "sid-1", "f-deploy", 2, 0, &[1], who, &s).await.unwrap_err();
+            assert!(e.message.contains("another person"), "{}", e.message);
+        }
+
+        // A say isn't an answer, and an answer isn't a say.
+        let id = fleetlayer_protocol::sealed_say::answer_id("f-deploy", 2, 0);
+        let as_say =
+            sealed_to(&hers, &say("e2e-answer-hers", "sid-1", &id, "p_a", "yes"), &phone, device("p_a", "apk_a"));
+        let e = open(as_say, 2, 0, vec![]).await.unwrap_err();
+        assert!(e.message.contains("not a person's answer"), "{}", e.message);
+        let e = crate::sealed_say::open(&hers, "sid-1", Some(&id), &answer("f-deploy", 2, 0, vec![], "x"), None)
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("not a person's message"), "{}", e.message);
     }
 
     /// Sealed to `to`'s two keys, signed by `key` under the node say domain, as vouched for by `signer`.

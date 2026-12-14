@@ -72,6 +72,64 @@ impl fleetlayer_plugin::Handler for Nothing {
     }
 }
 
+/// The dashboard on control plane `url`, its node sealing what it's asked (kept in `asks`), with Sam signed in: the app,
+/// Sam's cookie, headers carrying it, and what must live as long as the test (the node's end, the sign-in service).
+async fn dashboard(url: &str, asks: Posts) -> (Arc<App>, String, HeaderMap, Box<dyn std::any::Any + Send>) {
+    let (a, b) = tokio::io::duplex(1 << 16);
+    let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
+    let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
+    let node = fleetlayer_plugin::connect(br, bw, Arc::new(Node(asks)));
+    let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
+    let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
+    let checker = auth::Checker::Fixed(Box::new(|_: &str, _: &str| Ok(true)));
+    let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into(), false).unwrap();
+    let mut app = App::new(
+        Source::Control(crate::control::Control::new(url, "t").unwrap()),
+        auth,
+        Some("https://d.example".into()),
+        vec![],
+    );
+    app.node = Some(peer);
+    let app = Arc::new(app);
+    let person = fleetlayer_oidc::Person {
+        sub: "p_sam".into(),
+        tenant: "home".into(),
+        handle: Some("sam".into()),
+        name: None,
+        sid: None,
+    };
+    let sid = app.auth.start(Some(person)).await;
+    let cookie = format!("{}={sid}", auth::COOKIE);
+    let mut h = HeaderMap::new();
+    h.insert(header::COOKIE, cookie.parse().unwrap());
+    (app, cookie, h, Box::new((node, f)))
+}
+
+/// A form's answers sealed by the dashboard's node (sc-12477): each with its words and chosen options, under the ID
+/// that names its form, version and question, and nothing left beside them for the plane to read.
+#[tokio::test]
+async fn a_forms_answers_are_sealed_with_their_choices() {
+    let (url, _) = plane().await;
+    let asks: Posts = Arc::default();
+    let (app, _, h, _keep) = dashboard(&url, asks.clone()).await;
+    let v = app.auth.viewer(&h).await.unwrap();
+    let mut answers = vec![
+        fleetlayer_protocol::forms::QuestionAnswer { chosen: vec![1], text: Some("not yet".into()), sealed: None },
+        fleetlayer_protocol::forms::QuestionAnswer { chosen: vec![0], text: None, sealed: None },
+    ];
+    act::seal_answers(&app, &v, "laptop", "s1", ("q_1", 3), &mut answers).await.unwrap();
+    for a in &answers {
+        assert_eq!((a.text.as_deref(), a.sealed.as_deref()), (None, Some("ENVELOPE")));
+    }
+    let asked = asks.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0]["id"], fleetlayer_protocol::sealed_say::answer_id("q_1", 3, 0));
+    assert_eq!(asked[1]["id"], fleetlayer_protocol::sealed_say::answer_id("q_1", 3, 1));
+    assert_eq!((&asked[0]["text"], &asked[0]["answer"]), (&serde_json::json!("not yet"), &serde_json::json!([1])));
+    assert_eq!((&asked[1]["text"], &asked[1]["answer"]), (&serde_json::json!(""), &serde_json::json!([0])));
+    assert_eq!((asked[0]["node"].as_str(), asked[0]["session"].as_str()), (Some("laptop"), Some("s1")));
+}
+
 async fn follow_up(app: &Arc<App>, cookie: &str, body: String) -> (StatusCode, Value) {
     let req = Request::post("/_/todo/done/d_1/note")
         .header(header::COOKIE, cookie)
@@ -90,34 +148,7 @@ async fn follow_up(app: &Arc<App>, cookie: &str, body: String) -> (StatusCode, V
 async fn a_sealed_follow_up_resumes_an_ended_session_only_when_sent_again() {
     let (url, posts) = plane().await;
     let sealed_asks: Posts = Arc::default();
-    let (a, b) = tokio::io::duplex(1 << 16);
-    let ((ar, aw), (br, bw)) = (tokio::io::split(a), tokio::io::split(b));
-    let (peer, _) = fleetlayer_plugin::connect(ar, aw, Arc::new(Nothing));
-    let _node = fleetlayer_plugin::connect(br, bw, Arc::new(Node(sealed_asks.clone())));
-
-    let f = fleetlayer_oidc::testing::FakeIssuer::start().await;
-    let oidc = fleetlayer_oidc::Oidc::new(&f.url, "dashboard", "s", "https://d.example").unwrap();
-    let checker = auth::Checker::Fixed(Box::new(|_: &str, _: &str| Ok(true)));
-    let auth = Auth::new(None, Some(oidc), Some(checker), "dashboard".into(), false).unwrap();
-    let mut app = App::new(
-        Source::Control(crate::control::Control::new(&url, "t").unwrap()),
-        auth,
-        Some("https://d.example".into()),
-        vec![],
-    );
-    app.node = Some(peer);
-    let app = Arc::new(app);
-    let person = fleetlayer_oidc::Person {
-        sub: "p_sam".into(),
-        tenant: "home".into(),
-        handle: Some("sam".into()),
-        name: None,
-        sid: None,
-    };
-    let sid = app.auth.start(Some(person)).await;
-    let cookie = format!("{}={sid}", auth::COOKIE);
-    let mut h = HeaderMap::new();
-    h.insert(header::COOKIE, cookie.parse().unwrap());
+    let (app, cookie, h, _keep) = dashboard(&url, sealed_asks.clone()).await;
     let csrf = app.auth.viewer(&h).await.unwrap().csrf;
 
     // Sealed by the dashboard's node, written whole as the plane would frame it; the plane gets no words.

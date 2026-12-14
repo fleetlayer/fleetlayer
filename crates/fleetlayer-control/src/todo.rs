@@ -518,6 +518,10 @@ pub async fn post_note(
 pub struct Done {
     #[serde(default)]
     text: Option<String>,
+    /// The person's words sealed to the session's node instead of `text`: the first step's answer (chosen `[0]`), as
+    /// the form's answer route takes it (sc-12477).
+    #[serde(default)]
+    sealed: Option<String>,
 }
 
 /// `POST /v1/todo/<id>/done` `{text?}`: a task's steps ticked Done (or a page looked at), with the person's words.
@@ -533,7 +537,12 @@ pub async fn post_done(
     if !valid_id(&id) {
         return Err(bad_id(&id));
     }
-    let text = body.and_then(|b| b.0.text).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let sealed = body.sealed.filter(|s| !s.is_empty());
+    let text = body.text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    if sealed.is_some() && text.is_some() {
+        return Err((StatusCode::BAD_REQUEST, "a sealed Done carries its words only inside".into()));
+    }
     let Some(item) = find(&app, &headers, &person, &id).await? else { return already() };
     if item["done"].is_null() {
         return Err((StatusCode::BAD_REQUEST, "this one is answered, not ticked done".into()));
@@ -546,7 +555,11 @@ pub async fn post_done(
         .questions
         .iter()
         .enumerate()
-        .map(|(i, _)| QuestionAnswer { chosen: vec![0], text: if i == 0 { text.clone() } else { None } })
+        .map(|(i, _)| QuestionAnswer {
+            chosen: vec![0],
+            text: if i == 0 { text.clone() } else { None },
+            sealed: if i == 0 { sealed.clone() } else { None },
+        })
         .collect();
     answer(&app, &headers, &item, &f, answers).await
 }
