@@ -1,6 +1,15 @@
 package ai.fleetlayer.mobile.ui
 
 import ai.fleetlayer.mobile.app.NewSessionForm
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.layout.Arrangement
+import ai.fleetlayer.mobile.core.Copy
+import ai.fleetlayer.mobile.app.Waits
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Row
@@ -38,7 +47,7 @@ import kotlinx.coroutines.launch
 fun NewSessionSheet(
     dismiss: () -> Unit,
     open: (String) -> Unit,
-    /** For the pictures (`-demoPage new.setup`, `new.starting`): a name typed and Start tapped once the form is filled. */
+    /** For the pictures (`-demoPage new.setup`, `new.trust`, `new.starting`): a name typed and Start tapped once the form is filled. */
     picture: String? = null,
 ) {
     val model = LocalModel.current
@@ -68,7 +77,8 @@ fun NewSessionSheet(
         if (picture != null && form.options != null && form.name.isEmpty()) {
             form.name = "review"
             // The setup message is the tmux one: the screen names the same session manager.
-            if (picture == "new.setup") form.manager = "tmux"
+            if (picture == "new.setup" || picture == "new.trust") form.manager = "tmux"
+            if (picture == "new.trust") form.folder = "~/code/clients/northwind-traders/infrastructure/terraform-modules"
             start()
         }
     }
@@ -197,6 +207,9 @@ private fun Form(form: NewSessionForm) {
         // A machine's reasons come without a full stop (they're read inside other sentences too); here one stands alone.
         val said = form.failed?.let { if (it.trimEnd().last() in ".!?") it else it.trimEnd() + "." }
         val warning = said?.takeIf { form.opened != null }
+        // When the computer named the screen, the phone says it in its own words, with the command that reaches it
+        // (sc-12892); the computer's own text is for agents and the CLI.
+        val waits = form.waits.takeIf { warning != null }
         Column(Modifier.bringIntoViewRequester(end).onSizeChanged { endSize = it }) { FormSection(
             footer = said.takeIf { warning == null },
             footerColour = colours.red,
@@ -205,7 +218,7 @@ private fun Form(form: NewSessionForm) {
                     Row {
                         Symbol(Symbols.exclamationTriangle, colours.orange, 13.dp, Modifier.padding(top = 2.dp))
                         Spacer(Modifier.width(6.dp))
-                        Txt(words, Type.footnote, colours.secondary)
+                        if (waits == null) Txt(words, Type.footnote, colours.secondary) else WaitsAt(waits)
                     }
                 }
             },
@@ -219,6 +232,30 @@ private fun Form(form: NewSessionForm) {
                 )
             }
         } }
+    }
+}
+
+/** What a started session waits at, its command in code's face, and a button that copies the command. */
+@Composable
+private fun WaitsAt(waits: Waits) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(waits) { mutableStateOf(false) }
+    val at = waits.words.indexOf(waits.command)
+    val text = buildAnnotatedString {
+        if (at < 0) {
+            append(waits.words)
+        } else {
+            append(waits.words, 0, at)
+            withStyle(SpanStyle(fontFamily = monospaced, color = colours.label)) { append(waits.command) }
+            append(waits.words, at + waits.command.length, waits.words.length)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        BasicText(text, style = Type.footnote.copy(color = colours.secondary))
+        MiniButton(if (copied) Copy.Common.copied else Copy.Common.copy) {
+            clipboard.setText(AnnotatedString(waits.command))
+            copied = true
+        }
     }
 }
 

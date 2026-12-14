@@ -69,6 +69,14 @@ object Copy {
             const val title: String = "All caught up"
         }
     }
+    object NewSession {
+        object Setup {
+            fun command(tab: String): String = "fleetlayer attach ${tab}"
+            fun firstRun(harness: String, machine: String, command: String): String = "${harness} needs its first-time setup on ${machine}. To finish it, run ${command} there."
+            fun login(harness: String, machine: String, command: String): String = "${harness} needs you to sign in on ${machine}. To sign in, run ${command} there."
+            fun trust(harness: String, folder: String, machine: String, command: String): String = "${harness} is asking whether to trust ${folder} on ${machine}. To answer, run ${command} there."
+        }
+    }
     object Prompt {
         const val hasPlan: String = "Has a plan to approve"
         const val hasQuestion: String = "Has a question"

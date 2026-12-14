@@ -100,7 +100,8 @@ final class ShotsTests: XCTestCase {
         Screen(name: "newsession-first", arguments: ["-demoFleet", "one", "-demoPage", "new"], shows: "Usage tier"),
         // A start on a computer where Claude Code has never run: its setup sentence as a warning, and Done (sc-12521).
         // Then a start still waiting for its answer: Start's spinner.
-        Screen(name: "new-session-setup", arguments: ["-demoPage", "new.setup"], shows: "finish setup there"),
+        Screen(name: "new-session-setup", arguments: ["-demoPage", "new.setup"], shows: "first-time setup"),
+        Screen(name: "new-session-trust", arguments: ["-demoPage", "new.trust"], shows: "whether to trust"),
         // "Starting" is the spinner's label, never drawn: the picture is checked for the sheet's own words.
         Screen(name: "new-session-starting", arguments: ["-demoPage", "new.starting"], shows: "Starting", reads: ["New Session"]),
         Screen(name: "rename", arguments: ["-demoExtras", "-place.sessions", "onboarding-1@server", "-demoPage", "rename"], shows: "On server"),
