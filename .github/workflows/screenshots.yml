@@ -2,7 +2,7 @@ name: Screenshots
 
 # The dashboard's main pages, the pages site's (a page, its history, the editor, and its chat on an iPhone in WebKit
 # and an Android phone in Chromium), the AI auth hub's, sign-in's and the status page's, light and dark, wide and
-# phone-sized, and fleetlayer.ai's homepage backgrounds (scripts/screenshots/site.mjs), sent to VisualCI (visualci.yml). A changed screen
+# phone-sized, Fleetlayer for Chrome's pages and side panel (chrome/*, from apps/chrome/tests/e2e.mjs), and fleetlayer.ai's homepage backgrounds (scripts/screenshots/site.mjs), sent to VisualCI (visualci.yml). A changed screen
 # never fails this: the pull request's VisualCI check waits until an agent or a person reviews the change, and main's
 # merge queue requires it, so an unreviewed change never merges.
 #
@@ -49,6 +49,7 @@ jobs:
               - "web/**"
               - "crates/fleetlayer-web/**"
               - "scripts/screenshots/**"
+              - "apps/chrome/**"
               - "visualci.yml"
               - ".github/workflows/screenshots.yml"
               - "site/src/pages/index.astro"
@@ -79,7 +80,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.screens == 'true' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
     steps:
@@ -155,6 +156,14 @@ jobs:
           target/debug/fleetlayer-signin demo --listen 127.0.0.1:7699 &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7699/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/signin.mjs http://localhost:7699 screenshots
+      # Fleetlayer for Chrome's pages and its side panel against the dashboard's frozen demo, light and dark, from its
+      # end-to-end test in Playwright's Docker image (the same run as CI's chrome job), as chrome/* (sc-11317).
+      - name: Fleetlayer for Chrome's pages
+        run: |
+          (cd apps/chrome && npm ci --no-audit --no-fund)
+          apps/chrome/tests/run.sh
+          mkdir -p screenshots/chrome
+          cp apps/chrome/test-results/*.png screenshots/chrome/
       # fleetlayer.ai's homepage backgrounds (the fields of squares), built and served as the site ships them.
       - name: The homepage's backgrounds
         run: |
