@@ -49,7 +49,7 @@ fun MarkView(mark: StatusMark, look: ViewSettings, still: Boolean, size: Dp = 16
     val glyph = if (size < 12.dp || !glyphs) null else when (mark) {
         StatusMark.NEEDS_YOU -> Glyph.HAND
         StatusMark.JUST_FINISHED, StatusMark.UNREAD -> Glyph.TICK
-        StatusMark.MUTED_IDLE, StatusMark.STOPPED -> Glyph.PAUSE
+        StatusMark.MUTED_IDLE, StatusMark.STOPPED, StatusMark.OUT_OF_USAGE -> Glyph.PAUSE
         StatusMark.WORKING, StatusMark.READ -> null
     }
     val breathes = mark == StatusMark.WORKING && look.working == WorkingStyle.PULSE && !still

@@ -59,7 +59,7 @@ class ShareSheet internal constructor(private val page: ShareInPage, private val
                     glyph = when (row.mark) {
                         StatusMark.NEEDS_YOU -> "hand"
                         StatusMark.JUST_FINISHED, StatusMark.UNREAD -> "tick"
-                        StatusMark.MUTED_IDLE, StatusMark.STOPPED -> "pause"
+                        StatusMark.MUTED_IDLE, StatusMark.STOPPED, StatusMark.OUT_OF_USAGE -> "pause"
                         StatusMark.WORKING, StatusMark.READ -> null
                     },
                     breathes = row.mark == StatusMark.WORKING && look.working == WorkingStyle.PULSE && !look.still,

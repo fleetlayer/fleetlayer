@@ -243,7 +243,7 @@ fun MarkColourPage(mark: StatusMark, back: () -> Unit) {
                 StatusMark.JUST_FINISHED -> c.copy(justFinished = colour)
                 StatusMark.UNREAD -> c.copy(unread = colour)
                 StatusMark.READ -> c.copy(read = colour)
-                StatusMark.MUTED_IDLE, StatusMark.STOPPED -> c.copy(mutedIdle = colour)
+                StatusMark.MUTED_IDLE, StatusMark.STOPPED, StatusMark.OUT_OF_USAGE -> c.copy(mutedIdle = colour)
             },
         )
     }

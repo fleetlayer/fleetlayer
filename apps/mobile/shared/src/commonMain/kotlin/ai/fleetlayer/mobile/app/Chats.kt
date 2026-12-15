@@ -28,6 +28,7 @@ import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.SessionForm
 import ai.fleetlayer.mobile.core.ShownImage
 import ai.fleetlayer.mobile.core.Status
+import ai.fleetlayer.mobile.core.needsYou
 import ai.fleetlayer.mobile.core.Subagent
 import ai.fleetlayer.mobile.core.Timeline
 import ai.fleetlayer.mobile.core.TimelineRow
@@ -503,7 +504,7 @@ class Chats(
     fun prefetch() {
         if (prefetching != null) return
         val wanted = fleet().sessions.filter { it.running }
-            .sortedWith(compareByDescending<Session> { if (it.status == Status.BLOCKED) 1 else 0 }.thenByDescending { it.changedAt ?: Instant.DISTANT_PAST })
+            .sortedWith(compareByDescending<Session> { if (it.needsYou) 1 else 0 }.thenByDescending { it.changedAt ?: Instant.DISTANT_PAST })
             .take(12)
             .filter { !conversation(it).loaded }
         if (wanted.isEmpty()) return

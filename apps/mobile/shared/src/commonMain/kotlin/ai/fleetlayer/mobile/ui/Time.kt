@@ -5,6 +5,7 @@ import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.Session
 import kotlin.math.abs
 import kotlin.time.Duration.Companion.days
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 
 /**
@@ -158,4 +159,29 @@ internal fun englishRelativeLong(date: Instant, now: Instant, named: Boolean): S
         }
     }
     return if (ago) "${some(n, unit)} ago" else "in ${some(n, unit)}"
+}
+
+/**
+ * The line at the top of Sessions while sessions wait at their usage limit (sc-12808), as the dashboard words it:
+ * "Claude usage is back at 9:00 PM, in 9 hours. 3 sessions are waiting for it." `roomAt` is when an account has room
+ * again (the trend's `roomAt`); null when no account says.
+ */
+fun usageWait(waiting: Int, roomAt: Instant?, now: Instant = DisplayClock.now, name: String = "Claude"): String {
+    val who = if (waiting == 1) "1 session is" else "$waiting sessions are"
+    return when {
+        roomAt == null -> "$who waiting for $name usage."
+        roomAt <= now + 60.seconds -> "$name usage is back. $who moving to it and carrying on."
+        else -> "$name usage is back at ${clockTime(roomAt, weekday = !sameDay(roomAt, now))}, ${untilWords(roomAt, now)}. $who waiting for it."
+    }
+}
+
+/** "in 9 hours", rounded to what matters: minutes under an hour, hours under a day and a half, then days. */
+internal fun untilWords(at: Instant, now: Instant): String {
+    val m = (maxOf(0L, (at - now).inWholeMilliseconds) + 30_000) / 60_000
+    val (n, unit) = when {
+        m < 60 -> maxOf(1L, m) to "minute"
+        m < 2160 -> (m + 30) / 60 to "hour"
+        else -> (m + 720) / 1440 to "day"
+    }
+    return "in $n $unit${if (n == 1L) "" else "s"}"
 }

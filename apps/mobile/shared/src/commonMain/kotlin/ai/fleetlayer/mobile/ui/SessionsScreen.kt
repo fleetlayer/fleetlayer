@@ -15,7 +15,10 @@ import ai.fleetlayer.mobile.core.RowSize
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.SessionOrder
 import ai.fleetlayer.mobile.core.SessionSection
-import ai.fleetlayer.mobile.core.Status
+import ai.fleetlayer.mobile.core.UsageTrend
+import ai.fleetlayer.mobile.core.needsYou
+import ai.fleetlayer.mobile.core.outOfUsage
+import ai.fleetlayer.mobile.core.parseTime
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.TranscriptSearch
 import ai.fleetlayer.mobile.core.ViewSettings
@@ -228,6 +231,8 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
                 }
                 if (model.loaded && model.sections.isNotEmpty() && !searching) {
                     item("counts") { Counts(now) }
+                    val waiting = model.fleet.sessions.count { it.running && it.outOfUsage }
+                    if (waiting > 0) item("usage-wait") { UsageWait(waiting, now) }
                 }
                 sections.forEachIndexed { index, section ->
                     sessionSection(section, index == 0, typed, compact, now, open, iconFor = { iconFor = it })
@@ -634,7 +639,7 @@ private fun GroupHeader(section: SessionSection, title: String, folded: Boolean,
                 dismiss = { asking = null },
             )
         }
-        if (folded && section.sessions.any { it.status == Status.BLOCKED }) MarkView(StatusMark.NEEDS_YOU, 9.dp)
+        if (folded && section.sessions.any { it.needsYou }) MarkView(StatusMark.NEEDS_YOU, 9.dp)
         Txt("${section.sessions.size}", Type.footnote.copy(fontFeatureSettings = "tnum"), colours.tertiary)
     }
 }
@@ -867,6 +872,8 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
     // The machine, who shared it and a pause: under the name and line, never moving the mark or icon.
     val foot = listOfNotNull(session.node.takeIf { showsNode }, session.sharedBy?.let { "shared by $it" })
     val pause = session.pausedForUsage
+    // At its usage limit: said plainly in grey, since it carries on by itself (sc-12808).
+    val outOfUsage = pause == null && mark == StatusMark.OUT_OF_USAGE
     val extras: @Composable () -> Unit = {
         if (foot.isNotEmpty()) Txt(foot.joinToString(" · "), Type.caption, colours.tertiary, maxLines = 1)
         pause?.let {
@@ -875,8 +882,9 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
                 Txt(paused(it, now), Type.caption, colours.warnInk, maxLines = 1)
             }
         }
+        if (outOfUsage) Txt(Copy.Status.outOfUsage, Type.caption, colours.secondary, maxLines = 1)
     }
-    val hasExtras = foot.isNotEmpty() || pause != null
+    val hasExtras = foot.isNotEmpty() || pause != null || outOfUsage
     val markSize = Measure.mark(compact)
     val gap = Measure.rowGap(compact)
     if (icon == null) {
@@ -1089,6 +1097,25 @@ private fun Outdated(mismatch: APIError.VersionMismatch) {
             Spacer(Modifier.width(10.dp))
             Txt("Update", Type.footnote.weight(FontWeight.SemiBold), colours.accent)
         }
+    }
+}
+
+/**
+ * Sessions at their usage limit (sc-12808): when Claude usage is back and how many wait for it, in one quiet line
+ * that goes when they do. Nothing to answer: the node moves them on by itself.
+ */
+@Composable
+private fun UsageWait(waiting: Int, now: Instant) {
+    val model = LocalModel.current
+    var trend by remember { mutableStateOf<UsageTrend?>(null) }
+    // Read again whenever how many wait changes: a time that moved is read then (no timer, which would keep the
+    // screen from ever being idle).
+    LaunchedEffect(waiting) { model.usageTrend()?.let { trend = it } }
+    val roomAt = parseTime(trend?.fleets?.get("claude")?.roomAt)
+    CardRow(Place.alone, Modifier.padding(top = 16.dp), minHeight = 44.dp) {
+        Symbol(Symbols.usage, colours.secondary, 16.dp)
+        Spacer(Modifier.width(10.dp))
+        Txt(usageWait(waiting, roomAt, now), Type.footnote, colours.secondary, modifier = Modifier.weight(1f))
     }
 }
 
