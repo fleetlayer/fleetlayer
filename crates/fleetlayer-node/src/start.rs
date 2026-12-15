@@ -310,6 +310,28 @@ async fn find_node(node: &Node, id: &str) -> Result<Option<String>, RpcError> {
     }
 }
 
+/// The tab session `id` last had, as the control plane's index of every session (`find`) lists it: none when the plane
+/// isn't reachable within a few seconds or names none.
+async fn plane_tab(node: &Node, id: &str) -> Option<String> {
+    let peer = node.link.peer().await?;
+    let found: Value =
+        tokio::time::timeout(secs(5), peer.request(l::method::FIND, &json!({"text": id}))).await.ok()?.ok()?;
+    tab_in_find(&found, id, &node.name)
+}
+
+/// The tab `find`'s answer gives session `id` on node `on` (an exact match of both: a resume gets here only when this
+/// node's own harness found the session, and another node's record of a copied ID mustn't name it): never a name that
+/// isn't a session's (empty, reserved, the ID itself, too long, an address).
+fn tab_in_find(found: &Value, id: &str, on: &str) -> Option<String> {
+    let s = found["sessions"]
+        .as_array()?
+        .iter()
+        .find(|s| s["sessionId"].as_str() == Some(id) && s["node"].as_str() == Some(on))?;
+    let tab = s["tab"].as_str().or(s["meta"]["tab"].as_str())?;
+    (!tab.is_empty() && tab != id && tab.len() <= 128 && !tab.contains('@') && !ext::reserved_session_tab(tab))
+        .then(|| tab.to_string())
+}
+
 /// The node `find`'s answer lists session `id` on: only an exact match of its ID.
 fn found_on(found: &Value, id: &str) -> Option<String> {
     found["sessions"]
@@ -817,13 +839,15 @@ async fn plan(node: &Node, spec: &StartSpec) -> Result<Plan, RpcError> {
                 RpcError::new(code::UNKNOWN_SESSION, format!("{} doesn't know where session {id} worked", node.name))
             })?;
             let harness = spec.harness.clone().or(located.map(|l| l.harness)).unwrap_or_else(|| "claude".into());
-            // Its old tab, from the registry while it remembers the session, else as the node kept it (sc-10739), unless
-            // another session runs under that name now.
-            let old = known
-                .as_ref()
-                .and_then(|s| s.tab().map(str::to_string))
-                .or_else(|| crate::last_tabs::of(node, id))
-                .filter(|t| !running.iter().any(|s| s.tab() == Some(t.as_str())));
+            // Its old tab, from the registry while it remembers the session, else as the node kept it (sc-10739), else
+            // as the control plane's index of every session has it (sc-13035: a session this node kept no name for
+            // came back as "resumed <id>"), unless another session runs under that name now.
+            let mut old =
+                known.as_ref().and_then(|s| s.tab().map(str::to_string)).or_else(|| crate::last_tabs::of(node, id));
+            if old.is_none() && spec.tab.is_none() {
+                old = plane_tab(node, id).await;
+            }
+            let old = old.filter(|t| !running.iter().any(|s| s.tab() == Some(t.as_str())));
             let tab = spec
                 .tab
                 .clone()
@@ -1593,6 +1617,25 @@ async fn turn_starts_within(node: &Node, id: &str, since: jiff::Timestamp, withi
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+
+    /// A resumed session takes the tab the control plane's index gives it when this node kept none (sc-13035), never
+    /// one that isn't a session's name.
+    #[test]
+    fn a_resumed_sessions_tab_can_come_from_find() {
+        let found =
+            |tab: &str| serde_json::json!({"sessions": [{"sessionId": "23754302-aa", "node": "mac", "tab": tab}]});
+        assert_eq!(super::tab_in_find(&found("ideas"), "23754302-aa", "mac").as_deref(), Some("ideas"));
+        assert_eq!(super::tab_in_find(&found("ideas"), "other", "mac"), None);
+        for bad in ["", "*", "-", "23754302-aa", "a@b"] {
+            assert_eq!(super::tab_in_find(&found(bad), "23754302-aa", "mac"), None, "{bad:?}");
+        }
+        // Another node's record of the same ID never names it: only this node's own.
+        assert_eq!(super::tab_in_find(&found("ideas"), "23754302-aa", "box"), None);
+        let both = serde_json::json!({"sessions": [
+            {"sessionId": "23754302-aa", "node": "box", "tab": "taken"},
+            {"sessionId": "23754302-aa", "node": "mac", "tab": "ideas"}]});
+        assert_eq!(super::tab_in_find(&both, "23754302-aa", "mac").as_deref(), Some("ideas"));
+    }
 
     #[test]
     fn a_closed_session_s_node_comes_from_find() {
