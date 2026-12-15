@@ -186,11 +186,13 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
         Spacer(Modifier.weight(1f))
         // The whole host, port and all: any page can open this link, so a short name ("my-bank") could be anyone's. For
         // the same reason the link never names the computer. A relay host's random label means nothing to the person,
-        // so it goes under a headline that asks about the computer instead, still in full (sc-12893).
+        // so the headline says only that it goes through the relay, and the host, in full, is something to check
+        // against what `fleetlayer up` printed. The words never vouch that the code came from the person's own
+        // computer: a page can open a link to anyone's relay name (sc-12893, hosted audit).
         if (form.pairingThroughRelay) {
-            HostHeadline("Connect to the computer that made this code?")
+            HostHeadline("Connect to a computer through Fleetlayer's relay?")
             Spacer(Modifier.height(8.dp))
-            Txt(form.pairingHostWrapped ?: host, Type.subheadline, colours.secondary, align = TextAlign.Center)
+            Txt("Check that your computer shows ${form.pairingHostWrapped ?: host}", Type.subheadline, colours.secondary, align = TextAlign.Center)
         } else {
             HostHeadline("Connect to ${form.pairingHostWrapped ?: host}?")
         }
