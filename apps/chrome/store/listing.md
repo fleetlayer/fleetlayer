@@ -44,7 +44,9 @@ Setup guide: https://fleetlayer.ai/docs/chrome/
 
 **Screenshots** (1280x800, light mode only, from the dashboard's demo data, never real names): an agent's chat in the
 side panel next to the agent's tab group, and the setup screen. Render them at 2x and scale them down, with the
-product's own fonts.
+product's own fonts. The chat picture and the marquee tile are made by `scripts/screenshots/chrome-store.mjs` on every
+Screenshots run, as VisualCI's `chrome-store/chat-light` and `chrome-store/marquee-light`: retake them by downloading
+the newest approved pair.
 
 **Small promo tile** (440x280): the Fleetlayer logo, "Fleetlayer for Chrome" and "Share your browser with your AI
 agents." **Marquee promo tile** (1400x560): the same, with "Chat with your agents right in the browser." and the real

@@ -269,7 +269,7 @@ pub fn people(v: &Value, f: &Forms, me: Option<&str>, invite_link: Option<&str>)
     if let Some(link) = invite_link {
         let _ = write!(
             o,
-            r#"<div class="notice is-ok" role="status">{}<div><p class="notice-text"><strong>Invite link ready.</strong> Send it to them: it works once, for a week.</p><p><code class="invite-link">{}</code></p></div></div>"#,
+            r#"<div class="notice is-ok" role="status" data-keep="invite-once" data-keep-always>{}<div><p class="notice-text"><strong>Invite link ready.</strong> Send it to them: it works once, for a week.</p><p><code class="invite-link">{}</code></p></div></div>"#,
             icon("link"),
             esc(link)
         );

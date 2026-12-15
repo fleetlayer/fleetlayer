@@ -474,11 +474,8 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
             "/needs-you",
             fleetlayer_protocol::copy::status::NEEDS_YOU,
             waiting,
-            format!(
-                "{}, {}",
-                plural(blocked.len(), "prompt", "prompts"),
-                plural(approvals.len(), "request", "requests")
-            ),
+            // What the reader does about each, not our names for them.
+            format!("{} to answer, {} to approve", blocked.len(), approvals.len()),
             if waiting > 0 { "warn" } else { "" }
         ),
         cell(
@@ -1037,7 +1034,11 @@ fn session_row(x: &Session, now: i64) -> String {
         esc(&enc(&x.node)),
         esc(&enc(&x.session_id)),
         session_title(x),
-        x.prompt_line().map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p))).unwrap_or_default()
+        // A harness prompt's words; a question it asked is the "Has a question" tag after it, not said twice.
+        x.prompt_line()
+            .filter(|_| x.meta.prompt.as_ref().is_some_and(|p| !p.is_null()))
+            .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p)))
+            .unwrap_or_default()
             + &questions_tag(x)
             + &usage_tag(x)
             + if x.meta.restart_needed.as_ref().is_some_and(|r| !r.is_empty()) {
@@ -1408,7 +1409,7 @@ pub fn session_status(x: &Session, now: i64) -> String {
         sub.push(esc(m));
     }
     if let Some(p) = x.prompt_line() {
-        sub.push(format!(r#"<span class="tag is-warn">{}</span>"#, esc(&p)));
+        sub.push(format!(r#"<span class="tag is-warn" title="{0}">{0}</span>"#, esc(&p)));
     }
     if let Some(p) = x.share_line() {
         sub.push(esc(&p));
@@ -1599,7 +1600,8 @@ pub fn session_page(
             } else if !items.is_empty() {
                 o.push_str(r#"<p class="chat-start">The start of the conversation.</p>"#);
             }
-            let rows = crate::chat::rows(&items, !session_busy(x));
+            let shown = crate::chat::with_move(items.clone(), x.moved.as_ref());
+            let rows = crate::chat::rows(&shown, !session_busy(x));
             let _ = write!(o, r#"<ol class="chat-rows">{}</ol>"#, crate::chat::rows_html(&rows, &w));
             if items.is_empty() {
                 o.push_str(r#"<p class="empty chat-empty">Nothing said yet.</p>"#);

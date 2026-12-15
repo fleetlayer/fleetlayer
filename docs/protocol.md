@@ -838,6 +838,9 @@ enrolled with its token) are removed with it, however it goes. With it:
   session's parent and the other end of a handoff only when they may read those too, and on each session their `mark: {unread, muted}`.
   A session they read on a node they may not (shared with them) carries `sharedBy` (the sharer's handle), and its node
   is listed as `{name, shared: true}` with nothing else about it.
+  A session the account rotation moved to another account carries `moved: {at, by}`: when its latest move happened
+  (RFC 3339) and who moved it (`account rotation`). It's there while the plane keeps that move's `session.moved`
+  event (seven days at most), and the session keeps its ID through a move (sc-12966).
   A node is `online` only while a link of its own is open and its hello was welcomed. One whose latest hello was
   refused (a key that doesn't match its pin, say) carries `linkRefused: {reason, at, unproven?}` until one is
   welcomed, so a deploy's health check can tell a node that can't link whatever it runs from a build that broke linking
@@ -1712,6 +1715,11 @@ A message from another session, a webhook or the runner reaches a session throug
   itself (the harness's `typing` in `node.yaml`, else the node's `typing_fallback`, and a session manager runs the
   session). A harness that could only hold the message for later (the Antigravity CLI while it's idle) answers
   `NO_CHANNEL` instead, so the node types it in and wakes the session. Without the key, it holds the message.
+- **`fleetlayer.dev/idleSince`** comes with `mayType` when the session's terminal shows it waiting for input (idle or
+  done): the time it started waiting. A harness that follows turns through hooks can tell from it that a turn ended
+  without its end hook. The Antigravity CLI's interrupt skips its Stop hook, so a session whose last model call came
+  before that time is idle, and the harness answers `NO_CHANNEL`. Only the node sets these two keys. It removes both
+  from a request that already carried them.
 - **The node builds the text for each route.** `text` is what a channel that doesn't name the sender shows (typed
   into a terminal, a shim's channel): for a message it starts with "Message from planning (laptop) via Fleetlayer:", so
   the words can't pass for the person's. There's no line saying how to reply: the label `<tab> (<node>)` names the

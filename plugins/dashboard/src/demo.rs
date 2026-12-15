@@ -130,6 +130,14 @@ fn iso(ms: i64) -> String {
 }
 
 impl Demo {
+    /// `GET /v1/outside-agents`: the made-up agents, or none on a first run's fleet.
+    pub fn outside_agents(&self) -> Value {
+        match self.fleet {
+            Fleet::Full => outside_agents(),
+            _ => json!({"admin": true, "agents": []}),
+        }
+    }
+
     #[cfg(test)]
     pub fn new() -> Demo {
         Demo::of(Fleet::Full)
@@ -593,6 +601,12 @@ impl Demo {
         );
         shared["sharedBy"] = json!("dana");
         sessions.push(shared);
+        // The account rotation moved api-refactor to another account 25 minutes ago (sc-12966): its conversation says
+        // so between the passing tests and the compaction. Timed to the minute, as the conversation is.
+        if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == "d1f0") {
+            let minute = now_ms() / 60_000 * 60_000;
+            x["moved"] = json!({"at": iso(minute - 25 * min), "by": "account rotation"});
+        }
         // Projects (sc-9141): each node groups its sessions by folder; the shared session's node is someone else's.
         for x in sessions.iter_mut() {
             let project = match x["meta"]["tab"].as_str().unwrap_or_default() {
@@ -1306,6 +1320,36 @@ pub fn guests() -> Value {
     ], "joined": [
         {"name": "northwind", "plane": "fp_q2vb7mhxk4tn9ewa3zcrd6ysfj", "joined": s - 50 * 60, "state": "active",
          "code": "copper island ribbon"}
+    ]})
+}
+
+/// `GET /v1/outside-agents`, made up: one agent a rule lets through with answers waiting, one no rule names yet,
+/// and a teammate's, as an admin sees them.
+pub fn outside_agents() -> Value {
+    let ms = now_ms();
+    json!({"admin": true, "agents": [
+        {"address": "kiwi@muse", "title": "Kiwi", "owner": "person:rosa", "createdAt": ms - 6 * 86_400_000,
+         "rotatedAt": null, "answers": 2,
+         "mayMessage": [{"to": ["billing@workers"], "why": "Kiwi asks about subscriptions", "until": null}]},
+        {"address": "helper@notes-app", "title": null, "owner": "person:rosa", "createdAt": ms - 40 * 60_000,
+         "rotatedAt": null, "answers": 0, "mayMessage": []},
+        {"address": "triage-bot@support", "title": "Support triage", "owner": "person:jun",
+         "createdAt": ms - 21 * 86_400_000, "rotatedAt": ms - 2 * 86_400_000, "answers": 0,
+         "mayMessage": [{"to": ["billing-bugfix@workers", "docs-site@workers"], "why": null, "until": null}]}
+    ]})
+}
+
+/// `GET /v1/outside-agents/<address>/inbox`, made up.
+pub fn outside_inbox(address: &str) -> Value {
+    let ms = now_ms();
+    if address != "kiwi@muse" {
+        return json!({"answers": []});
+    }
+    json!({"answers": [
+        {"id": 1, "from": "billing@workers", "fromTitle": "Billing", "inReplyTo": null, "at": ms - 50 * 60_000,
+         "text": "The watch strap was NZ$89 on 2 December, paid with the household card."},
+        {"id": 2, "from": "billing@workers", "fromTitle": "Billing", "inReplyTo": null, "at": ms - 12 * 60_000,
+         "text": "Three subscriptions renew this month: music, cloud storage and the meal kit."}
     ]})
 }
 

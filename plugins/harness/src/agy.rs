@@ -262,10 +262,26 @@ pub fn usage_reading(email: &str, data: &Value, at: jiff::Timestamp) -> Option<f
 /// waits for its person. So a message for an idle conversation is declined where the node may type it in (it wakes
 /// the session), and otherwise held until the person's next turn ends, with the sender told so.
 pub fn deliver(t: &mut crate::hooks::Tracker, saved: &Path, d: &Deliver) -> Result<Delivered, RpcError> {
+    let meta = d.meta.as_ref();
+    let may_type = meta.is_some_and(|m| m[fleetlayer_protocol::ext::MAY_TYPE_META] == true);
+    // When the node's terminal shows the session waiting for input (only sent where the node may type).
+    let idle_since = meta
+        .and_then(|m| m[fleetlayer_protocol::ext::IDLE_SINCE_META].as_str())
+        .and_then(|t| t.parse::<jiff::Timestamp>().ok());
     let Some(sess) = t.sessions.get_mut(&d.session_id) else {
         return Err(RpcError::new(code::NO_CHANNEL, format!("no Antigravity CLI conversation {}", d.session_id)));
     };
-    let may_type = d.meta.as_ref().is_some_and(|m| m[fleetlayer_protocol::ext::MAY_TYPE_META] == true);
+    // An interrupt ends agy's turn without its Stop hook. Waiting for input since after its last model call means
+    // the turn is over.
+    let interrupted = sess.working && idle_since.is_some_and(|i| sess.invoked_at.is_none_or(|a| i > a));
+    if interrupted && may_type {
+        sess.working = false;
+        t.save(saved);
+        return Err(RpcError::new(
+            code::NO_CHANNEL,
+            "the Antigravity CLI session's turn ended without its Stop hook (an interrupt): typing it in",
+        ));
+    }
     if !sess.working && may_type {
         return Err(RpcError::new(
             code::NO_CHANNEL,
@@ -397,6 +413,42 @@ mod tests {
         let ok = deliver(&mut t, &saved, &msg("d3", true)).unwrap();
         assert_eq!(ok.via, Via::HarnessChannel, "working: through the Stop hook, even where typing is allowed");
         assert_eq!(t.sessions["a1"].pending.len(), 2);
+    }
+
+    /// An interrupt ends agy's turn without its Stop hook: a session the terminal shows waiting for
+    /// input since after its last model call is typed into, and the messages held for it go in at that turn's end.
+    #[test]
+    fn an_interrupted_turn_is_typed_into_and_a_turn_just_started_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join("sessions.json");
+        let mut t = crate::hooks::Tracker::default();
+        let at = |s: &str| -> jiff::Timestamp { s.parse().unwrap() };
+        let ev = |name: &str| serde_json::json!({"hookEventName": name, "conversationId": "a1"});
+        t.event(crate::Kind::Agy, &ev("PreInvocation"), at("2026-12-15T01:00:00Z"));
+        assert!(t.sessions["a1"].working);
+        let msg = |id: &str, idle: Option<&str>| -> Deliver {
+            let mut meta = serde_json::json!({"fleetlayer.dev/mayType": true});
+            if let Some(i) = idle {
+                meta["fleetlayer.dev/idleSince"] = i.into();
+            }
+            serde_json::from_value(serde_json::json!({"sessionId": "a1", "address": "", "deliveryId": id,
+                "kind": "message", "from": {"label": "x@n"}, "text": "hi", "_meta": meta}))
+            .unwrap()
+        };
+        // Its terminal went idle before its latest model call: that call started a turn the terminal hasn't shown yet.
+        let ok = deliver(&mut t, &saved, &msg("d1", Some("2026-12-15T00:59:00Z"))).unwrap();
+        assert_eq!(ok.via, Via::HarnessChannel, "a turn just started still takes it at its Stop hook");
+        // Interrupted: idle since after its last model call, and no Stop hook came.
+        let e = deliver(&mut t, &saved, &msg("d2", Some("2026-12-15T01:02:00Z"))).unwrap_err();
+        assert_eq!(e.code, code::NO_CHANNEL, "the node types it in, which starts a turn");
+        assert!(!t.sessions["a1"].working);
+        assert_eq!(t.sessions["a1"].pending.len(), 1, "the one held earlier waits for that turn's Stop hook");
+        t.event(crate::Kind::Agy, &ev("PreInvocation"), at("2026-12-15T01:03:00Z"));
+        let answer = stop(&mut t, &ev("Stop"), &saved);
+        assert_eq!(answer["decision"], "continue", "and goes in when that turn ends");
+        // Without the node's word that it's idle, a working session keeps taking messages through its Stop hook.
+        t.event(crate::Kind::Agy, &ev("PreInvocation"), at("2026-12-15T01:04:00Z"));
+        assert_eq!(deliver(&mut t, &saved, &msg("d3", None)).unwrap().via, Via::HarnessChannel);
     }
 
     #[test]

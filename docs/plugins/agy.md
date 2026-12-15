@@ -50,6 +50,10 @@ tell agy to carry on with a reason. So:
 - **While it's idle,** the session manager types the message in to wake it, where the node allows typing for agy
   (`typing` under `harnesses: agy` in `node.yaml`, else the node's `typing_fallback`). Where typing is off, the message
   is kept, and the sender hears that it's held (`HELD`) until the session's next turn ends.
+- **After an interrupt,** agy ends the turn without running its Stop hook. The node tells the plugin when the terminal
+  started showing the session idle. When that's later than the session's last model call, the plugin knows the turn
+  is over and treats the session as idle: the message is typed in. Messages held during the interrupted turn go in
+  when the new turn ends.
 - **If agy exits** before taking a held message, the message is kept for a day. It goes in if that conversation is
   resumed (`agy --conversation <id>`) by then.
 

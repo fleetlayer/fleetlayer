@@ -62,7 +62,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Invite your family or your team: each person's machines, sessions and pages stay their own, and an invite can hand machines over](guides/working-with-your-team.md#what-each-person-sees)
 - [A household and a company on one fleet, each with its own members, rules and audit log](guides/household-and-company.md)
 - [In a session your team shares, the agent knows which of you is speaking](guides/working-with-your-team.md)
-- [Outside agents: a person's agent in another company's app connects to your fleet over MCP with a key of its own, messages only the agents a rule names it for, and reads their answers in an inbox. A message to a stopped agent waits up to a day](outside-agents.md)
+- [Outside agents: a person's agent in another company's app connects to your fleet over MCP with a key of its own, messages only the agents a rule names it for, and reads their answers in an inbox. A message to a stopped agent waits up to a day. People add and manage their own from the dashboard](outside-agents.md)
 - [Connected fleets: link your fleet with another (your company's, a partner's), each side still in charge of its own](connected-fleets.md)
 - [Messages between agents of connected fleets, only between agents both admins paired, always as outside data](connected-fleets.md#messages-across)
 - [A front desk: one agent any collaborator fleet's agents may write to, held in on its own machine](connected-fleets.md#the-front-desk-an-agent-open-to-collaborators)
@@ -105,6 +105,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [What needs you first on the dashboard's overview, rented machines marked with a pill, and a Sync tab: each folder kept the same on other machines and where every version got to](dashboard.md#the-pages)
 - [An Architecture tab: the fleet as an architecture diagram (machines, nodes, the webhooks it receives with a lock on each signed one, the services it calls) in seven layouts (among them a matrix of who may use what, where every secret is kept and which nodes it reaches, and each machine's networks with the ports it opens on each), light or dark, exported as SVG or PNG for a report](dashboard.md#the-pages)
 - [Fleetlayer's phone app](https://fleetlayer.ai/phone/), free on the [App Store](https://apps.apple.com/app/fleetlayer/id6841242922) and [Google Play](https://play.google.com/store/apps/details?id=ai.fleetlayer.app): every agent on every machine with what it's doing, its conversation as a chat, messages with pictures and files (or shared from any app), new sessions on the machine you choose, and Needs you: every approval, question, step and page waiting for you in one list, with what needs your desk folded away while you're out and each item snoozed as you choose (an answer written with no signal goes once there is one). On the iPhone (iOS 26), it tells you when an agent needs you
+- [Pairing the phone app from the QR code `fleetlayer up` prints](guides/your-phone.md). It works over Tailscale or Fleetlayer's relay.
 - [Your family on your fleet: their own private agents, a project you build together, and the app on their phone](guides/family.md)
 - [Every machine on your phone, through one herdr relay](guides/phone.md)
 
@@ -210,7 +211,6 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Coming soon
 
 - Notifications from the Android app
-- Pairing the phone apps from the QR code that `fleetlayer up` prints (`up` prints it now; the scan doesn't open the apps yet)
 - Slack approval buttons
 - Paseo's agents in your fleet
 - SAML sign-in providers

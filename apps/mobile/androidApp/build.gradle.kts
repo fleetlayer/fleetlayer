@@ -15,8 +15,8 @@ android {
         applicationId = "ai.fleetlayer.app"
         minSdk = libs.versions.android.minSdk.get().toInt()
         targetSdk = libs.versions.android.compileSdk.get().toInt()
-        versionCode = 5
-        versionName = "0.3.1"
+        versionCode = 6
+        versionName = "0.3.2"
         // Where crash reports go, given by the builds that reach people (SENTRY_DSN=…, from 1Password) and kept out of
         // the repository, so nobody else's build reports to DocSpring's Sentry. Empty: none.
         manifestPlaceholders["sentryDsn"] = providers.environmentVariable("SENTRY_DSN").orElse("").get()

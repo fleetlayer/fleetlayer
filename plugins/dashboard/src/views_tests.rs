@@ -326,3 +326,21 @@ fn a_session_without_its_harness_plugin_says_so() {
         serde_json::from_value(serde_json::json!({"sessionId": "s1", "node": "laptop", "meta": {}})).unwrap();
     assert!(!session_page(&fine, &ctx(), None, &[], None, parts()).contains("has no plugin"));
 }
+
+/// A session waiting on a question it asked reads "Needs you" with the question's title on its page, and its row in a
+/// list says "Has a question" once, without the title again (sc-12390).
+#[test]
+fn a_session_waiting_on_its_question_reads_needs_you_and_its_row_says_so_once() {
+    let x: Session = serde_json::from_value(serde_json::json!({
+        "node": "edge", "sessionId": "f4e2",
+        "meta": {"status": "idle", "tab": "deploy", "forms": [{"id": "q_dk3p", "version": 1, "plugin": "questions",
+            "title": "Add a deploy key for edge", "askedAt": "2026-12-15T09:00:00Z",
+            "questions": [{"header": "Deploy key", "kind": "done", "question": "Create a deploy key",
+                "options": [{"label": "Done"}]}]}]}
+    }))
+    .unwrap();
+    let st = session_status(&x, 0);
+    assert!(st.contains("Needs you") && st.contains(r#"title="Add a deploy key for edge">"#), "{st}");
+    let row = session_row(&x, 0);
+    assert!(row.contains(">Has a question</a>") && !row.contains("Add a deploy key"), "{row}");
+}
