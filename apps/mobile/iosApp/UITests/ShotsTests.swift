@@ -41,17 +41,17 @@ final class ShotsTests: XCTestCase {
             name: "conversation-working", arguments: ["-demoWorking", "-place.sessions", "planning-1@server"],
             shows: "Why do some rows show twice?",
             // Waits for the runs before the tap, and then for the opened one: build 5932 pictured a blank conversation,
-            // and another its run still closed and the page 156 points up (sc-12932). Only an opened run says "Bash
-            // command"; a closed one says "Ran 1 shell command".
+            // and another its run still closed and the page 156 points up (sc-12932). Only an opened run names its tool,
+            // "Bash"; a closed one says "Ran 1 shell command".
             then: { app in
                 let runs = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Ran 1 shell command"))
                 guard runs.firstMatch.waitForExistence(timeout: 10) else { return }
                 let last = runs.element(boundBy: runs.count - 1)
                 ShotsTests.settle(app, last)
                 last.tap()
-                ShotsTests.arrived(app, "Bash command")
+                ShotsTests.arrived(app, "Bash")
             },
-            ends: "Bash command"),
+            ends: "Bash"),
         // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
         // latest message sits above the box, never over it.
         Screen(
@@ -247,6 +247,9 @@ final class ShotsTests: XCTestCase {
         var last = CGRect.null
         let end = Date().addingTimeInterval(10)
         while Date() < end {
+            // A frame asked of an element that isn't there fails the whole run (#618's first, at a screen that hadn't
+            // opened): that screen is the one to take again, and its check after the `then` says so.
+            guard element.exists else { return }
             let now = element.frame
             if !now.isEmpty, screen.contains(now), now == last { return }
             last = now
