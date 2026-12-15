@@ -58,6 +58,26 @@ pub fn record_of(i: &Value) -> u64 {
     i["id"].as_str().and_then(|id| id.split('.').next()).and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
+/// `items` with the session's latest move to another account (sc-12966) as a notice at its place: before the first
+/// item at or after the move. Only when an earlier item is in `items` too, so a page that starts after the move doesn't
+/// open with it. The notice takes that item's record, so a live update (every row from the last row's record on, drawn
+/// again) puts it in the same place and never twice.
+pub fn with_move(mut items: Vec<Value>, moved: Option<&Value>) -> Vec<Value> {
+    let Some(m) = moved else { return items };
+    let Some(at) = m["at"].as_str().and_then(|a| a.parse::<jiff::Timestamp>().ok()) else { return items };
+    let after = |i: &Value| i["at"].as_str().and_then(|a| a.parse::<jiff::Timestamp>().ok()).is_some_and(|t| t >= at);
+    let Some(n) = items.iter().position(after).filter(|&n| n > 0) else { return items };
+    let text = match m["by"].as_str() {
+        None | Some("account rotation") => fleetlayer_protocol::copy::session::moved::BY_ROTATION.to_string(),
+        Some(who) => fleetlayer_protocol::copy::session::moved::by(who),
+    };
+    let notice = serde_json::json!({
+        "id": format!("{}.moved", record_of(&items[n])), "kind": "notice", "at": m["at"], "text": text,
+    });
+    items.insert(n, notice);
+    items
+}
+
 /// The rows for `items` (in transcript order). An answer followed by something a person or another session said
 /// ended its turn, and so does the last answer when the session is idle (`idle`): it gets the turn's end time.
 pub fn rows(items: &[Value], idle: bool) -> Vec<Row<'_>> {
@@ -369,6 +389,35 @@ pub fn rows_html(rows: &[Row], w: &Where) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A move to another account is a notice before the first item at or after it, with that item's record (so a live
+    /// update redraws it in place); a page that starts after the move doesn't show it, and one with no move is as it was
+    /// (sc-12966).
+    #[test]
+    fn a_move_is_a_notice_at_its_place_in_the_conversation() {
+        let items = || {
+            vec![
+                json!({"id": "10.0", "kind": "user", "at": "2026-12-15T09:00:00Z", "text": "Go"}),
+                json!({"id": "20.0", "kind": "assistant", "at": "2026-12-15T09:10:00Z", "text": "Waiting on the limit."}),
+                json!({"id": "30.0", "kind": "assistant", "at": "2026-12-15T09:12:05Z", "text": "Carrying on."}),
+            ]
+        };
+        let moved = json!({"at": "2026-12-15T09:12:03.123Z", "by": "account rotation"});
+        let shown = with_move(items(), Some(&moved));
+        let ids: Vec<&str> = shown.iter().map(|i| i["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["10.0", "20.0", "30.moved", "30.0"]);
+        assert_eq!(shown[2]["text"], "Moved to another account by the account rotation");
+        assert_eq!((shown[2]["kind"].as_str(), record_of(&shown[2])), (Some("notice"), 30));
+        let html = rows_html(&rows(&shown, true), &Where { node: "n", id: "s" });
+        assert!(html.contains(r#"<li class="msg msg-notice" data-at="30" id="m-30-moved"><p class="notice-line">Moved to another account by the account rotation<time"#), "{html}");
+        // A live update from the move's record on: drawn again at the same place.
+        assert_eq!(with_move(items()[1..].to_vec(), Some(&moved)).len(), 3);
+        // A page that starts after the move doesn't open with it.
+        assert_eq!(with_move(items()[2..].to_vec(), Some(&moved)).len(), 1);
+        assert_eq!(with_move(items(), None).len(), 3);
+        let by_hand = json!({"at": "2026-12-15T09:12:03Z", "by": "sam"});
+        assert_eq!(with_move(items(), Some(&by_hand))[2]["text"], "Moved to another account by sam");
+    }
 
     fn items() -> Vec<Value> {
         vec![

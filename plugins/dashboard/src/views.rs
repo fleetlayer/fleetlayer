@@ -1600,7 +1600,8 @@ pub fn session_page(
             } else if !items.is_empty() {
                 o.push_str(r#"<p class="chat-start">The start of the conversation.</p>"#);
             }
-            let rows = crate::chat::rows(&items, !session_busy(x));
+            let shown = crate::chat::with_move(items.clone(), x.moved.as_ref());
+            let rows = crate::chat::rows(&shown, !session_busy(x));
             let _ = write!(o, r#"<ol class="chat-rows">{}</ol>"#, crate::chat::rows_html(&rows, &w));
             if items.is_empty() {
                 o.push_str(r#"<p class="empty chat-empty">Nothing said yet.</p>"#);

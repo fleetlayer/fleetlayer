@@ -1746,7 +1746,7 @@ async fn session_chat(
     if q.tail.is_none() && q.epoch.as_deref().is_some_and(|e| e != epoch) {
         return no_store(axum::Json(serde_json::json!({"reset": true})).into_response());
     }
-    let items = t["items"].as_array().cloned().unwrap_or_default();
+    let items = crate::chat::with_move(t["items"].as_array().cloned().unwrap_or_default(), x.moved.as_ref());
     let busy = views::session_busy(x);
     let w = crate::chat::Where { node: &node, id: &id };
     let html = crate::chat::rows_html(&crate::chat::rows(&items, !busy), &w);
