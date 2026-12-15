@@ -153,7 +153,7 @@ data class DemoOptions(
      */
     val draft: String? = null,
     /**
-     * Every Claude account spent (`-demoOutOfUsage`): search and infra wait at Claude Code's usage-limit menu, and the
+     * Every Claude account spent (`-demoOutOfUsage`): docs and mobile wait at Claude Code's usage-limit menu, and the
      * trend says usage is back in 9 hours, for the line at the top of Sessions (sc-12808).
      */
     val outOfUsage: Boolean = false,
@@ -1350,7 +1350,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         }
         // With `-demoOutOfUsage`, two at the usage-limit menu: they wait for usage, not for the person.
         if (options.outOfUsage) {
-            for (s in sessions.filter { (it["title"] as? JsonPrimitive)?.content in setOf("search", "infra") }) {
+            for (s in sessions.filter { (it["title"] as? JsonPrimitive)?.content in setOf("docs", "mobile") }) {
                 val title = (s["title"] as JsonPrimitive).content
                 s["meta"] = JsonObject(
                     s.getValue("meta").jsonObject + mapOf(
