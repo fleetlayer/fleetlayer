@@ -227,14 +227,16 @@ pub async fn list(db: &Db, tenant: &str, node: Option<&str>) -> anyhow::Result<V
 
 /// The watches event `e` matches, not yet taken. A session's status event matches the watches on its session by ID
 /// (`<id>@<node>`: set by ID, or by sealed address) as well as those by its subject (its tab, which follow the tab); an
-/// `owner/repo@…` event matches the watches on the whole repository too.
+/// `owner/repo@…` event matches the watches on the whole repository too, and an event about a pull request, issue or
+/// discussion (its body names `repository` and `number`) matches those on `owner/repo#<number>`, as subscriptions do.
 pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fired>> {
     let by_id = (e.channel == crate::status::CHANNEL)
         .then(|| Some(format!("{}@{}", e.body["sessionId"].as_str()?, e.body["node"].as_str()?)))
         .flatten();
+    let by_number = e.body["repository"].as_str().zip(e.body["number"].as_i64()).map(|(repo, n)| format!("{repo}#{n}"));
     let rows = sqlx::query(
         "SELECT id, target, note FROM watches WHERE tenant = ? AND channel = ?
-           AND (subject IS NULL OR subject = ? OR subject = ? OR subject = ?
+           AND (subject IS NULL OR subject = ? OR subject = ? OR subject = ? OR subject = ?
              OR (? IS NOT NULL AND subject LIKE '%/*'
                  AND substr(?, 1, length(subject) - 1) = substr(subject, 1, length(subject) - 1)))
            AND (json_array_length(kinds) = 0 OR ? IN (SELECT value FROM json_each(kinds)))
@@ -246,6 +248,8 @@ pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fi
     .bind(&by_id)
     // A watch on a whole repository hears its runs on every branch (sc-9928).
     .bind(e.subject.as_deref().and_then(db::repo_of))
+    // A watch on a pull request by number (`owner/repo#924`): GitHub's events name only its branch (`owner/repo@<branch>`).
+    .bind(&by_number)
     // A watch on `prefix/*` hears every subject that starts with `prefix/`.
     .bind(&e.subject)
     .bind(&e.subject)
@@ -424,6 +428,21 @@ mod tests {
             fired_line(&Fired { id: "w_1".into(), target: "me@n".into(), note: Some("the deploy".into()) }),
             "This was your watch w_1 (\"the deploy\"): it has fired and ended."
         );
+    }
+
+    #[tokio::test]
+    async fn a_watch_on_a_pull_request_number_hears_its_events() {
+        let app = app().await;
+        let t = db::DEFAULT_TENANT;
+        add(&app, t, &watch("ci", Some("o/r#924"), &[])).await.unwrap();
+        let pr = |n: i64| Event {
+            body: serde_json::json!({"repository": "o/r", "number": n, "branch": "fix"}),
+            ..ev("ci", "github.pull_request.merged", "o/r@fix")
+        };
+        let r = crate::route::publish(&app, t, pr(925), "test").await.unwrap();
+        assert!(targets(&r).is_empty(), "another pull request");
+        let r = crate::route::publish(&app, t, pr(924), "test").await.unwrap();
+        assert_eq!(targets(&r), vec!["me@n"]);
     }
 
     #[tokio::test]
