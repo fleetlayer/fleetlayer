@@ -3890,6 +3890,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         let state = match status {
                             "working" => "still working when the wait ran out",
                             "blocked" => "waiting on a person (a permission prompt or a question)",
+                            "limited" => {
+                                "stopped at its usage limit (it carries on by itself once an account has room)"
+                            }
                             "ended" => "ended",
                             _ => "finished its turn",
                         };
