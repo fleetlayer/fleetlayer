@@ -329,8 +329,8 @@ async fn unread(
         Some(hubs) => {
             let named: Vec<&str> = hubs.iter().copied().filter(|n| plain_node(n)).collect();
             format!(
-                "{} machines sent which account is the {harness} overflow account in the last 24 hours ({}), so it \
-                 can't tell whose figures to count: the overflow account is closed to every session until only one \
+                "{} machines sent which account is the {harness} overflow account in the last 24 hours ({}), so \
+                 Fleetlayer can't tell whose figures to count: the overflow account is closed to every session until only one \
                  has for 24 hours. Only the machine that runs the AI auth hub should.",
                 hubs.len(),
                 named.join(", ")
