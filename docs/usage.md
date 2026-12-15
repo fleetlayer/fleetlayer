@@ -249,6 +249,13 @@ usage:
     sessions: all     # or none, the default: only the sessions chosen one by one
 ```
 
+- **Sessions it isn't open to are paused.** Claude Code spends extra usage without asking: once the account is past its
+  own limit, no usage-limit menu comes up. So when a session is on the overflow account past that limit, the account
+  isn't open to it (nobody chose it, or the daily cap has closed the account), and no other account has room to move it
+  to, the control plane pauses it the way it pauses a tiered session (Pausing, above). The session is told to stop, its
+  turn is interrupted, and its machine holds its messages. It carries on once another account has room, the account
+  opens to it, or the account resets. Only the hub's readings and the session's own machine's count, so nothing another
+  machine sends keeps a session running. The event is `usage.overflow_parked`.
 - **One decision for the fleet.** The hub, which polls every account, releases the overflow account once every other
   account is spent by the account rotator's own marks (98% of the week, or 90% of a 5-hour window), and holds it back
   again once any of them is 3 points clear of those (a reset). It publishes that as `claude.overflow`, and every

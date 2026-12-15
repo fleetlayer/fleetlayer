@@ -498,6 +498,7 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 .overflow-head { display: flex; align-items: center; gap: var(--space-xs); }
 .overflow-head h2 { margin: 0; font-size: var(--text-md); }
 .overflow-card > .sub { margin: 0; }
+.overflow-card > .notice { margin-bottom: 0; }
 .cap-row { display: grid; grid-template-columns: auto minmax(6rem, 1fr) auto auto; align-items: center; gap: var(--space-sm); font-size: var(--text-sm); }
 .cap-label { color: var(--color-ink-2); }
 .cap-figure { font-variant-numeric: tabular-nums; color: var(--color-ink); }
@@ -514,9 +515,10 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 .cap-amount input { width: 7rem; height: var(--control-h-sm); padding-left: 1.5rem; font-variant-numeric: tabular-nums; }
 .cap-amount.is-code input { width: 8.5rem; padding-left: 2.75rem; }
 .cap-unit { color: var(--color-ink-3); font-size: var(--text-sm); }
-.cap-off > summary { cursor: pointer; color: var(--color-ink-2); font-size: var(--text-sm); width: max-content; list-style: none; }
+/* A link, like Raise the cap in the forecast line: no marker to say it opens. */
+.cap-off { margin-block-start: var(--space-2xs); }
+.cap-off > summary { cursor: pointer; color: var(--color-accent); text-decoration: underline; text-underline-offset: 0.18em; font-size: var(--text-sm); width: max-content; list-style: none; }
 .cap-off > summary::-webkit-details-marker { display: none; }
-.cap-off > summary:hover { color: var(--color-ink); }
 .cap-confirm { display: grid; gap: var(--space-xs); margin-block-start: var(--space-xs); padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-rule); border-radius: var(--radius-sm); background: var(--color-surface-2); max-width: 32rem; }
 .cap-confirm p { margin: 0; font-size: var(--text-sm); }
 @media (max-width: 30rem) {
