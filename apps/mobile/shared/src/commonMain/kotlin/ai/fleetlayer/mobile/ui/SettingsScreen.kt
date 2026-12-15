@@ -107,6 +107,14 @@ fun SettingsScreen(push: (Route) -> Unit) {
                     }
                 }
                 if (model.planeRoots() != null) row { PushRow(it, "Recovery kit", lineStart = TILED_LINE, leading = { SettingTile(Symbols.lockFill) }) { push(Route.PlaneRoot) } }
+                model.outsideAgents()?.let { outside ->
+                    row {
+                        PushRow(it, "Outside agents", lineStart = TILED_LINE, leading = { SettingTile(Symbols.globe) }) {
+                            outside.settle()
+                            push(Route.OutsideAgents)
+                        }
+                    }
+                }
                 row { ButtonRow(it, "Add a fleet", tile = Symbols.plus) { adding = true } }
                 if (model.joinUnavailable == null) row { ButtonRow(it, "Add this phone with a code", tile = Symbols.arrowLeftArrowRight) { joining = true } }
             }
