@@ -1,1 +1,0 @@
-- **The page after accepting an invite links Google Play as well as the App Store.**

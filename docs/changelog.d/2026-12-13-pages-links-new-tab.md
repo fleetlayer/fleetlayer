@@ -1,1 +1,0 @@
-- **Links in an HTML page open new tabs.** A link with `target="_blank"` in a signed-in page's HTML mock-up now opens its own tab, as on a shared page. Chrome used to block it without a word.
