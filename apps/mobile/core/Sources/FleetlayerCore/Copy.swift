@@ -128,6 +128,7 @@ public enum Copy {
         public static let justFinished = "Just finished"
         public static let needsYou = "Needs you"
         public static let other = "Other"
+        public static let outOfUsage = "Out of usage"
         public static let unread = "Unread"
         public static let working = "Working"
     }

@@ -951,3 +951,35 @@ async fn a_rename_or_join_never_takes_another_agents_session() {
     assert!(!r.join("herdr", "@w6:p1", "2a8e").await);
     assert!(r.get("@w6:p1").await.is_some());
 }
+
+/// A hook's permission prompt arriving while the usage-limit menu is up keeps its own ID: it never takes the menu's,
+/// which Needs you and push leave out (hosted audit, sc-12808). Over a permission dialog it still takes the dialog's.
+#[test]
+fn a_hook_permission_never_takes_the_usage_limit_menus_id() {
+    let menu: BlockedPrompt =
+        serde_json::from_value(json!({"id": format!("{}0123456789abcdef", ext::USAGE_LIMIT_PROMPT),
+        "kind": "question", "at": "2026-12-15T09:00:00Z", "source": "screen",
+        "questions": [{"header": "Usage limit", "question": "What do you want to do?", "multiSelect": false,
+            "options": [{"n": 1, "label": "Stop and wait for limit to reset"}]}]}))
+        .unwrap();
+    assert!(menu.is_usage_limit());
+    let hook: BlockedPrompt = serde_json::from_value(json!({"id": "toolu_01", "kind": "permission",
+        "at": "2026-12-15T09:01:00Z", "source": "hook", "toolUseId": "toolu_01",
+        "tool": {"name": "Bash", "kind": "shell", "input": {"command": "rm -rf build"}}}))
+    .unwrap();
+    let after = over_screen_prompt(Some(&menu), Some(hook.clone())).unwrap();
+    assert_eq!(after.id, "toolu_01");
+    assert!(!after.is_usage_limit());
+    assert!(!ext::is_usage_limit_prompt(&serde_json::to_value(&after).unwrap()), "Needs you and push show it");
+    // Over the dialog for the same call, the hook's prompt still binds to it.
+    let mut dialog = hook.clone();
+    dialog.id = "screen-00000000000000aa".into();
+    dialog.source = "screen".into();
+    dialog.tool_use_id = None;
+    assert_eq!(over_screen_prompt(Some(&dialog), Some(hook)).unwrap().id, "screen-00000000000000aa");
+    // A permission prompt is never the menu, whatever its ID.
+    let mut forged = serde_json::to_value(&after).unwrap();
+    forged["id"] = json!(menu.id);
+    forged["source"] = json!("screen");
+    assert!(!ext::is_usage_limit_prompt(&forged));
+}

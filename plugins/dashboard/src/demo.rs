@@ -523,6 +523,23 @@ impl Demo {
                 {"n": 3, "label": "No, and tell Claude what to do differently"}],
             "optionsFrom": "screen"});
         sessions.insert(2, blocked);
+        // Every subscription spent (sc-12808): three Claude sessions sit on Claude Code's usage-limit menu until the
+        // first account resets, which Overview and Sessions say instead of three Needs you items.
+        if self.fleet == Fleet::Capped {
+            for (id, at) in [("d1f0", 42), ("9be4", 31), ("b2d9", 12)] {
+                if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == id) {
+                    x["meta"]["status"] = json!("idle");
+                    x["meta"]["prompt"] = json!({"id": format!("{}{id}0000000000", fleetlayer_protocol::ext::USAGE_LIMIT_PROMPT),
+                        "kind": "question", "at": iso(now - at * min), "source": "screen", "optionsFrom": "screen",
+                        "questions": [{"header": "Usage limit", "question": "What do you want to do?", "multiSelect": false,
+                            "options": [{"n": 1, "label": "Stop and wait for limit to reset"},
+                                {"n": 2, "label": "Wait here, then continue automatically at Dec 19, 3am"}]}],
+                        "options": [{"n": 1, "label": "Stop and wait for limit to reset"},
+                            {"n": 2, "label": "Wait here, then continue automatically at Dec 19, 3am"}],
+                        "warning": "You've hit your weekly limit · resets Dec 19, 3am (UTC). Fleetlayer moves the session to an account with room when there is one, and resumes it there."});
+                }
+            }
+        }
         // A form of two questions on the docs worker (sc-9814): who reviews, and where it goes once approved.
         if let Some(docs) = sessions.iter_mut().find(|x| x["sessionId"] == "a7c2") {
             docs["meta"]["prompt"] = json!({"id": "p2", "kind": "question", "at": iso(now - 4 * min), "source": "hook",
@@ -743,7 +760,7 @@ impl Demo {
             );
         }
 
-        let approvals = json!({"approvals": [
+        let mut approvals = json!({"approvals": [
             {"id": "ap_7d21", "from": "billing-bugfix@workers", "verb": "use_tool", "to": "tool:browser@laptop", "status": "pending",
              "line": fleetlayer_protocol::plain::ask_line("billing-bugfix@workers", "use_tool", "tool:browser@laptop"),
              "createdAt": now - 5 * min, "expiresAt": now + 55 * min,
@@ -758,6 +775,15 @@ impl Demo {
                  \"command\": [\"bash\", \"/home/agent/infra/scripts/plan.sh\"], \"cwd\": \"/home/agent/infra\"}",
              "once": true, "mayDecide": true},
         ]});
+        // The overflow account's cap closed it (sc-12809): Fleetlayer asks whether to allow another cap's worth.
+        if self.fleet == Fleet::Capped
+            && let Some(list) = approvals["approvals"].as_array_mut()
+        {
+            list.push(json!({"id": "ap_cap1", "from": "fleetlayer", "verb": "spend", "to": "overflow:claude", "status": "pending",
+                "line": fleetlayer_protocol::plain::ask_line("fleetlayer", "spend", "overflow:claude"),
+                "createdAt": now - 40 * min, "detail": "Spent $262.10 in the last 24 hours, over your $250 cap.",
+                "once": true, "mayDecide": true}));
+        }
         let windows = json!({"roles": [
             {"role": "ops-admin", "state": "open", "endsAt": now + 38 * min, "id": "w_19", "longestMs": 2 * hour,
              "mayClose": true},
@@ -1277,6 +1303,7 @@ fn trend(now: i64, capped: bool) -> Value {
         "now": iso(now), "since": iso(since), "accounts": out_accounts,
         "fleets": {"claude": {"accounts": 3, "capacity": 300.0, "left": left, "ratePerHour": round2(r),
             "avgPerHour": round2(avg), "nextResetAt": iso(now + 20 * hour),
+            "roomAt": iso(now + 9 * hour), "roomAccount": "team@example.com",
             "pacePerHour": round2(avg), "basis": "the last 3 days' pace",
             "outlook": match (dry, back) {
                 (Some(d), Some(b)) => {
@@ -1365,6 +1392,46 @@ mod tests {
         assert_eq!(s.pending_approvals().len(), 2);
         assert!(s.live_sessions().any(|x| x.status() == "blocked"));
         assert_eq!(s.shared_sessions().len(), 1, "a session shared by a teammate");
+    }
+
+    /// Every subscription spent (sc-12808): the sessions on Claude Code's usage-limit menu need nobody. They're out of
+    /// usage, not waiting on the person: no Needs you item, no count, and Overview and Sessions say when usage is back.
+    /// The cap's item says how many wait for it.
+    #[test]
+    fn sessions_out_of_usage_are_a_status_line_not_three_questions() {
+        use crate::views::{Ctx, overview, sessions};
+        let now = crate::views::now_ms();
+        let c = Ctx { can_act: true, csrf: "tok", now, stepup: &|_: &str| None, here: "/" };
+        let s = super::Demo::of(super::Fleet::Capped).snapshot();
+        let out: Vec<&str> =
+            s.live_sessions().filter(|x| x.status() == "limited").map(|x| x.session_id.as_str()).collect();
+        assert_eq!(out.len(), 3, "{out:?}");
+        let waiting = crate::questions::waiting(&s, None, &[], now);
+        let menus = waiting
+            .iter()
+            .filter(|w| matches!(w.item, crate::questions::Item::Prompt(_)))
+            .filter(|w| out.contains(&w.session.session_id.as_str()))
+            .count();
+        assert_eq!(menus, 0, "their menus are no Needs you item (questions they asked still are)");
+        let o = overview(&s, &c);
+        assert!(o.contains(r#"<p class="usage-wait" role="status">"#) && o.contains("</span></p>"), "{o}");
+        assert!(o.contains("Claude usage is back at <time") && o.contains("data-clock>"), "{o}");
+        assert!(o.contains(", in 9 hours.</strong>"), "{o}");
+        assert!(o.contains(r#"<a href="/sessions?by=status#s-limited">3 sessions</a> are waiting for it."#), "{o}");
+        let filter = crate::views::SessionsFilter::default();
+        let page = sessions(&s, &c, filter);
+        assert_eq!(page.matches(r#"class="usage-wait""#).count(), 1, "{page}");
+        assert_eq!(page.matches(r#"<span class="tag">Out of usage</span>"#).count(), 3, "a plain tag on each: {page}");
+        assert!(!page.contains("What do you want to do?"), "not the menu's question in amber: {page}");
+        let full = super::Demo::of(super::Fleet::Full).snapshot();
+        assert!(!overview(&full, &c).contains("usage-wait"), "nothing while no session is out of usage");
+        // The cap's item: how many wait for the overflow account.
+        let pending = s.pending_approvals();
+        let entries = crate::todo::entries(&waiting, &pending, &s.sessions);
+        let filter = crate::todo::Filter { limited: 3, ..Default::default() };
+        let t = crate::todo::page(&entries, &[], None, Some("approval/ap_cap1"), filter, Ok(()), &c);
+        assert!(t.contains(r#"<a href="/sessions?by=status#s-limited">3 sessions</a> are waiting for it."#), "{t}");
+        assert_eq!(t.matches("todo-waiting").count(), 1, "only on the cap's item: {t}");
     }
 
     /// `--fleet one`: a newcomer's first run, one computer that's online and nothing else; `--fleet none`: nothing.

@@ -202,9 +202,13 @@ impl Session {
         self.ended.as_ref().is_none_or(Value::is_null) && self.meta.running != Some(false)
     }
 
-    /// `blocked` (waiting on a person), `working`, `idle`, `done` or `unknown`.
+    /// `blocked` (waiting on a person), `working`, `limited` (stopped at its usage limit until an account has room:
+    /// nobody's to answer, sc-12808), `idle`, `done` or `unknown`.
     pub fn status(&self) -> &str {
-        if self.meta.prompt.as_ref().is_some_and(|p| !p.is_null()) {
+        if let Some(p) = self.meta.prompt.as_ref().filter(|p| !p.is_null()) {
+            if fleetlayer_protocol::ext::is_usage_limit_prompt(p) {
+                return "limited";
+            }
             return "blocked";
         }
         let status = self.meta.status.as_deref().unwrap_or("unknown");

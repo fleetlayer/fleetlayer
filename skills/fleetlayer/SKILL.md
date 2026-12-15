@@ -353,7 +353,8 @@ Claude Code's usage-limit menu ("You've hit your weekly limit · resets …") sh
 limit`, with the limit in its `warning`. Don't answer it to get the session going again: the node moves a session
 on it to an account with room by itself, closing and resuming it there (the fleetlayer-ai-accounts skill). Never pick
 an option that spends money ("Add funds"); it isn't offered. A resumed session that reopens on a stale one gets past
-it on its own.
+it on its own. When no account has room, the session waits there and the node tries it again every five minutes. The
+menu isn't in your person's Needs you and sends them no notification, so don't ask them about it either.
 
 To free a session's context, type a slash command into it as the person would (only the ones its node lists for it,
 `capabilities.commandList` in `fleetlayer sessions --json`: `/compact` and `/clear` for Claude Code, exactly as

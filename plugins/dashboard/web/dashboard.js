@@ -556,6 +556,22 @@ function qBringBack() {
   }
 }
 
+// A time the server wrote in UTC (`time[data-clock]`, the status line's "back at 12:00", sc-12808), shown on the
+// viewer's own clock, with the day when it isn't today.
+const clockToday = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const clockDay = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
+const clockFull = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
+function clocks(root) {
+  const today = new Date().toDateString();
+  root.querySelectorAll("time[data-clock]").forEach((t) => {
+    const d = new Date(t.getAttribute("datetime"));
+    if (Number.isNaN(d.getTime())) return;
+    t.textContent = (d.toDateString() === today ? clockToday : clockDay).format(d);
+    t.title = clockFull.format(d);
+  });
+}
+clocks(document);
+
 function swapKeeping(target, html) {
   const kept = new Map();
   const active = document.activeElement;
@@ -570,6 +586,7 @@ function swapKeeping(target, html) {
   const scrolled = [...target.querySelectorAll(".todo-list, .todo-pane")].map((el) => [el.className.split(" ")[0], el.scrollTop]);
   const inPane = new Set([...kept.values()].filter((el) => el.closest(".todo-pane")));
   target.innerHTML = html;
+  clocks(target);
   scrolled.forEach(([cls, top]) => { const el = target.querySelector(`.${cls}`); if (el) el.scrollTop = top; });
   if (pinned) target.prepend(pinned);
   kept.forEach((el, key) => {

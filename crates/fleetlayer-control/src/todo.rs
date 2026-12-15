@@ -1,6 +1,6 @@
 //! Needs you (sc-11405): one list of everything agents need from a person, the same on every device: approvals they may
 //! decide, questions and `--done` tasks (session forms, `fleetlayer ask`), pages to look at (`fleetlayer ask --page`)
-//! and sessions stopped on a harness prompt.
+//! and sessions stopped on a harness prompt. Not Claude Code's usage-limit menu, which needs nobody (sc-12808).
 //!
 //! Nothing here is a second copy of what's waiting: approvals stay in the `approvals` table, forms on their sessions
 //! (the questions plugin's), prompts on theirs, so an item leaves every screen the moment its form, prompt or approval
@@ -172,7 +172,10 @@ fn session_items(s: &Value, handle: &str) -> Vec<Value> {
         out.push(form_item(node, sid, &from, ended, &f, raw));
     }
     let prompt = &s["meta"]["prompt"];
-    if !ended && prompt.is_object() {
+    // The usage-limit menu is nothing for the person to answer: the node moves the session when an account has room,
+    // and Overview and Sessions say when that is (sc-12808).
+    let usage_limit = fleetlayer_protocol::ext::is_usage_limit_prompt(prompt);
+    if !ended && prompt.is_object() && !usage_limit {
         let at = prompt["at"]
             .as_str()
             .or(s["meta"]["statusChangedAt"].as_str())

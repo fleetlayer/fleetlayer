@@ -93,7 +93,9 @@ pub fn forms_for(x: &Session, handle: Option<&str>, answered: &[Answered]) -> Ve
 pub fn waiting<'a>(s: &'a Snapshot, handle: Option<&str>, answered: &[Answered], now: i64) -> Vec<Waiting<'a>> {
     let mut out = vec![];
     for x in &s.sessions {
-        if let Some(p) = crate::prompt::of(x).filter(|_| x.is_live()) {
+        // The usage-limit menu is nobody's to answer: Overview and Sessions say when usage is back (sc-12808).
+        let usage_limit = |p: &serde_json::Value| fleetlayer_protocol::ext::is_usage_limit_prompt(p);
+        if let Some(p) = crate::prompt::of(x).filter(|p| x.is_live() && !usage_limit(p)) {
             let at = p["at"].as_str().and_then(iso_ms).unwrap_or(now);
             let id = p["id"].as_str().unwrap_or_default().to_string();
             out.push(Waiting { session: x, item: Item::Prompt(id), at, first: true });

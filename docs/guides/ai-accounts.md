@@ -256,7 +256,9 @@ room, telling it to carry on. The move shows as a `session.moved` event on the `
 the account rotation ([Events](../events.md#session-status-sessionstatus)). The phone app shows the move in the
 session's conversation, at the moment it happened. If it can't be resumed after two tries, it stays closed and the node says so on the
 `accounts` channel, with the command that resumes it ([Events](../events.md#sessions-a-move-left-closed-accounts)). A
-session left on the menu until its own account resets carries on there. It never
+session left on the menu until its own account resets carries on there. With no account left with room, sessions
+wait on the menu, and Overview and Sessions say when usage is back
+([When every account is spent](../usage.md#when-every-account-is-spent)). It never
 answers the menu's "Add funds". Sessions started by hand in a terminal, outside
 Fleetlayer, start on Claude Code's own sign-in as before.
 
