@@ -22,6 +22,7 @@ use crate::waiting::{Counts, with_counts};
 
 pub(crate) mod act;
 mod approve;
+mod outside;
 mod sections;
 mod signin;
 mod timing;
@@ -179,15 +180,16 @@ impl App {
         }
     }
 
-    async fn set_flash(&self, session: &str, code: &str) {
+    /// Keeps `code` to show once, one slot per `kind` (an invite, a key) so no page takes another's.
+    async fn set_flash(&self, kind: &str, session: &str, code: &str) {
         let mut f = self.flashes.lock().await;
         f.retain(|_, (_, at)| at.elapsed() < std::time::Duration::from_secs(600));
-        f.insert(session.to_string(), (code.to_string(), std::time::Instant::now()));
+        f.insert(format!("{kind}\n{session}"), (code.to_string(), std::time::Instant::now()));
     }
 
-    /// The invite code kept for this session, once.
-    async fn take_flash(&self, session: &str) -> Option<String> {
-        self.flashes.lock().await.remove(session).map(|(c, _)| c)
+    /// What was kept for this session of `kind`, once.
+    async fn take_flash(&self, kind: &str, session: &str) -> Option<String> {
+        self.flashes.lock().await.remove(&format!("{kind}\n{session}")).map(|(c, _)| c)
     }
 
     /// The services this viewer may use: `sign_in` or `use` on `service:<name>` in the access policy (each answer
@@ -529,7 +531,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/people", get(page_people))
         .route("/teams", get(page_teams))
         .route("/rules", get(page_rules))
-        .route("/guests", get(page_guests));
+        .route("/guests", get(page_guests))
+        .route(outside::HERE, get(page_outside));
     // Everything that changes something, and the pages that exist only to do that. A view-only dashboard doesn't
     // serve them at all: they answer 404 (or 405 where a page of the same path is read).
     let writes = Router::new()
@@ -564,7 +567,11 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/_/sessions/start", post(start_session))
         .route("/_/people/{action}", post(people_change))
         .route("/_/guests/{name}/decline", post(guest_decline))
-        .route("/_/guests/{name}/promote", post(guest_promote));
+        .route("/_/guests/{name}/promote", post(guest_promote))
+        .route("/_/outside-agents/add", post(outside::add))
+        .route("/_/outside-agents/{address}/key", post(outside::key))
+        .route("/_/outside-agents/{address}/remove", post(outside::remove))
+        .route("/_/outside-agents/{address}/clear", post(outside::clear));
     let routes = if app.view_only { reads } else { reads.merge(writes) };
     routes
         .fallback(not_found)
@@ -703,6 +710,7 @@ pub(crate) enum Page {
     Teams,
     Rules,
     Guests,
+    Outside,
 }
 
 const NAV: &[(Page, &str, &str)] = &[
@@ -724,6 +732,7 @@ const NAV: &[(Page, &str, &str)] = &[
     (Page::Teams, "/teams", "Teams"),
     (Page::Rules, "/rules", "Rules"),
     (Page::Guests, "/guests", "Guests"),
+    (Page::Outside, outside::HERE, "Outside agents"),
 ];
 
 #[derive(Deserialize, Default)]
@@ -786,6 +795,9 @@ struct PageQuery {
     /// The Guests page with this guest's notes unfolded.
     #[serde(default)]
     notes: Option<String>,
+    /// Outside agents with this agent's answers open.
+    #[serde(default)]
+    inbox: Option<String>,
 }
 
 pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main: &str) -> String {
@@ -1084,6 +1096,10 @@ async fn page_guests(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Guests).await
 }
 
+async fn page_outside(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
+    page(s, h, q, Page::Outside).await
+}
+
 async fn page_readings(s: St, h: HeaderMap, q: Query<PageQuery>) -> Response {
     page(s, h, q, Page::Readings).await
 }
@@ -1261,10 +1277,11 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
         Page::Readings => views::readings(&snap, &c),
         Page::People | Page::Teams | Page::Rules | Page::Guests => {
             // An invite just made: its code, kept for this session, shown once and never put in an address.
-            let invite =
-                if which == Page::People && q.fragment.is_none() { app.take_flash(&v.csrf).await } else { None };
+            let fresh = which == Page::People && q.fragment.is_none();
+            let invite = if fresh { app.take_flash("invite", &v.csrf).await } else { None };
             admin_page(&app, &v, which, invite.as_deref(), path, q.notes.as_deref()).await
         }
+        Page::Outside => outside::page(&app, &v, q.inbox.as_deref(), q.fragment.is_none()).await,
     };
     // The note about hidden machines belongs to the pages that list machines, not to Usage.
     let hidden = hidden.filter(|h| which != Page::Usage || !h.contains("machine"));
@@ -2320,7 +2337,7 @@ async fn people_change(
     match done {
         Ok(r) if action == "invite" => {
             tracing::info!(who = %v.label(), handle = ?f.handle, "made an invite from the dashboard");
-            app.set_flash(&v.csrf, r["code"].as_str().unwrap_or_default()).await;
+            app.set_flash("invite", &v.csrf, r["code"].as_str().unwrap_or_default()).await;
             Redirect::to("/people").into_response()
         }
         Ok(_) => {
@@ -3922,6 +3939,7 @@ mod tests {
         let router = Router::new()
             .route("/v1/token", get(move || async move { axum::Json(serde_json::json!({"scope": scope, "name": "dashboard", "tenant": "default", "tenantSlug": "home"})) }))
             .route("/v1/nodes/ownerless", get(|| async { axum::Json(serde_json::json!({"nodes": ["build"]})) }))
+            .route("/v1/outside-agents", get(|| async { axum::Json(serde_json::json!({"agents": [], "admin": false})) }))
             .route(
                 "/v1/search",
                 post(|h: HeaderMap, axum::Json(b): axum::Json<serde_json::Value>| async move {
@@ -4258,7 +4276,7 @@ mod tests {
         (url, seen)
     }
 
-    async fn signed_in_person(
+    pub(super) async fn signed_in_person(
         scope: &'static str,
     ) -> (Arc<App>, String, String, Arc<std::sync::Mutex<Vec<(String, Option<String>)>>>) {
         let (url, seen) = fake_control(scope).await;
@@ -4303,7 +4321,7 @@ mod tests {
         router(app.clone()).oneshot(req).await.unwrap()
     }
 
-    async fn get_page(app: &Arc<App>, path: &str, cookie: &str) -> String {
+    pub(super) async fn get_page(app: &Arc<App>, path: &str, cookie: &str) -> String {
         let req = Request::get(path).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
         let r = router(app.clone()).oneshot(req).await.unwrap();
         assert_eq!(r.status(), StatusCode::OK);
@@ -4683,8 +4701,8 @@ mod tests {
                 ("people invite".to_string(), Some("p_sam".to_string()))
             ]
         );
-        assert_eq!(app.take_flash(&csrf).await.as_deref(), Some("c0de"));
-        assert_eq!(app.take_flash(&csrf).await, None, "once");
+        assert_eq!(app.take_flash("invite", &csrf).await.as_deref(), Some("c0de"));
+        assert_eq!(app.take_flash("invite", &csrf).await, None, "once");
     }
 
     #[tokio::test]

@@ -560,7 +560,8 @@ function swapKeeping(target, html) {
   const kept = new Map();
   const active = document.activeElement;
   target.querySelectorAll("[data-keep]").forEach((el) => {
-    if (el.dataset.dirty || el.open || el.querySelector(".is-sending") || el.contains(active)) kept.set(el.dataset.keep, el);
+    // `data-keep-always`: shown once and never again (a new key), so it stays until the person leaves the page.
+    if (el.dataset.dirty || el.open || el.dataset.keepAlways !== undefined || el.querySelector(".is-sending") || el.contains(active)) kept.set(el.dataset.keep, el);
   });
   const caret = active && "selectionStart" in active ? [active.selectionStart, active.selectionEnd] : null;
   // The signed-out notice (`signin`) isn't part of the view: it stays at the top across updates.
@@ -575,6 +576,11 @@ function swapKeeping(target, html) {
     const fresh = [...target.querySelectorAll("[data-keep]")].find((n) => n.dataset.keep === key);
     if (fresh) {
       fresh.replaceWith(el);
+      return;
+    }
+    if (el.dataset.keepAlways !== undefined) {
+      const head = target.querySelector(".page-head");
+      if (head) head.after(el); else target.prepend(el);
       return;
     }
     // A question card with his words in it whose question went (withdrawn, or the session asked a new one): the card

@@ -31,6 +31,19 @@ fleetlayer admin outside-agent remove kiwi@muse  # its key stops working at once
 
 Each change goes in the audit log.
 
+### From the dashboard
+
+**People → Outside agents** lists your outside agents and who each one may message. Admins see everyone's.
+
+- **Add outside agent** takes a name and the app it lives in (`kiwi` and `muse` make `kiwi@muse`). The key shows
+  once, with a Copy button: paste it into the app's settings straight away.
+- **New key** gives it another key, and the old one stops working. It asks for your passkey when you last used it more
+  than ten minutes ago.
+- **Remove** deletes the agent and its answers.
+- When answers wait for an agent, its row links to them. **Clear answers** deletes them.
+
+A person who isn't an admin can have up to 10 outside agents.
+
 ### From the API
 
 The person an outside agent acts for can manage it from their own device, or through the dashboard, without the
@@ -40,7 +53,7 @@ admin commands. The tenant's admins can manage every person's.
 | --- | --- |
 | `GET /v1/outside-agents` | The caller's outside agents (an admin's: everyone's), with who each may message and how many answers wait |
 | `POST /v1/outside-agents` `{address, title?, owner?}` | Adds one and answers with its key, shown once. Only an admin may name another `owner` |
-| `POST /v1/outside-agents/<address>/key` | A new key, shown once. The old one stops working at once |
+| `POST /v1/outside-agents/<address>/key` | A new key, shown once. The old one stops working at once. Needs the person's passkey from the last ten minutes |
 | `DELETE /v1/outside-agents/<address>` | Removes it, with its inbox |
 | `GET /v1/outside-agents/<address>/inbox?after=` | Its answers, as the agent reads them |
 | `DELETE /v1/outside-agents/<address>/inbox` | Empties the inbox. Answers to its messages still arrive afterwards |

@@ -58,6 +58,9 @@ const fleetPages = [
   ["guests", "/guests"],
   // The same page with a guest's notes unfolded: the outside-data box (sc-9358).
   ["guests-notes", "/guests?notes=guest-harbor"],
+  ["outside-agents", "/outside-agents"],
+  // An agent's answers open, with Clear answers.
+  ["outside-agents-inbox", "/outside-agents?inbox=kiwi%40muse"],
   ["architecture", "/architecture"],
 ];
 // The first run: every page a newcomer reaches from the sidebar's first items, empty.
@@ -75,6 +78,7 @@ const firstPages = {
     ["first-none-overview", "/"],
     ["first-none-sessions", "/sessions"],
     ["first-none-machines", "/machines"],
+    ["first-none-outside-agents", "/outside-agents"],
   ],
 };
 const pages = firstRun

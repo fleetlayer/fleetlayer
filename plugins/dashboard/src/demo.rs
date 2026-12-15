@@ -127,6 +127,14 @@ fn iso(ms: i64) -> String {
 }
 
 impl Demo {
+    /// `GET /v1/outside-agents`: the made-up agents, or none on a first run's fleet.
+    pub fn outside_agents(&self) -> Value {
+        match self.fleet {
+            Fleet::Full => outside_agents(),
+            _ => json!({"admin": true, "agents": []}),
+        }
+    }
+
     #[cfg(test)]
     pub fn new() -> Demo {
         Demo::of(Fleet::Full)
@@ -1303,6 +1311,36 @@ pub fn guests() -> Value {
     ]})
 }
 
+/// `GET /v1/outside-agents`, made up: one agent a rule lets through with answers waiting, one no rule names yet,
+/// and a teammate's, as an admin sees them.
+pub fn outside_agents() -> Value {
+    let ms = now_ms();
+    json!({"admin": true, "agents": [
+        {"address": "kiwi@muse", "title": "Kiwi", "owner": "person:rosa", "createdAt": ms - 6 * 86_400_000,
+         "rotatedAt": null, "answers": 2,
+         "mayMessage": [{"to": ["billing@workers"], "why": "Kiwi asks about subscriptions", "until": null}]},
+        {"address": "helper@notes-app", "title": null, "owner": "person:rosa", "createdAt": ms - 40 * 60_000,
+         "rotatedAt": null, "answers": 0, "mayMessage": []},
+        {"address": "triage-bot@support", "title": "Support triage", "owner": "person:jun",
+         "createdAt": ms - 21 * 86_400_000, "rotatedAt": ms - 2 * 86_400_000, "answers": 0,
+         "mayMessage": [{"to": ["billing-bugfix@workers", "docs-site@workers"], "why": null, "until": null}]}
+    ]})
+}
+
+/// `GET /v1/outside-agents/<address>/inbox`, made up.
+pub fn outside_inbox(address: &str) -> Value {
+    let ms = now_ms();
+    if address != "kiwi@muse" {
+        return json!({"answers": []});
+    }
+    json!({"answers": [
+        {"id": 1, "from": "billing@workers", "fromTitle": "Billing", "inReplyTo": null, "at": ms - 50 * 60_000,
+         "text": "The watch strap was NZ$89 on 2 December, paid with the household card."},
+        {"id": 2, "from": "billing@workers", "fromTitle": "Billing", "inReplyTo": null, "at": ms - 12 * 60_000,
+         "text": "Three subscriptions renew this month: music, cloud storage and the meal kit."}
+    ]})
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1360,7 +1398,8 @@ mod tests {
         let unread = crate::todo::unread(&s, 1_796_299_200_000);
         assert_eq!(unread.len(), 1, "{unread:?}");
         let none = |_: &str| None;
-        let c = crate::views::Ctx { can_act: true, csrf: "t", now: 1_796_299_200_000, stepup: &none, here: "/needs-you" };
+        let c =
+            crate::views::Ctx { can_act: true, csrf: "t", now: 1_796_299_200_000, stepup: &none, here: "/needs-you" };
         let a = crate::todo::page(&[], &unread, None, None, Default::default(), Ok(()), &c);
         assert!(a.contains("Questions on build can't be read right now") && a.contains("is-partial"), "{a}");
         assert!(a.contains("Nothing waiting from your other machines") && !a.contains("All caught up"), "{a}");
