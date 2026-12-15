@@ -115,6 +115,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Each account's burn rate, when it runs out, and a warning before they all run dry](usage.md)
 - [Optional agents that pause themselves when usage runs low, and carry on after the reset](usage.md#pausing-optional-sessions)
 - [An overflow account with extra usage, used only once every other account is spent](usage.md#an-overflow-account)
+- [A daily cap on what the overflow account spends, which only you can raise](usage.md#a-daily-cap)
 - [An agent handed to Codex (or back) in its own tab when one plan runs low](usage.md#switching-a-session-to-another-agent)
 - [Your signed-in browser, for agents on any machine](guides/browser.md)
 - [Fleetlayer for Chrome, in the Chrome Web Store: each agent's tabs go in a group with the agent's name, and the agent's chat opens in Chrome's side panel. You can also give an agent one of your own tabs.](chrome.md#give-an-agent-one-of-your-tabs)

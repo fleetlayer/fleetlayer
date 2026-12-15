@@ -21,6 +21,8 @@ pub enum Fleet {
     /// The first run's laptop and a build machine whose questions plugin stopped, nothing waiting: Needs you can't say
     /// "All caught up" (sc-12174).
     Unread,
+    /// The whole fleet, with every subscription spent and the overflow account closed by its daily cap (sc-12809).
+    Capped,
 }
 
 impl Fleet {
@@ -30,6 +32,7 @@ impl Fleet {
             "one" => Some(Fleet::One),
             "none" => Some(Fleet::None),
             "unread" => Some(Fleet::Unread),
+            "capped" => Some(Fleet::Capped),
             _ => None,
         }
     }
@@ -144,7 +147,7 @@ impl Demo {
     /// build with room, the laptop full.
     pub fn start_options(&self) -> Value {
         match self.fleet {
-            Fleet::Full => {}
+            Fleet::Full | Fleet::Capped => {}
             Fleet::One | Fleet::Unread => {
                 return json!({"suggested": "laptop", "nodes": [
                     {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
@@ -237,7 +240,7 @@ impl Demo {
     /// The handoffs in the demo: one session's work moved to the workers machine.
     /// Answers given a little while ago, which Needs you leaves out until their sessions catch up.
     pub fn answered(&self, now: i64) -> Vec<crate::questions::Answered> {
-        if self.fleet != Fleet::Full {
+        if !matches!(self.fleet, Fleet::Full | Fleet::Capped) {
             return vec![];
         }
         vec![
@@ -251,7 +254,7 @@ impl Demo {
     }
 
     pub fn handoffs(&self) -> Vec<Value> {
-        if self.fleet != Fleet::Full {
+        if !matches!(self.fleet, Fleet::Full | Fleet::Capped) {
             return vec![];
         }
         let now = now_ms();
@@ -298,7 +301,7 @@ impl Demo {
     pub fn snapshot_at(&self, now: i64) -> Snapshot {
         let full = self.full_at(now);
         match self.fleet {
-            Fleet::Full => full,
+            Fleet::Full | Fleet::Capped => full,
             Fleet::One => first_run(full, &["laptop"]),
             Fleet::None => first_run(full, &[]),
             Fleet::Unread => {
@@ -1042,7 +1045,7 @@ impl Demo {
             "shared": {"chosen": true, "routes": ["slack", "email"]},
             "mentioned": {"chosen": false, "routes": ["default"]},
         }, "routes": ["slack", "email"]}))));
-        s.usage_trend = Some(trend(now));
+        s.usage_trend = Some(trend(now, self.fleet == Fleet::Capped));
         // Needs you's Done list (sc-11953): one of each kind, newest first, one on a session that has ended.
         let ago = |min: i64| now - min * 60_000;
         s.done = Some(crate::todo::done::parse(&json!([
@@ -1162,7 +1165,9 @@ type Acct = (&'static str, f64, i64, f64);
 
 /// A week of the demo's three Claude accounts in `GET /v1/usage/trend`'s shape, ending at their readings above (88%,
 /// 79% and 95% of their weeks, resetting in 2 days, 3 days and 20 hours): busier in working hours, quieter at night.
-fn trend(now: i64) -> Value {
+/// A week of the pool's use, and its overflow account with a $250 daily cap: $96.20 spent in the last 24 hours, or,
+/// `capped`, every subscription spent and $262.10 spent, closed.
+fn trend(now: i64, capped: bool) -> Value {
     let hour = 3_600_000_i64;
     let day = 24 * hour;
     // How much work by `t`: busiest around 14:00 UTC, quiet at night.
@@ -1270,7 +1275,14 @@ fn trend(now: i64) -> Value {
             "tokensPerHour": (r * tokens_per_pt).round(), "avgTokensPerHour": (avg * tokens_per_pt).round(),
             "costPerHour": round2(r * dollars_per_pt), "avgCostPerHour": round2(avg * dollars_per_pt),
             "apiCostToNextReset": round2(avg * dollars_per_pt * 20.0),
-            "series": pool}}
+            "overflow": {"account": "account-4", "email": "spare@example.com", "ready": true, "inUse": capped,
+                "spent": if capped { 576.4 } else { 410.3 }, "limit": 1000.0, "currency": "USD",
+                "spentDay": if capped { 262.1 } else { 96.2 }},
+            "series": pool}},
+        crate::overflow_cap::KEY: {"cap": 250.0, "from": "set", "admin": true, "accounts": [{"harness": "claude",
+            "email": "spare@example.com", "spentDay": if capped { 262.1 } else { 96.2 }, "currency": "USD",
+            "inUse": capped, "state": if capped { json!("capped") } else { Value::Null },
+            "approval": if capped { json!("ap_cap1") } else { Value::Null }}]},
     })
 }
 
@@ -1354,7 +1366,8 @@ mod tests {
         let unread = crate::todo::unread(&s, 1_796_299_200_000);
         assert_eq!(unread.len(), 1, "{unread:?}");
         let none = |_: &str| None;
-        let c = crate::views::Ctx { can_act: true, csrf: "t", now: 1_796_299_200_000, stepup: &none, here: "/needs-you" };
+        let c =
+            crate::views::Ctx { can_act: true, csrf: "t", now: 1_796_299_200_000, stepup: &none, here: "/needs-you" };
         let a = crate::todo::page(&[], &unread, None, None, Default::default(), Ok(()), &c);
         assert!(a.contains("Questions on build can't be read right now") && a.contains("is-partial"), "{a}");
         assert!(a.contains("Nothing waiting from your other machines") && !a.contains("All caught up"), "{a}");

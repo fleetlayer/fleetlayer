@@ -26,8 +26,6 @@ const POLL_FRESH: i64 = 15 * MIN;
 /// The rate now is the slope over this long, and needs at least `NOW_SPAN` of it.
 const NOW_WINDOW: i64 = 2 * HOUR;
 const NOW_SPAN: i64 = 30 * MIN;
-/// The overflow account's recent spending rate is over this long (`recentPerHour`): a cap shouldn't wait two hours.
-const RECENT_WINDOW: i64 = 30 * MIN;
 /// The running average is the slope over this long, and needs at least `AVG_SPAN` of it.
 const AVG_WINDOW: i64 = DAY;
 const AVG_SPAN: i64 = HOUR;
@@ -594,14 +592,14 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
         .sort_by_key(|a| (a.harness.clone(), a.json["number"].as_i64().unwrap_or(i64::MAX), a.json["key"].to_string()));
     // Each harness's overflow account (`<harness>.overflow`, the hub's decision): marked, and left out of its pool's
     // capacity, since it spends money rather than a subscription's week.
-    let overflow_of = |h: &str| -> Option<&Value> {
+    let overflow_row = |h: &str| -> Option<&Value> {
         names
             .iter()
             .filter(|r| r["kind"].as_str() == Some(&format!("{h}.overflow")))
             .max_by_key(|r| r["at"].as_str().and_then(ms).unwrap_or(0))
-            .map(|r| &r["data"])
-            .filter(|d| d["account"].is_string())
+            .filter(|r| r["data"]["account"].is_string())
     };
+    let overflow_of = |h: &str| overflow_row(h).map(|r| &r["data"]);
     for a in accounts.iter_mut() {
         if overflow_of(&a.harness).is_some_and(|o| o["account"] == a.json["key"]) {
             a.json["overflow"] = json!(true);
@@ -618,17 +616,24 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
             continue;
         }
         let mut p = pool(&mine, now, since, step);
-        if let Some(o) = overflow_of(&h) {
+        if let Some(row) = overflow_row(&h) {
+            let o = &row["data"];
             let key = o["account"].as_str().unwrap_or_default();
-            // Its extra usage as Claude reports it, from the hub's polls.
+            // Its extra usage as Claude reports it, from the polls of the node that holds its sign-in (the one that
+            // said which account it is): another node's readings of the same key never mix in, since a drop between
+            // two nodes' figures would read as a new month (sc-12809).
+            let hub = row["node"].as_str().unwrap_or_default();
             let mut rows: Vec<&Past> = usage
                 .iter()
-                .filter(|r| r.key == key && r.kind == format!("{h}.usage") && r.data["extraUsage"].is_object())
+                .filter(|r| {
+                    r.key == key && r.node == hub && r.kind == format!("{h}.usage") && r.data["extraUsage"].is_object()
+                })
                 .collect();
             rows.sort_by_key(|r| r.at);
             let extra = rows.last().map(|r| r.data["extraUsage"].clone());
+            let read_at = rows.last().map(|r| iso(r.at));
             let mut o = json!({"account": key, "email": o["email"], "inUse": o["released"] == true,
-                "extraUsage": extra});
+                "extraUsage": extra, "readAt": read_at});
             if let Some(x) = extra_spend(&rows, now) {
                 let to_reset = p["nextResetAt"]
                     .as_str()
@@ -650,9 +655,10 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
 
 /// An overflow account's spend from its extra usage readings (oldest first): Claude reports amounts in the currency's
 /// smallest unit (`decimal_places`), so `monthly_limit` 50000 with 2 places is 500.00. Answers `{ready, enabled,
-/// spent, limit, utilization, currency, disabledReason, perHour, recentPerHour, avgPerHour}`, `ready` when it can
-/// actually spend (enabled, under its limit); rates from the rises in credits used (a drop is a new month).
-/// `recentPerHour` is the last half hour's, there after a few minutes of readings, so a cap catches a burst early.
+/// spent, spentDay, limit, utilization, currency, disabledReason, perHour, avgPerHour}`, `ready` when it can actually
+/// spend (enabled, under its limit); rates from the rises in credits used (a drop is a new month). `spentDay` is what
+/// it spent in the last 24 hours, for the daily cap ([`crate::overflow_cap`]): after a drop, the new month's credits
+/// count in full.
 fn extra_spend(rows: &[&Past], now: i64) -> Option<Value> {
     let last = &rows.last()?.data["extraUsage"];
     let scale = 10f64.powi(last["decimal_places"].as_i64().unwrap_or(2) as i32);
@@ -671,16 +677,21 @@ fn extra_spend(rows: &[&Past], now: i64) -> Option<Value> {
             points.windows(2).filter(|w| w[1].0 > start && w[1].0 <= now).map(|w| (w[1].1 - w[0].1).max(0.0)).sum();
         Some(round2(rises / ((now - start) as f64 / HOUR as f64)))
     };
+    let spent_day: f64 = points
+        .windows(2)
+        .filter(|w| w[1].0 > now - DAY && w[1].0 <= now)
+        .map(|w| if w[1].1 >= w[0].1 { w[1].1 - w[0].1 } else { w[1].1 })
+        .sum();
     Some(json!({
         "ready": enabled && last["spend_limit_reached"] != true,
         "enabled": enabled,
         "spent": spent,
+        "spentDay": round2(spent_day),
         "limit": limit,
         "utilization": last["utilization"],
         "currency": last["currency"],
         "disabledReason": last["disabled_reason"],
         "perHour": rate(NOW_WINDOW),
-        "recentPerHour": rate(RECENT_WINDOW),
         "avgPerHour": rate(AVG_WINDOW),
     }))
 }
@@ -811,7 +822,8 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
     let t = current(app, tenant, now).await?;
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
         overflow_events(app, tenant, harness, pool, now).await?;
-        crate::overflow_cap::check(app, tenant, harness, &pool["overflow"], now).await;
+        // Boxed: this runs deep inside a reading's delivery, where Cedar's checks need the stack.
+        Box::pin(crate::overflow_cap::check(app, tenant, harness, &pool["overflow"], now)).await;
         let gap = pool["outlook"]["gapHours"].as_f64().unwrap_or(0.0);
         let dry = !pool["outlook"].is_null() && gap * HOUR as f64 >= WARN_GAP as f64;
         let key = format!("{tenant}/{harness}");

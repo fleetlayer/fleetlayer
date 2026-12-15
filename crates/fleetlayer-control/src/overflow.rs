@@ -27,12 +27,9 @@ pub const SOURCE: &str = "control-plane";
 pub struct Overflow {
     /// `sessions: all`: every session may carry on on the overflow account. Off (`none`) by default.
     pub all: bool,
-    /// `away_cap`: the most it may spend an hour, in its currency, while nobody's at their desk
+    /// `daily_cap`: the most it may spend in any 24 hours, in its currency, until someone changes the cap
     /// ([`crate::overflow_cap`]). None by default.
-    pub away_cap: Option<f64>,
-    /// `presence_from`: the nodes whose presence readings count for the cap (the presence authority's). None by
-    /// default, so the cap always applies.
-    pub presence_from: Vec<String>,
+    pub daily_cap: Option<f64>,
 }
 
 static SETTINGS: OnceLock<Overflow> = OnceLock::new();
@@ -64,7 +61,7 @@ pub async fn chosen(app: &App, tenant: &str) -> anyhow::Result<Chosen> {
         .bind(tenant)
         .fetch_all(&app.db)
         .await?;
-    // Over its cap while the person is away: closed to every session until they say carry on.
+    // Over its daily cap, or not read lately: closed to every session.
     if crate::overflow_cap::capped(app, tenant).await? {
         return Ok(Chosen::default());
     }

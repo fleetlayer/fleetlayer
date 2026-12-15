@@ -3224,6 +3224,7 @@ async fn serve(
         .route("/v1/people", get(api::get_people))
         .route("/v1/people/{action}", axum::routing::post(api::post_people))
         .merge(api::outside::routes())
+        .merge(api::overflow_cap::routes())
         .route("/v1/guests", get(api::get_guests))
         .route("/v1/guests/{name}/decline", axum::routing::post(api::post_guest_decline))
         .route("/v1/guests/{name}/promote", axum::routing::post(api::post_guest_promote))

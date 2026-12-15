@@ -434,6 +434,11 @@ enum Command {
         #[command(subcommand)]
         command: SessionCommand,
     },
+    /// The overflow account's spending.
+    Usage {
+        #[command(subcommand)]
+        command: UsageCommand,
+    },
     /// Windows of roles that are off until the person approves one (the admin window, or "sudo mode").
     Role {
         #[command(subcommand)]
@@ -557,6 +562,21 @@ enum KeyLogCommand {
         /// node read (it's replaced, or its log was restored from a backup): the leaves this node read are forgotten.
         #[arg(long)]
         reset: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum UsageCommand {
+    /// Show or change the overflow account's daily cap.
+    ///
+    /// The cap is the most it may spend in any 24 hours, in its currency. With no amount, this shows the cap and
+    /// what was spent in the last 24 hours. A lower amount applies at once. A higher one, or `off`, is `spend` on
+    /// `overflow-cap:<amount>`, which asks your person (give `--why`). Untrusted agents can't change it.
+    Cap {
+        /// An amount (`250`, `99.50`), or `off` for no cap.
+        amount: Option<String>,
+        #[arg(long, env = "FLEETLAYER_WHY")]
+        why: Option<String>,
     },
 }
 
@@ -3685,6 +3705,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let req = json!({"to": to, "tier": tier, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_tier", &req, NODE_WAIT).await?;
             print_tiered(&v, cli.json);
+        }
+        Command::Usage { command: UsageCommand::Cap { amount, why } } => {
+            let req = match amount.as_deref().map(str::trim) {
+                None => json!({"caller": caller()}),
+                Some("off") => json!({"off": true, "why": why, "caller": caller()}),
+                Some(a) => {
+                    let a: f64 = a.trim_start_matches('$').parse().map_err(|_| {
+                        anyhow::anyhow!("{a} isn't an amount: give one like 250 or 99.50, or off for no cap")
+                    })?;
+                    json!({"amount": a, "why": why, "caller": caller()})
+                }
+            };
+            let v: Value = peer.request_within("node/overflow_cap", &req, NODE_WAIT).await?;
+            settings_cmd::print_cap(&v, cli.json);
         }
         Command::Session { command: SessionCommand::Overflow { to, on, why } } => {
             let req = json!({"to": to, "on": on == "on", "why": why, "caller": caller()});

@@ -155,7 +155,7 @@ fn chart(
 }
 
 /// The figures of one pool in a row of tiles, and its forecast in a sentence.
-fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
+fn pool_figures(harness: &str, f: &Value, now: i64, capped: bool) -> String {
     let mut tiles = vec![];
     let cap = f["capacity"].as_f64().unwrap_or(0.0);
     if cap > 0.0 {
@@ -183,15 +183,21 @@ fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
         .map(|(v, l)| format!(r#"<div class="trend-tile"><b>{}</b><span>{}</span></div>"#, esc(v), esc(l)))
         .collect();
     let forecast = forecast_line(harness, f, now);
-    let overflow = overflow_line(f);
+    let overflow = overflow_line(f, capped);
     format!(r#"<div class="trend-tiles">{tiles}</div>{forecast}{overflow}"#)
 }
 
-/// The overflow account: who it is, and whether sessions are using it now (every subscription account spent).
-fn overflow_line(f: &Value) -> String {
+/// The overflow account: who it is, and whether sessions are using it now (every subscription account spent), or
+/// can't because its daily cap closed it (`capped`).
+fn overflow_line(f: &Value, capped: bool) -> String {
     let o = &f["overflow"];
     let Some(who) = o["email"].as_str().or(o["account"].as_str()) else { return String::new() };
     let who = esc(who);
+    if capped && o["inUse"] == true {
+        return format!(
+            r##"<p class="trend-forecast is-warn">Every subscription is spent, and {who} has reached its daily cap for the last 24 hours. <a href="#use-overflow">Raise the cap</a></p>"##
+        );
+    }
     // It can only spend with extra usage on and credit left: say so, or it's a backstop that isn't there.
     if o["ready"] == false {
         let why = match o["disabledReason"].as_str() {
@@ -294,7 +300,7 @@ pub fn section(t: Option<&Value>) -> String {
         body.push_str(&format!(
             r#"<div class="trend-pool"><h3>{}</h3>{}<div class="trend-charts">{charts}</div></div>"#,
             title_of(h),
-            pool_figures(h, f, now)
+            pool_figures(h, f, now, crate::overflow_cap::closed(t, h))
         ));
     }
     format!(

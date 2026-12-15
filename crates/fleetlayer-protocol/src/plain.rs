@@ -262,6 +262,12 @@ fn ask(verb: &str, to: &str) -> Vec<Part> {
             fill(a::PROPOSE_INSTRUCTIONS, &[("whom", whom)])
         }
         "spend" if to.starts_with("overflow:") => fill(a::KEEP_SPENDING, &[]),
+        "spend" if to == "overflow-cap:off" => fill(a::CAP_OFF, &[]),
+        // The amount is written by the control plane (`overflow_cap::limit_target`); anything else isn't shown as one.
+        "spend" if to.strip_prefix("overflow-cap:").is_some_and(|a| a.parse::<f64>().is_ok_and(f64::is_finite)) => {
+            let amount = to.strip_prefix("overflow-cap:").unwrap_or_default();
+            fill(a::RAISE_CAP, &[("amount", vec![Part::Text(amount.into())])])
+        }
         "connect" => fill(a::CONNECT, &[("host", vec![Part::Code(quoted(to.strip_prefix("host:").unwrap_or(to)))])]),
         other => fill(a::OTHER, &[("verb", vec![Part::Text(one_line(&other.replace('_', " ")))]), ("what", t)]),
     }
@@ -420,11 +426,20 @@ mod tests {
     fn the_overflow_caps_question_reads_as_the_account_asking() {
         assert_eq!(
             super::ask_line("fleetlayer", "spend", "overflow:claude"),
-            "The overflow account wants to keep spending extra usage while you're away"
+            "The overflow account wants to spend more extra usage today, past your daily cap"
         );
         assert_eq!(
             super::plain_text(&super::ask_predicate_parts("spend", "overflow:claude")),
-            "Wants to keep spending extra usage while you're away"
+            "Wants to spend more extra usage today, past your daily cap"
+        );
+        // An agent asking to raise the cap names the amount, so a yes is to that amount.
+        assert_eq!(
+            super::plain_text(&super::ask_predicate_parts("spend", "overflow-cap:500")),
+            "Wants to raise the overflow account's daily cap to 500"
+        );
+        assert_eq!(
+            super::plain_text(&super::ask_predicate_parts("spend", "overflow-cap:off")),
+            "Wants to turn off the overflow account's daily cap"
         );
     }
 

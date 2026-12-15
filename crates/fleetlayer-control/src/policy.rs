@@ -2015,8 +2015,20 @@ impl Compiled {
         self.decide_at(scope, (who, verb, target), reply, crate::db::now_ms())
     }
 
-    /// [`Compiled::decide_in`] at a given time (milliseconds), for rules with an `until:`.
+    /// [`Compiled::decide_in`] at a given time (milliseconds), for rules with an `until:`. All of it on a stack with room
+    /// ([`with_stack`]): building the request's entities checks their attributes as deeply as deciding does, and
+    /// failed the same way ("in attribute `owner` of …: recursion limit reached") when called deep in a request.
     pub fn decide_at(
+        &self,
+        scope: Option<Scope>,
+        (who, verb, target): (&str, &str, &str),
+        reply: bool,
+        now: i64,
+    ) -> anyhow::Result<Decided> {
+        with_stack(|| self.decide_at_here(scope, (who, verb, target), reply, now))
+    }
+
+    fn decide_at_here(
         &self,
         scope: Option<Scope>,
         (who, verb, target): (&str, &str, &str),

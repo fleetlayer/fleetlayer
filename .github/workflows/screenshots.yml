@@ -138,6 +138,10 @@ jobs:
           target/debug/fleetlayer-dashboard demo --frozen --fleet unread --listen 127.0.0.1:7696 &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7696/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7696 screenshots fleet-unread
+          # The overflow account closed by its daily cap (sc-12809).
+          target/debug/fleetlayer-dashboard demo --frozen --fleet capped --listen 127.0.0.1:7688 &
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7688/healthz >/dev/null && break; sleep 0.2; done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7688 screenshots fleet-capped
           target/debug/fleetlayer-pages demo --listen 127.0.0.1:7695 2> "$RUNNER_TEMP/pages-demo.log" &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7695/healthz >/dev/null && break; sleep 0.2; done
           vault=$(sed -n 's/.*made-up pages in \(.*\)): .*/\1/p' "$RUNNER_TEMP/pages-demo.log")/vault

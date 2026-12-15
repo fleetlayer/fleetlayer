@@ -80,8 +80,11 @@ connect = "wants to connect to {host}"
 send_set = "wants to send its {set} set to {machine}"
 send = "wants to send {what} to {machine}"
 propose_instructions = "proposes new fleet instructions for {whom}"
-# The overflow account's cap while the person is away (sc-12809): Fleetlayer asks whether its sessions may carry on.
-keep_spending = "wants to keep spending extra usage while you're away"
+# The overflow account reached its daily cap (sc-12809): Fleetlayer asks whether its sessions may spend more today.
+keep_spending = "wants to spend more extra usage today, past your daily cap"
+# An agent asks to raise the overflow account's daily cap (`fleetlayer usage cap`), or to turn it off.
+raise_cap = "wants to raise the overflow account's daily cap to {amount}"
+cap_off = "wants to turn off the overflow account's daily cap"
 everyone = "everyone"
 other = "wants to {verb} {what}"
 
@@ -89,7 +92,7 @@ other = "wants to {verb} {what}"
 [approval.subject]
 # A node acting as itself (`-@laptop`: the node, or a session with no tab to act under), so it can't read as a session.
 machine = "the machine {machine}"
-# Who asks to keep spending past the cap while the person is away: the account, not any one agent.
+# Who asks to keep spending past the daily cap: the account, not any one agent.
 overflow = "the overflow account"
 plugin = "the {name} plugin on {machine}"
 tool = "{machine}'s {name}"

@@ -6,17 +6,19 @@ public enum Copy {
         public static let approve = "Approve"
         public static func approved(line: String, id: String) -> String { "Approved: \(line). (\(id))" }
         public static func call(what: String) -> String { "wants to call \(what)" }
+        public static let capOff = "wants to turn off the overflow account's daily cap"
         public static func connect(host: String) -> String { "wants to connect to \(host)" }
         public static func denied(line: String, id: String) -> String { "Denied: \(line). (\(id))" }
         public static let deny = "Deny"
         public static let everyone = "everyone"
-        public static let keepSpending = "wants to keep spending extra usage while you're away"
+        public static let keepSpending = "wants to spend more extra usage today, past your daily cap"
         public static let may = "may"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
         public static func messageBetween(from: String, to: String) -> String { "Messages from \(from) to \(to)" }
         public static func openWindow(name: String) -> String { "wants to open the \(name) window" }
         public static func other(verb: String, what: String) -> String { "wants to \(verb) \(what)" }
         public static func proposeInstructions(whom: String) -> String { "proposes new fleet instructions for \(whom)" }
+        public static func raiseCap(amount: String) -> String { "wants to raise the overflow account's daily cap to \(amount)" }
         public static func read(what: String) -> String { "wants to read \(what)" }
         public static let reveal = "wants a secret from 1Password"
         public static let revoke = "Revoke"

@@ -203,11 +203,9 @@ struct UsageFile {
 struct OverflowFile {
     /// `none` (the default) or `all`.
     sessions: Option<String>,
-    /// The most the overflow account may spend an hour, in its currency, while you're away from your desk.
-    away_cap: Option<f64>,
-    /// The nodes whose presence readings say whether you're at your desk, for the cap.
-    #[serde(default)]
-    presence_from: Vec<String>,
+    /// The most the overflow account may spend in any 24 hours, in its currency: the starting cap, until someone
+    /// changes it (`fleetlayer usage cap`, the dashboard's Usage page).
+    daily_cap: Option<f64>,
 }
 
 /// `usage.pause` (`docs/usage.md`, "Pausing").
@@ -417,21 +415,11 @@ impl Settings {
         let (pause, overflow) = f.usage.map(|u| (u.pause, u.overflow)).unwrap_or_default();
         let pausing = pausing(pause)?;
         let overflow = overflow.unwrap_or_default();
-        if let Some(cap) = overflow.away_cap
-            && !(cap.is_finite() && cap > 0.0)
-        {
-            anyhow::bail!(
-                "usage.overflow.away_cap: {cap} isn't an amount an hour above zero (leave it out for no cap)"
-            );
+        if let Some(cap) = overflow.daily_cap {
+            crate::overflow_cap::valid_amount(cap).map_err(|e| anyhow::anyhow!("usage.overflow.daily_cap: {e}"))?;
         }
         let overflow = crate::overflow::Overflow {
-            away_cap: overflow.away_cap,
-            presence_from: overflow
-                .presence_from
-                .iter()
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty())
-                .collect(),
+            daily_cap: overflow.daily_cap,
             all: match overflow.sessions.as_deref().map(str::trim) {
                 None | Some("none") => false,
                 Some("all") => true,
@@ -820,16 +808,15 @@ mod tests {
         assert!(e.contains("isn't none or all"), "{e}");
         // The old per-tier list went with sc-12809: the choice is per session now.
         assert!(Settings::parse("usage:\n  pause:\n    overflow_spends: [2]\n").is_err());
-        assert_eq!(s.overflow.away_cap, None, "no cap unless the person sets one");
-        let capped = Settings::parse("usage:\n  overflow:\n    sessions: all\n    away_cap: 15\n").unwrap();
-        assert_eq!(capped.overflow.away_cap, Some(15.0));
-        assert!(capped.overflow.presence_from.is_empty(), "no node speaks for the person unless they name one");
-        let from = Settings::parse("usage:\n  overflow:\n    away_cap: 15\n    presence_from: [hub]\n").unwrap();
-        assert_eq!(from.overflow.presence_from, vec!["hub".to_string()]);
-        for bad in ["0", "-3", ".nan"] {
-            let e = Settings::parse(&format!("usage:\n  overflow:\n    away_cap: {bad}\n")).unwrap_err().to_string();
-            assert!(e.contains("away_cap"), "{bad}: {e}");
+        assert_eq!(s.overflow.daily_cap, None, "no cap unless the person sets one");
+        let capped = Settings::parse("usage:\n  overflow:\n    sessions: all\n    daily_cap: 250\n").unwrap();
+        assert_eq!(capped.overflow.daily_cap, Some(250.0));
+        for bad in ["0", "-3", ".nan", "12.345", "100000000"] {
+            let e = Settings::parse(&format!("usage:\n  overflow:\n    daily_cap: {bad}\n")).unwrap_err().to_string();
+            assert!(e.contains("daily_cap"), "{bad}: {e}");
         }
+        // The old hourly cap while away went before it shipped (sc-12809): the cap is per 24 hours, always.
+        assert!(Settings::parse("usage:\n  overflow:\n    away_cap: 15\n").is_err());
     }
 
     #[test]

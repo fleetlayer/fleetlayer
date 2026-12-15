@@ -411,7 +411,7 @@ pub async fn file_strong(
 
 /// File request `id` with `detail` written by Fleetlayer itself (`detail_by`), so the apps show it as Fleetlayer's
 /// words, decided like any request (not only with Touch ID, Face ID or a passkey). For the control plane's own
-/// questions to the person (the overflow account's cap while they're away). It goes to the tenant's admins.
+/// questions to the person (the overflow account's daily cap). It goes to the tenant's admins.
 pub async fn file_own(
     app: &App,
     tenant: &str,

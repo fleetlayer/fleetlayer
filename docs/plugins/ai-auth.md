@@ -114,7 +114,9 @@ node leaves that alone.
   account's extra usage as Claude reports it, as `extraUsage` in its `claude.usage` reading.
 - Kind `claude.overflow_sessions`, keyed by node name, from the control plane itself (`control-plane`): `{all,
   sessions: [<session ID>...]}`, which of that node's sessions may use the overflow account (`fleetlayer session
-  overflow`, `usage.overflow.sessions`). Each node hears only its own, and no node may publish the kind.
+  overflow`, `usage.overflow.sessions`). Each node hears only its own, and no node may publish the kind. While the
+  daily cap has closed the overflow account ([A daily cap](../usage.md#a-daily-cap)), it's `{all: false, sessions:
+  [], capped: true}` on every node.
 - Kind `claude.sessions`, keyed by account UUID: `{sessions: [<Claude session ID>...]}`, the sessions registered
   with this machine's coordinator that are on that account now. Published when the list changes, and for every
   account every five minutes (an account with none gets an empty list). The dashboard's Usage page lists them by

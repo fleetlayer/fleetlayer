@@ -196,3 +196,33 @@ pub fn print_overflow(v: &Value, json: bool) {
         ),
     }
 }
+
+/// `fleetlayer usage cap`: the overflow account's daily cap and each account's last 24 hours.
+pub fn print_cap(v: &Value, json: bool) {
+    if json {
+        println!("{v}");
+        return;
+    }
+    let money = |a: f64, c: &str| format!("{a:.2} {c}").trim_end().to_string();
+    let accounts = v["accounts"].as_array().cloned().unwrap_or_default();
+    let currency = accounts.first().and_then(|a| a["currency"].as_str()).unwrap_or("");
+    match v["cap"].as_f64() {
+        Some(cap) => println!("The overflow account may spend {} in any 24 hours.", money(cap, currency)),
+        None => println!("The overflow account has no daily cap."),
+    }
+    if v["from"] == "settings" && !v["cap"].is_null() {
+        println!("That's usage.overflow.daily_cap from the control plane's settings, until someone changes it.");
+    }
+    for a in &accounts {
+        let email = a["email"].as_str().unwrap_or("the overflow account");
+        let spent = a["spentDay"].as_f64().unwrap_or(0.0);
+        let c = a["currency"].as_str().unwrap_or("");
+        let state = match a["state"].as_str() {
+            Some("capped") => ": closed by the cap until you allow more, raise it, or the spending falls under it",
+            Some("unread") => ": closed, because its spending hasn't been read for over 30 minutes",
+            Some("carry_on") => ": over the cap, carrying on with the more you allowed today",
+            _ => "",
+        };
+        println!("{email} spent {} in the last 24 hours{state}.", money(spent, c));
+    }
+}

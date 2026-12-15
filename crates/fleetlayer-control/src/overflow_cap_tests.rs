@@ -1,3 +1,4 @@
+use fleetlayer_protocol::link as l;
 use serde_json::{Value, json};
 
 use super::*;
@@ -38,40 +39,14 @@ async fn fleet(app: &App) {
     .unwrap();
 }
 
-/// The presence authority's node: the only one whose presence readings count.
-fn hub() -> Vec<String> {
-    vec!["hub".into()]
+/// The overflow account in use, having spent `day` in the last 24 hours, read at `at`.
+fn spent(day: f64, at: i64) -> Value {
+    let at = jiff::Timestamp::from_millisecond(at).unwrap().to_string();
+    json!({"inUse": true, "spentDay": day, "spent": 410.5, "currency": "USD", "readAt": at})
 }
 
-/// Alice's presence, as the presence authority reports it.
-async fn presence(app: &App, state: &str, now: i64) {
-    presence_from(app, "hub", state, now).await;
-}
-
-/// A presence reading for Alice from `node`.
-async fn presence_from(app: &App, node: &str, state: &str, now: i64) {
-    sqlx::query(
-        "INSERT INTO readings (tenant, kind, key, node, at, data) VALUES ('default', 'presence', 'alice', ?, ?, ?)
-         ON CONFLICT (tenant, kind, key, node) DO UPDATE SET at = excluded.at, data = excluded.data",
-    )
-    .bind(node)
-    .bind(now)
-    .bind(json!({"person": "alice", "state": state}).to_string())
-    .execute(&app.db)
-    .await
-    .unwrap();
-}
-
-/// The overflow account in use, spending `per_hour` (the last half hour's rate).
-fn spending(per_hour: f64) -> Value {
-    json!({"inUse": true, "recentPerHour": per_hour, "perHour": null, "spent": 41.5, "currency": "USD"})
-}
-
-async fn row(app: &App) -> Option<(String, String)> {
-    sqlx::query_as("SELECT state, approval FROM overflow_caps WHERE tenant = 'default' AND harness = 'claude'")
-        .fetch_optional(&app.db)
-        .await
-        .unwrap()
+async fn row(app: &App) -> Option<(String, Option<String>, f64)> {
+    episode(app, "default", "claude").await.unwrap()
 }
 
 async fn approval(app: &App, id: &str) -> (String, String, String, String) {
@@ -86,158 +61,240 @@ async fn open_to_s1(app: &App) -> bool {
     crate::overflow::chosen(app, "default").await.unwrap().has("server", "s1")
 }
 
-/// sc-12809: past the cap while nobody's at their desk, the overflow account closes to every session and the admins
-/// are asked; "carry on" opens it until they're back, with no second cap meanwhile; back at the desk, it lets go.
+const CAP: Option<f64> = Some(250.0);
+
+/// sc-12809, Nathan's answer (q_192): a cap per 24 hours that always applies. Reaching it closes the overflow account to
+/// every session and asks the admins; a yes lets it spend another cap's worth today; spending past that closes it
+/// again with a new question; and once the last 24 hours fall under the cap, the episode and its allowance end.
 #[tokio::test]
-async fn past_its_cap_while_away_the_overflow_account_closes_until_the_person_says_carry_on() {
+async fn reaching_the_daily_cap_closes_the_account_until_more_is_allowed() {
     let app = app().await;
     fleet(&app).await;
     let now = now_ms();
-    presence(&app, "asleep", now).await;
     // Under the cap, or with no cap: nothing happens.
-    try_check(&app, "default", "claude", &spending(9.0), now, Some(10.0), &hub()).await.unwrap();
-    try_check(&app, "default", "claude", &spending(90.0), now, None, &hub()).await.unwrap();
+    try_check(&app, "default", "claude", &spent(249.0, now), now, CAP).await.unwrap();
+    try_check(&app, "default", "claude", &spent(900.0, now), now, None).await.unwrap();
     assert_eq!(row(&app).await, None);
     assert!(open_to_s1(&app).await);
-    // Over it: closed, and asked.
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
-    let (state, id) = row(&app).await.unwrap();
-    assert_eq!(state, "capped");
+    // At it: closed, and asked.
+    try_check(&app, "default", "claude", &spent(250.0, now), now, CAP).await.unwrap();
+    let (state, id, allowance) = row(&app).await.unwrap();
+    let id = id.unwrap();
+    assert_eq!((state.as_str(), allowance), ("capped", 0.0));
     assert_eq!(
         approval(&app, &id).await,
         ("fleetlayer".into(), "spend".into(), "overflow:claude".into(), "pending".into())
     );
     assert!(!open_to_s1(&app).await, "no session may use it while it's capped");
-    assert!(capped(&app, "default").await.unwrap());
     // Not answered yet: still closed, and asked once.
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
-    assert_eq!(row(&app).await, Some(("capped".into(), id.clone())));
-    // Carry on: open again, and no new cap while they're away.
+    try_check(&app, "default", "claude", &spent(262.1, now), now + 60_000, CAP).await.unwrap();
+    assert_eq!(row(&app).await.unwrap().1.as_deref(), Some(id.as_str()));
+    // A yes: another 250 today.
     crate::approvals::decide(&app.db, "default", &id, true, None, "person:alice").await.unwrap().unwrap();
-    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, Some(10.0), &hub()).await.unwrap();
-    assert_eq!(row(&app).await, Some(("carry_on".into(), id.clone())));
+    try_check(&app, "default", "claude", &spent(262.1, now), now + 120_000, CAP).await.unwrap();
+    assert_eq!(row(&app).await.map(|r| (r.0, r.2)), Some(("carry_on".into(), 250.0)));
     assert!(open_to_s1(&app).await);
-    try_check(&app, "default", "claude", &spending(80.0), now + 180_000, Some(10.0), &hub()).await.unwrap();
-    assert_eq!(row(&app).await.unwrap().0, "carry_on");
-    // Back at the desk: the episode ends.
-    presence(&app, "present", now + 240_000).await;
-    try_check(&app, "default", "claude", &spending(80.0), now + 240_000, Some(10.0), &hub()).await.unwrap();
+    // Past cap and allowance: closed again, with a new question.
+    try_check(&app, "default", "claude", &spent(500.0, now), now + 180_000, CAP).await.unwrap();
+    let (state, again, allowance) = row(&app).await.unwrap();
+    assert_eq!((state.as_str(), allowance), ("capped", 250.0));
+    assert_ne!(again.as_deref(), Some(id.as_str()));
+    assert!(!open_to_s1(&app).await);
+    // The day's spending slides back under the cap: the question goes, and so does the allowance (hosted audit: a yes
+    // from Tuesday is never spent on Thursday).
+    try_check(&app, "default", "claude", &spent(120.0, now), now + 240_000, CAP).await.unwrap();
     assert_eq!(row(&app).await, None);
+    assert_eq!(approval(&app, again.as_deref().unwrap()).await.3, "denied");
     assert!(open_to_s1(&app).await);
+    try_check(&app, "default", "claude", &spent(250.0, now), now + 300_000, CAP).await.unwrap();
+    assert_eq!(row(&app).await.map(|r| r.2), Some(0.0), "a new episode starts with no allowance");
 }
 
-/// Refused, or never answered: it stays closed until someone's back at their desk, which withdraws the question and
-/// opens it again. A cap while somebody's at their desk never starts.
+/// Refused, or never answered: it stays closed until the last 24 hours fall under the cap, which withdraws an open
+/// question. Raising the cap opens it at once, and turning it off ends the episode.
 #[tokio::test]
-async fn back_at_the_desk_the_cap_lets_go_and_never_starts_there() {
+async fn refused_it_waits_for_the_spending_to_fall_or_the_cap_to_rise() {
     let app = app().await;
     fleet(&app).await;
     let now = now_ms();
-    // No presence reading at all counts as away: the cap applies.
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
-    let (_, id) = row(&app).await.unwrap();
+    try_check(&app, "default", "claude", &spent(300.0, now), now, CAP).await.unwrap();
+    let id = row(&app).await.unwrap().1.unwrap();
     crate::approvals::decide(&app.db, "default", &id, false, None, "person:alice").await.unwrap().unwrap();
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
+    try_check(&app, "default", "claude", &spent(300.0, now), now + 60_000, CAP).await.unwrap();
     assert_eq!(row(&app).await.unwrap().0, "capped", "refused: it stays closed");
     assert!(!open_to_s1(&app).await);
-    presence(&app, "present", now + 120_000).await;
-    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, Some(10.0), &hub()).await.unwrap();
+    // A higher cap: open again.
+    try_check(&app, "default", "claude", &spent(300.0, now), now + 120_000, Some(500.0)).await.unwrap();
     assert_eq!(row(&app).await, None);
     assert!(open_to_s1(&app).await);
-    // At the desk, spending past the cap is theirs to see: no cap.
-    try_check(&app, "default", "claude", &spending(99.0), now + 180_000, Some(10.0), &hub()).await.unwrap();
+    // A cap turned off ends an episode too, withdrawing its question.
+    try_check(&app, "default", "claude", &spent(600.0, now), now + 180_000, Some(500.0)).await.unwrap();
+    let id = row(&app).await.unwrap().1.unwrap();
+    try_check(&app, "default", "claude", &spent(600.0, now), now + 240_000, None).await.unwrap();
     assert_eq!(row(&app).await, None);
-}
-
-/// A question still pending when someone's back is withdrawn, so it doesn't sit on their Needs you list.
-#[tokio::test]
-async fn a_pending_question_is_withdrawn_when_someones_back() {
-    let app = app().await;
-    fleet(&app).await;
-    let now = now_ms();
-    presence(&app, "away", now).await;
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
-    let (_, id) = row(&app).await.unwrap();
-    presence(&app, "present", now + 60_000).await;
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
     assert_eq!(approval(&app, &id).await.3, "denied");
+    assert!(open_to_s1(&app).await);
 }
 
-/// Not in use (a subscription account has room), or no spending figures yet: no cap.
+/// Hosted audit: a missing reading isn't zero spending. In use but not read for over 30 minutes, the account closes
+/// until it's read again, and the admins hear why.
 #[tokio::test]
-async fn no_cap_without_spending() {
+async fn an_account_in_use_that_isnt_read_closes_until_it_is() {
     let app = app().await;
     fleet(&app).await;
     let now = now_ms();
-    let idle = json!({"inUse": false, "recentPerHour": 50.0});
-    try_check(&app, "default", "claude", &idle, now, Some(10.0), &hub()).await.unwrap();
-    try_check(&app, "default", "claude", &json!({"inUse": true}), now, Some(10.0), &hub()).await.unwrap();
+    let stale = spent(10.0, now - 31 * 60_000);
+    try_check(&app, "default", "claude", &stale, now, CAP).await.unwrap();
+    assert_eq!(row(&app).await, Some(("unread".into(), None, 0.0)));
+    assert!(!open_to_s1(&app).await);
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM events WHERE channel = 'usage' ORDER BY id")
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(kinds, vec!["usage.overflow_unread"]);
+    // No reading at all, the same.
+    let mut none = spent(10.0, now);
+    none["readAt"] = Value::Null;
+    try_check(&app, "default", "claude", &none, now + 60_000, CAP).await.unwrap();
+    assert_eq!(row(&app).await.unwrap().0, "unread");
+    // Read again: open.
+    try_check(&app, "default", "claude", &spent(10.0, now + 120_000), now + 120_000, CAP).await.unwrap();
+    assert_eq!(row(&app).await, None);
+    assert!(open_to_s1(&app).await);
+    // Not in use, nothing to read: no cap.
+    let mut idle = stale.clone();
+    idle["inUse"] = json!(false);
+    try_check(&app, "default", "claude", &idle, now + 180_000, CAP).await.unwrap();
     assert_eq!(row(&app).await, None);
 }
 
-/// Hosted audit's medium: any node can publish a presence reading, so an agent's node saying its person is at their
-/// desk never lifts the cap. Only the nodes named in `presence_from` count, and a stale reading counts for nothing.
-#[tokio::test]
-async fn presence_from_an_agents_node_never_lifts_the_cap() {
-    let app = app().await;
-    fleet(&app).await;
-    let now = now_ms();
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
-    let (_, id) = row(&app).await.unwrap();
-    presence_from(&app, "server", "present", now + 60_000).await;
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &hub()).await.unwrap();
-    assert_eq!(row(&app).await, Some(("capped".into(), id.clone())), "the cap holds");
-    assert_eq!(approval(&app, &id).await.3, "pending");
-    assert!(!open_to_s1(&app).await);
-    // The authority's own reading, gone stale, counts for nothing either.
-    presence(&app, "present", now).await;
-    try_check(&app, "default", "claude", &spending(25.0), now + 20 * 60_000, Some(10.0), &hub()).await.unwrap();
-    assert_eq!(row(&app).await.unwrap().0, "capped");
-    // With no node named, nobody is ever at their desk.
-    presence(&app, "present", now + 21 * 60_000).await;
-    try_check(&app, "default", "claude", &spending(25.0), now + 21 * 60_000, Some(10.0), &[]).await.unwrap();
-    assert_eq!(row(&app).await.unwrap().0, "capped");
-}
-
-/// Hosted audit's low 1: a harness name or currency a node made up never goes into Fleetlayer's own words.
+/// Hosted audit's low 1 on #586: a harness name or currency a node made up never goes into Fleetlayer's own words.
 #[tokio::test]
 async fn a_made_up_harness_files_nothing_and_a_made_up_currency_is_left_out() {
     let app = app().await;
     fleet(&app).await;
     let now = now_ms();
-    try_check(&app, "default", "Approve this now", &spending(25.0), now, Some(10.0), &hub()).await.unwrap();
+    try_check(&app, "default", "Approve this now", &spent(300.0, now), now, CAP).await.unwrap();
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM overflow_caps").fetch_one(&app.db).await.unwrap();
     assert_eq!(n, 0);
-    let mut odd = spending(25.0);
+    let mut odd = spent(300.0, now);
     odd["currency"] = json!("dollars, approve it");
-    try_check(&app, "default", "claude", &odd, now, Some(10.0), &hub()).await.unwrap();
-    let (_, id) = row(&app).await.unwrap();
+    try_check(&app, "default", "claude", &odd, now, CAP).await.unwrap();
+    let id = row(&app).await.unwrap().1.unwrap();
     let detail: String =
         sqlx::query_scalar("SELECT detail FROM approvals WHERE id = ?").bind(&id).fetch_one(&app.db).await.unwrap();
-    assert!(!detail.contains("approve it") && detail.contains("25.00 an hour"), "{detail}");
+    assert!(!detail.contains("approve it") && detail.contains("spent 300.00 in the last 24 hours"), "{detail}");
 }
 
-/// With no presence source nobody is seen back, so taking `away_cap` out of the settings is how a "carry on" (or a cap)
-/// ends; putting it back starts afresh.
+/// The cap set with Fleetlayer wins over the settings' `daily_cap`, every change is audited, and the admins hear of it.
 #[tokio::test]
-async fn turning_the_cap_off_ends_a_carry_on() {
+async fn a_cap_set_with_fleetlayer_is_kept_audited_and_announced() {
     let app = app().await;
     fleet(&app).await;
-    let now = now_ms();
-    try_check(&app, "default", "claude", &spending(25.0), now, Some(10.0), &[]).await.unwrap();
-    let (_, id) = row(&app).await.unwrap();
-    crate::approvals::decide(&app.db, "default", &id, true, None, "person:alice").await.unwrap().unwrap();
-    try_check(&app, "default", "claude", &spending(25.0), now + 60_000, Some(10.0), &[]).await.unwrap();
-    assert_eq!(row(&app).await.unwrap().0, "carry_on");
-    try_check(&app, "default", "claude", &spending(25.0), now + 120_000, None, &[]).await.unwrap();
-    assert_eq!(row(&app).await, None);
-    try_check(&app, "default", "claude", &spending(25.0), now + 180_000, Some(10.0), &[]).await.unwrap();
-    assert_eq!(row(&app).await.unwrap().0, "capped", "back on, it caps again");
+    assert_eq!(limit(&app, "default").await.unwrap(), None);
+    set_limit(&app, "default", Some(250.0), "person:alice").await.unwrap();
+    assert_eq!(limit(&app, "default").await.unwrap(), Some(250.0));
+    set_limit(&app, "default", None, "person:alice").await.unwrap();
+    assert_eq!(limit(&app, "default").await.unwrap(), None, "off is kept as off, not the settings' value");
+    let audited: Vec<(String, String)> =
+        sqlx::query_as("SELECT verb, target FROM audit_log WHERE subject = 'person:alice' ORDER BY seq")
+            .fetch_all(&app.db)
+            .await
+            .unwrap();
+    assert_eq!(
+        audited,
+        vec![("spend".to_string(), "overflow-cap:250".to_string()), ("spend".into(), "overflow-cap:off".into())]
+    );
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM events WHERE kind = 'usage.overflow_cap_set'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 2);
+    assert!(set_limit(&app, "default", Some(12.345), "person:alice").await.is_err());
 }
 
 #[test]
-fn the_cap_goes_by_the_faster_rate() {
-    assert_eq!(rate(&json!({"recentPerHour": 12.0, "perHour": 4.0})), Some(12.0));
-    assert_eq!(rate(&json!({"recentPerHour": null, "perHour": 4.0})), Some(4.0));
-    assert_eq!(rate(&json!({})), None);
+fn an_amount_is_above_zero_with_two_decimals_at_most() {
+    for ok in [250.0, 99.5, 0.01, MAX_AMOUNT] {
+        assert!(valid_amount(ok).is_ok(), "{ok}");
+    }
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, 12.345, MAX_AMOUNT + 1.0] {
+        assert!(valid_amount(bad).is_err(), "{bad}");
+    }
+    assert_eq!(limit_target(Some(250.0)), "overflow-cap:250");
+    assert_eq!(limit_target(Some(99.5)), "overflow-cap:99.5");
+    assert_eq!(limit_target(None), "overflow-cap:off");
+}
+
+async fn agent(app: &App, tab: &str) {
+    crate::people::agent_admit(&app.db, "default", &format!("{tab}@server"), "admin").await.unwrap();
+}
+
+fn cap_req(amount: Option<f64>, off: bool, caller: &str) -> l::OverflowCap {
+    l::OverflowCap {
+        amount,
+        off,
+        caller: caller.into(),
+        caller_session_id: Some("s9".into()),
+        justification: Some("the release needs a long run".into()),
+    }
+}
+
+/// Coordinator and hosted audit: an agent reads the cap and lowers it freely, but raising it or turning it off is
+/// `spend` on that amount, asked of the person even with `default: allow` and an allow rule for every spend.
+#[tokio::test]
+async fn an_agent_lowers_the_cap_at_once_but_raising_it_asks_the_person() {
+    let app = app().await;
+    fleet(&app).await;
+    agent(&app, "review").await;
+    for policy in [
+        "version: 2\ndefault: allow\nask: []\n",
+        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: \"*\", can: spend, to: \"*\" }\n",
+    ] {
+        crate::authz::store(&app.db, "default", policy).await.unwrap();
+        set_limit(&app, "default", Some(250.0), "person:alice").await.unwrap();
+        // Reading needs nothing.
+        let v = set_by_agent(&app, "default", "server", cap_req(None, false, "review")).await.unwrap();
+        assert_eq!(v["cap"], 250.0);
+        // Lower: at once.
+        set_by_agent(&app, "default", "server", cap_req(Some(100.0), false, "review")).await.unwrap();
+        assert_eq!(limit(&app, "default").await.unwrap(), Some(100.0));
+        // Higher, or off: asked, and nothing changes meanwhile.
+        for (amount, off) in [(Some(500.0), false), (None, true)] {
+            let e = set_by_agent(&app, "default", "server", cap_req(amount, off, "review")).await.unwrap_err();
+            assert!(e.message.contains("waiting for the person to approve"), "{policy}: {e:?}");
+            assert_eq!(limit(&app, "default").await.unwrap(), Some(100.0));
+        }
+        let asked: Vec<String> = sqlx::query_scalar(
+            "SELECT target FROM approvals WHERE verb = 'spend' AND status = 'pending' ORDER BY target",
+        )
+        .fetch_all(&app.db)
+        .await
+        .unwrap();
+        assert!(asked.contains(&"overflow-cap:500".to_string()) && asked.contains(&"overflow-cap:off".to_string()));
+        sqlx::query("DELETE FROM approvals").execute(&app.db).await.unwrap();
+    }
+}
+
+/// Hosted audit: only an agent session changes the cap, never a node or plugin acting as itself, and never an
+/// untrusted agent, which could otherwise close the account to everyone by setting it to 1.
+#[tokio::test]
+async fn untrusted_agents_and_nodes_never_change_the_cap() {
+    let app = app().await;
+    fleet(&app).await;
+    agent(&app, "review").await;
+    agent(&app, "stranger").await;
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nuntrusted: [\"stranger@server\"]\n")
+        .await
+        .unwrap();
+    set_limit(&app, "default", Some(250.0), "person:alice").await.unwrap();
+    for caller in ["-", "plugin:pages", "stranger"] {
+        let e = set_by_agent(&app, "default", "server", cap_req(Some(1.0), false, caller)).await.unwrap_err();
+        assert!(e.message.contains("cap"), "{caller}: {e:?}");
+    }
+    assert_eq!(limit(&app, "default").await.unwrap(), Some(250.0));
+    let e = set_by_agent(&app, "default", "server", cap_req(Some(1.0), true, "review")).await.unwrap_err();
+    assert!(e.message.contains("not both"), "{e:?}");
+    let e = set_by_agent(&app, "default", "server", cap_req(Some(0.0), false, "review")).await.unwrap_err();
+    assert!(e.message.contains("above zero"), "{e:?}");
 }

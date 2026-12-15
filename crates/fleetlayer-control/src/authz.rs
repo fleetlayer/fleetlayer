@@ -134,6 +134,9 @@ pub const LINK_METHODS: &[(&str, Option<&str>)] = &[
     (m::SESSION_TIER, Some("close")),
     // On is `spend` on the session, whoever asks; off its own freely, another's `close` (`overflow::set`).
     (m::SESSION_OVERFLOW, Some("spend")),
+    // Reading or lowering the cap freely (only an agent session, never an untrusted one); raising it or turning it off
+    // is `spend` on `overflow-cap:<amount>` (`overflow_cap::set_by_agent`).
+    (m::OVERFLOW_CAP, Some("spend")),
     (m::NOTIFY, None), // its own rules, for a person (notify::from_agent)
     (m::ICON, Some("close")),
     (m::TOOLS, None),

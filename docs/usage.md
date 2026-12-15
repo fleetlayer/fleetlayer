@@ -269,40 +269,48 @@ usage:
   your phone. `usage.overflow_ended` when it's held back again, and `usage.overflow_limit` once a month when it has used
   80% of its monthly limit.
 
-### A cap while you're away
+### A daily cap
 
-Sessions you chose could keep spending all night while you sleep. Set the most the overflow account may spend an hour
-while you're away from your desk, in its currency:
+A daily cap is the most the overflow account may spend in any 24 hours, in its currency. It always applies, day and
+night. An admin sets it on the Usage page ("Change cap" on the overflow account's card), or from the command line:
+
+```sh
+fleetlayer usage cap          # the cap, and what the account spent in the last 24 hours
+fleetlayer usage cap 250      # $250 per 24 hours
+fleetlayer usage cap off      # no cap
+```
+
+You can also start from a cap in the control plane's `control.yaml`:
 
 ```yaml
 usage:
   overflow:
-    away_cap: 20      # an hour; none by default
+    daily_cap: 250    # per 24 hours; none by default
 ```
 
-"Away" goes by the presence plugin (`docs/plugins/presence.md`): nobody among your fleet's admins reads as at their
-desk, which includes asleep at night. Name the machine its authority runs on, since only presence from there counts:
-any machine can report presence, and an agent mustn't be able to say you're back.
+Once someone sets the cap on the Usage page, the API or the command line, that value wins over `daily_cap`, and
+editing `daily_cap` changes nothing. `fleetlayer usage cap` and the Usage page show where the cap came from. Turning
+the cap off there is kept as off too.
 
-```yaml
-usage:
-  overflow:
-    away_cap: 20
-    presence_from: [hub]   # the machine the presence authority runs on
-```
+Changing the cap through the API (`POST /v1/usage/overflow-cap` with `{"amount": 250}`, or `null` for no cap) is for the
+organisation's admins. Raising it or turning it off from a browser needs your passkey from the last ten minutes;
+lowering it doesn't. An agent can read the cap and lower it with `fleetlayer usage cap`. Raising it or turning it off
+is `spend` on `overflow-cap:<amount>` (or `overflow-cap:off`), so you're asked in Needs you. That holds even under
+`default: allow`, unless an allow rule names `overflow-cap` itself. Untrusted agents can't change the cap at all.
+Every change is in the audit log, and your phone hears of it.
 
-Name a machine where no agents run as the presence authority's Unix user: any process of that user can report
-presence. With no machine named, or no fresh reading from one, Fleetlayer can't tell you're there, so the cap applies.
-Then nobody is ever seen back at the desk, so a "carry on", or a cap you never answer, lasts until you take `away_cap`
-out of the settings.
+What counts is the rise in what the account spent, from its own hub's readings, over the last 24 hours. When the
+monthly figure drops (a new month), the next reading counts in full. Once the cap is reached, the overflow account
+closes to every session and Needs you asks whether to carry on (your phone too). Approve, and the sessions you chose
+may spend another cap's worth today. Spending past that closes it again with a new question. Deny, or leave it, and
+they wait. It opens again by itself once the last 24 hours' spending falls under the cap, or when you raise the cap,
+and anything you allowed today ends then.
 
-Past the cap, the overflow account closes to every session, and Needs you asks whether to carry on (your phone too).
-Approve, and the sessions you chose carry on with no cap until you're back at your desk. Deny, or leave it, and they
-wait. Back at your desk, the cap lets go: the question goes away and the account opens again to the sessions you chose.
-The cap goes by the faster of the last half hour's rate and the last two hours'. A cap on one harness's overflow
-account closes overflow for every session, and any machine's usage readings count toward it, so a wrong reading can
-close it too: it errs toward not spending. Its events are `usage.overflow_capped`, `usage.overflow_carry_on` and
-`usage.overflow_uncapped`.
+If the account is in use but its spending hasn't been read for 30 minutes, it closes too, since Fleetlayer can't tell
+what it's spending. It opens again with the next reading. Your phone hears of that as well.
+
+Its events are `usage.overflow_capped`, `usage.overflow_carry_on`, `usage.overflow_uncapped`,
+`usage.overflow_unread` and `usage.overflow_cap_set`.
 
 ## How it's worked out
 

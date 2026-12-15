@@ -47,7 +47,7 @@ One line per account and node: its kind, account ID, node, time and data.
   <session> on`, asked of them each time): a session they didn't choose waits for a reset as before.
 - `claude.overflow_sessions` (key: the node's name, from `control-plane`): which of that node's sessions may use the
   overflow account (`{all, sessions}`). Only the control plane publishes it. `capped: true` (with no sessions) while
-  it's closed by its cap while the person is away (`usage.overflow.away_cap`).
+  it's closed by its daily cap (`fleetlayer usage cap`).
 - `claude.tokens`: running totals of the tokens this machine's sessions used per account and model since `since`.
   Rates, costs and when the accounts run out are worked out by the control plane (the dashboard's Usage page); to
   hear when they'll all run dry, subscribe to the `usage` channel (`usage.forecast`, then `usage.ok`).

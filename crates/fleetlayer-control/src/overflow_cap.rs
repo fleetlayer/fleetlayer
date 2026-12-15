@@ -1,62 +1,94 @@
-//! The overflow account's spending cap while the person is away (sc-12809, `docs/usage.md`, "A cap while you're
-//! away"). With `usage.overflow.away_cap` set, and nobody at their desk (no admin's presence reads `desk`: away,
-//! asleep, or no fresh reading), spending faster than the cap closes the overflow account to every session. The
-//! control plane then asks the admins whether to carry on: approving opens it again until someone's back at their
-//! desk; refusing, or no answer, keeps it closed until then. Back at the desk, the cap lets go and the question is
-//! withdrawn, since the person can see what's spending.
+//! The overflow account's daily spending cap (sc-12809, `docs/usage.md`, "A daily cap"). The cap is an amount per
+//! rolling 24 hours, in the account's currency, and it always applies. Once the last 24 hours' extra usage reaches it,
+//! the overflow account closes to every session and the tenant's admins are asked whether to allow another cap's worth
+//! today. It opens again by itself once the last 24 hours' spending falls back under the cap, and any allowance goes
+//! with that episode. An account that's in use but hasn't been read lately is closed too, since its spending can't be
+//! seen.
+//!
+//! The cap is the tenant's row in `overflow_cap_limit` once anyone has set it, and `usage.overflow.daily_cap` from the
+//! settings until then. A signed-in admin changes it on the dashboard (`POST /v1/usage/overflow-cap`); an agent with
+//! `fleetlayer usage cap` lowers it at once, but raising it or turning it off is `spend` on `overflow-cap:<amount>`,
+//! which asks the person ([`set_by_agent`]).
 //!
 //! One row per harness in `overflow_caps` while an episode lasts. Checked with the usage forecast
-//! ([`crate::usage::check_now`]), and at once when the question is decided.
+//! ([`crate::usage::check_now`]), when a question is decided, and when the cap changes.
 
+use fleetlayer_protocol::link as l;
+use fleetlayer_protocol::rpc::RpcError;
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::db::now_ms;
 use fleetlayer_protocol::ext::Event;
 
-/// The verb of the question: carrying on is spending the person's money.
+/// The verb of the questions: carrying on, or raising the cap, is spending the person's money.
 pub const VERB: &str = "spend";
-/// Who asks: the control plane's own usage check.
+/// Who asks to carry on past the cap: the control plane's own usage check.
 pub const WHO: &str = "fleetlayer";
+/// The target an agent's raise is decided on: `overflow-cap:<amount>`, or `overflow-cap:off`.
+pub const LIMIT_TARGET: &str = "overflow-cap";
 
-/// The question's target for a harness's overflow account.
+/// The largest cap anyone may set, in the account's currency: past it, a typo rather than a choice.
+pub const MAX_AMOUNT: f64 = 1_000_000.0;
+
+/// An account in use whose spending is older than this can't be seen, so it's closed until it's read again. The hub
+/// polls each account every few minutes.
+const UNREAD_AFTER_MS: i64 = 30 * 60_000;
+
+/// The question's target for carrying on past a harness's cap.
 pub fn target(harness: &str) -> String {
     format!("overflow:{harness}")
 }
 
-/// Whether the overflow account is closed by its cap: no session may use it.
-pub async fn capped(app: &App, tenant: &str) -> anyhow::Result<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM overflow_caps WHERE tenant = ? AND state = 'capped')")
-        .bind(tenant)
-        .fetch_one(&app.db)
-        .await?)
+/// The target an agent's change to `amount` (None: no cap) is decided on, the amount in it, so a yes to one amount
+/// never lets another through.
+pub fn limit_target(amount: Option<f64>) -> String {
+    match amount {
+        Some(a) => format!("{LIMIT_TARGET}:{}", plain_amount(a)),
+        None => format!("{LIMIT_TARGET}:off"),
+    }
 }
 
-/// A presence reading older than this says nothing: the presence authority refreshes every five minutes.
-const PRESENCE_STALE_MS: i64 = 15 * 60_000;
+/// An amount as written in a target or a message: no trailing zeros (`250`, `12.5`).
+pub fn plain_amount(a: f64) -> String {
+    let s = format!("{a:.2}");
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
 
-/// Whether one of the tenant's admins is at their desk, by a presence reading from one of the nodes the person named
-/// (`usage.overflow.presence_from`): readings from any other node are ignored, since every process of a node's Unix
-/// user can publish one, so an agent could otherwise lift the cap. With none named, nobody is ever at their desk.
-async fn someone_at_desk(app: &App, tenant: &str, from: &[String], now: i64) -> anyhow::Result<bool> {
-    let handles: Vec<String> = sqlx::query_scalar(
-        "SELECT handle FROM members WHERE tenant = ? AND role = 'admin' AND removed_at IS NULL ORDER BY handle",
+/// Whether `a` can be a cap: above zero, at most two decimal places, and no more than [`MAX_AMOUNT`].
+pub fn valid_amount(a: f64) -> Result<(), String> {
+    if !a.is_finite() || a <= 0.0 {
+        return Err(format!("{a} isn't an amount above zero (leave the cap out, or turn it off, for none)"));
+    }
+    if a > MAX_AMOUNT {
+        return Err(format!("{a} is more than {} a day", plain_amount(MAX_AMOUNT)));
+    }
+    if ((a * 100.0).round() - a * 100.0).abs() > 1e-6 {
+        return Err(format!("{a} has more than two decimal places"));
+    }
+    Ok(())
+}
+
+/// The tenant's cap: the one set with Fleetlayer, else the settings' `daily_cap`. None: no cap.
+pub async fn limit(app: &App, tenant: &str) -> anyhow::Result<Option<f64>> {
+    let row: Option<Option<f64>> = sqlx::query_scalar("SELECT amount FROM overflow_cap_limit WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_optional(&app.db)
+        .await?;
+    Ok(match row {
+        Some(set) => set,
+        None => crate::overflow::settings().daily_cap,
+    })
+}
+
+/// Whether the overflow account is closed by its cap, or because its spending can't be read: no session may use it.
+pub async fn capped(app: &App, tenant: &str) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM overflow_caps WHERE tenant = ? AND state IN ('capped', 'unread'))",
     )
     .bind(tenant)
-    .fetch_all(&app.db)
-    .await?;
-    let rows: Vec<(String, String, i64, String)> =
-        sqlx::query_as("SELECT key, node, at, data FROM readings WHERE tenant = ? AND kind = 'presence'")
-            .bind(tenant)
-            .fetch_all(&app.db)
-            .await?;
-    Ok(handles.iter().any(|h| {
-        rows.iter()
-            .filter(|(key, node, at, _)| key == h && from.contains(node) && now - at <= PRESENCE_STALE_MS)
-            .max_by_key(|r| r.2)
-            .and_then(|r| serde_json::from_str::<Value>(&r.3).ok())
-            .is_some_and(|d| d["state"] == "present")
-    }))
+    .fetch_one(&app.db)
+    .await?)
 }
 
 /// A harness's name as Fleetlayer would write it (`claude`, `codex`): a usage reading's kind names it, and any node can
@@ -70,24 +102,42 @@ fn currency(overflow: &Value) -> &str {
     overflow["currency"].as_str().filter(|c| c.len() == 3 && c.bytes().all(|b| b.is_ascii_uppercase())).unwrap_or("")
 }
 
-/// Check a harness's overflow account (`overflow`, its part of the usage trend) against the cap.
-pub async fn check(app: &App, tenant: &str, harness: &str, overflow: &Value, now: i64) {
-    let o = crate::overflow::settings();
-    if let Err(e) = try_check(app, tenant, harness, overflow, now, o.away_cap, &o.presence_from).await {
-        tracing::warn!(harness, "checking the overflow account's cap: {e:#}");
-    }
-}
-
-/// The spending rate the cap goes by: the faster of the last half hour's and the last two hours'.
-fn rate(overflow: &Value) -> Option<f64> {
-    [overflow["recentPerHour"].as_f64(), overflow["perHour"].as_f64()].into_iter().flatten().reduce(f64::max)
-}
-
 fn money(amount: f64, currency: &str) -> String {
     format!("{amount:.2} {currency}").trim_end().to_string()
 }
 
-/// [`check`] with the cap (`usage.overflow.away_cap`) given.
+/// Check a harness's overflow account (`overflow`, its part of the usage trend) against the cap.
+pub async fn check(app: &App, tenant: &str, harness: &str, overflow: &Value, now: i64) {
+    let checked = match limit(app, tenant).await {
+        Ok(cap) => try_check(app, tenant, harness, overflow, now, cap).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = checked {
+        tracing::warn!(harness, "checking the overflow account's cap: {e:#}");
+    }
+}
+
+/// The episode's row: its state, its open question and its allowance.
+type Episode = (String, Option<String>, f64);
+
+async fn episode(app: &App, tenant: &str, harness: &str) -> anyhow::Result<Option<Episode>> {
+    Ok(sqlx::query_as("SELECT state, approval, allowance FROM overflow_caps WHERE tenant = ? AND harness = ?")
+        .bind(tenant)
+        .bind(harness)
+        .fetch_optional(&app.db)
+        .await?)
+}
+
+async fn forget(app: &App, tenant: &str, harness: &str) -> anyhow::Result<()> {
+    sqlx::query("DELETE FROM overflow_caps WHERE tenant = ? AND harness = ?")
+        .bind(tenant)
+        .bind(harness)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+/// [`check`] with the cap given.
 async fn try_check(
     app: &App,
     tenant: &str,
@@ -95,111 +145,341 @@ async fn try_check(
     overflow: &Value,
     now: i64,
     cap: Option<f64>,
-    presence_from: &[String],
 ) -> anyhow::Result<()> {
     if !plain_harness(harness) {
         return Ok(());
     }
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT state, approval FROM overflow_caps WHERE tenant = ? AND harness = ?")
-            .bind(tenant)
-            .bind(harness)
-            .fetch_optional(&app.db)
-            .await?;
-    // Back at the desk, or the cap taken out of the settings: the episode ends.
-    let back = someone_at_desk(app, tenant, presence_from, now).await?;
-    if back || cap.is_none() {
-        let Some((state, approval)) = row else { return Ok(()) };
-        sqlx::query("DELETE FROM overflow_caps WHERE tenant = ? AND harness = ?")
-            .bind(tenant)
-            .bind(harness)
-            .execute(&app.db)
-            .await?;
-        if state == "capped" {
-            let by = if back { "fleetlayer (back at the desk)" } else { "fleetlayer (the cap was turned off)" };
-            crate::approvals::decide(&app.db, tenant, &approval, false, None, by).await?;
-            tell_nodes(app, tenant).await;
-            let why = if back { "You're back at your desk" } else { "The cap is turned off" };
-            let summary = format!("{why}, so the {harness} overflow account is open again to the sessions you chose.");
-            publish(app, tenant, "usage.overflow_uncapped", harness, summary, overflow).await;
-        }
-        return Ok(());
+    let row = episode(app, tenant, harness).await?;
+    let Some(cap) = cap else {
+        return end(app, tenant, harness, row, overflow).await;
+    };
+    let in_use = overflow["inUse"] == true;
+    let read_at = overflow["readAt"].as_str().and_then(|s| s.parse::<jiff::Timestamp>().ok());
+    if in_use && read_at.is_none_or(|t| now - t.as_millisecond() > UNREAD_AFTER_MS) {
+        return unread(app, tenant, harness, row, overflow, now).await;
     }
+    let spent = overflow["spentDay"].as_f64().unwrap_or(0.0);
+    let currency = currency(overflow);
     match row {
-        Some((state, approval)) if state == "capped" => {
-            let status: Option<String> = sqlx::query_scalar("SELECT status FROM approvals WHERE tenant = ? AND id = ?")
-                .bind(tenant)
-                .bind(&approval)
-                .fetch_optional(&app.db)
-                .await?;
-            if status.as_deref() == Some("approved") {
-                sqlx::query("UPDATE overflow_caps SET state = 'carry_on' WHERE tenant = ? AND harness = ?")
-                    .bind(tenant)
-                    .bind(harness)
-                    .execute(&app.db)
-                    .await?;
+        // Read again: as if no episode had started.
+        Some((state, _, _)) if state == "unread" => {
+            forget(app, tenant, harness).await?;
+            if in_use && spent >= cap {
+                close(app, tenant, harness, overflow, now, (spent, cap, 0.0)).await?;
+            } else {
                 tell_nodes(app, tenant).await;
                 let summary = format!(
-                    "You said carry on: the {harness} overflow account is open again to the sessions you chose, with no \
-                     cap until you're back at your desk."
+                    "The {harness} overflow account's spending is read again, so it's open to the sessions you chose."
+                );
+                publish(app, tenant, "usage.overflow_uncapped", harness, summary, overflow).await;
+            }
+        }
+        None => {
+            if in_use && spent >= cap {
+                close(app, tenant, harness, overflow, now, (spent, cap, 0.0)).await?;
+            }
+        }
+        Some((state, approval, allowance)) if state == "capped" => {
+            let approved = match &approval {
+                Some(id) => status(app, tenant, id).await?.as_deref() == Some("approved"),
+                None => false,
+            };
+            if approved {
+                let allowance = allowance + cap;
+                set_state(app, tenant, harness, "carry_on", allowance).await?;
+                tell_nodes(app, tenant).await;
+                let summary = format!(
+                    "You allowed another {} today: the {harness} overflow account is open again to the sessions you \
+                     chose, until it has spent {} in 24 hours.",
+                    money(cap, currency),
+                    money(cap + allowance, currency)
                 );
                 publish(app, tenant, "usage.overflow_carry_on", harness, summary, overflow).await;
+            } else if spent < cap + allowance {
+                // Under the cap again (time passed, or the cap went up): open, and the question goes.
+                if let Some(id) = &approval {
+                    withdraw(app, tenant, id, "fleetlayer (back under the cap)").await;
+                }
+                if allowance > 0.0 && spent >= cap {
+                    set_state(app, tenant, harness, "carry_on", allowance).await?;
+                } else {
+                    forget(app, tenant, harness).await?;
+                }
+                tell_nodes(app, tenant).await;
+                let summary = format!(
+                    "The {harness} overflow account's last 24 hours are under its cap again, so it's open to the \
+                     sessions you chose."
+                );
+                publish(app, tenant, "usage.overflow_uncapped", harness, summary, overflow).await;
             }
-            // Refused or not answered yet: it stays closed until they're back.
+            // Refused or not answered yet: it stays closed until the spending falls under the cap.
         }
-        // They said carry on: no new cap until they're back.
-        Some(_) => {}
-        None => {
-            let Some(cap) = cap else { return Ok(()) };
-            let Some(rate) = rate(overflow).filter(|r| *r > cap) else { return Ok(()) };
-            if overflow["inUse"] != true {
-                return Ok(());
+        Some((_, _, allowance)) => {
+            // Carrying on: back under the cap ends the episode and its allowance; past cap and allowance closes it
+            // again, with a new question.
+            if spent < cap {
+                forget(app, tenant, harness).await?;
+            } else if in_use && spent >= cap + allowance {
+                close(app, tenant, harness, overflow, now, (spent, cap, allowance)).await?;
             }
-            let currency = currency(overflow);
-            let id = format!("ap_{}", crate::db::new_id());
-            sqlx::query(
-                "INSERT OR IGNORE INTO overflow_caps (tenant, harness, state, approval, since)
-                 VALUES (?, ?, 'capped', ?, ?)",
-            )
-            .bind(tenant)
-            .bind(harness)
-            .bind(&id)
-            .bind(now)
-            .execute(&app.db)
-            .await?;
-            let spent = overflow["spent"].as_f64().map(|s| format!(" It has spent {} this month.", money(s, currency)));
-            let detail = format!(
-                "The {harness} overflow account was spending about {} an hour while you're away, over your cap of {} \
-                 an hour (usage.overflow.away_cap), so no session may use it now.{} Approve to let the sessions you \
-                 chose carry on until you're back at your desk. Deny, or leave it, to keep them waiting.",
-                money(rate, currency),
-                money(cap, currency),
-                spent.unwrap_or_default()
-            );
-            crate::approvals::file_own(app, tenant, &id, WHO, VERB, &target(harness), &detail).await?;
-            tell_nodes(app, tenant).await;
-            let summary = format!(
-                "The {harness} overflow account spent about {} an hour while you're away, over your cap of {}: it's \
-                 closed to every session until you say carry on, or you're back at your desk.",
-                money(rate, currency),
-                money(cap, currency)
-            );
-            publish(app, tenant, "usage.overflow_capped", harness, summary, overflow).await;
         }
     }
     Ok(())
 }
 
-/// The cap's question was just decided: act on it now, not at the next usage check.
+/// The account is in use but its spending hasn't been read lately: closed until it is, any question withdrawn.
+async fn unread(
+    app: &App,
+    tenant: &str,
+    harness: &str,
+    row: Option<Episode>,
+    overflow: &Value,
+    now: i64,
+) -> anyhow::Result<()> {
+    if row.as_ref().is_some_and(|r| r.0 == "unread") {
+        return Ok(());
+    }
+    if let Some((_, Some(approval), _)) = &row {
+        withdraw(app, tenant, approval, "fleetlayer (its spending can't be read)").await;
+    }
+    sqlx::query(
+        "INSERT INTO overflow_caps (tenant, harness, state, approval, allowance, since) VALUES (?, ?, 'unread', NULL, 0, ?)
+         ON CONFLICT (tenant, harness) DO UPDATE SET state = 'unread', approval = NULL, allowance = 0",
+    )
+    .bind(tenant)
+    .bind(harness)
+    .bind(now)
+    .execute(&app.db)
+    .await?;
+    tell_nodes(app, tenant).await;
+    let summary = format!(
+        "The {harness} overflow account's spending hasn't been read for over 30 minutes while it's in use, so it's \
+         closed to every session until it is. Check the machine that holds its sign-in."
+    );
+    publish(app, tenant, "usage.overflow_unread", harness, summary, overflow).await;
+    Ok(())
+}
+
+/// Close the overflow account past its cap and ask the admins: (spent in 24 hours, the cap, the allowance already
+/// given today).
+async fn close(
+    app: &App,
+    tenant: &str,
+    harness: &str,
+    overflow: &Value,
+    now: i64,
+    (spent, cap, allowance): (f64, f64, f64),
+) -> anyhow::Result<()> {
+    let currency = currency(overflow);
+    let id = format!("ap_{}", crate::db::new_id());
+    sqlx::query(
+        "INSERT INTO overflow_caps (tenant, harness, state, approval, allowance, since) VALUES (?, ?, 'capped', ?, ?, ?)
+         ON CONFLICT (tenant, harness) DO UPDATE SET state = 'capped', approval = excluded.approval",
+    )
+    .bind(tenant)
+    .bind(harness)
+    .bind(&id)
+    .bind(allowance)
+    .bind(now)
+    .execute(&app.db)
+    .await?;
+    let over = if allowance > 0.0 {
+        format!(
+            "your daily cap of {} and the {} more you allowed today",
+            money(cap, currency),
+            money(allowance, currency)
+        )
+    } else {
+        format!("your daily cap of {}", money(cap, currency))
+    };
+    let month = overflow["spent"].as_f64().map(|s| format!(" It has spent {} this month.", money(s, currency)));
+    let detail = format!(
+        "The {harness} overflow account spent {} in the last 24 hours, reaching {over}, so no session may use it now.{} \
+         Approve to let the sessions you chose spend another {} today. Deny, or leave it, to keep them waiting: it \
+         opens again by itself once the last 24 hours' spending falls under the cap.",
+        money(spent, currency),
+        month.unwrap_or_default(),
+        money(cap, currency)
+    );
+    crate::approvals::file_own(app, tenant, &id, WHO, VERB, &target(harness), &detail).await?;
+    tell_nodes(app, tenant).await;
+    let summary = format!(
+        "The {harness} overflow account spent {} in the last 24 hours, reaching {over}: it's closed to every session \
+         until you allow more, raise the cap, or the spending falls under it.",
+        money(spent, currency)
+    );
+    publish(app, tenant, "usage.overflow_capped", harness, summary, overflow).await;
+    Ok(())
+}
+
+/// End an episode: the cap was turned off.
+async fn end(app: &App, tenant: &str, harness: &str, row: Option<Episode>, overflow: &Value) -> anyhow::Result<()> {
+    let Some((state, approval, _)) = row else { return Ok(()) };
+    forget(app, tenant, harness).await?;
+    if let Some(id) = &approval {
+        withdraw(app, tenant, id, "fleetlayer (the cap was turned off)").await;
+    }
+    if state != "carry_on" {
+        tell_nodes(app, tenant).await;
+        let summary = format!(
+            "The cap is turned off, so the {harness} overflow account is open again to the sessions you chose."
+        );
+        publish(app, tenant, "usage.overflow_uncapped", harness, summary, overflow).await;
+    }
+    Ok(())
+}
+
+async fn set_state(app: &App, tenant: &str, harness: &str, state: &str, allowance: f64) -> anyhow::Result<()> {
+    sqlx::query("UPDATE overflow_caps SET state = ?, allowance = ? WHERE tenant = ? AND harness = ?")
+        .bind(state)
+        .bind(allowance)
+        .bind(tenant)
+        .bind(harness)
+        .execute(&app.db)
+        .await?;
+    Ok(())
+}
+
+async fn status(app: &App, tenant: &str, id: &str) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar("SELECT status FROM approvals WHERE tenant = ? AND id = ?")
+        .bind(tenant)
+        .bind(id)
+        .fetch_optional(&app.db)
+        .await?)
+}
+
+/// Withdraw a question nobody needs to answer now, if it's still open.
+async fn withdraw(app: &App, tenant: &str, id: &str, by: &str) {
+    if let Ok(Some(s)) = status(app, tenant, id).await
+        && s == "pending"
+        && let Err(e) = crate::approvals::decide(&app.db, tenant, id, false, None, by).await
+    {
+        tracing::warn!("withdrawing the overflow cap's question: {e:#}");
+    }
+}
+
+/// Check every harness's overflow account now: a question was decided, or the cap changed.
 pub async fn decided(app: &App, tenant: &str) {
     let now = now_ms();
     let trend = match crate::usage::current(app, tenant, now).await {
         Ok(t) => t,
-        Err(e) => return tracing::warn!("reading usage for a decided overflow cap: {e:#}"),
+        Err(e) => return tracing::warn!("reading usage for the overflow cap: {e:#}"),
     };
     for (harness, pool) in trend["fleets"].as_object().into_iter().flatten() {
         check(app, tenant, harness, &pool["overflow"], now).await;
     }
+}
+
+/// What `fleetlayer usage cap` and the dashboard show: the cap and each harness's last 24 hours.
+pub async fn shown(app: &App, tenant: &str) -> anyhow::Result<Value> {
+    let cap = limit(app, tenant).await?;
+    let set: Option<(String, i64)> = sqlx::query_as("SELECT set_by, set_at FROM overflow_cap_limit WHERE tenant = ?")
+        .bind(tenant)
+        .fetch_optional(&app.db)
+        .await?;
+    let trend = crate::usage::current(app, tenant, now_ms()).await?;
+    let mut accounts = vec![];
+    for (harness, pool) in trend["fleets"].as_object().into_iter().flatten() {
+        let o = &pool["overflow"];
+        if o.is_null() || !plain_harness(harness) {
+            continue;
+        }
+        let row = episode(app, tenant, harness).await?;
+        accounts.push(json!({
+            "harness": harness,
+            "email": o["email"],
+            "spentDay": o["spentDay"],
+            "currency": currency(o),
+            "inUse": o["inUse"],
+            "state": row.as_ref().map(|r| r.0.clone()),
+            "allowance": row.as_ref().map(|r| r.2),
+            "approval": row.as_ref().and_then(|r| r.1.clone()),
+        }));
+    }
+    Ok(json!({
+        "cap": cap,
+        "from": if set.is_some() { "set" } else { "settings" },
+        "setBy": set.as_ref().map(|s| s.0.clone()),
+        "setAt": set.as_ref().map(|s| jiff::Timestamp::from_millisecond(s.1).map(|t| t.to_string()).unwrap_or_default()),
+        "accounts": accounts,
+    }))
+}
+
+/// Set the tenant's cap to `amount` (None: no cap), as `by`, audited, with a notice to the admins and the accounts
+/// checked again at once. The caller has decided that `by` may.
+pub async fn set_limit(app: &App, tenant: &str, amount: Option<f64>, by: &str) -> anyhow::Result<Option<f64>> {
+    if let Some(a) = amount {
+        valid_amount(a).map_err(anyhow::Error::msg)?;
+    }
+    let before = limit(app, tenant).await?;
+    let entry = crate::audit::Entry {
+        decision: "changed".into(),
+        subject: by.into(),
+        verb: VERB.into(),
+        target: limit_target(amount),
+        reason: format!("the overflow account's daily cap, {} before", before.map_or("none".into(), plain_amount)),
+    };
+    // Written before the change: nothing changes that the log doesn't show.
+    app.audit.record(&app.db, tenant, entry).await?;
+    sqlx::query(
+        "INSERT INTO overflow_cap_limit (tenant, amount, set_by, set_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT (tenant) DO UPDATE SET amount = excluded.amount, set_by = excluded.set_by, set_at = excluded.set_at",
+    )
+    .bind(tenant)
+    .bind(amount)
+    .bind(by)
+    .bind(now_ms())
+    .execute(&app.db)
+    .await?;
+    let shown = |a: Option<f64>| a.map_or("no cap".to_string(), |a| format!("{} a day", plain_amount(a)));
+    let summary = format!("{by} changed the overflow account's cap from {} to {}.", shown(before), shown(amount));
+    let e = Event {
+        channel: crate::usage::CHANNEL.into(),
+        kind: "usage.overflow_cap_set".into(),
+        subject: None,
+        at: jiff::Timestamp::now(),
+        dedupe_key: Some(format!("usage.overflow_cap_set:{}", now_ms())),
+        summary,
+        body: json!({"before": before, "after": amount, "by": by}),
+    };
+    let _ = crate::route::publish(app, tenant, e, "fleetlayer usage cap").await;
+    decided(app, tenant).await;
+    Ok(before)
+}
+
+/// `link/overflow_cap` from `from_node`: an agent reads the cap, or changes it. Only a session of a node, and never an
+/// untrusted one, may change it. Lowering it applies at once; raising it, or turning it off, is `spend` on
+/// [`limit_target`] with the agent's why, which asks the person unless a rule of theirs names that very target.
+pub async fn set_by_agent(app: &App, tenant: &str, from_node: &str, r: l::OverflowCap) -> Result<Value, RpcError> {
+    let internal = RpcError::internal;
+    let amount = match (r.amount, r.off) {
+        (None, false) => return shown(app, tenant).await.map_err(internal),
+        (Some(_), true) => return Err(RpcError::invalid_params("give an amount or off, not both")),
+        (Some(a), false) => {
+            valid_amount(a).map_err(RpcError::invalid_params)?;
+            Some(a)
+        }
+        (None, true) => None,
+    };
+    let plain = !r.caller.is_empty() && r.caller != "-" && !r.caller.contains([':', '@']);
+    if !plain {
+        return Err(RpcError::refused("only an agent session changes the overflow account's cap"));
+    }
+    let caller = format!("{}@{from_node}", r.caller);
+    if crate::authz::untrusted(app, tenant, &caller).await {
+        return Err(RpcError::refused("an untrusted agent can't change the overflow account's cap"));
+    }
+    let before = limit(app, tenant).await.map_err(internal)?;
+    let raise = match (before, amount) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(b), Some(a)) => a > b,
+    };
+    if raise {
+        crate::authz::check_why(app, tenant, &caller, VERB, &limit_target(amount), r.justification.as_deref()).await?;
+    }
+    set_limit(app, tenant, amount, &caller).await.map_err(internal)?;
+    shown(app, tenant).await.map_err(internal)
 }
 
 /// Tell every node again which of its sessions may use the overflow account, now that the cap closed or opened it.
