@@ -2124,3 +2124,16 @@ document.addEventListener("keydown", (e) => {
   document.addEventListener("mouseover", local);
   document.addEventListener("focusin", local);
 })();
+
+// A form marked data-save-on-change (the overflow account's cap) saves only once one of its inputs changed from what it
+// showed. (Not data-dirty: Needs you's forms use that for a draft being typed.)
+(() => {
+  const sync = (form) => {
+    const changed = [...form.querySelectorAll("input:not([type=hidden])")].some((i) => i.value !== i.defaultValue);
+    form.querySelectorAll("button").forEach((b) => { b.disabled = !changed; });
+  };
+  const on = (e) => { const f = e.target.closest && e.target.closest("form[data-save-on-change]"); if (f) sync(f); };
+  document.addEventListener("input", on);
+  document.addEventListener("toggle", (e) => e.target.querySelectorAll && e.target.querySelectorAll("form[data-save-on-change]").forEach(sync), true);
+  document.querySelectorAll("form[data-save-on-change]").forEach(sync);
+})();

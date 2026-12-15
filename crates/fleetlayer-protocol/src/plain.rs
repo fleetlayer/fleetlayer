@@ -261,6 +261,13 @@ fn ask(verb: &str, to: &str) -> Vec<Part> {
             let whom = if part == "everyone" { vec![Part::Text(a::EVERYONE.into())] } else { machine(part) };
             fill(a::PROPOSE_INSTRUCTIONS, &[("whom", whom)])
         }
+        "spend" if to.starts_with("overflow:") => fill(a::KEEP_SPENDING, &[]),
+        "spend" if to == "overflow-cap:off" => fill(a::CAP_OFF, &[]),
+        // The amount is written by the control plane (`overflow_cap::limit_target`); anything else isn't shown as one.
+        "spend" if to.strip_prefix("overflow-cap:").is_some_and(|a| a.parse::<f64>().is_ok_and(f64::is_finite)) => {
+            let amount = to.strip_prefix("overflow-cap:").unwrap_or_default();
+            fill(a::RAISE_CAP, &[("amount", vec![Part::Text(amount.into())])])
+        }
         "connect" => fill(a::CONNECT, &[("host", vec![Part::Code(quoted(to.strip_prefix("host:").unwrap_or(to)))])]),
         other => fill(a::OTHER, &[("verb", vec![Part::Text(one_line(&other.replace('_', " ")))]), ("what", t)]),
     }
@@ -275,6 +282,9 @@ fn subject(who: &str, verb: &str, to: &str) -> Vec<Part> {
             to.strip_prefix("sync:").unwrap_or(to).rsplit_once('@').and_then(|(w, _)| w.split_once('/'))
     {
         return fill(subject::PLUGIN, &[("name", nm(plugin)), ("machine", principal_parts(who))]);
+    }
+    if who == "fleetlayer" && verb == "spend" && to.starts_with("overflow:") {
+        return fill(subject::OVERFLOW, &[]);
     }
     match who.strip_prefix("-@") {
         Some(node) => fill(subject::MACHINE, &[("machine", machine(node))]),
@@ -411,6 +421,28 @@ fn capitalised(mut parts: Vec<Part>) -> Vec<Part> {
 
 #[cfg(test)]
 mod tests {
+    /// The overflow account's cap asks in its own words: the account wants to keep spending, never "fleetlayer".
+    #[test]
+    fn the_overflow_caps_question_reads_as_the_account_asking() {
+        assert_eq!(
+            super::ask_line("fleetlayer", "spend", "overflow:claude"),
+            "The overflow account wants to spend more extra usage, past your daily cap"
+        );
+        assert_eq!(
+            super::plain_text(&super::ask_predicate_parts("spend", "overflow:claude")),
+            "Wants to spend more extra usage, past your daily cap"
+        );
+        // An agent asking to raise the cap names the amount, so a yes is to that amount.
+        assert_eq!(
+            super::plain_text(&super::ask_predicate_parts("spend", "overflow-cap:500")),
+            "Wants to raise the overflow account's daily cap to 500"
+        );
+        assert_eq!(
+            super::plain_text(&super::ask_predicate_parts("spend", "overflow-cap:off")),
+            "Wants to turn off the overflow account's daily cap"
+        );
+    }
+
     /// A 1Password reveal reads as which items, to run what, where and why: no set hash, no full paths.
     #[test]
     fn a_reveal_request_reads_as_items_command_folder_and_why() {

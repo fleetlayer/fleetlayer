@@ -23,10 +23,13 @@ pub const KIND: &str = "claude.overflow_sessions";
 pub const SOURCE: &str = "control-plane";
 
 /// `usage.overflow` in the control plane's settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Overflow {
     /// `sessions: all`: every session may carry on on the overflow account. Off (`none`) by default.
     pub all: bool,
+    /// `daily_cap`: the most it may spend in any 24 hours, in its currency, until someone changes the cap
+    /// ([`crate::overflow_cap`]). None by default.
+    pub daily_cap: Option<f64>,
 }
 
 static SETTINGS: OnceLock<Overflow> = OnceLock::new();
@@ -35,7 +38,7 @@ pub fn configure(o: Overflow) {
     let _ = SETTINGS.set(o);
 }
 
-fn settings() -> &'static Overflow {
+pub(crate) fn settings() -> &'static Overflow {
     SETTINGS.get_or_init(Overflow::default)
 }
 
@@ -58,6 +61,10 @@ pub async fn chosen(app: &App, tenant: &str) -> anyhow::Result<Chosen> {
         .bind(tenant)
         .fetch_all(&app.db)
         .await?;
+    // Over its daily cap, or not read lately: closed to every session.
+    if crate::overflow_cap::capped(app, tenant).await? {
+        return Ok(Chosen::default());
+    }
     Ok(Chosen { all: settings().all, sessions: rows.into_iter().collect() })
 }
 
@@ -87,7 +94,12 @@ async fn try_publish(app: &App, tenant: &str, node: &str) -> anyhow::Result<()> 
             .fetch_all(&app.db)
             .await?;
     let at = jiff::Timestamp::now();
-    let data = json!({"all": settings().all, "sessions": ids});
+    let capped = crate::overflow_cap::capped(app, tenant).await?;
+    let data = if capped {
+        json!({"all": false, "sessions": [], "capped": true})
+    } else {
+        json!({"all": settings().all, "sessions": ids})
+    };
     sqlx::query(
         "INSERT INTO readings (tenant, kind, key, node, at, data) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT (tenant, kind, key, node) DO UPDATE SET at = excluded.at, data = excluded.data",

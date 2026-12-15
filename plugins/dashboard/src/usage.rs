@@ -52,8 +52,8 @@ pub fn in_use(s: &Snapshot) -> bool {
 
 /// Usage over time and when each limit will be reached (`trend.rs`), first on the page. Nothing until the control plane
 /// has a history.
-fn trend(s: &Snapshot, _c: &Ctx) -> String {
-    crate::trend::section(s.usage_trend.as_ref())
+fn trend(s: &Snapshot, c: &Ctx) -> String {
+    crate::trend::section(s.usage_trend.as_ref()) + &crate::overflow_cap::card(s.usage_trend.as_ref(), c)
 }
 
 /// Under an account's allowances: its week over time, when it will run out, and its tokens and their API cost an hour.

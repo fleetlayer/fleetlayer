@@ -423,6 +423,16 @@ fleetlayer session overflow review@laptop on --why "Nathan asked to finish the r
 fleetlayer session overflow review@laptop off
 ```
 
+The overflow account closes to every session once it has spent its daily cap in the last 24 hours. Your session then
+waits like any other: the person decides on Needs you whether to carry on, so don't ask to turn it back on.
+`fleetlayer usage cap` shows the cap and what was spent. You may lower the cap. Raising it, or `off`, is `spend` and
+asks the person, so run it only when they asked for more, with `--why`:
+
+```sh
+fleetlayer usage cap
+fleetlayer usage cap 500 --why "Nathan asked to finish the release tonight"
+```
+
 To hand your work to another agent in your own tab (Codex when Claude runs low, or back), write a handoff note to a
 file and switch; then end your turn, and the switch happens once you're idle:
 

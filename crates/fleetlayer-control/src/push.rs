@@ -345,7 +345,18 @@ pub fn offer_question(tenant: &str, e: &Event) {
 fn wanted(e: &Event) -> bool {
     (e.channel == crate::status::CHANNEL && e.kind == "session.blocked")
         || (e.channel == "access" && e.kind == "access.ask")
+        || (e.channel == crate::usage::CHANNEL
+            && (e.kind == OVERFLOW_KIND || e.kind == UNREAD_KIND)
+            && e.subject.as_deref().is_some_and(crate::overflow_cap::plain_harness))
+        || (e.channel == crate::usage::CHANNEL && e.kind == CAP_SET_KIND)
 }
+
+/// The overflow account started spending extra usage (sc-12809): it's the person's money, so their phone hears of it.
+const OVERFLOW_KIND: &str = "usage.overflow";
+/// It's closed because its spending can't be read: the hub stopped reading it (sc-12809).
+const UNREAD_KIND: &str = "usage.overflow_unread";
+/// Someone changed its daily cap: an agent may lower it, so the person hears of every change (sc-12809).
+const CAP_SET_KIND: &str = "usage.overflow_cap_set";
 
 /// One notification, before it's sealed.
 #[derive(Debug, Clone, PartialEq)]
@@ -428,6 +439,14 @@ pub fn compose(e: &Event) -> Option<Note> {
                 count: None,
             })
         }
+        OVERFLOW_KIND | UNREAD_KIND | CAP_SET_KIND => Some(Note {
+            kind: "usage",
+            title: "Extra usage".into(),
+            body: clip(&e.summary, 300),
+            open: json!({}),
+            collapse: Some(format!("u{}", hex8(&format!("overflow/{}", e.subject.as_deref().unwrap_or_default())))),
+            count: None,
+        }),
         _ => None,
     }
 }
@@ -533,6 +552,11 @@ async fn concerns(app: &App, tenant: &str, person: &str, e: &Event) -> bool {
                 }
             }
         }
+        // The tenant's admins: they decide what the overflow account may spend.
+        OVERFLOW_KIND | UNREAD_KIND | CAP_SET_KIND => fleet
+            .tenant(tenant)
+            .and_then(|t| t.people.get(&handle))
+            .is_some_and(|p| p.id == person && p.role == "admin"),
         "access.ask" => {
             let route = crate::stepup::Route {
                 owner: b["owner"].as_str().map(str::to_string),

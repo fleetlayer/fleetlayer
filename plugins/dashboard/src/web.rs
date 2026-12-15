@@ -230,7 +230,7 @@ impl App {
     /// The viewer's sign-in session (the `sid` of the ID token verified when they signed in, kept server-side with
     /// their dashboard session), sent beside Fleetlayer-Person so a passkey counts only in that session. Never
     /// anything the browser sends.
-    fn acting_sid<'a>(&self, v: &'a Viewer) -> Option<&'a str> {
+    pub(crate) fn acting_sid<'a>(&self, v: &'a Viewer) -> Option<&'a str> {
         self.acting_as(v)?;
         v.person.as_ref().and_then(|p| p.sid.as_deref())
     }
@@ -280,7 +280,10 @@ impl App {
         match cached {
             Some(t) => mine.usage_trend = Some(t),
             None => match c.get_for("/v1/usage/trend?since=7d", person).await {
-                Ok(t) => {
+                Ok(mut t) => {
+                    if let Some(cap) = crate::overflow_cap::fetch(c, person).await {
+                        t[crate::overflow_cap::KEY] = cap;
+                    }
                     self.trends.lock().await.insert(key, (std::time::Instant::now(), t.clone()));
                     mine.usage_trend = Some(t);
                 }
@@ -290,6 +293,11 @@ impl App {
             },
         }
         Arc::new(mine)
+    }
+
+    /// Forget the usage trends read, after a change to what they show.
+    pub async fn forget_trends(&self) {
+        self.trends.lock().await.clear();
     }
 
     /// Needs you's Done list, newest first, as the viewer's own (asked as the person when the dashboard acts for them),
@@ -566,6 +574,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/sessions/new", get(page_new_session))
         .route("/_/sessions/start", post(start_session))
         .route("/_/people/{action}", post(people_change))
+        .route("/_/usage/cap", post(crate::overflow_cap::change))
         .route("/_/guests/{name}/decline", post(guest_decline))
         .route("/_/guests/{name}/promote", post(guest_promote))
         .route("/_/outside-agents/add", post(outside::add))
@@ -2449,12 +2458,12 @@ struct CsrfForm {
 
 /// Where to go back to after an action that went through: the page the form was on, when that's a page here, else
 /// Needs you, with `msg` as a green notice.
-fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
+pub(crate) fn back(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
     back_with(headers, from, "msg", msg)
 }
 
 /// The same, for an action that didn't go through: `msg` as a red notice, never a green tick (sc-12723).
-fn back_bad(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
+pub(crate) fn back_bad(headers: &HeaderMap, from: Option<&str>, msg: &str) -> Response {
     back_with(headers, from, "err", msg)
 }
 
@@ -2542,7 +2551,7 @@ fn notice_ok(headers: &HeaderMap, msg: &str, t: Option<&str>) -> bool {
     clippy::result_large_err,
     reason = "an axum Response as the error, built once per request and returned at once, never stored"
 )]
-async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
+pub(crate) async fn actor(app: &App, headers: &HeaderMap, csrf: &str) -> Result<Viewer, Response> {
     let v = viewer(app, headers, "/needs-you").await?;
     if !auth_eq(&v.csrf, csrf) {
         return Err(expired());
@@ -2597,7 +2606,7 @@ fn people_done(action: &str, f: &PeopleForm) -> String {
     }
 }
 
-fn failed_words(e: &Failed) -> String {
+pub(crate) fn failed_words(e: &Failed) -> String {
     match e {
         Failed::Refused(m) | Failed::Unauthorized(m) => format!("The control plane refused: {m}."),
         Failed::Missing(m) => format!("Nothing to do: {m}."),

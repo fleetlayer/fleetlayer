@@ -246,6 +246,9 @@ pub mod method {
     /// Node → control plane: let a session carry on on the overflow account once every other is spent, or stop it
     /// (`fleetlayer session overflow`; sc-12809). `SessionOverflow` → `SessionOverflowed`.
     pub const SESSION_OVERFLOW: &str = "link/session_overflow";
+    /// Node → control plane: read the overflow account's daily cap, or change it (`fleetlayer usage cap`; sc-12809).
+    /// `OverflowCap` → the cap and each account's last 24 hours (`overflow_cap::shown`).
+    pub const OVERFLOW_CAP: &str = "link/overflow_cap";
     pub const NOTIFY: &str = "link/notify";
     pub const ICON: &str = "link/icon";
     /// Control plane → node: close, answer, interrupt or type into one of its sessions for a caller. `SessionActServe` → `SessionActed`.
@@ -994,6 +997,24 @@ pub struct SessionOverflowed {
     pub on: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all: bool,
+}
+
+/// `link/overflow_cap`: with neither `amount` nor `off`, read the overflow account's daily cap. `amount` sets it (per
+/// 24 hours, in the account's currency) and `off` removes it. Lowering applies at once; raising it, or turning it off,
+/// is `spend` on `overflow-cap:<amount>` (or `:off`), asked of the person by default.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverflowCap {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off: bool,
+    /// As [`SessionTier`]'s.
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
 }
 
 /// A session asks for a tool on another node.

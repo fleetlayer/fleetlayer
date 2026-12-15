@@ -60,6 +60,7 @@ mod outside_agents;
 mod outside_inbox;
 mod outside_waiting;
 mod overflow;
+mod overflow_cap;
 mod pages;
 mod pair_asks;
 mod pairing;
@@ -1338,6 +1339,7 @@ async fn main() -> anyhow::Result<()> {
             }
             tokio::spawn(plane::run(app.clone()));
             tokio::spawn(push::run_key(app.clone()));
+            overflow_cap::start(app.clone());
             tokio::spawn(peers::run(app.clone()));
             tokio::spawn(peer_link::run_dialler(app.clone()));
             peer_msgs::reconcile(&app.db).await;
@@ -3223,6 +3225,7 @@ async fn serve(
         .route("/v1/people", get(api::get_people))
         .route("/v1/people/{action}", axum::routing::post(api::post_people))
         .merge(api::outside::routes())
+        .merge(api::overflow_cap::routes())
         .route("/v1/guests", get(api::get_guests))
         .route("/v1/guests/{name}/decline", axum::routing::post(api::post_guest_decline))
         .route("/v1/guests/{name}/promote", axum::routing::post(api::post_guest_promote))

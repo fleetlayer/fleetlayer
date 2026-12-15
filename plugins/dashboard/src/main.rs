@@ -38,6 +38,7 @@ mod managers;
 mod model;
 mod names;
 mod new_session;
+mod overflow_cap;
 mod panel;
 mod pictures;
 mod prompt;
@@ -392,7 +393,7 @@ const WAITING_HEADING: &str = "Sign-in isn't set up yet";
 /// Where `demo --frozen` pins the clock: 1 December 2026, 12:00 UTC.
 const FROZEN_AT: i64 = 1_796_126_400_000;
 
-const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--fleet full|one|none|unread] [--public] [--view-only] [--browser-keys]]";
+const USAGE: &str = "usage: fleetlayer-dashboard [serve <config.json> | demo [--listen <addr>] [--frozen] [--fleet full|one|none|unread|capped] [--public] [--view-only] [--browser-keys]]";
 
 /// `serve` with no file takes its settings (JSON) from this variable.
 const CONFIG_ENV: &str = "FLEETLAYER_DASHBOARD_CONFIG";

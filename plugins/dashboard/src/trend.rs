@@ -44,7 +44,15 @@ fn span(hours: f64) -> String {
 }
 
 fn dollars(x: f64) -> String {
-    if x >= 100.0 { format!("${x:.0}") } else { format!("${x:.2}") }
+    if x >= 1000.0 {
+        let whole = format!("{x:.0}");
+        let (head, tail) = whole.split_at(whole.len() - 3);
+        format!("${head},{tail}")
+    } else if x >= 100.0 {
+        format!("${x:.0}")
+    } else {
+        format!("${x:.2}")
+    }
 }
 
 /// "2.1M", "640k", "900".
@@ -155,7 +163,7 @@ fn chart(
 }
 
 /// The figures of one pool in a row of tiles, and its forecast in a sentence.
-fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
+fn pool_figures(harness: &str, f: &Value, now: i64, capped: Option<bool>) -> String {
     let mut tiles = vec![];
     let cap = f["capacity"].as_f64().unwrap_or(0.0);
     if cap > 0.0 {
@@ -183,15 +191,24 @@ fn pool_figures(harness: &str, f: &Value, now: i64) -> String {
         .map(|(v, l)| format!(r#"<div class="trend-tile"><b>{}</b><span>{}</span></div>"#, esc(v), esc(l)))
         .collect();
     let forecast = forecast_line(harness, f, now);
-    let overflow = overflow_line(f);
+    let overflow = overflow_line(f, capped);
     format!(r#"<div class="trend-tiles">{tiles}</div>{forecast}{overflow}"#)
 }
 
-/// The overflow account: who it is, and whether sessions are using it now (every subscription account spent).
-fn overflow_line(f: &Value) -> String {
+/// The overflow account: who it is, and whether sessions are using it now (every subscription account spent), or
+/// can't because its daily cap closed it (`capped`: Some, with whether this viewer may raise the cap).
+fn overflow_line(f: &Value, capped: Option<bool>) -> String {
     let o = &f["overflow"];
     let Some(who) = o["email"].as_str().or(o["account"].as_str()) else { return String::new() };
     let who = esc(who);
+    if let Some(may_raise) = capped
+        && o["inUse"] == true
+    {
+        let raise = if may_raise { r##" <a href="#use-overflow">Raise the cap</a>"## } else { "" };
+        return format!(
+            r#"<p class="trend-forecast is-warn">Every subscription is spent, and {who} has reached its daily cap.{raise}</p>"#
+        );
+    }
     // It can only spend with extra usage on and credit left: say so, or it's a backstop that isn't there.
     if o["ready"] == false {
         let why = match o["disabledReason"].as_str() {
@@ -216,9 +233,17 @@ fn overflow_line(f: &Value) -> String {
             r#"<p class="trend-forecast is-warn">Every subscription is spent: sessions are using {who}, the overflow account, which spends extra usage.{spend}{rate}{to}</p>"#
         )
     } else {
-        format!(
-            r#"<p class="trend-forecast">Overflow account: {who}, used only once every subscription is spent.{spend}</p>"#
-        )
+        // The overflow card says what the account is and its daily cap; this is only the month, named as such, so it
+        // isn't read as a second cap (the craftsman, 15 Dec).
+        match (money(&o["spent"]), money(&o["limit"])) {
+            (Some(s), Some(l)) => format!(
+                r#"<p class="trend-forecast">Extra usage on the overflow account this month: {s} of its {l} monthly limit.</p>"#
+            ),
+            (Some(s), None) => {
+                format!(r#"<p class="trend-forecast">Extra usage on the overflow account this month: {s}.</p>"#)
+            }
+            _ => String::new(),
+        }
     }
 }
 
@@ -294,7 +319,7 @@ pub fn section(t: Option<&Value>) -> String {
         body.push_str(&format!(
             r#"<div class="trend-pool"><h3>{}</h3>{}<div class="trend-charts">{charts}</div></div>"#,
             title_of(h),
-            pool_figures(h, f, now)
+            pool_figures(h, f, now, crate::overflow_cap::closed(t, h).then_some(crate::overflow_cap::shown(t)))
         ));
     }
     format!(
@@ -394,10 +419,15 @@ mod tests {
     fn the_overflow_account_has_its_line() {
         let mut t = sample();
         t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "inUse": false});
+        assert!(!section(Some(&t)).contains("overflow account"), "nothing spent: the card says the rest");
+        t["fleets"]["claude"]["overflow"]["spent"] = json!(410.0);
+        t["fleets"]["claude"]["overflow"]["limit"] = json!(1000.0);
         assert!(
             section(Some(&t))
-                .contains("Overflow account: spare@example.com, used only once every subscription is spent.")
+                .contains("Extra usage on the overflow account this month: $410 of its $1,000 monthly limit.")
         );
+        t["fleets"]["claude"]["overflow"]["spent"] = Value::Null;
+        t["fleets"]["claude"]["overflow"]["limit"] = Value::Null;
         t["fleets"]["claude"]["overflow"]["inUse"] = json!(true);
         assert!(section(Some(&t)).contains("sessions are using spare@example.com, the overflow account"));
         t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "inUse": true, "ready": true,
@@ -409,6 +439,14 @@ mod tests {
         t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "ready": false,
             "enabled": false, "disabledReason": "out_of_credits"});
         assert!(section(Some(&t)).contains("can't take over: it's out of credits"));
+        // Closed by its daily cap: everyone sees why, and only an admin, who's shown the cap, the way to raise it.
+        t["fleets"]["claude"]["overflow"] =
+            json!({"account": "u9", "email": "spare@example.com", "ready": true, "inUse": true, "capped": true});
+        let member = section(Some(&t));
+        assert!(member.contains("Every subscription is spent, and spare@example.com has reached its daily cap."));
+        assert!(!member.contains("Raise the cap"), "{member}");
+        t["overflowCap"] = json!({"cap": 250.0, "accounts": []});
+        assert!(section(Some(&t)).contains("Raise the cap"));
     }
 
     #[test]

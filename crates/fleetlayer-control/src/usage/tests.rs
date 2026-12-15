@@ -412,6 +412,32 @@ fn the_overflow_accounts_spend_is_read_from_its_extra_usage() {
     // Ten hours at $2 over the day's 24: about $0.83 an hour on average.
     assert!((o["avgPerHour"].as_f64().unwrap() - 0.83).abs() < 0.1, "{o}");
     assert!(o["toNextReset"].as_f64().unwrap() > 30.0, "{o}");
+    // The daily cap's figure: $20 in the last 24 hours, read just now (sc-12809).
+    assert!((o["spentDay"].as_f64().unwrap() - 20.0).abs() < 0.01, "{o}");
+    assert_eq!(o["readAt"], json!(iso(now)));
+    // Another node's figures for the same account never mix in: a drop between two nodes' readings would otherwise
+    // count as a new month (hosted audit).
+    let mut mixed = rows.clone();
+    for r in rows.iter().filter(|r| r.key == "o") {
+        let mut other = r.clone();
+        other.node = "laptop".into();
+        other.at += MIN;
+        other.data["extraUsage"]["used_credits"] = json!(5.0);
+        mixed.push(other);
+    }
+    let t = trend(&mixed, &[], &[], &names, now, now - DAY);
+    let o = &t["fleets"]["claude"]["overflow"];
+    assert!((o["spentDay"].as_f64().unwrap() - 20.0).abs() < 0.01, "{o}");
+    // A new month: the credits drop to 300 cents, which count in full.
+    let mut month = rows.clone();
+    let mut fresh = month.iter().rfind(|r| r.key == "o").unwrap().clone();
+    fresh.at = now;
+    fresh.data["extraUsage"]["used_credits"] = json!(300.0);
+    month.retain(|r| !(r.key == "o" && r.at == now));
+    month.push(fresh);
+    let t = trend(&month, &[], &[], &names, now, now - DAY);
+    let day = t["fleets"]["claude"]["overflow"]["spentDay"].as_f64().unwrap();
+    assert!((day - (20.0 - 2.0 / 12.0 + 3.0)).abs() < 0.05, "{day}");
     // Off, out of credits: not ready, and says why.
     let mut off = rows.clone();
     off.last_mut().unwrap().data["extraUsage"] = json!({"is_enabled": false, "disabled_reason": "out_of_credits",

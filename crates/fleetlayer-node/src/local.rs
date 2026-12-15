@@ -846,6 +846,25 @@ impl Local {
                 };
                 peer.request::<_, Value>(l::method::SESSION_TIER, &req).await
             }
+            // Boxed, so this rarely used call doesn't make every request's future bigger.
+            "node/overflow_cap" => {
+                Box::pin(async {
+                    let c = self
+                        .caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref())
+                        .await;
+                    let caller = crate::sessions::Session::wire_name(node, c.as_ref()).await?;
+                    let peer = node.link.peer_or_wait(&node.name).await?;
+                    let req = l::OverflowCap {
+                        amount: p["amount"].as_f64(),
+                        off: p["off"].as_bool().unwrap_or(false),
+                        caller,
+                        caller_session_id: c.as_ref().map(|s| s.session_id.clone()),
+                        justification: p["why"].as_str().map(str::to_string),
+                    };
+                    peer.request::<_, Value>(l::method::OVERFLOW_CAP, &req).await
+                })
+                .await
+            }
             "node/notify" | "node/icon" => {
                 let c =
                     self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;

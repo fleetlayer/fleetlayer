@@ -91,6 +91,9 @@ pub(crate) async fn scope_of(app: &App, headers: &HeaderMap) -> Option<Scope> {
 #[path = "api_outside.rs"]
 pub(crate) mod outside;
 
+#[path = "api_overflow_cap.rs"]
+pub(crate) mod overflow_cap;
+
 pub(crate) type ApiResult = Result<Json<Value>, (StatusCode, String)>;
 
 /// Who a read of the fleet or events is for (sc-7961).
@@ -1295,7 +1298,18 @@ pub async fn get_usage_trend(
         .collect();
     let names = crate::readings::latest(&app.db, DEFAULT_TENANT, &kinds).await.map_err(internal)?;
     let names = visible(&app, &headers, names).await.map_err(internal)?;
-    Ok(Json(crate::usage::trend(&back(usage), &back(tokens), &back(plans), &names, now, since)))
+    let mut t = crate::usage::trend(&back(usage), &back(tokens), &back(plans), &names, now, since);
+    // Whether the daily cap has closed each overflow account, so everyone's Usage page says why sessions wait (the cap
+    // and its spending are for admins: `/v1/usage/overflow-cap`).
+    if let Some(fleets) = t["fleets"].as_object_mut() {
+        for (harness, pool) in fleets.iter_mut() {
+            if pool["overflow"].is_object() {
+                let closed = crate::overflow_cap::closed(&app, DEFAULT_TENANT, harness).await.map_err(internal)?;
+                pool["overflow"]["capped"] = json!(closed);
+            }
+        }
+    }
+    Ok(Json(t))
 }
 
 /// Whose eyes readings are for: a token's (the admin token, a read token: all of them), a delegate token on its own
@@ -2534,6 +2548,7 @@ pub async fn healthz(
     degraded.extend(app.authz.file_errors.lock().unwrap_or_else(|e| e.into_inner()).values().cloned());
     degraded.extend(crate::revocation::problems(&app));
     degraded.extend(crate::push::problems());
+    degraded.extend(crate::overflow_cap::problems());
     degraded.extend(crate::streams::problems());
     degraded.extend(crate::outside_inbox::problems());
     degraded.extend(crate::outside_waiting::problems());

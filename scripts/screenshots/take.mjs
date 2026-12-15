@@ -1,7 +1,7 @@
 // Screenshots of the dashboard's main pages for VisualCI: `fleetlayer-dashboard demo --frozen` serves a made-up fleet
 // on a fixed clock, so two runs of the same commit are identical and a changed pixel means changed code.
 //
-//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none | fleet-unread]
+//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none | fleet-unread | fleet-capped]
 //
 // With `browser-keys`, against `demo --frozen --browser-keys`: a hosted plane's dashboard as its owner sees it, the page
 // that pairs a browser and the view-only pages signed in with a browser key (sc-9994).
@@ -74,6 +74,8 @@ const firstPages = {
   ],
   // A machine whose questions can't be read, nothing waiting (sc-12174): the line naming it, and grey squares.
   "fleet-unread": [["needs-you-unreadable", "/needs-you"]],
+  // Every subscription spent, and the overflow account closed by its daily cap (sc-12809).
+  "fleet-capped": [["usage-cap-closed", "/usage"]],
   "fleet-none": [
     ["first-none-overview", "/"],
     ["first-none-sessions", "/sessions"],
@@ -225,6 +227,18 @@ async function steadyShot(locator, path) {
     last = next;
   }
   writeFileSync(path, last);
+}
+
+// The overflow account's card with Change cap open (sc-12809): the amount, Save, and Turn the cap off.
+async function capEdit(page, theme, width) {
+  await page.goto(base + "/usage", { waitUntil: "networkidle" });
+  await page.evaluate(() => document.fonts.ready);
+  const card = page.locator("section.overflow-card");
+  await page.locator("#cap-edit > summary").click();
+  await card.scrollIntoViewIfNeeded();
+  await quiet(page);
+  await stillBox(page, card);
+  await steadyShot(card, `${out}/usage-cap-edit-${theme}-${width}.png`);
 }
 
 async function selectOpen(page, theme) {
@@ -570,6 +584,7 @@ try {
         await stillBox(page, rename);
         await steadyShot(rename, `${out}/session-rename-${theme}-${width}.png`);
         if (width === 1440) await selectOpen(page, theme);
+        await capEdit(page, theme, width);
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
       if (!browserKeys && !firstRun) await promptAnswered(page, theme, width);

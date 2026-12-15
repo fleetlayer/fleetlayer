@@ -1443,6 +1443,14 @@ impl Handler for FromNode {
                 let set = crate::overflow::set(app, tenant, &self.node, o);
                 answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
             }
+            l::method::OVERFLOW_CAP => {
+                let o: l::OverflowCap = params(p)?;
+                let (caller, id) = (o.caller.clone(), o.caller_session_id.clone());
+                // Boxed: it reads the whole usage trend, and inline that would make every request's future bigger, past
+                // what Cedar's checks deeper down have room for.
+                let set = Box::pin(crate::overflow_cap::set_by_agent(app, tenant, &self.node, o));
+                answer(&crate::authz::as_caller(&caller, &self.node, id.as_deref(), set).await?)
+            }
             l::method::NOTIFY => {
                 let n: l::NotifySettings = params(p)?;
                 let (caller, id) = (n.caller.clone(), n.caller_session_id.clone());

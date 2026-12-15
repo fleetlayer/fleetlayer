@@ -267,8 +267,60 @@ usage:
   was spent), `toNextReset` at the day's rate (or, before it's been used, the pool's API-equivalent rate), and `ready`:
   whether it can spend at all. The Usage page shows them, and warns when it can't take over (extra usage off, out of
   credits, or the monthly limit reached), since then it's no backstop.
-- **Events:** `usage.overflow` when sessions start spending on it (with the day's dollars an hour), `usage.overflow_ended`
-  when it's held back again, and `usage.overflow_limit` once a month when it has used 80% of its monthly limit.
+- **Events:** `usage.overflow` when sessions start spending on it (with the day's dollars an hour), which also reaches
+  your phone. `usage.overflow_ended` when it's held back again, and `usage.overflow_limit` once a month when it has used
+  80% of its monthly limit.
+
+### A daily cap
+
+A daily cap is the most the overflow account may spend in any 24 hours, in its currency. It always applies, day and
+night. An admin sets it on the Usage page ("Change cap" on the overflow account's card), or from the command line:
+
+```sh
+fleetlayer usage cap          # the cap, and what the account spent in the last 24 hours
+fleetlayer usage cap 250      # $250 per 24 hours
+fleetlayer usage cap off      # no cap
+```
+
+You can also start from a cap in the control plane's `control.yaml`:
+
+```yaml
+usage:
+  overflow:
+    daily_cap: 250    # per 24 hours; none by default
+```
+
+Once someone sets the cap on the Usage page, the API or the command line, that value wins over `daily_cap`, and
+editing `daily_cap` changes nothing. `fleetlayer usage cap` and the Usage page show where the cap came from. Turning
+the cap off there is kept as off too.
+
+Changing the cap through the API (`POST /v1/usage/overflow-cap` with `{"amount": 250}`, or `null` for no cap) is for the
+organisation's admins. Raising it or turning it off from a browser needs your passkey from the last ten minutes;
+lowering it doesn't. An agent can read the cap and lower it with `fleetlayer usage cap`. Raising it or turning it off
+is `spend` on `overflow-cap:<amount>` (or `overflow-cap:off`), so you're asked in Needs you. That holds even under
+`default: allow`, unless an allow rule names `overflow-cap` itself. Untrusted agents can't change the cap at all.
+Every change is in the audit log, and your phone hears of it.
+
+What counts is the rise in what the account spent, from its own hub's readings, over the last 24 hours. When the
+monthly figure drops (a new month), the next reading counts in full. Once the cap is reached, the overflow account
+closes: its subscription still works like any other account's, but no session carries on with it past its own limit,
+and Needs you asks whether to carry on (your phone too). Approve, and the sessions you chose
+may spend another cap's worth. Spending past that closes it again with a new question. Deny, or leave it, and they
+wait. It opens again by itself once the last 24 hours' spending falls under the cap, or when you raise the cap, and
+anything you allowed ends then.
+
+If the account is in use but its spending hasn't been read for 30 minutes, it closes too, since Fleetlayer can't tell
+what it's spending. It opens again with the next reading. The control plane checks this every five minutes, whether
+readings arrive or not, and `/healthz` reports it degraded if those checks stop. Your phone hears of that as well.
+
+Only the machine that runs the AI auth hub says which account is the overflow account. If a second machine sends that
+reading, Fleetlayer can't tell whose figures to count, so the account closes until only one machine has sent it for
+24 hours, and your phone hears which machines did.
+
+The cap is per overflow account. Only Claude has one today.
+
+Its events are `usage.overflow_capped`, `usage.overflow_carry_on`, `usage.overflow_uncapped`,
+`usage.overflow_unread` and `usage.overflow_cap_set`.
 
 ## How it's worked out
 

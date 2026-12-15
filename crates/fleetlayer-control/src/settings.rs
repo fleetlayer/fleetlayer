@@ -203,6 +203,9 @@ struct UsageFile {
 struct OverflowFile {
     /// `none` (the default) or `all`.
     sessions: Option<String>,
+    /// The most the overflow account may spend in any 24 hours, in its currency: the starting cap, until someone
+    /// changes it (`fleetlayer usage cap`, the dashboard's Usage page).
+    daily_cap: Option<f64>,
 }
 
 /// `usage.pause` (`docs/usage.md`, "Pausing").
@@ -411,8 +414,13 @@ impl Settings {
         let dashboard = address("dashboard", "the dashboard's", f.dashboard.as_deref())?;
         let (pause, overflow) = f.usage.map(|u| (u.pause, u.overflow)).unwrap_or_default();
         let pausing = pausing(pause)?;
+        let overflow = overflow.unwrap_or_default();
+        if let Some(cap) = overflow.daily_cap {
+            crate::overflow_cap::valid_amount(cap).map_err(|e| anyhow::anyhow!("usage.overflow.daily_cap: {e}"))?;
+        }
         let overflow = crate::overflow::Overflow {
-            all: match overflow.and_then(|o| o.sessions).as_deref().map(str::trim) {
+            daily_cap: overflow.daily_cap,
+            all: match overflow.sessions.as_deref().map(str::trim) {
                 None | Some("none") => false,
                 Some("all") => true,
                 Some(other) => anyhow::bail!(
@@ -800,6 +808,15 @@ mod tests {
         assert!(e.contains("isn't none or all"), "{e}");
         // The old per-tier list went with sc-12809: the choice is per session now.
         assert!(Settings::parse("usage:\n  pause:\n    overflow_spends: [2]\n").is_err());
+        assert_eq!(s.overflow.daily_cap, None, "no cap unless the person sets one");
+        let capped = Settings::parse("usage:\n  overflow:\n    sessions: all\n    daily_cap: 250\n").unwrap();
+        assert_eq!(capped.overflow.daily_cap, Some(250.0));
+        for bad in ["0", "-3", ".nan", "12.345", "100000000"] {
+            let e = Settings::parse(&format!("usage:\n  overflow:\n    daily_cap: {bad}\n")).unwrap_err().to_string();
+            assert!(e.contains("daily_cap"), "{bad}: {e}");
+        }
+        // The old hourly cap while away went before it shipped (sc-12809): the cap is per 24 hours, always.
+        assert!(Settings::parse("usage:\n  overflow:\n    away_cap: 15\n").is_err());
     }
 
     #[test]

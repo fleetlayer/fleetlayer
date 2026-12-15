@@ -42,6 +42,7 @@ const COMMANDS: &[(usize, &str, &str, bool)] = &[
     (2, "mcp", "Use a shared tool as this session's MCP server", false),
     (2, "secrets", "Run a command with the secrets this machine gets", false),
     (2, "readings", "The newest readings, such as Claude usage", false),
+    (2, "usage", "The overflow account's daily cap", false),
     (2, "subscriptions", "Every subscription in the fleet", false),
     (2, "watches", "This machine's sessions' watches", false),
     (2, "endpoints", "The webhook endpoints you may read", false),
