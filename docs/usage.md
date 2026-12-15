@@ -225,12 +225,13 @@ channel record each ask and switch.
 
 ## An overflow account
 
-One Claude account can be the **overflow account**: sessions move to it only once every other account is spent, and
-it pays for that with Claude's extra usage, up to the monthly limit you set on claude.ai. Turn extra usage on for the
+One Claude account can be the **overflow account**: the one with Claude's extra usage turned on. It's used like any
+other account while its own subscription has room. Once every account is spent, the sessions you chose carry on on it,
+paid with extra usage, up to the monthly limit you set on claude.ai. Turn extra usage on for the
 account there first, then choose it on the AI auth hub's page (its menu, "Use as overflow…"). Only one account is the
 overflow account at a time, and only you set it: it spends money.
 
-No session uses it until you choose which may. Choose one at a time:
+No session spends extra usage until you choose which may. Choose one at a time:
 
 ```sh
 fleetlayer session overflow review@laptop on    # may carry on on the overflow account once the rest are spent
@@ -251,11 +252,12 @@ usage:
 - **One decision for the fleet.** The hub, which polls every account, releases the overflow account once every other
   account is spent by the account rotator's own marks (98% of the week, or 90% of a 5-hour window), and holds it back
   again once any of them is 3 points clear of those (a reset). It publishes that as `claude.overflow`, and every
-  machine's rotator coordinator applies it. Held back, the account shows to rotators as being retired, so sessions
-  neither move to it nor stay on it. Released, it opens only to the sessions you chose: each machine hears its own
-  choice from the control plane (`claude.overflow_sessions`, which no node can publish), and its coordinator tells each
-  chosen session's rotator that the account has room whatever its own week says, since extra usage pays. Every other
-  session still sees it held back. A chosen session goes to it only when no other account has room.
+  machine's rotator coordinator applies it. Until then the account's own subscription counts like any other's: sessions
+  move to it, stay on it and switch to it by hand while it has room. Released, it opens past its own limit only to the
+  sessions you chose: each machine hears its own choice from the control plane (`claude.overflow_sessions`, which no
+  node can publish), and its coordinator tells each chosen session's rotator that the account has room whatever its
+  own week says, since extra usage pays. To every other session it's a spent account. A chosen session goes to it only
+  when no other account has room.
 - **The pool leaves it out.** The share of the week left (the Usage page, the forecast, pausing) counts only the
   subscriptions. Optional sessions pause at their thresholds as before, unless you chose them for the overflow account:
   those keep running on it while it's in use.

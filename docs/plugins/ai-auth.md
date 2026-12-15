@@ -108,9 +108,9 @@ node leaves that alone.
 - Kind `claude.overflow`, keyed `fleet`, from the hub: `{account, email, released}`, the account chosen as the
   overflow account on its page and whether every other account is spent (`released`), decided from its own polls at
   the rotator's marks ([An overflow account](../usage.md#an-overflow-account)). Every node's coordinator subscribes to
-  it and shows the account to rotators as `isRetiring` (plus `isOverflow`) while it's held back. Released, it's open
-  only to the sessions the person chose: their rotators' `GET /state?session=…` shows it with `overflowOpen` (room,
-  whatever its own week reads) and every other session's still as `isRetiring`. The hub's polls also pass on an
+  it and shows the account to rotators with `isOverflow`, as an ordinary account while its own subscription has room.
+  Released, it's open past its own limit only to the sessions the person chose: their rotators'
+  `GET /state?session=…` shows it with `overflowOpen` (room, whatever its own week reads). The hub's polls also pass on an
   account's extra usage as Claude reports it, as `extraUsage` in its `claude.usage` reading.
 - Kind `claude.overflow_sessions`, keyed by node name, from the control plane itself (`control-plane`): `{all,
   sessions: [<session ID>...]}`, which of that node's sessions may use the overflow account (`fleetlayer session

@@ -530,6 +530,18 @@ class AppModel(
     /** Plane root work, in the app's scope: leaving the page doesn't cancel a version on its way or lose its kit. */
     fun rootWork(work: suspend () -> Unit) = scope.launch { work() }
 
+    private var outside: Pair<Client<Transport>, OutsideAgentsState>? = null
+
+    /**
+     * The shown fleet's outside agents (sc-12803), one state for Settings' list and each agent's page, so a key just
+     * made or a change shows on both; null when no fleet is shown.
+     */
+    fun outsideAgents(): OutsideAgentsState? {
+        val client = client ?: return null
+        outside?.takeIf { it.first === client }?.let { return it.second }
+        return OutsideAgentsState(client).also { outside = client to it }
+    }
+
     /** The shown fleet's plane root ([PlaneRoots]); null when none is shown or this phone can't hold its key. */
     fun planeRoots(): PlaneRoots? {
         val client = client ?: return null

@@ -44,6 +44,9 @@ Each change goes in the audit log.
 
 A person who isn't an admin can have up to 10 outside agents.
 
+The phone app has the same under **Settings → Outside agents**. Tap an agent to read its answers, give it a new key or
+remove it.
+
 ### From the API
 
 The person an outside agent acts for can manage it from their own device, or through the dashboard, without the
