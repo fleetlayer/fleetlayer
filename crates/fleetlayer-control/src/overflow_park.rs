@@ -31,6 +31,9 @@ const LEAVE_FIVE_HOUR: f64 = 90.0;
 /// Past its own limit: what's used from here on is extra usage.
 const SPENT: f64 = 100.0;
 const DAY: i64 = 24 * 60 * 60 * 1000;
+/// The hub polls every account every five minutes: an account it hasn't read in this long isn't one it holds now
+/// (signed out, removed, a slot dropped), so it's no room, whatever its last reading's passed reset says.
+const FRESH: i64 = 20 * 60 * 1000;
 
 /// Why a session is parked, for its notice and the event.
 #[derive(Debug, Clone, PartialEq)]
@@ -76,7 +79,7 @@ pub async fn parks(
 ) -> anyhow::Result<BTreeMap<(String, String), Park>> {
     let rows: Vec<(String, String, String, i64, String)> = sqlx::query_as(
         "SELECT kind, key, node, at, data FROM readings WHERE tenant = ?
-         AND (kind LIKE '%.overflow' OR kind LIKE '%.usage' OR kind LIKE '%.sessions')",
+         AND (kind LIKE '%.overflow' OR kind LIKE '%.usage' OR kind LIKE '%.sessions' OR kind LIKE '%.token_health')",
     )
     .bind(tenant)
     .fetch_all(&app.db)
@@ -91,6 +94,7 @@ pub async fn parks(
     let mut out = BTreeMap::new();
     for h in harnesses {
         let (overflow, usage, sessions) = (format!("{h}.overflow"), format!("{h}.usage"), format!("{h}.sessions"));
+        let health = format!("{h}.token_health");
         // Every account a machine named as the overflow account in the last day, judged by that machine's own usage
         // readings. Any machine may send the kind: one naming no account, or another one, only adds what's parked.
         // (Two machines naming one at all closes it: the cap.)
@@ -103,7 +107,20 @@ pub async fn parks(
         for (hub, account) in named {
             let hubs = |r: &&Row| r.kind == usage && r.node == hub;
             let Some(own) = rows.iter().filter(hubs).find(|r| r.key == account) else { continue };
-            if !spending(&own.data, now) || rows.iter().filter(hubs).any(|r| r.key != account && room(&r.data, now)) {
+            // Room the rotator could move a session to: read by the hub lately, its token working and not limited by
+            // the hub's last check (hosted audit: an old reading's passed reset reads as empty for good).
+            let movable = |r: &&Row| {
+                r.key != account
+                    && r.at > now - FRESH
+                    && room(&r.data, now)
+                    && !rows.iter().any(|t| {
+                        t.kind == health
+                            && t.node == hub
+                            && t.key == r.key
+                            && (t.data["ok"] == false || t.data["limited"] == true)
+                    })
+            };
+            if !spending(&own.data, now) || rows.iter().filter(hubs).any(|r| movable(&r)) {
                 continue;
             }
             park_on(&rows, &sessions, account, h, capped, chosen, &mut out);

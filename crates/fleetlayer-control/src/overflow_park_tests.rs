@@ -149,3 +149,20 @@ async fn the_health_check_watches_parking_while_the_overflow_account_is_in_use()
     check(&app, now).await;
     assert!(crate::pausing::problems(&app.db).await.is_empty());
 }
+
+/// Hosted audit: an account the hub no longer reads (signed out, removed) isn't room, though its last reading's reset
+/// has passed; nor is one whose token fails or that the hub found limited.
+#[tokio::test]
+async fn an_old_or_broken_account_is_no_room() {
+    let app = app().await;
+    let now = now_ms();
+    fleet(&app, 100.0, 99.0, now).await;
+    let old = json!({"sevenDay": {"pct": 100.0, "resetsAt": iso(now - DAY)}, "source": "poll"});
+    reading(&app, "hub", "claude.usage", "gone", old, now - 3 * DAY).await;
+    week(&app, "hub", "broken", 5.0, now).await;
+    reading(&app, "hub", "claude.token_health", "broken", json!({"ok": false}), now).await;
+    week(&app, "hub", "limited", 5.0, now).await;
+    reading(&app, "hub", "claude.token_health", "limited", json!({"ok": true, "limited": true}), now).await;
+    check(&app, now).await;
+    assert_eq!(parked(&app).await, ["s1", "s2"]);
+}
