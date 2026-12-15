@@ -303,7 +303,8 @@ Every change is in the audit log, and your phone hears of it.
 
 What counts is the rise in what the account spent, from its own hub's readings, over the last 24 hours. When the
 monthly figure drops (a new month), the next reading counts in full. Once the cap is reached, the overflow account
-closes to every session and Needs you asks whether to carry on (your phone too). Approve, and the sessions you chose
+closes: its subscription still works like any other account's, but no session carries on with it past its own limit,
+and Needs you asks whether to carry on (your phone too). Approve, and the sessions you chose
 may spend another cap's worth. Spending past that closes it again with a new question. Deny, or leave it, and they
 wait. It opens again by itself once the last 24 hours' spending falls under the cap, or when you raise the cap, and
 anything you allowed ends then.

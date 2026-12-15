@@ -90,13 +90,8 @@ pub fn card(t: Option<&Value>, c: &Ctx) -> String {
                     )
                 })
                 .unwrap_or_default();
-            let raise = if c.can_act {
-                edit_form(Some(cap), cur, c, "Raise the cap", Some(cap * 2.0))
-            } else {
-                String::new()
-            };
             format!(
-                r#"<div class="notice is-warn" role="note"><div><p class="notice-text"><strong>Closed:</strong> spent {} in the last 24 hours, over your {} cap. It opens again by itself once the last 24 hours' spending drops under the cap.{more}</p>{raise}</div></div>"#,
+                r#"<div class="notice is-warn" role="note"><div><p class="notice-text"><strong>Closed:</strong> spent {} in the last 24 hours, over your {} cap. It opens again by itself once the last 24 hours' spending drops under the cap.{more}</p></div></div>"#,
                 money(spent, cur),
                 money(cap, cur)
             )
@@ -117,6 +112,7 @@ fn edit_form(now: Option<f64>, cur: &str, c: &Ctx, label: &str, prefill: Option<
     let value =
         prefill.map(|v| if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v:.2}") }).unwrap_or_default();
     let unit = if cur.is_empty() || cur == "USD" { "$".to_string() } else { esc(cur) };
+    let wide = if unit == "$" { "" } else { " is-code" };
     let off = if now.is_some() {
         format!(
             r#"<details class="cap-off"><summary>Turn the cap off</summary><div class="cap-confirm" role="alertdialog" aria-label="Turn the cap off?"><p><strong>Turn the cap off?</strong> Sessions on the overflow account can then spend extra usage without a limit.</p><form method="post" action="/_/usage/cap"><input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="off" value="1"><button class="btn btn-sm btn-danger">Turn off</button></form></div></details>"#,
@@ -125,10 +121,8 @@ fn edit_form(now: Option<f64>, cur: &str, c: &Ctx, label: &str, prefill: Option<
     } else {
         String::new()
     };
-    // Raising, the amount is already the suggestion: Save at once. Changing, only once the amount differs.
-    let (id, dirty) = if label == "Raise the cap" { ("cap-raise", "") } else { ("cap-edit", " data-save-on-change") };
     format!(
-        r#"<details class="cap-edit" id="{id}" data-keep><summary class="btn btn-sm">{label}</summary><form class="cap-form" method="post" action="/_/usage/cap"{dirty}><input type="hidden" name="csrf" value="{csrf}"><label class="cap-amount"><span>{unit}</span><input name="amount" inputmode="decimal" required pattern="[0-9]+([.][0-9]{{1,2}})?" value="{value}" aria-label="Cap per 24 hours"></label><span class="cap-unit">per 24 hours</span><button class="btn btn-sm btn-primary">Save</button></form>{off}</details>"#,
+        r#"<details class="cap-edit" id="cap-edit" data-keep><summary class="btn btn-sm">{label}</summary><form class="cap-form" method="post" action="/_/usage/cap" data-save-on-change><input type="hidden" name="csrf" value="{csrf}"><label class="cap-amount{wide}"><span aria-hidden="true">{unit}</span><input name="amount" inputmode="decimal" required pattern="[0-9]+([.][0-9]{{1,2}})?" value="{value}" aria-label="Cap per 24 hours"></label><span class="cap-unit">per 24 hours</span><button class="btn btn-sm btn-primary">Save</button></form>{off}</details>"#,
         csrf = esc(c.csrf),
     )
 }
@@ -231,11 +225,14 @@ mod tests {
     }
 
     #[test]
-    fn closed_it_says_why_and_offers_twice_the_cap() {
+    fn closed_it_says_why_and_points_to_needs_you() {
         let t = trend(Some("capped"), Some(250.0), 262.1);
         let html = card(Some(&t), &ctx(true));
         assert!(html.contains("spent $262.10 in the last 24 hours, over your $250 cap"), "{html}");
-        assert!(html.contains("Or allow $250 more in Needs you") && html.contains(r#"value="500""#), "{html}");
+        assert!(html.contains("Or allow $250 more in Needs you"), "{html}");
+        // One way to change the cap: the card's own Change cap, never a second form in the notice.
+        assert_eq!(html.matches("<form").count(), 2, "Change cap's form and turning it off: {html}");
+        assert!(!html.contains("Raise the cap"), "{html}");
         assert!(html.contains("cap-bar is-bad"), "{html}");
         assert!(closed(&t, "claude") && !closed(&t, "codex"));
         // A member sees no cap, but the trend still says the account is closed.

@@ -44,7 +44,15 @@ fn span(hours: f64) -> String {
 }
 
 fn dollars(x: f64) -> String {
-    if x >= 100.0 { format!("${x:.0}") } else { format!("${x:.2}") }
+    if x >= 1000.0 {
+        let whole = format!("{x:.0}");
+        let (head, tail) = whole.split_at(whole.len() - 3);
+        format!("${head},{tail}")
+    } else if x >= 100.0 {
+        format!("${x:.0}")
+    } else {
+        format!("${x:.2}")
+    }
 }
 
 /// "2.1M", "640k", "900".
@@ -225,9 +233,17 @@ fn overflow_line(f: &Value, capped: Option<bool>) -> String {
             r#"<p class="trend-forecast is-warn">Every subscription is spent: sessions are using {who}, the overflow account, which spends extra usage.{spend}{rate}{to}</p>"#
         )
     } else {
-        format!(
-            r#"<p class="trend-forecast">Overflow account: {who}, used only once every subscription is spent.{spend}</p>"#
-        )
+        // The overflow card says what the account is and its daily cap; this is only the month, named as such, so it
+        // isn't read as a second cap (the craftsman, 15 Dec).
+        match (money(&o["spent"]), money(&o["limit"])) {
+            (Some(s), Some(l)) => format!(
+                r#"<p class="trend-forecast">Extra usage on the overflow account this month: {s} of its {l} monthly limit.</p>"#
+            ),
+            (Some(s), None) => {
+                format!(r#"<p class="trend-forecast">Extra usage on the overflow account this month: {s}.</p>"#)
+            }
+            _ => String::new(),
+        }
     }
 }
 
@@ -403,10 +419,15 @@ mod tests {
     fn the_overflow_account_has_its_line() {
         let mut t = sample();
         t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "inUse": false});
+        assert!(!section(Some(&t)).contains("overflow account"), "nothing spent: the card says the rest");
+        t["fleets"]["claude"]["overflow"]["spent"] = json!(410.0);
+        t["fleets"]["claude"]["overflow"]["limit"] = json!(1000.0);
         assert!(
             section(Some(&t))
-                .contains("Overflow account: spare@example.com, used only once every subscription is spent.")
+                .contains("Extra usage on the overflow account this month: $410 of its $1,000 monthly limit.")
         );
+        t["fleets"]["claude"]["overflow"]["spent"] = Value::Null;
+        t["fleets"]["claude"]["overflow"]["limit"] = Value::Null;
         t["fleets"]["claude"]["overflow"]["inUse"] = json!(true);
         assert!(section(Some(&t)).contains("sessions are using spare@example.com, the overflow account"));
         t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "inUse": true, "ready": true,
