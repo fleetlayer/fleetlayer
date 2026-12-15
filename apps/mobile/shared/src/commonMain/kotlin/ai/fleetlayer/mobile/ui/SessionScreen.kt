@@ -18,6 +18,8 @@ import ai.fleetlayer.mobile.core.parseTime
 import ai.fleetlayer.mobile.core.statusMark
 import ai.fleetlayer.mobile.core.subagentOrder
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -566,11 +568,14 @@ private suspend fun LazyListState.scrollBy(by: Float) {
  */
 @Composable
 private fun JumpButton(shown: Boolean, modifier: Modifier, jump: () -> Unit) {
+    // The pictures of the app (`-frozen`) show it at once: one taken while it faded in caught it half-drawn (iPhone build
+    // 6427's composer-long, sc-12932).
+    val pictured = LocalModel.current.frozen
     AnimatedVisibility(
         shown,
         modifier.padding(bottom = 10.dp),
-        enter = fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f),
-        exit = fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.8f),
+        enter = if (pictured) EnterTransition.None else fadeIn(tween(150)) + scaleIn(tween(150), initialScale = 0.8f),
+        exit = if (pictured) ExitTransition.None else fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.8f),
     ) {
         Row(
             Modifier
