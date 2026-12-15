@@ -115,7 +115,10 @@ number when a signal ended it):
 fleetlayer lease run build-server --reason "release build" -- cargo build --release
 ```
 
-The lease is tied to `lease run`'s own process, so even a `kill -9` of it releases the slot within seconds. Options:
+The lease is tied to `lease run`'s own process, so even a `kill -9` of it releases the slot within seconds. Since it
+ends with the command, its limit is the kind's `max_ttl` rather than its `ttl` (a two-hour test run keeps its machine).
+If the command is still running near that limit, `lease run` warns on stderr 10 minutes before it, and again when the
+lease ends, since the command then runs without the lease. Options:
 `--reason` (default: the command), `--payload` (for a kind that takes one: a `per:` kind's lock names its thing,
 `--payload '{"repo":"acme/web"}'`), `--or <kind>`, `--ttl`, `--priority`, `--at`. For a lease that spans several commands, `acquire`
 and `release`:

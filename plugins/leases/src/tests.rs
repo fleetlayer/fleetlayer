@@ -2300,3 +2300,28 @@ fn a_busy_kind_names_who_holds_it_but_only_its_own_machines_reasons() {
     assert!(busy.contains("m@hers since") && busy.contains("b@laptop since") && busy.contains("my build"), "{busy}");
     assert!(!busy.contains("her private build"), "{busy}");
 }
+
+/// `lease run` asks for its kind's longest limit (sc-13055): a command tied to its process keeps the lease while it
+/// runs, up to `max_ttl`, where it used to lose it at `ttl` with the command still running. Without the ask, a lease
+/// gets the kind's `ttl` as before, and an explicit `--ttl` wins.
+#[test]
+fn lease_run_gets_the_kinds_longest_limit() {
+    let s =
+        settings::parse(&SETTINGS.replace("    ttl: 2h\n    idle: 30m", "    ttl: 2h\n    max_ttl: 6h\n    idle: 30m"))
+            .unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let tied = |ttl_max: bool, ttl: Option<SignedDuration>| Request {
+        tie: Some(Tie::Process { pid: 4242 }),
+        ttl_max,
+        ttl,
+        ..build("-@agents", false)
+    };
+    let expires = |e: &Engine, id: u64| e.get(id).and_then(|l| l.expires_at);
+    let (run, _) = e.acquire(&s, tied(true, None), t0()).unwrap();
+    assert_eq!(expires(&e, run), Some(t0() + mins(360)), "the kind's max_ttl");
+    let (plain, _) = e.acquire(&s, tied(false, None), t0()).unwrap();
+    assert_eq!(expires(&e, plain), Some(t0() + mins(120)), "the kind's ttl, as before");
+    e.release(&s, run, None, t0()).unwrap();
+    let (asked, _) = e.acquire(&s, tied(true, Some(mins(30))), t0()).unwrap();
+    assert_eq!(expires(&e, asked), Some(t0() + mins(30)), "an explicit --ttl wins");
+}

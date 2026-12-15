@@ -30,8 +30,10 @@ A kind that locks one named thing at a time (`fleetlayer lease list` shows it "p
 `--payload`, as JSON, on `lease run` as on `acquire`.
 
 `lease run` waits its turn, runs the command, and releases the slot when the command ends, however it ends (an error,
-Ctrl-C, a kill), passing its exit code through. It's the default for one-shot work: nothing to remember, and no slot
-left held after it (a held, unused slot holds up everyone behind it). Use `acquire` and `release` only when the lease
+Ctrl-C, a kill), passing its exit code through. Its lease lasts up to the kind's `max_ttl`, not its usual `ttl`, since
+it ends with the command anyway. If the command is still running near that limit, `lease run` warns on stderr 10
+minutes before, and again when the lease ends: from then on the command runs without it. It's the default for
+one-shot work: nothing to remember, and no slot left held after it (a held, unused slot holds up everyone behind it). Use `acquire` and `release` only when the lease
 must span several commands or outlive one:
 
 ```sh

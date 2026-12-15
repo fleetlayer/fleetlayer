@@ -1275,6 +1275,7 @@ impl Authority {
             tie,
             fallback_pid: pid,
             ttl: dur("ttl")?,
+            ttl_max: args["ttlMax"].as_bool().unwrap_or(false),
             idle: dur("idle")?,
             wait,
             request_key: args["requestKey"].as_str().map(str::to_string),

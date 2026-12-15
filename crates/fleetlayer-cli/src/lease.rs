@@ -153,7 +153,8 @@ pub enum LeaseCommand {
         /// For a pool: leave out this member (repeat for more), such as a build machine this caller can't use.
         #[arg(long = "exclude", value_name = "MEMBER")]
         exclude: Vec<String>,
-        /// Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's ttl).
+        /// Its limit: 30m, 2h (at most the kind's max_ttl; default the kind's max_ttl, since the lease ends when the
+        /// command does).
         #[arg(long)]
         ttl: Option<String>,
         /// Go ahead of everyone waiting (never ahead of a holder), for work someone is waiting on (a deploy). Only
@@ -247,9 +248,13 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             });
             // Tied to this process: if it's killed outright, the keeper releases the lease when it's gone.
             let me = std::process::id();
+            // With no --ttl, the kind's longest limit (sc-13055): the lease ends when the command does, so the limit
+            // only cuts off a command still running, and a two-hour test run shouldn't lose its machine at the
+            // kind's usual ttl. An authority that doesn't know ttlMax gives the kind's ttl.
+            let ttl_max = ttl.is_none();
             let args = json!({"kind": kind, "reason": reason, "payload": payload, "wait": true, "ttl": ttl,
-                "idle": Value::Null, "tie": "process", "pid": me, "or": or, "exclude": exclude,
-                "requestKey": request_key(), "priority": priority});
+                "ttlMax": ttl_max, "idle": Value::Null, "tie": "process", "pid": me, "or": or,
+                "exclude": exclude, "requestKey": request_key(), "priority": priority});
             // The script that ran this (on-dev sets $FLEETLAYER_LEASE_PID to itself): killed while this waits, it
             // leaves this process behind, and the request would stay in line and later run a build nobody wants.
             let script = std::env::var("FLEETLAYER_LEASE_PID")
@@ -271,7 +276,13 @@ pub async fn run(socket: &Path, command: LeaseCommand, as_json: bool) -> anyhow:
             env.extend(lease["pool"].as_str().map(|p| ("FLEETLAYER_LEASE_POOL", p.to_string())));
             // Its fencing number, for a command that writes something the lease guards (`lease check`, sc-9592).
             env.extend(lease["fence"].as_u64().map(|f| ("FLEETLAYER_LEASE_FENCE", f.to_string())));
+            // Said on stderr before the lease's limit, and when it passes with the command still running.
+            let ends = lease["expiresAt"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok());
+            let warn = ends.map(|end| tokio::spawn(limit_warnings(id, end, command[0].clone())));
             let code = run_holding(&command, &env).await;
+            if let Some(w) = warn {
+                w.abort();
+            }
             let release = call(socket, &target, "release", json!({"id": id}), false);
             if let Err(e) = tokio::time::timeout(Duration::from_secs(10), release)
                 .await
@@ -481,6 +492,40 @@ async fn take(
 /// Run `command` to its end and give its exit code: the shell's convention, 128 + the signal, when a signal ended it.
 /// A Ctrl-C, SIGTERM or SIGHUP to this process goes on to the command, and this waits for it to end, so the lease is
 /// released only once the work has stopped.
+/// How long before a `lease run` lease's limit its command's owner hears that it's coming.
+const LIMIT_WARNING: Duration = Duration::from_secs(10 * 60);
+
+/// What `lease run` says on stderr while its command outlives the lease: ten minutes before the limit (when the lease
+/// was longer than twice that), then once the lease has ended, so the command's owner knows it now runs unleased.
+async fn limit_warnings(id: u64, end: jiff::Timestamp, program: String) {
+    let left = |now: jiff::Timestamp| {
+        Duration::from_millis(u64::try_from(end.as_millisecond() - now.as_millisecond()).unwrap_or(0))
+    };
+    let at = end.strftime("%H:%M UTC").to_string();
+    let first = left(jiff::Timestamp::now());
+    if first > 2 * LIMIT_WARNING {
+        tokio::time::sleep(first - LIMIT_WARNING).await;
+        eprintln!("{}", limit_text(id, &at, &program, false));
+    }
+    tokio::time::sleep(left(jiff::Timestamp::now())).await;
+    eprintln!("{}", limit_text(id, &at, &program, true));
+}
+
+/// The warning before a `lease run` lease's limit, or the notice once it has passed.
+fn limit_text(id: u64, at: &str, program: &str, ended: bool) -> String {
+    if ended {
+        format!(
+            "fleetlayer: lease #{id} ended at {at}, at its limit. {program} is still running, now without the lease, \
+             so another holder may be given the same machine."
+        )
+    } else {
+        format!(
+            "fleetlayer: lease #{id} ends at {at}, in 10 minutes, at its limit. {program} keeps running after that, \
+             but without the lease."
+        )
+    }
+}
+
 async fn run_holding(command: &[String], env: &[(&str, String)]) -> i32 {
     use std::os::unix::process::ExitStatusExt;
     use tokio::signal::unix::{SignalKind, signal};
@@ -1201,6 +1246,18 @@ fn list_text(v: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// `lease run`'s words before and at its limit name the lease, the time and the program (sc-13055).
+    #[test]
+    fn lease_run_says_when_its_lease_ends_with_the_command_still_running() {
+        let soon = super::limit_text(78229, "08:24 UTC", "scripts/on-dev", false);
+        assert_eq!(
+            soon,
+            "fleetlayer: lease #78229 ends at 08:24 UTC, in 10 minutes, at its limit. scripts/on-dev keeps running after that, but without the lease."
+        );
+        let gone = super::limit_text(78229, "08:24 UTC", "scripts/on-dev", true);
+        assert!(gone.contains("ended at 08:24 UTC") && gone.contains("now without the lease"), "{gone}");
+    }
+
     use super::*;
 
     /// `lease run`'s command: its exit code passes through, a signal's as 128 + the signal, a missing program as 127.
