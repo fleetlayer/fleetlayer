@@ -1,1 +1,0 @@
-- **A Codex account out of usage no longer fails the AI auth hub's heartbeat.** "You've hit your usage limit … try again at …" means the sign-in still works and the limit ends by itself, so the hub's check leaves it out. A real sign-in failure still counts.

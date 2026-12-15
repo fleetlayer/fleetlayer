@@ -1,5 +1,5 @@
 {
-  "from": "v0.4.32",
+  "from": "v0.4.33",
   "messages": {
     "NodeMeta": {
       "$defs": {
@@ -611,6 +611,13 @@
               "description": "A session the node starts or resumes gets Fleetlayer's MCP tools.",
               "type": "boolean"
             },
+            "missingPlugin": {
+              "description": "Set when the node has no plugin for this session's harness, though Fleetlayer has one: why its transcript,\nmessages and approvals can't reach Fleetlayer, and how to fix it, in words to show as they are.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "model": {
               "anyOf": [
                 {
@@ -643,6 +650,10 @@
                 }
               ],
               "description": "The agent queues what's typed while it works and the harness plugin reports it (`meta.queued`)."
+            },
+            "rename": {
+              "description": "Its tab can be renamed (`POST /v1/sessions/rename`): its session manager renames tabs.",
+              "type": "boolean"
             },
             "say": {
               "anyOf": [
@@ -714,6 +725,10 @@
                 "type": "string"
               },
               "type": "array"
+            },
+            "rename": {
+              "description": "It renames a session's tab when asked (`SESSION_RENAME`), and its sessions' names follow their tabs.",
+              "type": "boolean"
             },
             "terminal": {
               "default": false,
