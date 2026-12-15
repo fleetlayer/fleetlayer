@@ -1244,31 +1244,31 @@ async fn each_account_lists_the_sessions_on_it_even_when_there_are_none() {
 }
 
 #[tokio::test]
-async fn the_overflow_account_is_held_back_from_rotators_until_the_hub_releases_it() {
+async fn the_overflow_account_is_an_ordinary_account_until_its_own_limit() {
     let w = World::new();
     let c = borrowed(&w).await;
     let before = c.state().accounts.len();
     let r = ext_reading(json!({"account": "uuid-3", "released": false}));
     super::take_readings(&c, "laptop", &[r]);
     let three = account(&c, "3");
-    assert!(three.is_retiring && three.is_overflow, "held back: rotators neither move to it nor stay on it");
+    assert!(!three.is_retiring && three.is_overflow, "never held back: it's used like any other account");
     assert!(!account(&c, "2").is_retiring);
     super::take_readings(&c, "laptop", &[ext_reading(json!({"account": "uuid-3", "released": true}))]);
     let three = account(&c, "3");
     assert!(
-        three.is_retiring && three.is_overflow && !three.overflow_open,
-        "released, but no session was chosen for it"
+        !three.is_retiring && three.is_overflow && !three.overflow_open,
+        "released, but no session was chosen to spend extra usage on it"
     );
-    // No overflow account any more: nothing held back.
+    // No overflow account any more.
     super::take_readings(&c, "laptop", &[ext_reading(json!({"account": null, "released": false}))]);
     assert!(!account(&c, "3").is_retiring && !account(&c, "3").is_overflow);
-    // Held back only ever as overflow: it isn't removed like a retiring account.
+    // It isn't removed like a retiring account.
     assert_eq!(c.state().accounts.len(), before);
 }
 
-/// sc-12809: released, the overflow account opens only to the sessions the person chose (this node's
-/// `claude.overflow_sessions`), and comes after every other account with room; every other session still sees it
-/// held back.
+/// sc-12809: past its own limit, the released overflow account opens only to the sessions the person chose (this
+/// node's `claude.overflow_sessions`), and comes after every other account with room; to every other session it's a
+/// spent account like any other.
 #[tokio::test]
 async fn the_released_overflow_account_opens_only_to_the_sessions_the_person_chose() {
     let w = World::new();
@@ -1281,7 +1281,8 @@ async fn the_released_overflow_account_opens_only_to_the_sessions_the_person_cho
     c.borrow_reading("uuid-2", reading(Some(0.0), Some(99.0), t), super::ReadingSource::Borrowed);
     c.borrow_reading("uuid-3", reading(Some(0.0), Some(99.0), t), super::ReadingSource::Borrowed);
     super::take_readings(&c, "laptop", &[ext_reading(json!({"account": "uuid-3", "released": true}))]);
-    assert!(three_for(&c, "s-chosen:41").is_retiring, "nobody chosen yet");
+    assert!(!three_for(&c, "s-chosen:41").overflow_open, "nobody chosen yet");
+    assert_ne!(c.pick(Some("s-chosen"), None).await.map(|p| p.id).ok().as_deref(), Some("3"), "spent, and not open");
     // The control plane's choice for this node: one session. Another node's reading is ignored here.
     let from = |source: &str, node: &str, data: Value| fleetlayer_protocol::ext::Reading {
         kind: crate::overflow::SESSIONS_KIND.into(),
@@ -1292,14 +1293,14 @@ async fn the_released_overflow_account_opens_only_to_the_sessions_the_person_cho
     };
     let chosen = |node: &str, data: Value| from("control-plane", node, data);
     super::take_readings(&c, "laptop", &[chosen("box", json!({"all": true}))]);
-    assert!(three_for(&c, "s-chosen:41").is_retiring, "another node's choice");
+    assert!(!three_for(&c, "s-chosen:41").overflow_open, "another node's choice");
     super::take_readings(&c, "laptop", &[from("laptop", "laptop", json!({"all": true}))]);
-    assert!(three_for(&c, "s-chosen:41").is_retiring, "a node's own word, which the control plane never passes on");
+    assert!(!three_for(&c, "s-chosen:41").overflow_open, "a node's own word, which the control plane never passes on");
     super::take_readings(&c, "laptop", &[chosen("laptop", json!({"all": false, "sessions": ["s-chosen"]}))]);
     let open = three_for(&c, "s-chosen:41");
     assert!(open.overflow_open && !open.is_retiring && open.is_overflow, "open to the chosen session, by its ID");
     let other = three_for(&c, "s-other:42");
-    assert!(other.is_retiring && !other.overflow_open, "held back from the rest");
+    assert!(!other.is_retiring && !other.overflow_open, "closed to the rest past its limit");
     assert!(!account(&c, "3").overflow_open, "and from a caller that names no session");
     // A chosen session stuck on the usage-limit menu, or starting, gets it; another gets nothing.
     assert_eq!(c.pick(Some("s-chosen"), None).await.expect("the overflow account").id, "3");
@@ -1316,7 +1317,7 @@ async fn the_released_overflow_account_opens_only_to_the_sessions_the_person_cho
     assert!(three_for(&c, "s-other:42").overflow_open);
     // Held back again by the hub: closed to everyone.
     super::take_readings(&c, "laptop", &[ext_reading(json!({"account": "uuid-3", "released": false}))]);
-    assert!(three_for(&c, "s-chosen:41").is_retiring && !three_for(&c, "s-chosen:41").overflow_open);
+    assert!(!three_for(&c, "s-chosen:41").is_retiring && !three_for(&c, "s-chosen:41").overflow_open);
 }
 
 fn ext_reading(data: Value) -> fleetlayer_protocol::ext::Reading {
@@ -1358,7 +1359,7 @@ async fn a_session_starts_on_the_account_with_the_most_room_never_a_full_one() {
 }
 
 #[tokio::test]
-async fn an_account_that_cant_sign_in_or_is_held_back_is_never_chosen() {
+async fn an_account_that_cant_sign_in_is_never_chosen_and_the_overflow_account_is_ordinary() {
     let w = World::new();
     let c = borrowed(&w).await;
     let t = w.now();
@@ -1368,7 +1369,7 @@ async fn an_account_that_cant_sign_in_or_is_held_back_is_never_chosen() {
     assert_eq!(c.pick(None, None).await.expect("room").id, "2", "account 3's token doesn't work");
     c.token_checked("uuid-3", true, None);
     c.set_overflow(Some("uuid-3".into()), false);
-    assert_eq!(c.pick(None, None).await.expect("room").id, "2", "the overflow account is held back");
+    assert_eq!(c.pick(None, None).await.expect("room").id, "3", "the overflow account, with the most room, is chosen");
     // Five-hour window full: left too.
     c.set_overflow(None, false);
     c.borrow_reading("uuid-3", reading(Some(95.0), Some(5.0), t + 1), super::ReadingSource::Borrowed);
@@ -1416,11 +1417,10 @@ async fn a_limit_menu_from_before_the_reset_leaves_the_account_and_the_session_c
         assert!(p.same && p.id == "3", "{p:?}");
         assert_eq!(week(&c, "3"), Some(5.0), "not marked full");
     }
-    // Account 3 held back (the overflow account while others have room): the session goes where any would, never
-    // to it.
+    // Account 3 is the overflow account: still an ordinary account with room, so the session stays.
     c.set_overflow(Some("uuid-3".into()), false);
     let p = c.pick(Some("sess-1"), Some(menu_shown(shown))).await.expect("room");
-    assert!(!p.same && p.id == "2", "{p:?}");
+    assert!(p.same && p.id == "3", "{p:?}");
 }
 
 #[tokio::test]
@@ -1435,9 +1435,9 @@ async fn a_limit_menu_shown_since_the_reset_still_counts_the_account_spent() {
     let p = c.pick(Some("sess-1"), Some(menu_shown(t - 60_000))).await.expect("room");
     assert!(!p.same && p.id == "2", "{p:?}");
     assert_eq!(week(&c, "3"), Some(100.0));
-    // The only other account is the overflow account, held back: nowhere to go, so it stays on the menu.
+    // The only other account is the overflow account, with room of its own: the session goes there.
     c.set_overflow(Some("uuid-2".into()), false);
-    assert!(c.pick(Some("sess-1"), Some(menu_shown(t - 60_000))).await.is_err());
+    assert_eq!(c.pick(Some("sess-1"), Some(menu_shown(t - 60_000))).await.expect("room").id, "2");
 }
 
 /// A usage-limit menu first shown at `at`, with no reset time read.

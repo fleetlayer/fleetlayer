@@ -172,10 +172,11 @@ pub struct AccountState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Ms>,
     pub weight: u32,
-    /// Being removed, or held back as the overflow account: rotators neither move to it nor stay on it.
+    /// Being removed: rotators neither move to it nor stay on it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_retiring: bool,
-    /// The fleet's overflow account (`overflow.rs`): held back (`isRetiring`) until every other is spent.
+    /// The fleet's overflow account (`overflow.rs`): an ordinary account while its own subscription has room. Past its
+    /// limit only the sessions it's open to (`overflowOpen`) carry on, on extra usage.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_overflow: bool,
     /// The overflow account, released and open to the session that asked (`/state?session=`): the person chose that
@@ -533,7 +534,7 @@ impl<D: Deps> Coordinator<D> {
                 expires_at: st.expires_at.get(&a.id).copied(),
                 weight: weight_of(a.tier.as_deref()),
                 // Held back, or released but not to this session: it neither moves to it nor stays on it.
-                is_retiring: st.retiring.contains(&a.id) || (st.is_overflow(a) && !st.open_to(a, session)),
+                is_retiring: st.retiring.contains(&a.id),
                 is_overflow: st.is_overflow(a),
                 overflow_open: st.open_to(a, session),
                 session_count: st.session_count(&a.id),

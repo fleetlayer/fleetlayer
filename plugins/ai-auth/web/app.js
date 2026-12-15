@@ -161,7 +161,7 @@ function row(a) {
   const tier = tierLabel(a.tier);
   const isNew = !a.email && !a.signedInAt && !a.hasToken;
   const overflow = a.overflow
-    ? `<span class="tier" title="Used only once every other account is spent; spends extra usage">Overflow · ${overflowReleased ? 'in use' : 'held back'}</span>`
+    ? `<span class="tier" title="Used like any other account. Once every account is spent, the sessions you chose carry on here with extra usage.">${overflowReleased ? 'Overflow · extra usage' : 'Overflow'}</span>`
     : '';
   const meta = isNew ? 'Not set up yet' : [tier ? `<span class="tier">${tier}</span>` : '', overflow].filter(Boolean).join(' ');
   const btn = next

@@ -48,9 +48,9 @@ pub fn session_account<'a>(sessions: &'a [SessionInfo], session: &str) -> Option
     sessions.iter().filter(|s| super::claude_session_id(&s.id) == session).max_by_key(|s| s.last_seen)
 }
 
-/// An account a session may be put on: its token works, it isn't held back (being removed, or the overflow account
-/// before the rest are spent, or not open to this session) and it has room. The overflow account open to the session
-/// has room whatever its own week reads: extra usage pays for it (sc-12809).
+/// An account a session may be put on: its token works, it isn't being removed and it has room. The overflow account
+/// is used like any other while its subscription has room; past that, it has room only for a session it's open to,
+/// whatever its own week reads: extra usage pays for it (sc-12809).
 fn usable(a: &AccountState, now: Ms) -> bool {
     matches!(a.health, Health::Ok { .. })
         && !a.is_retiring
@@ -59,9 +59,9 @@ fn usable(a: &AccountState, now: Ms) -> bool {
                 && fullness(a.reading.as_ref(), now).is_none_or(|p| p < LEAVE_SEVEN_DAY)))
 }
 
-/// The choice itself: of the accounts that work, aren't held back (being removed, or the overflow account before the
-/// rest are spent) and aren't spent, the one with the least of its week used; one with no reading yet only after every
-/// one with a reading, and the overflow account (open to this session) after every other: it spends money. `avoid`
+/// The choice itself: of the accounts that work, aren't being removed and aren't spent, the one with the least of its
+/// week used; one with no reading yet only after every one with a reading, and the overflow account open to this
+/// session after every other: past its limit it spends money. `avoid`
 /// is never chosen. Ties go to the lower 5-hour window, then the lower account number.
 pub fn choose<'a>(accounts: &'a [AccountState], now: Ms, avoid: Option<&str>) -> Option<&'a AccountState> {
     let usable = accounts.iter().filter(|a| usable(a, now) && Some(a.account.id.as_str()) != avoid);
