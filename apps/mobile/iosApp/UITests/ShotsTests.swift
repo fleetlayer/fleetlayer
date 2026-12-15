@@ -183,6 +183,7 @@ final class ShotsTests: XCTestCase {
         // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
         Screen(name: "connect", arguments: ["-fresh", "-demoPage", "signin.pair"], shows: "Connect to laptop"),
         Screen(name: "connect-long", arguments: ["-fresh", "-demoPage", "signin.pair.long"], shows: "Connect to studio-workstation-2"),
+        Screen(name: "connect-relay", arguments: ["-fresh", "-demoPage", "signin.pair.relay"], shows: "Connect to a computer through Fleetlayer's relay?"),
         // Joining the person's chain with a code from a device that's already theirs (sc-10755): the code typed, whose
         // chain it is, and the three numbers to type there.
         Screen(name: "join", arguments: ["-fresh", "-demoPage", "signin.join"], shows: "K7QMP-4XR2D"),

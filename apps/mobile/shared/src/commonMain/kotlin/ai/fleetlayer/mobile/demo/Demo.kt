@@ -98,7 +98,7 @@ data class DemoOptions(
      * `mark.working`, `icons`, `rule`, `icon` (the planning session's icon), `view`, `view.custom`, `groups`, `new` (New Session), `approver`, `outside` (Settings › Outside agents; `outside.none` with none, `outside.key` with a key just made, `outside.answers` Kiwi's page),
      * `addfleet`, a request by its ID in Needs you (`ap_1`, `ap_2`, and `ap_3` with `-demoExtras`), an item of Needs you as `todo:<id>`, `share` (the
      * Share sheet over the conversation `-place.sessions` opens), and with `-fresh` the sign-in screen's
-     * `signin.service`, `signin.token` and `signin.pair` (a QR code from `fleetlayer up` just scanned; `signin.pair.long` with a host that wraps), and joining a chain with a code:
+     * `signin.service`, `signin.token` and `signin.pair` (a QR code from `fleetlayer up` just scanned; `signin.pair.long` with a host that wraps, `signin.pair.relay` through Fleetlayer's relay), and joining a chain with a code:
      * `signin.join` (the address and code typed), `signin.join.asked` (whose chain) and `signin.join.numbers`.
      */
     val page: String? = null,

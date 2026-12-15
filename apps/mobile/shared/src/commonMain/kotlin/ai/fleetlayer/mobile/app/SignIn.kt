@@ -271,6 +271,12 @@ class ConnectForm(private val model: AppModel) {
     /** The host the pairing link names, exactly as it will be used (its port too). */
     val pairingHost: String? get() = pairing?.fleet?.removePrefix("https://")
 
+    /**
+     * Whether the link's host is a name on Fleetlayer's relay (sc-12893): a random label nobody recognises, so the
+     * question doesn't make it the headline.
+     */
+    val pairingThroughRelay: Boolean get() = pairingHost?.let(::onRelay) ?: false
+
     /** [pairingHost] with a line break allowed after each dot and nowhere else it can help, so a long host wraps between labels. */
     val pairingHostWrapped: String? get() = pairingHost?.let(::breakAtDots)
 
@@ -330,6 +336,11 @@ class ConnectForm(private val model: AppModel) {
 
 /** The phone's name, as the person named it where the platform tells: what the control plane lists the device as. */
 internal expect fun deviceName(): String
+
+/** Whether `host` (with or without its port) is one label under Fleetlayer's relay domain, as `fleetlayer up` gets one. */
+fun onRelay(host: String): Boolean = RELAY_NAME.matches(host.lowercase().substringBefore(':'))
+
+private val RELAY_NAME = Regex("[a-z0-9]([a-z0-9-]*[a-z0-9])?\\.fleetlayer\\.link")
 
 /** The host with a zero-width break opportunity after each ".", so it wraps between its labels, never inside one that fits. */
 fun breakAtDots(host: String): String = host.replace(".", ".\u200B")
