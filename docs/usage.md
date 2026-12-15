@@ -240,6 +240,11 @@ account's daily cap has closed it, the cap's Needs you item also says how many s
 Claude Code's own "continue automatically at" time on that menu knows only the session's own account, so Fleetlayer
 leaves it alone.
 
+Agents see the same. `fleetlayer fleet`, `fleetlayer sessions` and the MCP `fleet` tool list such a session as
+`limited`, not `blocked` (`--status limited` finds them). A message to it is refused with "stopped at its usage
+limit", and `--queue` leaves it for when the session carries on. A session that started it with `--notify blocked`
+isn't told: there's nothing to answer.
+
 ## An overflow account
 
 One Claude account can be the **overflow account**: the one with Claude's extra usage turned on. It's used like any
