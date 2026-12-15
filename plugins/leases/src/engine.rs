@@ -355,6 +355,9 @@ pub struct Request {
     /// Used when the holder turns out not to be a session (`-@<node>`).
     pub fallback_pid: Option<u32>,
     pub ttl: Option<SignedDuration>,
+    /// With no `ttl`: the kind's `max_ttl`, not its `ttl` (`lease run`, sc-13055). Its lease is tied to the process
+    /// it runs, so it ends when the command does; the limit only cuts off a command still running.
+    pub ttl_max: bool,
     pub idle: Option<SignedDuration>,
     pub wait: bool,
     /// The caller's key for this request, the same across its retries.
@@ -765,6 +768,7 @@ impl Engine {
                 )));
             }
             Some(t) => t,
+            None if req.ttl_max => kind.max_ttl,
             None => kind.ttl,
         };
         // A kind's idle is a cap: a request can ask for less, never more (#4901 held docspring-dev's only heavy slot
@@ -793,7 +797,7 @@ impl Engine {
         };
         // Under `ttl: session`, a session's lease lasts while the session works; a script's keeps its TTL, and so does a
         // session's that asked for one.
-        let session_long = kind.session_long && matches!(tie, Tie::Session) && req.ttl.is_none();
+        let session_long = kind.session_long && matches!(tie, Tie::Session) && req.ttl.is_none() && !req.ttl_max;
         let request_key = match req.request_key.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(k) if k.chars().count() > MAX_REQUEST_KEY || k.chars().any(char::is_control) => {
@@ -1186,10 +1190,10 @@ impl Engine {
                             // A session-long lease outlasts rests (its session waits for events between turns) and
                             // ends only when its session is stalled on the person.
                             let (rested, limit, why) = if l.session_long {
-                                let stalled = settings.kinds.get(&l.kind).map_or(
-                                    crate::settings::DEFAULT_STALLED_AFTER,
-                                    |k| k.stalled_after,
-                                );
+                                let stalled = settings
+                                    .kinds
+                                    .get(&l.kind)
+                                    .map_or(crate::settings::DEFAULT_STALLED_AFTER, |k| k.stalled_after);
                                 (s.blocked, stalled, EndReason::Stalled)
                             } else {
                                 (s.resting, SignedDuration::from_secs(l.idle_secs), EndReason::Idle)
