@@ -1,0 +1,1 @@
+- **What changed.** `fleetlayer watch ci --subject owner/repo#924` now fires on that pull request's events. GitHub's events name only the branch (`owner/repo@<branch>`). Subscriptions already heard a pull request by its number, but watches didn't, so a watch on a merged PR ran to its deadline without firing.
