@@ -484,8 +484,9 @@ pinned fleet keeps its pin; only pairing from a scanned link changes it.
 
 A link with a pairing code always stops at "Connect to <host>?", the host shown exactly as it will be used, with one
 Connect button and Cancel. A host on Fleetlayer's relay (`<random>.fleetlayer.link`) means nothing to the person, so
-there the headline asks "Connect to a computer through Fleetlayer's relay?" and the line under it reads "Check that
-your computer shows <host>", the address `fleetlayer up` prints above its QR code. The link never carries the
+there the headline asks "Connect to a computer through Fleetlayer's relay?" and under it "Check that
+your computer shows:" stands over the host on a line of its own, in monospace and never broken, to compare with the
+address `fleetlayer up` prints above its QR code. The link never carries the
 computer's name, and the words never say the code came from the person's computer: any page can open a link to
 anyone's relay name. Connect trades the code (`flp_`, ten minutes, works once) at `POST /v1/devices/pair` for an
 ordinary device token, kept as a signed-in device's would be: no sign-in sheet and no passkeys. A 403 or 409 is final

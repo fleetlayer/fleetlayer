@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -190,9 +192,12 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
         // against what `fleetlayer up` printed. The words never vouch that the code came from the person's own
         // computer: a page can open a link to anyone's relay name (sc-12893, hosted audit).
         if (form.pairingThroughRelay) {
-            HostHeadline("Connect to a computer through Fleetlayer's relay?")
+            HostHeadline("Connect to a computer through Fleetlayer’s relay?")
             Spacer(Modifier.height(8.dp))
-            Txt("Check that your computer shows ${form.pairingHostWrapped ?: host}", Type.subheadline, colours.secondary, align = TextAlign.Center)
+            Txt("Check that your computer shows:", Type.subheadline, colours.secondary, align = TextAlign.Center)
+            // The host on a line of its own, in the face the app uses for code (0 and o, 1 and l apart), never broken:
+            // it's compared character by character (craftsman, #620).
+            OneLine(host, Type.subheadline.mono())
         } else {
             HostHeadline("Connect to ${form.pairingHostWrapped ?: host}?")
         }
@@ -201,9 +206,9 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
         val newKey = form.pairingNewKey
         Txt(
             when {
-                newKey -> "This code is for $host, but a different computer is answering there than the one this phone knows. Continue only if you've just moved or rebuilt that computer and ran fleetlayer phone on it."
+                newKey -> "This code is for $host, but a different computer is answering there than the one this phone knows. Continue only if you’ve just moved or rebuilt that computer and ran fleetlayer phone on it."
                 form.pairingAgain -> "This adds this phone to that computer again, as a new device."
-                else -> "You'll answer that computer's agents from this phone. Connect only to a computer of your own."
+                else -> "You’ll answer that computer’s agents from this phone. Connect only to a computer of your own."
             },
             Type.body,
             if (newKey) colours.label else colours.secondary,
@@ -236,6 +241,21 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/** `text` on one line, its type shrunk until it fits the width rather than wrapped or cut. */
+@Composable
+private fun OneLine(text: String, style: TextStyle) {
+    val measurer = rememberTextMeasurer(cacheSize = 2)
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        val width = constraints.maxWidth
+        val scale = remember(text, width) {
+            val natural = measurer.measure(text, style, maxLines = 1, softWrap = false).size.width
+            if (natural <= width || natural == 0) 1f else width.toFloat() / natural
+        }
+        val sized = style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale, color = colours.label)
+        BasicText(text, style = sized, softWrap = false, maxLines = 1)
     }
 }
 
