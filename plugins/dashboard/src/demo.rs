@@ -1558,7 +1558,7 @@ mod tests {
         let o = crate::views::sessions(&s, &c, Default::default());
         assert!(
             o.contains(
-                r#"title="Claude usage is low: 13% of the week left across 3 accounts">paused for usage, tier 1</span>"#
+                r#"<span class="tag" title="Claude usage is low: 13% of the week left across 3 accounts. Tier 1 sessions wait until it recovers.">Saving usage</span>"#
             ),
             "{o}"
         );

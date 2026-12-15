@@ -880,14 +880,17 @@ pub fn machines_with(s: &Snapshot, c: &Ctx, put: Option<&str>) -> String {
 
 // ------------------------------------------------------------------ sessions
 
-/// A session's usage tier, and that it's paused for usage (with why, on hover).
+/// A session's usage tier, and that the tiers are saving usage for others (with why and the tier, on hover). Neutral, as
+/// "Out of usage" is: neither waits on the person (sc-13062).
 fn usage_tag(x: &Session) -> String {
+    use fleetlayer_protocol::copy::{session::saving, status};
     match (&x.paused_for_usage, x.usage_tier) {
-        (Some(p), t) => format!(
-            r#" <span class="tag is-warn" title="{}">paused for usage{}</span>"#,
-            esc(p["why"].as_str().unwrap_or_default()),
-            t.map(|t| format!(", tier {t}")).unwrap_or_default()
-        ),
+        (Some(p), t) => {
+            let why = p["why"].as_str().unwrap_or_default().trim().trim_end_matches('.');
+            let tier = t.map(|t| saving::tier_waits(&t.to_string()));
+            let title = [(!why.is_empty()).then(|| format!("{why}.")), tier].into_iter().flatten().collect::<Vec<_>>();
+            format!(r#" <span class="tag" title="{}">{}</span>"#, esc(&title.join(" ")), status::SAVING_USAGE)
+        }
         (None, Some(t)) => format!(r#" <span class="tag" title="Paused when usage runs low">tier {t}</span>"#),
         _ => String::new(),
     }

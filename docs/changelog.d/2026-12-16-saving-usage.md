@@ -1,0 +1,1 @@
+- **A session the usage tiers hold back now reads "Saving usage".** It used to read "paused for usage" in amber. Usage is left, and the tiers keep it for other sessions. Nothing waits on you, so the tag is grey on the dashboard and the phone, like "Out of usage". The tier and the reason are on hover (sc-13062).

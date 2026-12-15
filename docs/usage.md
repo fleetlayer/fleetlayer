@@ -79,7 +79,8 @@ another's does, so an agent started at tier 2 can't make itself tier 9. A start 
 another tier is asked again.
 
 **What pausing does.** The session gets a notice from the control plane, which reaches it even while it waits on its
-person: usage is low, park your work now (commit, note where you are) and stop. It shows as paused at once. If it's
+person: usage is low, park your work now (commit, note where you are) and stop. It shows as "Saving usage" at once on the dashboard and the phone, in grey: usage is left, and the tiers keep it
+for other sessions. That differs from "Out of usage", where every account is spent. If it's
 still working ten minutes later, its turn is interrupted, as Stop does. While it's paused, its node holds every
 message and event sent to it, from other sessions, plugins, the scheduler, watches and subscriptions, instead of
 delivering them:

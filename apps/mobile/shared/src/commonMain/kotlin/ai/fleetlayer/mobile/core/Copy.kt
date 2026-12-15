@@ -122,6 +122,10 @@ object Copy {
             fun by(who: String): String = "Moved to another account by ${who}"
             const val byRotation: String = "Moved to another account by the account rotation"
         }
+        object Saving {
+            fun tierWaits(tier: String): String = "Tier ${tier} sessions wait until it recovers."
+            fun until(time: String): String = "Saving usage until ${time}"
+        }
     }
     object Status {
         const val finished: String = "Finished"
@@ -130,6 +134,7 @@ object Copy {
         const val needsYou: String = "Needs you"
         const val other: String = "Other"
         const val outOfUsage: String = "Out of usage"
+        const val savingUsage: String = "Saving usage"
         const val unread: String = "Unread"
         const val working: String = "Working"
     }

@@ -878,8 +878,9 @@ fun SessionRow(session: Session, now: Instant, showsNode: Boolean, modifier: Mod
         if (foot.isNotEmpty()) Txt(foot.joinToString(" · "), Type.caption, colours.tertiary, maxLines = 1)
         pause?.let {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Symbol(Symbols.pauseCircleFill, colours.warnInk, 13.dp)
-                Txt(paused(it, now), Type.caption, colours.warnInk, maxLines = 1)
+                // Grey, as "Out of usage" is: usage is left and the tiers keep it, so nothing waits on the person (sc-13062).
+                Symbol(Symbols.pauseCircleFill, colours.secondary, 13.dp)
+                Txt(paused(it, now), Type.caption, colours.secondary, maxLines = 1)
             }
         }
         if (outOfUsage) Txt(Copy.Status.outOfUsage, Type.caption, colours.secondary, maxLines = 1)

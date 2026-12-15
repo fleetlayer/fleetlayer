@@ -128,8 +128,8 @@ own address as before:
   resumed with it). See [What you answered](plugins/questions.md#what-you-answered).
 - **Sessions**: every running session, grouped by whether it needs you, is working, idle or finished. A
   session needs you when it's stopped on a prompt, or when it has finished its turn and waits on a
-  question it asked you. Each row shows who started it, its model (its harness until it says one) and its latest one-line summary, its usage tier and whether it's paused for usage
-  ([Pausing](usage.md#pausing-optional-sessions)); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
+  question it asked you. Each row shows who started it, its model (its harness until it says one) and its latest one-line summary, its usage tier, and "Saving usage" while the tiers hold it back
+  ([Pausing](usage.md#pausing-optional-sessions); the tier and why are on hover); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
   sessions show under their project's heading instead, in those machines' order, waiting ones first in each, with
   **By state** for the grouping above ([Group sessions by project](guides/project-groups.md)). **Sessions | Models**
   at the top switches to the **Models** tab: how many running sessions are on each model, with each account's

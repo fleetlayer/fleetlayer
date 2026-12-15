@@ -615,7 +615,7 @@ struct SessionRow: View {
                         Image(systemName: "pause.circle.fill")
                         Text(paused(pause))
                     }
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.secondary)
                     .accessibilityElement(children: .combine)
                 }
             }
@@ -626,10 +626,10 @@ struct SessionRow: View {
 
 /// A paused session's line: that usage ran low, and when it carries on if the fleet can tell.
 func paused(_ pause: Session.UsagePause, now: Date = DisplayClock.now) -> String {
-    guard let resumes = pause.resumes, resumes > now else { return "Paused: usage is low" }
+    guard let resumes = pause.resumes, resumes > now else { return Copy.Status.savingUsage }
     let sameDay = Calendar.current.isDate(resumes, inSameDayAs: now)
     let when = resumes.formatted(sameDay ? .dateTime.hour().minute() : .dateTime.weekday(.abbreviated).hour().minute())
-    return "Paused for usage until \(when)"
+    return Copy.Session.Saving.until(time: when)
 }
 
 /// Grouping and order for Sessions, kept on the phone. The tick moves at once, from the sheet's own state; the
