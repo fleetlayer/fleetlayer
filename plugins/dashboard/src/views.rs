@@ -1038,11 +1038,15 @@ fn session_row(x: &Session, now: i64) -> String {
         esc(&enc(&x.session_id)),
         session_title(x),
         // A harness prompt's words; a question it asked is the "Has a question" tag after it, not said twice.
-        x.prompt_line()
-            .filter(|_| x.meta.prompt.as_ref().is_some_and(|p| !p.is_null()))
-            .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p)))
-            .unwrap_or_default()
-            + &questions_tag(x)
+        // The usage-limit menu waits on nobody: a plain "Out of usage" tag, not the menu's question in amber.
+        if x.status() == "limited" {
+            format!(r#" <span class="tag">{}</span>"#, fleetlayer_protocol::copy::status::OUT_OF_USAGE)
+        } else {
+            x.prompt_line()
+                .filter(|_| x.meta.prompt.as_ref().is_some_and(|p| !p.is_null()))
+                .map(|p| format!(r#" <span class="tag is-warn">{}</span>"#, esc(&p)))
+                .unwrap_or_default()
+        } + &questions_tag(x)
             + &usage_tag(x)
             + if x.meta.restart_needed.as_ref().is_some_and(|r| !r.is_empty()) {
                 r#" <span class="tag">Restart needed</span>"#

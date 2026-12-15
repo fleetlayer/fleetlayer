@@ -80,6 +80,7 @@ const firstPages = {
     ["usage-cap-closed", "/usage"],
     ["usage-wait-overview", "/"],
     ["usage-wait-sessions", "/sessions"],
+    ["usage-limited-by-state", "/sessions?by=status"],
     ["usage-wait-cap", "/needs-you?item=approval%2Fap_cap1"],
   ],
   "fleet-none": [

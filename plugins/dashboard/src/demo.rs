@@ -1421,7 +1421,8 @@ mod tests {
         let filter = crate::views::SessionsFilter::default();
         let page = sessions(&s, &c, filter);
         assert_eq!(page.matches(r#"class="usage-wait""#).count(), 1, "{page}");
-        assert!(page.contains("Out of usage"), "their state has its own word: {page}");
+        assert_eq!(page.matches(r#"<span class="tag">Out of usage</span>"#).count(), 3, "a plain tag on each: {page}");
+        assert!(!page.contains("What do you want to do?"), "not the menu's question in amber: {page}");
         let full = super::Demo::of(super::Fleet::Full).snapshot();
         assert!(!overview(&full, &c).contains("usage-wait"), "nothing while no session is out of usage");
         // The cap's item: how many wait for the overflow account.
