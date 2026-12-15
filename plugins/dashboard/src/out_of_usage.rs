@@ -72,7 +72,10 @@ pub fn line(s: &Snapshot, now: i64, sessions: &str) -> String {
             // No account the hub holds says when (or the trend couldn't be read).
             None => format!("{link} {is} waiting for {name} usage."),
         };
-        o.push_str(&format!(r#"<p class="usage-wait" role="status">{}{words}</p>"#, crate::icons::icon("gauge")));
+        o.push_str(&format!(
+            r#"<p class="usage-wait" role="status">{}<span>{words}</span></p>"#,
+            crate::icons::icon("gauge")
+        ));
     }
     o
 }

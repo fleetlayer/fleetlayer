@@ -1414,7 +1414,7 @@ mod tests {
             .count();
         assert_eq!(menus, 0, "their menus are no Needs you item (questions they asked still are)");
         let o = overview(&s, &c);
-        assert!(o.contains(r#"<p class="usage-wait" role="status">"#), "{o}");
+        assert!(o.contains(r#"<p class="usage-wait" role="status">"#) && o.contains("</span></p>"), "{o}");
         assert!(o.contains("Claude usage is back at <time") && o.contains("data-clock>"), "{o}");
         assert!(o.contains(", in 9 hours.</strong>"), "{o}");
         assert!(o.contains(r#"<a href="/sessions?by=status#s-limited">3 sessions</a> are waiting for it."#), "{o}");

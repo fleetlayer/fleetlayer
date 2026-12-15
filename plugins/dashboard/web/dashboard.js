@@ -558,8 +558,8 @@ function qBringBack() {
 
 // A time the server wrote in UTC (`time[data-clock]`, the status line's "back at 12:00", sc-12808), shown on the
 // viewer's own clock, with the day when it isn't today.
-const clockToday = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit" });
-const clockDay = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "2-digit", minute: "2-digit" });
+const clockToday = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const clockDay = new Intl.DateTimeFormat(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 const clockFull = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
 function clocks(root) {
   const today = new Date().toDateString();
