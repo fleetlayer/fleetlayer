@@ -167,7 +167,7 @@ internal fun englishRelativeLong(date: Instant, now: Instant, named: Boolean): S
  * again (the trend's `roomAt`); null when no account says.
  */
 fun usageWait(waiting: Int, roomAt: Instant?, now: Instant = DisplayClock.now, name: String = "Claude"): String {
-    val who = if (waiting == 1) "1 session is" else "$waiting sessions are"
+    val who = if (waiting == 1) "1\u00A0session is" else "$waiting\u00A0sessions are" // The count never wraps away from its noun.
     return when {
         roomAt == null -> "$who waiting for $name usage."
         roomAt <= now + 60.seconds -> "$name usage is back. $who moving to it and carrying on."

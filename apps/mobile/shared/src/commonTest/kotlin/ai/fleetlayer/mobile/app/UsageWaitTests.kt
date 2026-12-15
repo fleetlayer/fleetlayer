@@ -16,9 +16,9 @@ class UsageWaitTests {
 
     @Test
     fun itSaysHowManyWaitAndWhenUsageIsBack() {
-        assertEquals("3 sessions are waiting for Claude usage.", usageWait(3, null, now))
-        assertEquals("1 session is waiting for Claude usage.", usageWait(1, null, now))
-        assertEquals("Claude usage is back. 2 sessions are moving to it and carrying on.", usageWait(2, now - 5.minutes, now))
+        assertEquals("3\u00A0sessions are waiting for Claude usage.", usageWait(3, null, now))
+        assertEquals("1\u00A0session is waiting for Claude usage.", usageWait(1, null, now))
+        assertEquals("Claude usage is back. 2\u00A0sessions are moving to it and carrying on.", usageWait(2, now - 5.minutes, now))
         assertEquals("in 9 hours", untilWords(now + 9.hours + 10.minutes, now))
         assertEquals("in 1 minute", untilWords(now + kotlin.time.Duration.parse("10s"), now))
         assertEquals("in 45 minutes", untilWords(now + 45.minutes, now))

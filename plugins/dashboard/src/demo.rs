@@ -1417,7 +1417,10 @@ mod tests {
         assert!(o.contains(r#"<p class="usage-wait" role="status">"#) && o.contains("</span></p>"), "{o}");
         assert!(o.contains("Claude usage is back at <time") && o.contains("data-clock>"), "{o}");
         assert!(o.contains(", in 9 hours.</strong>"), "{o}");
-        assert!(o.contains(r#"<a href="/sessions?by=status#s-limited">3 sessions</a> are waiting for it."#), "{o}");
+        assert!(
+            o.contains(r#"<a href="/sessions?by=status#s-limited">3&nbsp;sessions</a> are waiting for it."#),
+            "{o}"
+        );
         let filter = crate::views::SessionsFilter::default();
         let page = sessions(&s, &c, filter);
         assert_eq!(page.matches(r#"class="usage-wait""#).count(), 1, "{page}");
@@ -1430,7 +1433,10 @@ mod tests {
         let entries = crate::todo::entries(&waiting, &pending, &s.sessions);
         let filter = crate::todo::Filter { limited: 3, ..Default::default() };
         let t = crate::todo::page(&entries, &[], None, Some("approval/ap_cap1"), filter, Ok(()), &c);
-        assert!(t.contains(r#"<a href="/sessions?by=status#s-limited">3 sessions</a> are waiting for it."#), "{t}");
+        assert!(
+            t.contains(r#"<a href="/sessions?by=status#s-limited">3&nbsp;sessions</a> are waiting for it."#),
+            "{t}"
+        );
         assert_eq!(t.matches("todo-waiting").count(), 1, "only on the cap's item: {t}");
     }
 
