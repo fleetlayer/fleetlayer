@@ -56,4 +56,6 @@ dependencies {
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)
     testImplementation(libs.compose.ui.test.junit4)
+    // Layouts for the tests that draw a control of their own (TapAreaTest).
+    testImplementation(libs.compose.foundation)
 }
