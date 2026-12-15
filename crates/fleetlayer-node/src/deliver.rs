@@ -1043,15 +1043,30 @@ pub fn refusal(session: &Session, node: &str) -> RpcError {
     };
     let at = since.map(|t| format!(" since {}", t.strftime("%H:%M UTC"))).unwrap_or_default();
     let what = if what.is_empty() { what } else { format!(": {what}") };
-    let message = format!(
-        "{who} is waiting on its person{at}{what}. Your message wasn't sent. You can: send it anyway, to wait in its \
+    // The usage-limit menu waits for usage, not for its person (sc-13011): say so, and that it carries on by itself.
+    let message = if p.is_some_and(|p| p.is_usage_limit()) {
+        format!(
+            "{who} is stopped at its usage limit{at}: every account it could move to is spent. It isn't waiting on its \
+             person, and nobody needs to answer its menu: the node moves it to the first account with room and it \
+             carries on by itself (it tries again every 5 minutes). Your message wasn't sent. You can: send it anyway, \
+             to wait in its queue until it carries on (--queue, or queue: true); hear when it does (fleetlayer watch \
+             --session {who} --status idle,done,working); or, if the work can't wait, start a session with a similar \
+             role on a harness with usage left (fleetlayer session start, briefed, in its own worktree or on other \
+             files so the two don't overlap) and leave this one a note of what you handed off (--queue), so it doesn't \
+             do it again."
+        )
+    } else {
+        format!(
+            "{who} is waiting on its person{at}{what}. Your message wasn't sent. You can: send it anyway, to wait in its \
          queue (--queue, or queue: true); hear when it frees up (fleetlayer watch --session {who} --status \
          idle,done,working); or, if the work can't wait, start a session with a similar role (fleetlayer session start, \
          briefed, in its own worktree or on other files so the two don't overlap) and leave this one a note of what \
          you handed off (--queue), so it doesn't do it again."
-    );
+        )
+    };
     let data = serde_json::json!({"session": who, "since": since, "prompt": p.map(|p| serde_json::json!({
-        "kind": p.kind, "tool": p.tool.as_ref().map(|t| &t.name), "askedBy": p.asked_by}))});
+        "kind": p.kind, "tool": p.tool.as_ref().map(|t| &t.name), "askedBy": p.asked_by,
+        "usageLimit": p.is_usage_limit()}))});
     RpcError { code: code::BLOCKED, message, data: Some(data) }
 }
 
@@ -1393,6 +1408,51 @@ mod tests {
         };
         node.registry.update("herdr", "s1", &u).await;
         assert_eq!(node.registry.get("s1").await.unwrap().meta.refused_while_blocked, None);
+    }
+
+    /// A session on its harness's usage-limit menu isn't waiting on its person (sc-13011): the refusal says it's
+    /// stopped at its usage limit and carries on by itself, never "a question: What do you want to do?".
+    #[tokio::test]
+    async fn a_message_to_a_session_at_its_usage_limit_says_so() {
+        use crate::sessions::Role;
+        use fleetlayer_protocol::acp::SessionInfo;
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let menu: ext::BlockedPrompt = serde_json::from_value(serde_json::json!({
+            "id": format!("{}abc", ext::USAGE_LIMIT_PROMPT), "kind": "question", "source": "screen",
+            "at": "2026-12-15T00:29:00Z",
+            "questions": [{"header": "Usage limit", "question": "What do you want to do?", "multiSelect": false,
+                "options": [{"n": 1, "label": "Stop and wait for limit to reset"}]}],
+        }))
+        .unwrap();
+        let meta = ext::SessionMeta {
+            harness: Some("claude".into()),
+            tab: Some("pve".into()),
+            status: Some(ext::Status::Blocked),
+            prompt: Some(Some(menu)),
+            ..Default::default()
+        };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: None,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        let u = fleetlayer_protocol::acp::SessionInfoUpdate {
+            session_update: fleetlayer_protocol::acp::SessionInfoTag::SessionInfoUpdate,
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.update("herdr", "s1", &u).await;
+        let e = send(&node, "s1", "hi", From::default(), None, Marks::default()).await.unwrap_err();
+        assert_eq!(e.code, code::BLOCKED);
+        assert!(e.message.starts_with("pve@n is stopped at its usage limit since 00:29 UTC"), "{}", e.message);
+        assert!(e.message.contains("carries on by itself") && e.message.contains("--queue"), "{}", e.message);
+        assert!(!e.message.contains("waiting on its person since") && !e.message.contains("What do you want"));
+        assert_eq!(e.data.as_ref().unwrap()["prompt"]["usageLimit"], true);
     }
 
     #[tokio::test]

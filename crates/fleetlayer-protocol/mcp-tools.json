@@ -60,7 +60,7 @@
           "type": "string"
         },
         "status": {
-          "description": "Only sessions in this state: idle, working, blocked, or ended (which shows ended ones)",
+          "description": "Only sessions in this state: idle, working, blocked, limited (stopped at its usage limit), or ended (which shows ended ones)",
           "type": "string"
         },
         "tab": {
@@ -93,7 +93,7 @@
           "type": "string"
         },
         "status": {
-          "description": "Only sessions in this state: idle, working, blocked, or ended (which shows ended ones)",
+          "description": "Only sessions in this state: idle, working, blocked, limited (stopped at its usage limit), or ended (which shows ended ones)",
           "type": "string"
         },
         "tab": {

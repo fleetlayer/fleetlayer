@@ -3449,6 +3449,12 @@ pub(super) mod start {
         sqlx::query("UPDATE session_parents SET blocked_at = 0").execute(&app.db).await.unwrap();
         status(&app, "working").await;
         status(&app, "blocked").await;
+        // Stopped at its usage limit (sc-13011), even past the five minutes: nothing to answer, so no notice.
+        sqlx::query("UPDATE session_parents SET blocked_at = 0").execute(&app.db).await.unwrap();
+        let mut limited = child("blocked");
+        limited["meta"]["prompt"] = json!({"id": format!("{}abc", fleetlayer_protocol::ext::USAGE_LIMIT_PROMPT), "kind": "question",
+                "source": "screen"});
+        crate::parents::on_status(&app, "default", "home", "s1", &limited, "blocked").await;
         status(&app, "done").await;
         status(&app, "gone").await;
         let kinds: Vec<Value> = deliveries(&laptop).await.iter().map(|d| d["subkind"].clone()).collect();

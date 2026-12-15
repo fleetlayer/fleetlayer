@@ -3,7 +3,8 @@
 //!
 //! A record: `{sessionId, node, tab, cwd, status, input, lastActiveAt, running}`, plus `project` and `model` when known
 //! (and `summary` from `find`). `status` is the
-//! session's own (`idle`, `working`, `blocked`...) or `ended`. `--raw` keeps the node's or control plane's own view.
+//! session's own (`idle`, `working`, `blocked`...), `limited` for one stopped at its usage limit (sc-13011), or
+//! `ended`. `--raw` keeps the node's or control plane's own view.
 
 use serde_json::{Value, json};
 
@@ -13,12 +14,23 @@ pub struct Filter {
     /// A tab name, `*` matching any run of characters.
     pub tab: Option<String>,
     pub node: Option<String>,
-    /// `idle`, `working`, `blocked`, `ended`... (`ended` keeps ended sessions; any other only running ones).
+    /// `idle`, `working`, `blocked`, `limited`, `ended`... (`ended` keeps ended sessions; any other only running ones).
     pub status: Option<String>,
     /// Only sessions active at or after this (milliseconds since 1970).
     pub since_ms: Option<i64>,
     /// Ended sessions too (implied by `status: ended`).
     pub all: bool,
+}
+
+/// A running session's status as lists show it: its own, except `limited` for one blocked on its harness's
+/// usage-limit menu ([`crate::ext::is_usage_limit_prompt`]). That menu waits for usage, not for the person
+/// (sc-13011), as the dashboard and the phone show it.
+pub fn shown_status(meta: &Value) -> &str {
+    match meta["status"].as_str() {
+        Some("blocked") if crate::ext::is_usage_limit_prompt(&meta["prompt"]) => "limited",
+        Some(s) => s,
+        None => "unknown",
+    }
 }
 
 /// One session of a node's list or the fleet view (`{sessionId, cwd, ended, meta: {tab, status, ...}}`, on `node`) as
@@ -30,7 +42,7 @@ pub fn flat(s: &Value, node: &str) -> Value {
     }
     let m = &s["meta"];
     let running = s["ended"].is_null() && m["running"].as_bool() != Some(false);
-    let status = if running { m["status"].as_str().unwrap_or("unknown") } else { "ended" };
+    let status = if running { shown_status(m) } else { "ended" };
     let last = m["statusChangedAt"].as_str().or(s["ended"]["at"].as_str()).or(s["updatedAt"].as_str());
     let mut r = json!({
         "sessionId": s["sessionId"], "node": s["node"].as_str().unwrap_or(node), "tab": m["tab"], "cwd": s["cwd"],
@@ -197,5 +209,24 @@ mod tests {
         assert_eq!(format(&all[0], "{tab}\\t{status} {missing}"), "fleetlayer features\tworking ");
         assert!(since("2h").unwrap() < jiff::Timestamp::now().as_millisecond());
         assert!(since("soon").is_err());
+    }
+
+    /// A session on its harness's usage-limit menu lists as `limited`, not `blocked` (sc-13011); a permission prompt
+    /// carrying the menu's ID, or any other question, still lists as `blocked`.
+    #[test]
+    fn a_session_at_its_usage_limit_lists_as_limited() {
+        let menu = |source: &str, kind: &str| {
+            json!({"sessionId": "s", "ended": null, "meta": {"tab": "pve", "status": "blocked", "running": true,
+                "prompt": {"id": format!("{}abc", crate::ext::USAGE_LIMIT_PROMPT), "kind": kind, "source": source}}})
+        };
+        let r = flat(&menu("screen", "question"), "agents");
+        assert_eq!(r["status"], "limited");
+        assert!(keep(&r, &Filter { status: Some("limited".into()), ..Default::default() }));
+        assert!(!keep(&r, &Filter { status: Some("blocked".into()), ..Default::default() }));
+        assert_eq!(flat(&menu("hook", "permission"), "agents")["status"], "blocked");
+        assert_eq!(flat(&menu("screen", "permission"), "agents")["status"], "blocked");
+        let question = json!({"status": "blocked", "prompt": {"id": "q1", "kind": "question", "source": "screen"}});
+        assert_eq!(shown_status(&question), "blocked");
+        assert_eq!(shown_status(&json!({})), "unknown");
     }
 }

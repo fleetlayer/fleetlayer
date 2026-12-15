@@ -24,6 +24,18 @@ overlap) and leave this one a note of what you handed off (--queue), so it doesn
 - **Hand the work to another session:** when it can't wait, start a session with a similar role and brief it. Keep the
   two apart (another worktree, other files) and leave the waiting session a note (`--queue`) of what was handed off.
 
+A session stopped on its harness's usage-limit menu isn't waiting on its person: nobody needs to answer that menu,
+and the node moves it to an account with room by itself ([When every account is spent](../usage.md#when-every-account-is-spent)).
+A message to it is still refused, with words that say so:
+
+```
+fleetlayer: pve@agents is stopped at its usage limit since 00:29 UTC: every account it could move to is spent. It
+isn't waiting on its person, and nobody needs to answer its menu: the node moves it to the first account with room
+and it carries on by itself (it tries again every 5 minutes). Your message wasn't sent. …
+```
+
+`--queue` leaves the message for when it carries on.
+
 What isn't refused:
 
 - **Your own words.** What you type, say from the phone, a page's chat or the dashboard, and your answers to its

@@ -468,6 +468,9 @@ pub async fn take(
     let what = match status {
         "gone" => "gone",
         "done" | "idle" if p.worked && !background => "done",
+        // Its harness's usage-limit menu waits for usage, not for an answer (sc-13011): the node moves it on by
+        // itself, so the parent hears nothing it could act on.
+        "blocked" if fleetlayer_protocol::ext::is_usage_limit_prompt(&session["meta"]["prompt"]) => return None,
         "blocked" if p.notify == Notify::Blocked => {
             // At most every few minutes, taken like the notice so two changes can't both pass.
             let now = db::now_ms();
