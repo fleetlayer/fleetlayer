@@ -57,8 +57,8 @@ When the week runs low:
 
 - **Optional agents pause.** Give an agent a tier and it pauses itself when the week runs low, then carries on after
   the reset. https://fleetlayer.ai/docs/usage/#pausing-optional-sessions
-- **An overflow account takes over.** Pick one account with extra usage. The agents you choose carry on on it once every
-  other account is spent, and you see what it spends. https://fleetlayer.ai/docs/usage/#an-overflow-account
+- **An overflow account takes over.** Pick one account with extra usage. The agents you choose keep working on its extra
+  usage once every account is spent, and you see what it spends. https://fleetlayer.ai/docs/usage/#an-overflow-account
 - **Hand the work to Codex.** An agent can pass its task to Codex in the same tab, with a note on where it got to.
   https://fleetlayer.ai/docs/usage/#switching-a-session-to-another-agent
 
