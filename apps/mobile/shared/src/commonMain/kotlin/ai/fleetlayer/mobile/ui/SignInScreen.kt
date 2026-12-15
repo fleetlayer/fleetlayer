@@ -64,8 +64,13 @@ fun ConnectScreen(adding: Boolean = false) {
     }
     // The picture of a QR code from `fleetlayer up` just scanned (`-demoPage signin.pair`): the question it asks.
     // `signin.pair.long`: the same with a host long enough to wrap, which drops the headline to the smaller size.
-    if ((startPage == "signin.pair" || startPage == "signin.pair.long") && !adding) {
-        val host = if (startPage == "signin.pair.long") "studio-workstation-2.tailnet-abc123.ts.net:8443" else "laptop.tail1234.ts.net"
+    // `signin.pair.relay`: a code from a computer that connects through Fleetlayer's relay.
+    if ((startPage == "signin.pair" || startPage == "signin.pair.long" || startPage == "signin.pair.relay") && !adding) {
+        val host = when (startPage) {
+            "signin.pair.long" -> "studio-workstation-2.tailnet-abc123.ts.net:8443"
+            "signin.pair.relay" -> "k7m2qx4fpa.fleetlayer.link"
+            else -> "laptop.tail1234.ts.net"
+        }
         LaunchedEffect(Unit) { form.prefill(Invite("https://$host", "flp_" + "a".repeat(32))) }
     }
     // A link that named a fleet (ConnectLink): its address in the field. Signing in stays the person's tap.
@@ -179,8 +184,16 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.weight(1f))
-        // The whole host, port and all: any page can open this link, so a short name ("my-bank") could be anyone's.
-        HostHeadline("Connect to ${form.pairingHostWrapped ?: host}?")
+        // The whole host, port and all: any page can open this link, so a short name ("my-bank") could be anyone's. For
+        // the same reason the link never names the computer. A relay host's random label means nothing to the person,
+        // so it goes under a headline that asks about the computer instead, still in full (sc-12893).
+        if (form.pairingThroughRelay) {
+            HostHeadline("Connect to the computer that made this code?")
+            Spacer(Modifier.height(8.dp))
+            Txt(form.pairingHostWrapped ?: host, Type.subheadline, colours.secondary, align = TextAlign.Center)
+        } else {
+            HostHeadline("Connect to ${form.pairingHostWrapped ?: host}?")
+        }
         Spacer(Modifier.height(18.dp))
         // A fleet pinned here to another key (sc-11359): a warning, with Cancel the button and connecting the quiet way.
         val newKey = form.pairingNewKey

@@ -344,6 +344,28 @@ class SignInTests {
     }
 
     @Test
+    fun onlyOneLabelUnderTheRelayDomainIsTheRelay() {
+        assertTrue(onRelay("k7m2qx4fpa.fleetlayer.link"))
+        assertTrue(onRelay("K7M2QX4FPA.fleetlayer.link:443"))
+        assertFalse(onRelay("fleetlayer.link"))
+        assertFalse(onRelay("a.k7m2qx4fpa.fleetlayer.link"))
+        assertFalse(onRelay("k7m2qx4fpa.evilfleetlayer.link"))
+        assertFalse(onRelay("k7m2qx4fpa.fleetlayer.link.example.com"))
+        assertFalse(onRelay("laptop.tail1234.ts.net"))
+    }
+
+    @Test
+    fun aRelayPairingAsksAboutTheComputer() = runTest {
+        val model = fresh(PairingSignIn(emptyList()))
+        val form = ConnectForm(model)
+        form.prefill(Invite("https://k7m2qx4fpa.fleetlayer.link", code))
+        assertTrue(form.pairingThroughRelay)
+        assertEquals("k7m2qx4fpa.fleetlayer.link", form.pairingHost)
+        form.prefill(Invite("https://fleet.example.com", code))
+        assertFalse(form.pairingThroughRelay)
+    }
+
+    @Test
     fun aHostWrapsOnlyAfterItsDots() {
         assertEquals("laptop.\u200Btail1234.\u200Bts.\u200Bnet:8443", breakAtDots("laptop.tail1234.ts.net:8443"))
         assertEquals("localhost", breakAtDots("localhost"))
