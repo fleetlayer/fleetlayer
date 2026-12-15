@@ -307,7 +307,13 @@ final class ShotsTests: XCTestCase {
                         let until = Date().addingTimeInterval(20)
                         while labelled.count < 2 && Date() < until { Thread.sleep(forTimeInterval: 0.25) }
                         // A conversation's caption shows while its picture still loads (#549's build 5607): wait it out.
-                        _ = Self.find(app, "Loading image").waitForNonExistence(timeout: 20)
+                        // Still loading after that is a try to take again, never a picture: main's conversation-file-light
+                        // was the spinner until #618's build 6465 (craftsman, 15 Dec).
+                        let loaded = Self.find(app, "Loading image").waitForNonExistence(timeout: 20)
+                        if labelled.count < 2 || !loaded {
+                            problem = "\"\(caption)\" was still loading"
+                            continue
+                        }
                     }
                     screen.then?(app)
                     // A beat for scrolling and transitions to settle.
