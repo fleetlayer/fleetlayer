@@ -174,7 +174,7 @@ fn session_items(s: &Value, handle: &str) -> Vec<Value> {
     let prompt = &s["meta"]["prompt"];
     // The usage-limit menu is nothing for the person to answer: the node moves the session when an account has room,
     // and Overview and Sessions say when that is (sc-12808).
-    let usage_limit = prompt["id"].as_str().is_some_and(fleetlayer_protocol::ext::is_usage_limit_prompt);
+    let usage_limit = fleetlayer_protocol::ext::is_usage_limit_prompt(prompt);
     if !ended && prompt.is_object() && !usage_limit {
         let at = prompt["at"]
             .as_str()

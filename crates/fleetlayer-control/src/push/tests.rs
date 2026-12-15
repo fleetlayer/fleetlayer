@@ -260,10 +260,13 @@ fn only_blocked_sessions_and_approvals_are_pushed() {
 
 #[test]
 fn the_usage_limit_menu_is_never_pushed() {
-    let menu = json!({"prompt": {"id": "screen-limit-0123456789abcdef", "kind": "question"}});
+    let menu = json!({"prompt": {"id": "screen-limit-0123456789abcdef", "kind": "question", "source": "screen"}});
     assert!(!wanted(&event("session.blocked", menu)), "it needs nobody: the node moves the session (sc-12808)");
     let question = json!({"prompt": {"id": "screen-0123456789abcdef", "kind": "question"}});
     assert!(wanted(&event("session.blocked", question)), "another question on the screen still is");
+    let permission =
+        json!({"prompt": {"id": "screen-limit-0123456789abcdef", "kind": "permission", "source": "screen"}});
+    assert!(wanted(&event("session.blocked", permission)), "a permission prompt is never the menu, whatever its ID");
 }
 
 #[tokio::test]

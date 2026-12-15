@@ -206,7 +206,7 @@ impl Session {
     /// nobody's to answer, sc-12808), `idle`, `done` or `unknown`.
     pub fn status(&self) -> &str {
         if let Some(p) = self.meta.prompt.as_ref().filter(|p| !p.is_null()) {
-            if p["id"].as_str().is_some_and(fleetlayer_protocol::ext::is_usage_limit_prompt) {
+            if fleetlayer_protocol::ext::is_usage_limit_prompt(p) {
                 return "limited";
             }
             return "blocked";

@@ -2945,7 +2945,7 @@ pub async fn screen_prompts(node: std::sync::Arc<Node>) {
             // A Claude session on its usage-limit menu moves to an account with room (sc-9546).
             if let Some(now) = node.registry.get(&session.session_id).await
                 && let Some(p) = now.meta.blocked_prompt()
-                && ext::is_usage_limit_prompt(&p.id)
+                && p.is_usage_limit()
             {
                 let limit = p.warning.as_deref().and_then(|w| w.split(". ").next()).unwrap_or("its usage limit");
                 crate::accounts::limit_shown(&node, &now, limit, limit_first_shown(started, p.at));

@@ -1608,7 +1608,9 @@ fn settle_refused(s: &mut Session) {
 fn over_screen_prompt(now: Option<&BlockedPrompt>, incoming: Option<BlockedPrompt>) -> Option<BlockedPrompt> {
     let Some(old) = now.filter(|p| p.id.starts_with(crate::act::SCREEN_ID)) else { return incoming };
     let Some(mut new) = incoming else { return (old.source == "screen").then(|| old.clone()) };
-    if new.kind != PromptKind::Permission || !same_tool(old, &new) {
+    // Only a permission dialog takes in a hook's permission prompt: one never inherits a question's or a start-up
+    // screen's ID, such as the usage-limit menu's, which Needs you and push leave out (hosted audit, sc-12808).
+    if new.kind != PromptKind::Permission || old.kind != PromptKind::Permission || !same_tool(old, &new) {
         return Some(new);
     }
     match (&old.tool_use_id, &new.tool_use_id) {

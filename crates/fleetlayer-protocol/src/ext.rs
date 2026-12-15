@@ -1145,9 +1145,20 @@ pub struct Turn {
 /// it carries on, so Needs you and phones leave it out, and a status line says when usage is back (sc-12808).
 pub const USAGE_LIMIT_PROMPT: &str = "screen-limit-";
 
-/// Whether a prompt's ID is the usage-limit menu's ([`USAGE_LIMIT_PROMPT`]).
-pub fn is_usage_limit_prompt(id: &str) -> bool {
-    id.starts_with(USAGE_LIMIT_PROMPT)
+/// Whether a prompt (a [`BlockedPrompt`] as JSON) is the usage-limit menu: a question read off the screen whose ID
+/// starts with [`USAGE_LIMIT_PROMPT`]. The whole prompt, not its ID alone: a permission prompt never counts, whatever
+/// its ID, so nothing hides one from the person (hosted audit, sc-12808).
+pub fn is_usage_limit_prompt(p: &Value) -> bool {
+    p["source"] == "screen"
+        && p["kind"] == "question"
+        && p["id"].as_str().is_some_and(|id| id.starts_with(USAGE_LIMIT_PROMPT))
+}
+
+impl BlockedPrompt {
+    /// Whether this is the usage-limit menu ([`is_usage_limit_prompt`]).
+    pub fn is_usage_limit(&self) -> bool {
+        self.source == "screen" && self.kind == PromptKind::Question && self.id.starts_with(USAGE_LIMIT_PROMPT)
+    }
 }
 
 /// A prompt an agent is blocked on, as its harness reports it.

@@ -49,7 +49,7 @@ fn a_sessions_forms_become_questions_tasks_and_pages_and_its_prompt_an_item() {
 
 #[test]
 fn the_usage_limit_menu_is_no_item_but_the_sessions_questions_still_are() {
-    let menu = json!({"id": "screen-limit-0123456789abcdef", "kind": "question",
+    let menu = json!({"id": "screen-limit-0123456789abcdef", "kind": "question", "source": "screen",
         "questions": [{"header": "Usage limit", "question": "What do you want to do?"}]});
     let items = session_items(&session(vec![form("q_1", "one", "Which layout?")], menu), "sam");
     let ids: Vec<_> = items.iter().map(|i| i["id"].as_str().unwrap()).collect();
