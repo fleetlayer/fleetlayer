@@ -1211,7 +1211,9 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     if fleet_down && q.fragment.is_some() && app.public.is_none() {
         return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
     }
-    let snap = if which == Page::Usage { app.with_trend(&v, snap).await } else { snap };
+    // Overview and Sessions say when usage is back while sessions are stopped at their limit (sc-12808).
+    let wait_line = matches!(which, Page::Overview | Page::Sessions) && !crate::out_of_usage::limited(&snap).is_empty();
+    let snap = if which == Page::Usage || wait_line { app.with_trend(&v, snap).await } else { snap };
     let snap = if which == Page::Todo { app.with_done(&v, snap).await } else { snap };
     let snap = if matches!(which, Page::Overview | Page::Events) { app.with_events(&v, snap).await } else { snap };
     let snap = if which == Page::Architecture {
@@ -1263,6 +1265,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
                 q: q.q.as_deref().unwrap_or(""),
                 done: q.view.as_deref() == Some("done"),
                 fleet: Some((snap.sessions.iter().filter(|x| views::session_busy(x)).count(), snap.sessions.len())),
+                limited: crate::out_of_usage::limited(&snap).values().sum(),
             };
             crate::todo::page(
                 &crate::todo::entries(&waiting, &pending, &snap.sessions),

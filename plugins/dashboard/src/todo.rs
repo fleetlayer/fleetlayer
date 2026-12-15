@@ -263,11 +263,13 @@ pub struct Filter<'q> {
     pub done: bool,
     /// What the agents are doing, for the page with nothing waiting: `(working, sessions)`.
     pub fleet: Option<(usize, usize)>,
+    /// How many sessions are stopped at their usage limit: the overflow account's cap item says they wait for it.
+    pub limited: usize,
 }
 
 impl Default for Filter<'_> {
     fn default() -> Self {
-        Filter { kind: None, place: Where::All, q: "", done: false, fleet: None }
+        Filter { kind: None, place: Where::All, q: "", done: false, fleet: None, limited: 0 }
     }
 }
 
@@ -451,7 +453,7 @@ pub fn page(
             r#"<div class="todo-item" data-item="{}"{}>{}</div>"#,
             esc(&e.key()),
             if Some(i) == sel { "" } else { " hidden" },
-            detail(e, next_after(entries, i).as_deref(), can, c)
+            detail(e, next_after(entries, i).as_deref(), can, c, filter.limited)
         );
     }
     for (i, d) in done.iter().enumerate() {
@@ -629,7 +631,7 @@ fn age_label(ms: i64, now: i64, class: &str) -> String {
     )
 }
 
-fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx) -> String {
+fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx, limited: usize) -> String {
     match e {
         Entry::Asked(w) => {
             let x = w.session;
@@ -662,7 +664,7 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
             let back = next.map(|k| format!("/needs-you?item={}", enc(k))).unwrap_or_else(|| "/needs-you".into());
             let c = &Ctx { can_act: c.can_act, csrf: c.csrf, now: c.now, stepup: c.stepup, here: &back };
             format!(
-                r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{} · {}</span></div><div class="todo-ask">{}{}</div>{}{}<div class="todo-actions">{}</div></section>"#,
+                r#"<section class="todo-approval"><h2>{}</h2><div class="todo-from"><span>{} · {}</span></div><div class="todo-ask">{}{}</div>{}{}{}<div class="todo-actions">{}</div></section>"#,
                 ask_title(a),
                 asker_title(&a.from),
                 age_label(e.at(), c.now, "todo-when"),
@@ -678,6 +680,7 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
                     })
                     .unwrap_or_default(),
                 a.expires_at.map(|t| format!(" Expires {}.", esc(&views::until(t, c.now)))).unwrap_or_default(),
+                cap_waiting(a, limited),
                 views::agent_words(a),
                 // Writing comes before deciding, as on the phone.
                 asker
@@ -687,6 +690,16 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx)
             )
         }
     }
+}
+
+/// On the overflow account's cap item: the sessions stopped at their usage limit, which allowing more lets carry on
+/// (sc-12808). Nothing for another approval, or with none stopped.
+fn cap_waiting(a: &Approval, limited: usize) -> String {
+    if a.verb != "spend" || !a.to.starts_with("overflow:") || limited == 0 {
+        return String::new();
+    }
+    let (n, are) = if limited == 1 { ("1 session".to_string(), "is") } else { (format!("{limited} sessions"), "are") };
+    format!(r#"<p class="todo-waiting"><a href="/sessions?by=status#s-limited">{n}</a> {are} waiting for it.</p>"#)
 }
 
 /// A box to write to the session behind an entry, sent as a message it reads next; the entry stays until it's

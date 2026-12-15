@@ -2689,7 +2689,7 @@ fn read_limit_menu(screen: &str) -> Option<BlockedPrompt> {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         ("limit", &limit).hash(&mut h);
-        format!("{SCREEN_ID}limit-{:016x}", h.finish())
+        format!("{}{:016x}", ext::USAGE_LIMIT_PROMPT, h.finish())
     };
     Some(BlockedPrompt {
         id,
@@ -2945,7 +2945,7 @@ pub async fn screen_prompts(node: std::sync::Arc<Node>) {
             // A Claude session on its usage-limit menu moves to an account with room (sc-9546).
             if let Some(now) = node.registry.get(&session.session_id).await
                 && let Some(p) = now.meta.blocked_prompt()
-                && p.id.starts_with(&format!("{SCREEN_ID}limit-"))
+                && ext::is_usage_limit_prompt(&p.id)
             {
                 let limit = p.warning.as_deref().and_then(|w| w.split(". ").next()).unwrap_or("its usage limit");
                 crate::accounts::limit_shown(&node, &now, limit, limit_first_shown(started, p.at));

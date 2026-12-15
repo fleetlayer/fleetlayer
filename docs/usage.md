@@ -223,6 +223,22 @@ it hasn't switched within ten minutes. It's off unless you set it, since it spen
 nothing switches back on its own after Claude's reset. `usage.switch_asked` and `usage.switched` events on the `usage`
 channel record each ask and switch.
 
+## When every account is spent
+
+A Claude Code session that reaches its account's limit stops on Claude Code's usage-limit menu, and the node moves it
+to an account with room ([Claude accounts](guides/ai-accounts.md)). When no account has room, the session waits on the
+menu. The node tries it again every five minutes, so it carries on within minutes of the first account's reset.
+
+Nobody has to answer that menu, so it isn't a Needs you item and it sends no phone notification. Overview and Sessions
+show one line instead, for as long as sessions wait: "Claude usage is back at 12:00, in 9 hours. 3 sessions are waiting
+for it." The time is the soonest that any account the hub reads has room by the rotator's own marks (the week under
+98% and five hours under 90%), in your own time zone. The overflow account counts like any other, since it's an
+ordinary account until its own limit. The waiting sessions show "Out of usage" where they're listed. When the overflow
+account's daily cap has closed it, the cap's Needs you item also says how many sessions are waiting for it.
+
+Claude Code's own "continue automatically at" time on that menu knows only the session's own account, so Fleetlayer
+leaves it alone.
+
 ## An overflow account
 
 One Claude account can be the **overflow account**: the one with Claude's extra usage turned on. It's used like any
@@ -386,6 +402,7 @@ only the readings of nodes that person may `read`.
    "outlook": {"dryAt": "…", "backAt": "…", "gapHours": 19, "apiCost": 216.6},
    "tokensPerHour": 6300000, "avgTokensPerHour": 5100000, "costPerHour": 31.2, "avgCostPerHour": 26.0,
    "apiCostToNextReset": 1092.0,
+   "roomAt": "…", "roomAccount": "team@example.com",
    "series": [{"at": "…", "left": 70, "accounts": 5, "rate": 3.0, "avg": 2.1, "tokens": 6000000,
                "tokensAvg": 5000000, "cost": 30.1}]}}}
 ```
@@ -398,4 +415,7 @@ only the readings of nodes that person may `read`.
   history it counts (at most 3 days): `null` when it lasts eight days. Its `apiCost` is the API cost of the gap at the last 3 days' dollars an hour.
 - Tokens are an hour's worth (two hours for the rate now, a day for the average); dollars likewise.
   `apiCostToNextReset` is the day's average cost an hour until the pool's next reset.
+- `roomAt` is when the first account the hub read in the last 20 minutes has room by the rotator's marks (the week
+  under 98%, five hours under 90%), and `roomAccount` is that account. It's now when one has room already, and missing
+  when no such account says when it resets. Overview and Sessions show it while sessions wait at their usage limit.
 - Each series has at most about 300 points.

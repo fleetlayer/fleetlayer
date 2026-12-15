@@ -129,6 +129,7 @@ object Copy {
         const val justFinished: String = "Just finished"
         const val needsYou: String = "Needs you"
         const val other: String = "Other"
+        const val outOfUsage: String = "Out of usage"
         const val unread: String = "Unread"
         const val working: String = "Working"
     }

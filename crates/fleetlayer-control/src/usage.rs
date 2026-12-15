@@ -383,6 +383,8 @@ struct Account {
     spend: Option<Spend>,
     /// The harness's overflow account: not part of its pool's capacity.
     overflow: bool,
+    /// When its newest usage reading was taken (0 for an account with token totals only).
+    read_at: i64,
 }
 
 /// The pool's forecast: stepping forward from `now`, its accounts' weeks drain at `rate` points an hour, soonest reset
@@ -534,6 +536,7 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
             week: tracks.into_iter().find(|(n, _)| *n == "sevenDay").map(|(_, t)| t),
             spend,
             overflow: false,
+            read_at: rows.last().map_or(0, |r| r.at),
         });
     }
     // Accounts with token totals and no limits to read (an API key: pi's providers, Codex without a plan).
@@ -559,6 +562,7 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
             week: None,
             spend: Some(spend),
             overflow: false,
+            read_at: 0,
         });
     }
     // Names and numbers, from the newest account readings, else the newest usage reading that names its account.
@@ -616,6 +620,10 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
             continue;
         }
         let mut p = pool(&mine, now, since, step);
+        if let Some((at, a)) = room_at(&mine, now) {
+            p["roomAt"] = json!(iso(at));
+            p["roomAccount"] = a.json.get("email").filter(|e| e.is_string()).unwrap_or(&a.json["key"]).clone();
+        }
         if let Some(row) = overflow_row(&h) {
             let o = &row["data"];
             let key = o["account"].as_str().unwrap_or_default();
@@ -720,6 +728,38 @@ fn strip_private(w: &mut serde_json::Map<String, Value>) {
             }
         }
     }
+}
+
+/// The rotator moves a session only to an account under these (ai-auth `LEAVE_FIVE_HOUR`, `LEAVE_SEVEN_DAY`).
+const ROOM_MARKS: [(&str, f64); 2] = [("fiveHour", 90.0), ("sevenDay", 98.0)];
+/// The hub reads every account every five minutes: one it hasn't read in this long isn't one it holds now.
+const ROOM_FRESH: i64 = 20 * MIN;
+
+/// When the soonest of `accounts` has room the rotator would move a session to, and which (sc-12808): now for one
+/// that has room, else once every window over its mark has reset. Sessions stopped at their usage limit carry on then,
+/// the node trying each again every few minutes. The overflow account counts like any other: until its own limit it's
+/// an ordinary account. None when no account the hub holds now says when.
+fn room_at<'a>(accounts: &[&'a Account], now: i64) -> Option<(i64, &'a Account)> {
+    let when = |a: &Account| -> Option<i64> {
+        if now - a.read_at > ROOM_FRESH {
+            return None;
+        }
+        let mut at = now;
+        for (name, mark) in ROOM_MARKS {
+            let w = &a.json["windows"][name];
+            let reset = w["resetsAt"].as_str().and_then(ms);
+            if reset.is_some_and(|r| r <= now) || w["pct"].as_f64().is_none_or(|p| p < mark) {
+                continue;
+            }
+            at = at.max(reset?);
+        }
+        Some(at)
+    };
+    accounts
+        .iter()
+        .filter(|a| a.json["windows"].as_object().is_some_and(|w| !w.is_empty()))
+        .filter_map(|a| Some((when(a)?, *a)))
+        .min_by_key(|(at, _)| *at)
 }
 
 /// A pool's figures now, its forecast and its series. `left` and `capacity` are in points of one account's week

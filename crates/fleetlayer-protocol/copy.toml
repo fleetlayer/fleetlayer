@@ -24,6 +24,8 @@ copied = "Copied"
 [status]
 needs_you = "Needs you"
 working = "Working"
+# Stopped at its usage limit until an account has room again: nothing for the person to do (sc-12808).
+out_of_usage = "Out of usage"
 idle = "Idle"
 finished = "Finished"
 just_finished = "Just finished"

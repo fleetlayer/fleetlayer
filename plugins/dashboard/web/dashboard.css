@@ -494,6 +494,11 @@ code.json { font-size: var(--text-xs); color: var(--color-ink-2); overflow-wrap:
 .trend-forecast { margin: 0; font-size: var(--text-sm); color: var(--color-ink-2); }
 .trend-forecast.is-warn::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--color-warn); margin-right: 0.5em; vertical-align: middle; }
 /* The overflow account's daily cap (sc-12809). */
+.todo-waiting { margin: var(--space-2xs) 0 0; font-size: var(--text-sm); color: var(--color-ink-2); }
+/* Sessions stopped at their usage limit (sc-12808): news, not a warning. Nothing to do, so no warn colour. */
+.usage-wait { display: flex; gap: var(--space-2xs); align-items: baseline; margin: 0 0 var(--space-md); padding: var(--space-xs) var(--space-sm); border: 1px solid var(--color-rule); border-radius: var(--radius-md); background: var(--color-surface); font-size: var(--text-sm); line-height: 1.45; color: var(--color-ink-2); overflow-wrap: anywhere; }
+.usage-wait svg.i { flex: none; align-self: center; color: var(--color-ink-2); }
+.usage-wait strong { color: var(--color-ink); font-weight: 600; }
 .overflow-card { display: grid; gap: var(--space-xs); padding: var(--space-sm) var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-sm); background: var(--color-surface); margin-block-end: var(--space-lg); }
 .overflow-head { display: flex; align-items: center; gap: var(--space-xs); }
 .overflow-head h2 { margin: 0; font-size: var(--text-md); }

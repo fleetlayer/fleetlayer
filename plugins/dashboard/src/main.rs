@@ -38,6 +38,7 @@ mod managers;
 mod model;
 mod names;
 mod new_session;
+mod out_of_usage;
 mod overflow_cap;
 mod panel;
 mod pictures;

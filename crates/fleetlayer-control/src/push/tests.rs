@@ -258,6 +258,14 @@ fn only_blocked_sessions_and_approvals_are_pushed() {
     assert!(!wanted(&event("access.decided", json!({}))));
 }
 
+#[test]
+fn the_usage_limit_menu_is_never_pushed() {
+    let menu = json!({"prompt": {"id": "screen-limit-0123456789abcdef", "kind": "question"}});
+    assert!(!wanted(&event("session.blocked", menu)), "it needs nobody: the node moves the session (sc-12808)");
+    let question = json!({"prompt": {"id": "screen-0123456789abcdef", "kind": "question"}});
+    assert!(wanted(&event("session.blocked", question)), "another question on the screen still is");
+}
+
 #[tokio::test]
 async fn handles_are_sealed_at_rest_under_the_signers_key_and_one_it_cant_open_is_forgotten() {
     let app = app().await;

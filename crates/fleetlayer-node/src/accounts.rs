@@ -34,6 +34,9 @@ const PICK_WITHIN: Duration = Duration::from_secs(10);
 /// One move per session in this long: a session that meets the limit again on its new account (a reading that was
 /// behind) stays on the menu, as a question, instead of being moved round and round.
 const MOVE_EVERY: Duration = Duration::from_secs(30 * 60);
+/// How soon a session that stayed, with no account to move to, is tried again: so it carries on within minutes of the
+/// first account's reset, the time Needs you's status line gives (sc-12808). A try is a pick, local to the node.
+const STAY_RETRY: Duration = Duration::from_secs(5 * 60);
 /// How long a move waits for the closed session's tab to go.
 const CLOSED_WITHIN: Duration = Duration::from_secs(60);
 /// How many times a move tries to resume the session it closed, and how long it waits between tries (sc-12836).
@@ -117,6 +120,15 @@ pub async fn start_env(
 }
 
 static MOVED: LazyLock<Mutex<HashMap<String, Instant>>> = LazyLock::new(Default::default);
+
+/// A session that stayed may be tried again after [`STAY_RETRY`], not [`MOVE_EVERY`].
+fn retry_soon(session_id: &str, now: Instant) {
+    let mut moved = MOVED.lock().unwrap_or_else(|e| e.into_inner());
+    match now.checked_sub(MOVE_EVERY - STAY_RETRY) {
+        Some(at) => moved.insert(session_id.to_string(), at),
+        None => moved.remove(session_id),
+    };
+}
 
 /// Whether a session may be moved now, noting the move: once per [`MOVE_EVERY`].
 fn may_move(session_id: &str, now: Instant) -> bool {
@@ -258,6 +270,7 @@ async fn move_off(node: Arc<Node>, s: Session, tab: String, cwd: String, limit: 
         Step::CarryOn(a) => return carry_on(&node, &s, &tab, &limit, &a).await,
         Step::Stay => {
             tracing::info!(session = %id, %tab, why = ?to.why, "a session at its usage limit stays: no other account has room");
+            retry_soon(&id, Instant::now());
             return;
         }
     };
@@ -416,6 +429,15 @@ mod tests {
         assert!(!may_move("moved-once", t + Duration::from_secs(60)), "it met the limit again: it stays on the menu");
         assert!(may_move("another", t));
         assert!(may_move("moved-once", t + MOVE_EVERY + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn a_session_that_stayed_is_tried_again_within_minutes() {
+        let t = Instant::now() + MOVE_EVERY;
+        assert!(may_move("stayed", t));
+        retry_soon("stayed", t);
+        assert!(!may_move("stayed", t + STAY_RETRY - Duration::from_secs(1)), "not straight away");
+        assert!(may_move("stayed", t + STAY_RETRY + Duration::from_secs(1)), "but well before MOVE_EVERY");
     }
 
     fn picked(account: Option<&str>, env: bool, same: bool) -> AccountPicked {

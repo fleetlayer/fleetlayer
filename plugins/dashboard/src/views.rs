@@ -160,6 +160,7 @@ fn status_word(s: &str) -> &str {
     match s {
         "blocked" => status::NEEDS_YOU,
         "working" => status::WORKING,
+        "limited" => status::OUT_OF_USAGE,
         "idle" => status::IDLE,
         "done" => status::FINISHED,
         _ => status::OTHER,
@@ -379,6 +380,7 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         )
     };
     o.push_str(&page_head("Overview", &summary));
+    o.push_str(&crate::out_of_usage::line(s, now, "/sessions?by=status#s-limited"));
 
     // What needs the person, most urgent first, above everything else on the page.
     if waiting + problems + windows.len() > 0 {
@@ -718,8 +720,9 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
         sorted.sort_by_key(|x| match x.status() {
             "blocked" => 0,
             "working" => 1,
-            "idle" => 2,
-            _ => 3,
+            "limited" => 2,
+            "idle" => 3,
+            _ => 4,
         });
         let _ = write!(sess, r#"<span class="segs" aria-hidden="true">"#);
         for x in &sorted {
@@ -1051,9 +1054,10 @@ fn session_row(x: &Session, now: i64) -> String {
     )
 }
 
-const STATES: [(&str, &str); 5] = [
+const STATES: [(&str, &str); 6] = [
     ("blocked", fleetlayer_protocol::copy::status::NEEDS_YOU),
     ("working", fleetlayer_protocol::copy::status::WORKING),
+    ("limited", fleetlayer_protocol::copy::status::OUT_OF_USAGE),
     ("idle", fleetlayer_protocol::copy::status::IDLE),
     ("done", fleetlayer_protocol::copy::status::FINISHED),
     ("unknown", fleetlayer_protocol::copy::status::OTHER),
@@ -1082,6 +1086,7 @@ pub fn sessions(s: &Snapshot, c: &Ctx, f: SessionsFilter) -> String {
         "{} running{in_}{where_}.",
         plural(live.len(), "session", "sessions")
     ))));
+    o.push_str(&crate::out_of_usage::line(s, c.now, "/sessions?by=status#s-limited"));
     let _ = write!(
         o,
         r#"<div class="sessions-tools">{}{}<a class="btn btn-sm btn-primary" href="/sessions/new{}">{}New session</a></div>{}"#,
@@ -1461,7 +1466,7 @@ pub fn working_secs(x: &Session, now: i64) -> Option<i64> {
 
 /// Whether the chat should look again soon: the session is working (or its status is unknown).
 pub fn session_busy(x: &Session) -> bool {
-    !matches!(x.status(), "idle" | "done" | "blocked")
+    !matches!(x.status(), "idle" | "done" | "blocked" | "limited")
 }
 
 /// What a session's page shows besides its conversation: the Share pane (inside Details), whether Details opens, and

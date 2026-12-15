@@ -343,7 +343,9 @@ pub fn offer_question(tenant: &str, e: &Event) {
 }
 
 fn wanted(e: &Event) -> bool {
-    (e.channel == crate::status::CHANNEL && e.kind == "session.blocked")
+    // The usage-limit menu needs nobody: the node moves the session once an account has room (sc-12808).
+    let usage_limit = e.body["prompt"]["id"].as_str().is_some_and(fleetlayer_protocol::ext::is_usage_limit_prompt);
+    (e.channel == crate::status::CHANNEL && e.kind == "session.blocked" && !usage_limit)
         || (e.channel == "access" && e.kind == "access.ask")
         || (e.channel == crate::usage::CHANNEL
             && (e.kind == OVERFLOW_KIND || e.kind == UNREAD_KIND)

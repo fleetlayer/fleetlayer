@@ -74,8 +74,14 @@ const firstPages = {
   ],
   // A machine whose questions can't be read, nothing waiting (sc-12174): the line naming it, and grey squares.
   "fleet-unread": [["needs-you-unreadable", "/needs-you"]],
-  // Every subscription spent, and the overflow account closed by its daily cap (sc-12809).
-  "fleet-capped": [["usage-cap-closed", "/usage"]],
+  // Every subscription spent, and the overflow account closed by its daily cap (sc-12809). Sessions stopped at their
+  // usage limit: when usage is back on Overview and Sessions, and how many wait on the cap's item (sc-12808).
+  "fleet-capped": [
+    ["usage-cap-closed", "/usage"],
+    ["usage-wait-overview", "/"],
+    ["usage-wait-sessions", "/sessions"],
+    ["usage-wait-cap", "/needs-you?item=approval%2Fap_cap1"],
+  ],
   "fleet-none": [
     ["first-none-overview", "/"],
     ["first-none-sessions", "/sessions"],
@@ -483,11 +489,18 @@ const panelPages = ["session", "session-asked", "session-prompt", "session-quest
 // They go in mid/, so the public gallery's patterns (overview-light*, at 1440 and 390) never take them in.
 async function midWidths(browser, theme) {
   mkdirSync(`${out}/mid`, { recursive: true });
-  const runs = [
-    { width: 1024, height: 768, names: pages.map(([n]) => n) },
-    { width: 768, height: 1024, names: listAndDetail },
-    { width: 400, height: 800, names: panelPages, panel: true },
-  ];
+  const waits = pages.map(([n]) => n).filter((n) => n.startsWith("usage-wait-"));
+  const runs = mode === "fleet-capped"
+    ? [
+        { width: 1024, height: 768, names: waits },
+        { width: 768, height: 1024, names: waits },
+        { width: 400, height: 800, names: waits },
+      ]
+    : [
+        { width: 1024, height: 768, names: pages.map(([n]) => n) },
+        { width: 768, height: 1024, names: listAndDetail },
+        { width: 400, height: 800, names: panelPages, panel: true },
+      ];
   for (const { width, height, names, panel } of runs) {
     const context = await browser.newContext({
       viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1,
@@ -592,7 +605,7 @@ try {
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);
-    if (!browserKeys && !firstRun) await midWidths(browser, theme);
+    if ((!browserKeys && !firstRun) || mode === "fleet-capped") await midWidths(browser, theme);
     if (browserKeys || firstRun) continue;
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await context.newPage();

@@ -550,3 +550,38 @@ fn a_reset_too_far_off_is_skipped_even_as_the_windows_first_reading() {
     let pace = t["fleets"]["claude"]["pacePerHour"].as_f64().unwrap();
     assert!((pace - 2.0).abs() < 0.2, "{pace}");
 }
+
+/// An account's reading at `at` with both windows: `(pct, resets in)` for five hours and the week.
+fn both(key: &str, at: i64, five: (f64, i64), week: (f64, i64)) -> Past {
+    Past {
+        kind: "claude.usage".into(),
+        key: key.into(),
+        node: "hub".into(),
+        at,
+        data: json!({"fiveHour": {"pct": five.0, "resetsAt": iso(at + five.1)},
+            "sevenDay": {"pct": week.0, "resetsAt": iso(at + week.1)}, "email": format!("{key}@example.com")}),
+    }
+}
+
+#[test]
+fn usage_is_back_when_the_first_account_the_hub_holds_has_room_again() {
+    let now = T0;
+    let rows = vec![
+        // Its week is full for nine more hours; its five hours have room.
+        both("a", now - MIN, (40.0, 3 * HOUR), (100.0, 9 * HOUR)),
+        // Both windows over the rotator's marks: room once the later one resets.
+        both("b", now - MIN, (95.0, HOUR), (99.0, 20 * HOUR)),
+        // Sooner, but the hub stopped reading it an hour ago: not an account it holds now.
+        both("c", now - HOUR, (95.0, 2 * HOUR), (99.0, 2 * HOUR)),
+    ];
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
+    let f = &t["fleets"]["claude"];
+    assert_eq!(f["roomAt"], json!(iso(now - MIN + 9 * HOUR)), "{f}");
+    assert_eq!(f["roomAccount"], "a@example.com");
+    // One with room: usage is back now, and the node moves the sessions within minutes.
+    let mut rows = rows;
+    rows.push(both("d", now - MIN, (20.0, HOUR), (60.0, DAY)));
+    let t = trend(&rows, &[], &[], &[], now, now - DAY);
+    assert_eq!(t["fleets"]["claude"]["roomAt"], json!(iso(now)));
+    assert_eq!(t["fleets"]["claude"]["roomAccount"], "d@example.com");
+}

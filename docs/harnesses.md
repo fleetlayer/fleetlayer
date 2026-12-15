@@ -49,7 +49,9 @@ the menu down, closes the session and resumes it by its ID on that account, with
 resume that fails is tried once more 15 seconds later. If that fails too, the session stays closed, and the node
 publishes `accounts.resume_failed` on the `accounts` channel as trouble, so a subscriber or the fleet's trouble
 fallback hears it. It names the session and gives the command that resumes it (`fleetlayer session resume <id>`). It
-moves a session once in 30 minutes; with no account left with room, the menu stays as a question. Just after the node
+moves a session once in 30 minutes. With no account left with room, the session waits on the menu and the node tries
+again every five minutes. That menu isn't a Needs you item and sends no notification: Overview and Sessions say when
+usage is back ([When every account is spent](usage.md#when-every-account-is-spent)). Just after the node
 restarts, the account plugin doesn't know which account each session is on until the session registers again. A menu
 that was already up then waits up to three minutes for that before the session moves, because without its account the
 node can't tell a stale menu from a fresh one. A menu that first
