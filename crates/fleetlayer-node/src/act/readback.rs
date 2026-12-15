@@ -135,9 +135,12 @@ pub(crate) fn collapsible(line: &str) -> bool {
     line.chars().count() >= 200
 }
 
-/// Claude Code's pill for a paste with no line break in it: `[Pasted text #3]`.
+/// Claude Code's pill for a paste with no line break in it: `[Pasted text #3]`, with nothing after the number (not
+/// agy's `[Pasted text #1 1542 chars]`, which stands for a paste, never for a typed line).
 pub(crate) fn bare_pill(s: &str) -> bool {
-    pasted_placeholder(s) && !s.contains(" +")
+    s.strip_prefix("[Pasted text #")
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Whether the box shows `first` (one line, just typed into an empty box): letter for letter however it wrapped, or,
@@ -176,10 +179,17 @@ pub(crate) fn pasted_reads_as(input: &str, first: &str, rest: &str) -> bool {
         return true;
     }
     let newlines = rest.matches('\n').count();
-    Some(after)
-        .and_then(|p| p.strip_prefix("[Pastedtext#"))
-        .and_then(|p| p.strip_suffix(&format!("+{newlines}lines]")))
-        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    let Some(marker) = after.strip_prefix("[Pastedtext#") else { return false };
+    let number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+    // Claude Code counts the paste's line breaks (`+4 lines`); the Antigravity CLI its characters (`1542 chars`,
+    // seen on 15 Dec 2026), which only the paste we made has: counted as characters, UTF-16 units or bytes.
+    marker.strip_suffix(&format!("+{newlines}lines]")).is_some_and(number)
+        || pasted_counts(rest).into_iter().any(|count| marker.strip_suffix(&format!("{count}chars]")).is_some_and(number))
+}
+
+/// The lengths the Antigravity CLI may give a paste of `rest` in its pill: characters, UTF-16 units or bytes.
+fn pasted_counts(rest: &str) -> [usize; 3] {
+    [rest.chars().count(), rest.encode_utf16().count(), rest.len()]
 }
 
 /// Whether the input box ends with `typed`, however it wrapped.
@@ -191,10 +201,13 @@ pub(crate) fn ends_with(input: &str, typed: &str) -> bool {
 
 pub(crate) fn pasted_placeholder(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("[Pasted text #").and_then(|r| r.strip_suffix(']')) else { return false };
-    let (n, lines) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (n, count) = rest.split_once(' ').unwrap_or((rest, ""));
     let digits = |d: &str| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit());
+    // Claude Code's `+3 lines`, or the Antigravity CLI's `1542 chars`.
     digits(n)
-        && (lines.is_empty() || lines.strip_prefix('+').and_then(|l| l.strip_suffix(" lines")).is_some_and(digits))
+        && (count.is_empty()
+            || count.strip_prefix('+').and_then(|l| l.strip_suffix(" lines")).is_some_and(digits)
+            || count.strip_suffix(" chars").is_some_and(digits))
 }
 
 /// How many backspaces take out what a say of `text` left in a box reading `line` when only its first line went in
@@ -236,6 +249,12 @@ mod tests {
         let (first, rest) = ("From the phone: two things:", "\n  1. rebase\n2. push");
         assert!(pasted_reads_as("From the phone: two things:\n1. rebase\n2. push", first, rest));
         assert!(pasted_reads_as("From the phone: two\nthings:[Pasted text #3 +2 lines]", first, rest));
+        // The Antigravity CLI's pill counts the paste's characters, its leading line breaks included.
+        let rest_len = rest.chars().count();
+        assert!(pasted_reads_as(&format!("From the phone: two things:[Pasted text #1 {rest_len} chars]"), first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text #1 999 chars]", first, rest), "not ours");
+        assert!(!bare_pill("[Pasted text #1 1542 chars]"), "a paste, never a collapsed typed line");
+        assert!(bare_pill("[Pasted text #3]"));
         assert!(!pasted_reads_as("From the phone: two things:[Pasted text #3 +50 lines]", first, rest), "not ours");
         assert!(!pasted_reads_as("[Pasted text #1 +2 lines]", first, rest), "the first line is gone");
         assert!(!pasted_reads_as("From the phone: two things:[Pasted text #1 +2 lines] and more", first, rest));
@@ -324,5 +343,25 @@ mod tests {
         assert_eq!(partial_backspaces("two things and more", "two things\n1. rebase"), None);
         assert_eq!(partial_backspaces("[Pasted text #4]", "two things\n1. rebase"), None, "short line, not ours");
         assert_eq!(partial_backspaces("two things", "two things"), None, "one line can't be part of itself");
+    }
+
+    /// factgraph codex's 1,540-character review request to an idle agy session (15 Dec 2026): the header typed, the
+    /// rest pasted and shown by agy as one pill counting its characters. The read-back didn't know that pill, so
+    /// Enter was never pressed and the message sat in the box.
+    #[test]
+    fn agy_shows_a_long_paste_as_a_pill_counting_its_characters() {
+        let first = "Message from factgraph codex (nathans-mac) via Fleetlayer:";
+        let rest = format!("\n\n{}", "x".repeat(1540));
+        let line = format!("{first}[Pasted text #1 1542 chars]");
+        assert!(pasted_reads_as(&line, first, &rest));
+        assert!(!first_reads("[Pasted text #1 1542 chars]", first), "the header never collapses");
+        assert_eq!(backspaces_for(&line, &format!("{first}{rest}"), true, &[]), backspaces(first).map(|n| n + 1));
+        assert_eq!(backspaces_for(&line, &format!("{first}{rest}"), false, &[]), None, "not ours unless just typed");
+        assert!(!pasted_reads_as(&format!("{first}[Pasted text #1 1542 chars] more"), first, &rest));
+        // Non-ASCII text: whichever unit the CLI counts in, only this paste's length matches.
+        let rest = "\n\nnaïve 😀 text".to_string();
+        for count in [rest.chars().count(), rest.encode_utf16().count(), rest.len()] {
+            assert!(pasted_reads_as(&format!("{first}[Pasted text #2 {count} chars]"), first, &rest));
+        }
     }
 }
