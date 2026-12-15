@@ -930,7 +930,7 @@ struct ListArgs {
     /// Only sessions on this node.
     #[arg(long)]
     node: Option<String>,
-    /// Only sessions in this state: idle, working, blocked, or ended (which shows ended ones).
+    /// Only sessions in this state: idle, working, blocked, limited (stopped at its usage limit), or ended (which shows ended ones).
     #[arg(long)]
     status: Option<String>,
     /// Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time.
@@ -2853,7 +2853,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         "  {:<width$} {:<8} {:<8} {}{}",
                         address(s),
                         m["harness"].as_str().unwrap_or("?"),
-                        m["status"].as_str().unwrap_or("unknown"),
+                        fleetlayer_protocol::session_list::shown_status(m),
                         s["summary"]["sentence"].as_str().unwrap_or(""),
                         started_by(s)
                     );
@@ -3890,6 +3890,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         let state = match status {
                             "working" => "still working when the wait ran out",
                             "blocked" => "waiting on a person (a permission prompt or a question)",
+                            "limited" => {
+                                "stopped at its usage limit (it carries on by itself once an account has room)"
+                            }
                             "ended" => "ended",
                             _ => "finished its turn",
                         };

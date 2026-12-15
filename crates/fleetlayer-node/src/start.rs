@@ -1508,23 +1508,35 @@ pub async fn await_reply(node: &Node, id: &str, on: &str, within: Duration, call
 fn reply_ready(status: &str, seen_working: bool, elapsed: Duration) -> bool {
     let settled = seen_working || elapsed > Duration::from_secs(15);
     match status {
-        "blocked" => true,
+        // Stopped at its usage limit (sc-13011): it carries on by itself, so the reply won't come within the wait.
+        "blocked" | "limited" => true,
         "ended" | "done" | "idle" => settled,
         _ => false,
     }
 }
 
-/// Whether session `id` on `on` runs, and its status (`idle`, `working`...).
+/// Whether session `id` on `on` runs, and its status as lists show it (`idle`, `working`, `limited`...), the same
+/// here and on another node.
 async fn status_of(node: &Node, id: &str, on: &str) -> Option<(bool, String)> {
-    let name = |s: ext::Status| serde_json::to_value(s).ok()?.as_str().map(str::to_string);
     if on == node.name {
         return match node.registry.get(id).await {
-            Some(s) => Some((s.running(), name(s.status())?)),
+            Some(s)
+                if s.status() == ext::Status::Blocked
+                    && s.meta.blocked_prompt().is_some_and(|p| p.is_usage_limit()) =>
+            {
+                Some((s.running(), "limited".into()))
+            }
+            Some(s) => Some((s.running(), serde_json::to_value(s.status()).ok()?.as_str()?.to_string())),
             None => Some((false, "ended".into())),
         };
     }
     let peer = node.link.peer().await?;
     let v: Value = peer.request_within(l::method::FLEET, &json!({"summaries": false}), secs(20)).await.ok()?;
+    status_in_fleet(&v, id, on)
+}
+
+/// Session `id` on `on` in the control plane's fleet view: whether it runs, and its status as lists show it.
+fn status_in_fleet(v: &Value, id: &str, on: &str) -> Option<(bool, String)> {
     let s = v["sessions"].as_array()?.iter().find(|s| s["sessionId"] == id && s["node"] == on)?;
     let r = fleetlayer_protocol::session_list::flat(s, on);
     Some((r["running"].as_bool() == Some(true), r["status"].as_str()?.to_string()))
@@ -1905,6 +1917,7 @@ mod tests {
 
     #[test]
     fn a_resumed_sessions_old_state_isnt_its_reply() {
+        use super::{Value, ext, json};
         use std::time::Duration;
         let at = Duration::from_secs;
         assert!(!super::reply_ready("ended", false, at(1)), "the run before the resume ended");
@@ -1912,6 +1925,17 @@ mod tests {
         assert!(super::reply_ready("done", true, at(4)), "done after working: the reply");
         assert!(super::reply_ready("ended", false, at(16)), "ended and never worked: give up");
         assert!(super::reply_ready("blocked", false, at(0)), "a prompt for a person ends the wait at once");
+        assert!(super::reply_ready("limited", false, at(0)), "so does its usage limit (sc-13011)");
+        // Another node's session, read from the control plane's fleet view, says `limited` on the menu too.
+        let fleet = |prompt: Value| {
+            json!({"sessions": [{"sessionId": "s1", "node": "box", "ended": null,
+                "meta": {"tab": "t", "status": "blocked", "running": true, "prompt": prompt}}]})
+        };
+        let menu = json!({"id": format!("{}x", ext::USAGE_LIMIT_PROMPT), "kind": "question", "source": "screen"});
+        assert_eq!(super::status_in_fleet(&fleet(menu), "s1", "box"), Some((true, "limited".to_string())));
+        let ask = json!({"id": "p1", "kind": "permission", "source": "hook"});
+        assert_eq!(super::status_in_fleet(&fleet(ask), "s1", "box"), Some((true, "blocked".to_string())));
+        assert_eq!(super::status_in_fleet(&fleet(Value::Null), "s1", "elsewhere"), None);
         assert!(!super::reply_ready("working", true, at(30)));
     }
 
