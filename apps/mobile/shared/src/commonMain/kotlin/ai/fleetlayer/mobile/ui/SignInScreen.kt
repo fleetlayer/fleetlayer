@@ -192,7 +192,7 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
         // against what `fleetlayer up` printed. The words never vouch that the code came from the person's own
         // computer: a page can open a link to anyone's relay name (sc-12893, hosted audit).
         if (form.pairingThroughRelay) {
-            HostHeadline("Connect to a computer through Fleetlayer’s relay?")
+            HostHeadline("Connect to a computer through Fleetlayer's relay?")
             Spacer(Modifier.height(8.dp))
             Txt("Check that your computer shows:", Type.subheadline, colours.secondary, align = TextAlign.Center)
             // The host on a line of its own, in the face the app uses for code (0 and o, 1 and l apart), never broken:
@@ -206,9 +206,9 @@ private fun PairingQuestion(form: ConnectForm, adding: Boolean) {
         val newKey = form.pairingNewKey
         Txt(
             when {
-                newKey -> "This code is for $host, but a different computer is answering there than the one this phone knows. Continue only if you’ve just moved or rebuilt that computer and ran fleetlayer phone on it."
+                newKey -> "This code is for $host, but a different computer is answering there than the one this phone knows. Continue only if you've just moved or rebuilt that computer and ran fleetlayer phone on it."
                 form.pairingAgain -> "This adds this phone to that computer again, as a new device."
-                else -> "You’ll answer that computer’s agents from this phone. Connect only to a computer of your own."
+                else -> "You'll answer that computer's agents from this phone. Connect only to a computer of your own."
             },
             Type.body,
             if (newKey) colours.label else colours.secondary,
