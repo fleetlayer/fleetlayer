@@ -121,7 +121,40 @@ pub(crate) fn reads_as(input: &str, typed: &str) -> bool {
     let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     // Only text long enough to be collapsed counts: a short command never shows as a paste.
     let long = typed.len() >= 200 || typed.lines().count() > 2;
-    squash(input) == squash(typed) || (long && pasted_placeholder(input.trim()))
+    squash(input) == squash(typed) || (long && pill_counts(input.trim(), typed, Lines::BreaksOrLines))
+}
+
+/// How a `+N lines` pill may count `pasted`: by its line breaks (a paste that starts with one, after a typed first
+/// line), or, for text pasted whole, by its breaks or its lines.
+#[derive(Clone, Copy)]
+enum Lines {
+    Breaks,
+    BreaksOrLines,
+}
+
+/// Whether `pill` is exactly a paste pill that could stand for `pasted` and nothing else: Claude Code's bare
+/// `[Pasted text #3]` (with `lines` BreaksOrLines: a whole text collapsed, count unknown), its `[Pasted text #3 +4
+/// lines]` counting `pasted`'s lines, or the Antigravity CLI's `[Pasted text #1 1542 chars]` counting its length.
+/// Each part is read as a word of its own, so the pill's number can never lend digits to its count.
+fn pill_counts(pill: &str, pasted: &str, lines: Lines) -> bool {
+    let pill = pill.replace('\n', " ");
+    let Some(inner) = pill.strip_prefix("[Pasted text #").and_then(|r| r.strip_suffix(']')) else { return false };
+    let number = |n: &str| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit());
+    let breaks = pasted.matches('\n').count();
+    match inner.split_whitespace().collect::<Vec<_>>()[..] {
+        [n] => number(n) && matches!(lines, Lines::BreaksOrLines),
+        [n, k, "lines"] => {
+            let k = k.strip_prefix('+').filter(|k| number(k)).and_then(|k| k.parse::<usize>().ok());
+            number(n)
+                && k.is_some_and(|k| {
+                    k == breaks || (matches!(lines, Lines::BreaksOrLines) && k == pasted.lines().count())
+                })
+        }
+        [n, k, "chars"] => {
+            number(n) && number(k) && k.parse::<usize>().is_ok_and(|k| pasted_counts(pasted).contains(&k))
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn squashed(s: &str) -> String {
@@ -135,9 +168,12 @@ pub(crate) fn collapsible(line: &str) -> bool {
     line.chars().count() >= 200
 }
 
-/// Claude Code's pill for a paste with no line break in it: `[Pasted text #3]`.
+/// Claude Code's pill for a paste with no line break in it: `[Pasted text #3]`, with nothing after the number (not
+/// agy's `[Pasted text #1 1542 chars]`, which stands for a paste, never for a typed line).
 pub(crate) fn bare_pill(s: &str) -> bool {
-    pasted_placeholder(s) && !s.contains(" +")
+    s.strip_prefix("[Pasted text #")
+        .and_then(|r| r.strip_suffix(']'))
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 /// Whether the box shows `first` (one line, just typed into an empty box): letter for letter however it wrapped, or,
@@ -175,11 +211,17 @@ pub(crate) fn pasted_reads_as(input: &str, first: &str, rest: &str) -> bool {
     if after == squash(rest) {
         return true;
     }
-    let newlines = rest.matches('\n').count();
-    Some(after)
-        .and_then(|p| p.strip_prefix("[Pastedtext#"))
-        .and_then(|p| p.strip_suffix(&format!("+{newlines}lines]")))
-        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+    // The pill after the first line, read from the box as it shows (not squashed, so its number and count stay apart):
+    // Claude Code counts the paste's line breaks (`+4 lines`); the Antigravity CLI its length (`1542 chars`, seen on
+    // 15 Dec 2026), which only the paste we made has.
+    let Some(at) = input.replace('\n', " ").rfind("[Pasted text #") else { return false };
+    let pill = input[at..].trim_end();
+    squash(pill) == after && pill_counts(pill, rest, Lines::Breaks)
+}
+
+/// The lengths the Antigravity CLI may give a paste of `rest` in its pill: characters, UTF-16 units or bytes.
+fn pasted_counts(rest: &str) -> [usize; 3] {
+    [rest.chars().count(), rest.encode_utf16().count(), rest.len()]
 }
 
 /// Whether the input box ends with `typed`, however it wrapped.
@@ -191,10 +233,13 @@ pub(crate) fn ends_with(input: &str, typed: &str) -> bool {
 
 pub(crate) fn pasted_placeholder(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("[Pasted text #").and_then(|r| r.strip_suffix(']')) else { return false };
-    let (n, lines) = rest.split_once(' ').unwrap_or((rest, ""));
+    let (n, count) = rest.split_once(' ').unwrap_or((rest, ""));
     let digits = |d: &str| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit());
+    // Claude Code's `+3 lines`, or the Antigravity CLI's `1542 chars`.
     digits(n)
-        && (lines.is_empty() || lines.strip_prefix('+').and_then(|l| l.strip_suffix(" lines")).is_some_and(digits))
+        && (count.is_empty()
+            || count.strip_prefix('+').and_then(|l| l.strip_suffix(" lines")).is_some_and(digits)
+            || count.strip_suffix(" chars").is_some_and(digits))
 }
 
 /// How many backspaces take out what a say of `text` left in a box reading `line` when only its first line went in
@@ -228,6 +273,11 @@ mod tests {
         assert!(reads_as("[Pasted text #12 +3 lines]", "one\ntwo\nthree"));
         assert!(!reads_as("[Pasted text #1] and more", &long), "someone typed after it");
         assert!(!reads_as("[Pasted text #1]", "/compact"), "someone else's paste");
+        // A pill that counts lines or characters reads as ours only when the count is our text's (hosted audit).
+        assert!(reads_as(&format!("[Pasted text #2 {} chars]", long.chars().count()), &long));
+        assert!(!reads_as("[Pasted text #2 999 chars]", &long), "someone else's agy paste");
+        assert!(!reads_as("[Pasted text #12 +9 lines]", "one\ntwo\nthree"), "someone else's paste");
+        assert!(!reads_as("[Pasted text #1 +2 lines]", &long), "a line count for a text with no breaks");
         assert!(!reads_as("h/compact", "/compact"));
     }
 
@@ -236,6 +286,13 @@ mod tests {
         let (first, rest) = ("From the phone: two things:", "\n  1. rebase\n2. push");
         assert!(pasted_reads_as("From the phone: two things:\n1. rebase\n2. push", first, rest));
         assert!(pasted_reads_as("From the phone: two\nthings:[Pasted text #3 +2 lines]", first, rest));
+        // The Antigravity CLI's pill counts the paste's characters, its leading line breaks included.
+        let rest_len = rest.chars().count();
+        assert!(pasted_reads_as(&format!("From the phone: two things:[Pasted text #1 {rest_len} chars]"), first, rest));
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text #1 999 chars]", first, rest), "not ours");
+        assert!(!pasted_reads_as("From the phone: two things:[Pasted text #1 1 chars]", first, rest));
+        assert!(!bare_pill("[Pasted text #1 1542 chars]"), "a paste, never a collapsed typed line");
+        assert!(bare_pill("[Pasted text #3]"));
         assert!(!pasted_reads_as("From the phone: two things:[Pasted text #3 +50 lines]", first, rest), "not ours");
         assert!(!pasted_reads_as("[Pasted text #1 +2 lines]", first, rest), "the first line is gone");
         assert!(!pasted_reads_as("From the phone: two things:[Pasted text #1 +2 lines] and more", first, rest));
@@ -324,5 +381,33 @@ mod tests {
         assert_eq!(partial_backspaces("two things and more", "two things\n1. rebase"), None);
         assert_eq!(partial_backspaces("[Pasted text #4]", "two things\n1. rebase"), None, "short line, not ours");
         assert_eq!(partial_backspaces("two things", "two things"), None, "one line can't be part of itself");
+    }
+
+    /// factgraph codex's 1,540-character review request to an idle agy session (15 Dec 2026): the header typed, the
+    /// rest pasted and shown by agy as one pill counting its characters. The read-back didn't know that pill, so
+    /// Enter was never pressed and the message sat in the box.
+    #[test]
+    fn agy_shows_a_long_paste_as_a_pill_counting_its_characters() {
+        let first = "Message from factgraph codex (nathans-mac) via Fleetlayer:";
+        let rest = format!("\n\n{}", "x".repeat(1540));
+        let line = format!("{first}[Pasted text #1 1542 chars]");
+        assert!(pasted_reads_as(&line, first, &rest));
+        assert!(!first_reads("[Pasted text #1 1542 chars]", first), "the header never collapses");
+        assert_eq!(backspaces_for(&line, &format!("{first}{rest}"), true, &[]), backspaces(first).map(|n| n + 1));
+        assert_eq!(backspaces_for(&line, &format!("{first}{rest}"), false, &[]), None, "not ours unless just typed");
+        assert!(!pasted_reads_as(&format!("{first}[Pasted text #1 1542 chars] more"), first, &rest));
+        // The pill's number never lends digits to its count (hosted audit, sc-13053): "#1 542 chars" isn't 42.
+        let short = format!("\n\n{}", "y".repeat(40));
+        assert!(pasted_reads_as(&format!("{first}[Pasted text #1 42 chars]"), first, &short));
+        for theirs in ["[Pasted text #1 542 chars]", "[Pasted text #3 142 chars]", "[Pasted text #10 42chars]"] {
+            assert!(!pasted_reads_as(&format!("{first}{theirs}"), first, &short), "{theirs}");
+        }
+        // A wrap between the pill's words still reads.
+        assert!(pasted_reads_as(&format!("{first}[Pasted text #1\n42 chars]"), first, &short));
+        // Non-ASCII text: whichever unit the CLI counts in, only this paste's length matches.
+        let rest = "\n\nnaïve 😀 text".to_string();
+        for count in [rest.chars().count(), rest.encode_utf16().count(), rest.len()] {
+            assert!(pasted_reads_as(&format!("{first}[Pasted text #2 {count} chars]"), first, &rest));
+        }
     }
 }

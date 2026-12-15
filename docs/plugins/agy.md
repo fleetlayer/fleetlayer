@@ -54,6 +54,9 @@ tell agy to carry on with a reason. So:
   started showing the session idle. When that's later than the session's last model call, the plugin knows the turn
   is over and treats the session as idle: the message is typed in. Messages held during the interrupted turn go in
   when the new turn ends.
+- **A long message** goes in as its first line typed and the rest pasted. agy shows the paste as one marker,
+  `[Pasted text #1 1542 chars]`, counting its characters. The node checks that count against what it pasted before
+  it presses Enter, so a paste of anyone else's never goes with it.
 - **If agy exits** before taking a held message, the message is kept for a day. It goes in if that conversation is
   resumed (`agy --conversation <id>`) by then.
 
