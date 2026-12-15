@@ -126,7 +126,7 @@ fn edit_form(now: Option<f64>, cur: &str, c: &Ctx, label: &str, prefill: Option<
         String::new()
     };
     // Raising, the amount is already the suggestion: Save at once. Changing, only once the amount differs.
-    let (id, dirty) = if label == "Raise the cap" { ("cap-raise", "") } else { ("cap-edit", " data-dirty") };
+    let (id, dirty) = if label == "Raise the cap" { ("cap-raise", "") } else { ("cap-edit", " data-save-on-change") };
     format!(
         r#"<details class="cap-edit" id="{id}" data-keep><summary class="btn btn-sm">{label}</summary><form class="cap-form" method="post" action="/_/usage/cap"{dirty}><input type="hidden" name="csrf" value="{csrf}"><label class="cap-amount"><span>{unit}</span><input name="amount" inputmode="decimal" required pattern="[0-9]+([.][0-9]{{1,2}})?" value="{value}" aria-label="Cap per 24 hours"></label><span class="cap-unit">per 24 hours</span><button class="btn btn-sm btn-primary">Save</button></form>{off}</details>"#,
         csrf = esc(c.csrf),
