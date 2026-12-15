@@ -11,7 +11,7 @@ public enum Copy {
         public static func denied(line: String, id: String) -> String { "Denied: \(line). (\(id))" }
         public static let deny = "Deny"
         public static let everyone = "everyone"
-        public static let keepSpending = "wants to spend more extra usage today, past your daily cap"
+        public static let keepSpending = "wants to spend more extra usage, past your daily cap"
         public static let may = "may"
         public static func message(whom: String) -> String { "wants to message \(whom)" }
         public static func messageBetween(from: String, to: String) -> String { "Messages from \(from) to \(to)" }

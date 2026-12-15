@@ -38,9 +38,16 @@ fn account<'a>(cap: &'a Value, harness: &str) -> Option<&'a Value> {
     cap["accounts"].as_array()?.iter().find(|a| a["harness"] == harness)
 }
 
-/// Whether the cap has closed the overflow account (`capped`, or `unread`: its spending can't be read).
+/// Whether the cap has closed the overflow account (`capped`, or `unread`: its spending can't be read), as the trend
+/// tells everyone, or as the cap's own answer tells an admin.
 pub fn closed(t: &Value, harness: &str) -> bool {
-    account(&t[KEY], harness).is_some_and(|a| a["state"] == "capped" || a["state"] == "unread")
+    t["fleets"][harness]["overflow"]["capped"] == true
+        || account(&t[KEY], harness).is_some_and(|a| a["state"] == "capped" || a["state"] == "unread")
+}
+
+/// Whether this viewer may change the cap: the control plane showed them it.
+pub fn shown(t: &Value) -> bool {
+    t[KEY].is_object()
 }
 
 /// The overflow account's card: its cap row and, for admins, changing the cap. Empty without an overflow account or
@@ -78,7 +85,7 @@ pub fn card(t: Option<&Value>, c: &Ctx) -> String {
                 .as_str()
                 .map(|_| {
                     format!(
-                        r#" <a href="/needs-you">Or allow {} more today in Needs you</a>."#,
+                        r#" <a href="/needs-you">Or allow {} more in Needs you</a>."#,
                         money(cap, cur)
                     )
                 })
@@ -94,7 +101,7 @@ pub fn card(t: Option<&Value>, c: &Ctx) -> String {
                 money(cap, cur)
             )
         }
-        ("unread", _) => r#"<div class="notice is-warn" role="note"><div><p class="notice-text"><strong>Closed:</strong> its spending hasn't been read for over 30 minutes. It opens again with the next reading.</p></div></div>"#.to_string(),
+        ("unread", _) => r#"<div class="notice is-warn" role="note"><div><p class="notice-text"><strong>Closed:</strong> this account's spending hasn't been read for over 30 minutes. It opens again with the next reading.</p></div></div>"#.to_string(),
         _ => String::new(),
     };
     format!(
@@ -228,9 +235,11 @@ mod tests {
         let t = trend(Some("capped"), Some(250.0), 262.1);
         let html = card(Some(&t), &ctx(true));
         assert!(html.contains("spent $262.10 in the last 24 hours, over your $250 cap"), "{html}");
-        assert!(html.contains("Or allow $250 more today in Needs you") && html.contains(r#"value="500""#), "{html}");
+        assert!(html.contains("Or allow $250 more in Needs you") && html.contains(r#"value="500""#), "{html}");
         assert!(html.contains("cap-bar is-bad"), "{html}");
         assert!(closed(&t, "claude") && !closed(&t, "codex"));
+        // A member sees no cap, but the trend still says the account is closed.
+        assert!(closed(&json!({"fleets": {"claude": {"overflow": {"capped": true}}}}), "claude"));
         let html = card(Some(&trend(Some("unread"), Some(250.0), 10.0)), &ctx(true));
         assert!(html.contains("hasn't been read for over 30 minutes"), "{html}");
     }

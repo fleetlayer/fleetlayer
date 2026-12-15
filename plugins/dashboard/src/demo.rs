@@ -1290,6 +1290,7 @@ fn trend(now: i64, capped: bool) -> Value {
             "costPerHour": round2(r * dollars_per_pt), "avgCostPerHour": round2(avg * dollars_per_pt),
             "apiCostToNextReset": round2(avg * dollars_per_pt * 20.0),
             "overflow": {"account": "account-4", "email": "spare@example.com", "ready": true, "inUse": capped,
+                "capped": capped,
                 "spent": if capped { 576.4 } else { 410.3 }, "limit": 1000.0, "currency": "USD",
                 "spentDay": if capped { 262.1 } else { 96.2 }},
             "series": pool}},

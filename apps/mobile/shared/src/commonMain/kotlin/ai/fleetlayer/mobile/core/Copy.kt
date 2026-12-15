@@ -12,7 +12,7 @@ object Copy {
         fun denied(line: String, id: String): String = "Denied: ${line}. (${id})"
         const val deny: String = "Deny"
         const val everyone: String = "everyone"
-        const val keepSpending: String = "wants to spend more extra usage today, past your daily cap"
+        const val keepSpending: String = "wants to spend more extra usage, past your daily cap"
         const val may: String = "may"
         fun message(whom: String): String = "wants to message ${whom}"
         fun messageBetween(from: String, to: String): String = "Messages from ${from} to ${to}"

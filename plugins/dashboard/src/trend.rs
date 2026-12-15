@@ -155,7 +155,7 @@ fn chart(
 }
 
 /// The figures of one pool in a row of tiles, and its forecast in a sentence.
-fn pool_figures(harness: &str, f: &Value, now: i64, capped: bool) -> String {
+fn pool_figures(harness: &str, f: &Value, now: i64, capped: Option<bool>) -> String {
     let mut tiles = vec![];
     let cap = f["capacity"].as_f64().unwrap_or(0.0);
     if cap > 0.0 {
@@ -188,14 +188,17 @@ fn pool_figures(harness: &str, f: &Value, now: i64, capped: bool) -> String {
 }
 
 /// The overflow account: who it is, and whether sessions are using it now (every subscription account spent), or
-/// can't because its daily cap closed it (`capped`).
-fn overflow_line(f: &Value, capped: bool) -> String {
+/// can't because its daily cap closed it (`capped`: Some, with whether this viewer may raise the cap).
+fn overflow_line(f: &Value, capped: Option<bool>) -> String {
     let o = &f["overflow"];
     let Some(who) = o["email"].as_str().or(o["account"].as_str()) else { return String::new() };
     let who = esc(who);
-    if capped && o["inUse"] == true {
+    if let Some(may_raise) = capped
+        && o["inUse"] == true
+    {
+        let raise = if may_raise { r##" <a href="#use-overflow">Raise the cap</a>"## } else { "" };
         return format!(
-            r##"<p class="trend-forecast is-warn">Every subscription is spent, and {who} has reached its daily cap for the last 24 hours. <a href="#use-overflow">Raise the cap</a></p>"##
+            r#"<p class="trend-forecast is-warn">Every subscription is spent, and {who} has reached its daily cap.{raise}</p>"#
         );
     }
     // It can only spend with extra usage on and credit left: say so, or it's a backstop that isn't there.
@@ -300,7 +303,7 @@ pub fn section(t: Option<&Value>) -> String {
         body.push_str(&format!(
             r#"<div class="trend-pool"><h3>{}</h3>{}<div class="trend-charts">{charts}</div></div>"#,
             title_of(h),
-            pool_figures(h, f, now, crate::overflow_cap::closed(t, h))
+            pool_figures(h, f, now, crate::overflow_cap::closed(t, h).then_some(crate::overflow_cap::shown(t)))
         ));
     }
     format!(
@@ -415,6 +418,14 @@ mod tests {
         t["fleets"]["claude"]["overflow"] = json!({"account": "u9", "email": "spare@example.com", "ready": false,
             "enabled": false, "disabledReason": "out_of_credits"});
         assert!(section(Some(&t)).contains("can't take over: it's out of credits"));
+        // Closed by its daily cap: everyone sees why, and only an admin, who's shown the cap, the way to raise it.
+        t["fleets"]["claude"]["overflow"] =
+            json!({"account": "u9", "email": "spare@example.com", "ready": true, "inUse": true, "capped": true});
+        let member = section(Some(&t));
+        assert!(member.contains("Every subscription is spent, and spare@example.com has reached its daily cap."));
+        assert!(!member.contains("Raise the cap"), "{member}");
+        t["overflowCap"] = json!({"cap": 250.0, "accounts": []});
+        assert!(section(Some(&t)).contains("Raise the cap"));
     }
 
     #[test]

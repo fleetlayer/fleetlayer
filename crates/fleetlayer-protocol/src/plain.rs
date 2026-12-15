@@ -426,11 +426,11 @@ mod tests {
     fn the_overflow_caps_question_reads_as_the_account_asking() {
         assert_eq!(
             super::ask_line("fleetlayer", "spend", "overflow:claude"),
-            "The overflow account wants to spend more extra usage today, past your daily cap"
+            "The overflow account wants to spend more extra usage, past your daily cap"
         );
         assert_eq!(
             super::plain_text(&super::ask_predicate_parts("spend", "overflow:claude")),
-            "Wants to spend more extra usage today, past your daily cap"
+            "Wants to spend more extra usage, past your daily cap"
         );
         // An agent asking to raise the cap names the amount, so a yes is to that amount.
         assert_eq!(

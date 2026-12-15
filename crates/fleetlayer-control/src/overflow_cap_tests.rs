@@ -298,3 +298,80 @@ async fn untrusted_agents_and_nodes_never_change_the_cap() {
     let e = set_by_agent(&app, "default", "server", cap_req(Some(0.0), false, "review")).await.unwrap_err();
     assert!(e.message.contains("above zero"), "{e:?}");
 }
+
+fn iso(ms: i64) -> String {
+    jiff::Timestamp::from_millisecond(ms).unwrap().to_string()
+}
+
+/// The hub's readings at `at`: its overflow account `o` released (in use), and `o`'s extra usage at `cents`.
+async fn hub_reads(app: &App, node: &str, at: i64, cents: f64) {
+    for n in ["hub", "laptop"] {
+        let _ = crate::db::enrol(&app.db, "default", n).await;
+    }
+    crate::readings::publish(
+        app,
+        "default",
+        node,
+        vec![
+            json!({"kind": "claude.overflow", "key": "fleet", "at": iso(at),
+                "data": {"account": "o", "email": "spare@example.com", "released": true}}),
+            json!({"kind": "claude.usage", "key": "o", "at": iso(at), "data": {
+                "sevenDay": {"pct": 100.0, "resetsAt": iso(at + 3 * 86_400_000)}, "source": "poll",
+                "extraUsage": {"is_enabled": true, "monthly_limit": 100000, "used_credits": cents, "currency": "USD",
+                    "decimal_places": 2}}}),
+        ],
+    )
+    .await
+    .unwrap();
+}
+
+/// Hosted audit's low: the hub going quiet sends nothing that would run the check, so the sweep runs it on a timer,
+/// and 30 minutes without a reading closes the account in use.
+#[tokio::test]
+async fn the_sweep_closes_an_account_whose_hub_went_quiet() {
+    let app = app().await;
+    fleet(&app).await;
+    set_limit(&app, "default", Some(250.0), "person:alice").await.unwrap();
+    let now = now_ms();
+    hub_reads(&app, "hub", now - 10 * 60_000, 1000.0).await;
+    hub_reads(&app, "hub", now, 2000.0).await;
+    sweep(&app, now).await.unwrap();
+    assert_eq!(row(&app).await, None, "read just now, $10 of $250");
+    assert!(open_to_s1(&app).await);
+    // No reading arrives; time passes.
+    sweep(&app, now + 31 * 60_000).await.unwrap();
+    assert_eq!(row(&app).await.map(|r| r.0), Some("unread".into()));
+    assert!(!open_to_s1(&app).await);
+}
+
+/// Hosted audit's medium: any node may send `claude.overflow`, so a second one doing so in the last day, whatever it
+/// says (here that nothing is in use), closes the account until only the hub has: neither's figures can be trusted.
+#[tokio::test]
+async fn a_second_machine_claiming_the_overflow_account_closes_it() {
+    let app = app().await;
+    fleet(&app).await;
+    set_limit(&app, "default", Some(250.0), "person:alice").await.unwrap();
+    let now = now_ms();
+    hub_reads(&app, "hub", now - 10 * 60_000, 1000.0).await;
+    hub_reads(&app, "hub", now, 2000.0).await;
+    sweep(&app, now).await.unwrap();
+    assert_eq!(row(&app).await, None);
+    crate::readings::publish(
+        &app,
+        "default",
+        "laptop",
+        vec![json!({"kind": "claude.overflow", "key": "fleet", "at": iso(now + 60_000),
+            "data": {"account": null, "released": false}})],
+    )
+    .await
+    .unwrap();
+    sweep(&app, now + 60_000).await.unwrap();
+    assert_eq!(row(&app).await.map(|r| r.0), Some("unread".into()));
+    assert!(!open_to_s1(&app).await);
+    let said: String =
+        sqlx::query_scalar("SELECT summary FROM events WHERE kind = 'usage.overflow_unread' ORDER BY id DESC LIMIT 1")
+            .fetch_one(&app.db)
+            .await
+            .unwrap();
+    assert!(said.contains("2 machines") && said.contains("hub, laptop"), "{said}");
+}

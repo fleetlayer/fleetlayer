@@ -80,8 +80,8 @@ connect = "wants to connect to {host}"
 send_set = "wants to send its {set} set to {machine}"
 send = "wants to send {what} to {machine}"
 propose_instructions = "proposes new fleet instructions for {whom}"
-# The overflow account reached its daily cap (sc-12809): Fleetlayer asks whether its sessions may spend more today.
-keep_spending = "wants to spend more extra usage today, past your daily cap"
+# The overflow account reached its daily cap (sc-12809): Fleetlayer asks whether its sessions may spend more.
+keep_spending = "wants to spend more extra usage, past your daily cap"
 # An agent asks to raise the overflow account's daily cap (`fleetlayer usage cap`), or to turn it off.
 raise_cap = "wants to raise the overflow account's daily cap to {amount}"
 cap_off = "wants to turn off the overflow account's daily cap"

@@ -302,12 +302,19 @@ Every change is in the audit log, and your phone hears of it.
 What counts is the rise in what the account spent, from its own hub's readings, over the last 24 hours. When the
 monthly figure drops (a new month), the next reading counts in full. Once the cap is reached, the overflow account
 closes to every session and Needs you asks whether to carry on (your phone too). Approve, and the sessions you chose
-may spend another cap's worth today. Spending past that closes it again with a new question. Deny, or leave it, and
-they wait. It opens again by itself once the last 24 hours' spending falls under the cap, or when you raise the cap,
-and anything you allowed today ends then.
+may spend another cap's worth. Spending past that closes it again with a new question. Deny, or leave it, and they
+wait. It opens again by itself once the last 24 hours' spending falls under the cap, or when you raise the cap, and
+anything you allowed ends then.
 
 If the account is in use but its spending hasn't been read for 30 minutes, it closes too, since Fleetlayer can't tell
-what it's spending. It opens again with the next reading. Your phone hears of that as well.
+what it's spending. It opens again with the next reading. The control plane checks this every five minutes, whether
+readings arrive or not, and `/healthz` reports it degraded if those checks stop. Your phone hears of that as well.
+
+Only the machine that runs the AI auth hub says which account is the overflow account. If a second machine sends that
+reading, Fleetlayer can't tell whose figures to count, so the account closes until only one machine has sent it for
+24 hours, and your phone hears which machines did.
+
+The cap is per overflow account. Only Claude has one today.
 
 Its events are `usage.overflow_capped`, `usage.overflow_carry_on`, `usage.overflow_uncapped`,
 `usage.overflow_unread` and `usage.overflow_cap_set`.

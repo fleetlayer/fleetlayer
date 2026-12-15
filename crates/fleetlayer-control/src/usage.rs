@@ -647,6 +647,21 @@ pub fn trend(usage: &[Past], tokens: &[Past], plans: &[Past], names: &[Value], n
             }
             p["overflow"] = o;
         }
+        // Any node may send `<h>.overflow`, so two that did in the last day can't both be the hub: which one's figures
+        // count is then unknown, and the daily cap closes the account until only one has (hosted audit, sc-12809). A
+        // second sender's reading counts whatever it says, a null account included.
+        let hubs: std::collections::BTreeSet<&str> = names
+            .iter()
+            .filter(|r| r["kind"].as_str() == Some(&format!("{h}.overflow")))
+            .filter(|r| r["at"].as_str().and_then(ms).is_some_and(|at| at > now - DAY))
+            .filter_map(|r| r["node"].as_str())
+            .collect();
+        if hubs.len() > 1 {
+            if !p["overflow"].is_object() {
+                p["overflow"] = json!({"inUse": false});
+            }
+            p["overflow"]["hubs"] = json!(hubs);
+        }
         fleets.insert(h, p);
     }
     json!({"now": iso(now), "since": iso(since), "accounts": accounts.into_iter().map(|a| a.json).collect::<Vec<_>>(),

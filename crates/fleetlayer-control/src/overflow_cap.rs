@@ -1,7 +1,7 @@
 //! The overflow account's daily spending cap (sc-12809, `docs/usage.md`, "A daily cap"). The cap is an amount per
 //! rolling 24 hours, in the account's currency, and it always applies. Once the last 24 hours' extra usage reaches it,
-//! the overflow account closes to every session and the tenant's admins are asked whether to allow another cap's worth
-//! today. It opens again by itself once the last 24 hours' spending falls back under the cap, and any allowance goes
+//! the overflow account closes to every session and the tenant's admins are asked whether to allow another cap's worth.
+//! What they allow lasts until the episode ends: it opens again by itself once the last 24 hours' spending falls back under the cap, and any allowance goes
 //! with that episode. An account that's in use but hasn't been read lately is closed too, since its spending can't be
 //! seen.
 //!
@@ -91,6 +91,73 @@ pub async fn capped(app: &App, tenant: &str) -> anyhow::Result<bool> {
     .await?)
 }
 
+/// How often the cap is checked without readings arriving: an account whose hub went quiet must still close.
+const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(300);
+/// When the last sweep finished without an error (ms), for `/healthz`: 0 before the first.
+static LAST_SWEEP: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// When the sweeps started (ms): 0 until [`start`].
+static SWEEPS_FROM: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+/// Start checking every tenant's overflow accounts every few minutes, readings or not (hosted audit, sc-12809):
+/// [`check`] otherwise runs only when usage readings arrive, and an account whose hub stopped sending them would
+/// never be seen unread.
+pub fn start(app: std::sync::Arc<App>) {
+    use std::sync::atomic::Ordering;
+    if SWEEPS_FROM.compare_exchange(0, now_ms(), Ordering::SeqCst, Ordering::SeqCst).is_err() {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(SWEEP_EVERY).await;
+            match sweep(&app, now_ms()).await {
+                Ok(()) => LAST_SWEEP.store(now_ms(), Ordering::Relaxed),
+                Err(e) => tracing::warn!("checking the overflow accounts' caps: {e:#}"),
+            }
+        }
+    });
+}
+
+/// Check every tenant's overflow accounts against their caps at `now`.
+pub async fn sweep(app: &App, now: i64) -> anyhow::Result<()> {
+    let tenants: Vec<String> =
+        sqlx::query_scalar("SELECT DISTINCT tenant FROM readings WHERE kind LIKE '%.overflow' ORDER BY tenant")
+            .fetch_all(&app.db)
+            .await?;
+    for tenant in tenants {
+        let t = Box::pin(crate::usage::current(app, &tenant, now)).await?;
+        for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
+            Box::pin(check(app, &tenant, harness, &pool["overflow"], now)).await;
+        }
+    }
+    Ok(())
+}
+
+/// What `/healthz` reports degraded: the sweeps stopped, or keep failing.
+pub fn problems() -> Vec<String> {
+    use std::sync::atomic::Ordering;
+    let from = SWEEPS_FROM.load(Ordering::Relaxed);
+    if from == 0 {
+        return vec![];
+    }
+    let last = LAST_SWEEP.load(Ordering::Relaxed).max(from);
+    if now_ms() - last > 3 * SWEEP_EVERY.as_millis() as i64 {
+        return vec![
+            "the overflow account's daily cap isn't being checked: no sweep has finished in 15 minutes".to_string(),
+        ];
+    }
+    vec![]
+}
+
+/// A machine's name as the plane would enrol it, for Fleetlayer's own words.
+fn plain_node(n: &str) -> bool {
+    !n.is_empty() && n.len() <= 64 && n.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Whether the cap has closed `harness`'s overflow account (capped, or not read lately).
+pub async fn closed(app: &App, tenant: &str, harness: &str) -> anyhow::Result<bool> {
+    Ok(episode(app, tenant, harness).await?.is_some_and(|r| r.0 == "capped" || r.0 == "unread"))
+}
+
 /// A harness's name as Fleetlayer would write it (`claude`, `codex`): a usage reading's kind names it, and any node can
 /// send one, so anything else never goes into Fleetlayer's own words.
 pub fn plain_harness(h: &str) -> bool {
@@ -155,8 +222,13 @@ async fn try_check(
     };
     let in_use = overflow["inUse"] == true;
     let read_at = overflow["readAt"].as_str().and_then(|s| s.parse::<jiff::Timestamp>().ok());
+    // More than one machine says it's the hub: neither's figures can be trusted, whether or not either says it's in use.
+    let hubs: Vec<&str> = overflow["hubs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    if hubs.len() > 1 {
+        return unread(app, tenant, harness, row, (overflow, Some(&hubs)), now).await;
+    }
     if in_use && read_at.is_none_or(|t| now - t.as_millisecond() > UNREAD_AFTER_MS) {
-        return unread(app, tenant, harness, row, overflow, now).await;
+        return unread(app, tenant, harness, row, (overflow, None), now).await;
     }
     let spent = overflow["spentDay"].as_f64().unwrap_or(0.0);
     let currency = currency(overflow);
@@ -189,8 +261,8 @@ async fn try_check(
                 set_state(app, tenant, harness, "carry_on", allowance).await?;
                 tell_nodes(app, tenant).await;
                 let summary = format!(
-                    "You allowed another {} today: the {harness} overflow account is open again to the sessions you \
-                     chose, until it has spent {} in 24 hours.",
+                    "You allowed another {}: the {harness} overflow account is open again to the sessions you chose, \
+                     until it has spent {} in 24 hours.",
                     money(cap, currency),
                     money(cap + allowance, currency)
                 );
@@ -233,7 +305,7 @@ async fn unread(
     tenant: &str,
     harness: &str,
     row: Option<Episode>,
-    overflow: &Value,
+    (overflow, hubs): (&Value, Option<&[&str]>),
     now: i64,
 ) -> anyhow::Result<()> {
     if row.as_ref().is_some_and(|r| r.0 == "unread") {
@@ -252,16 +324,29 @@ async fn unread(
     .execute(&app.db)
     .await?;
     tell_nodes(app, tenant).await;
-    let summary = format!(
-        "The {harness} overflow account's spending hasn't been read for over 30 minutes while it's in use, so it's \
-         closed to every session until it is. Check the machine that holds its sign-in."
-    );
+    let summary = match hubs {
+        // Machine names are the plane's own (enrolment), but only plain ones go into Fleetlayer's words.
+        Some(hubs) => {
+            let named: Vec<&str> = hubs.iter().copied().filter(|n| plain_node(n)).collect();
+            format!(
+                "{} machines sent which account is the {harness} overflow account in the last 24 hours ({}), so it \
+                 can't tell whose figures to count: the overflow account is closed to every session until only one \
+                 has for 24 hours. Only the machine that runs the AI auth hub should.",
+                hubs.len(),
+                named.join(", ")
+            )
+        }
+        None => format!(
+            "The {harness} overflow account's spending hasn't been read for over 30 minutes while it's in use, so \
+             it's closed to every session until it is. Check the machine that holds its sign-in."
+        ),
+    };
     publish(app, tenant, "usage.overflow_unread", harness, summary, overflow).await;
     Ok(())
 }
 
 /// Close the overflow account past its cap and ask the admins: (spent in 24 hours, the cap, the allowance already
-/// given today).
+/// allowed so far in this episode).
 async fn close(
     app: &App,
     tenant: &str,
@@ -284,19 +369,15 @@ async fn close(
     .execute(&app.db)
     .await?;
     let over = if allowance > 0.0 {
-        format!(
-            "your daily cap of {} and the {} more you allowed today",
-            money(cap, currency),
-            money(allowance, currency)
-        )
+        format!("your daily cap of {} and the {} more you allowed", money(cap, currency), money(allowance, currency))
     } else {
         format!("your daily cap of {}", money(cap, currency))
     };
     let month = overflow["spent"].as_f64().map(|s| format!(" It has spent {} this month.", money(s, currency)));
     let detail = format!(
         "The {harness} overflow account spent {} in the last 24 hours, reaching {over}, so no session may use it now.{} \
-         Approve to let the sessions you chose spend another {} today. Deny, or leave it, to keep them waiting: it \
-         opens again by itself once the last 24 hours' spending falls under the cap.",
+         Approve to let the sessions you chose spend another {}, until the last 24 hours' spending falls under the cap \
+         again. Deny, or leave it, to keep them waiting: it opens again by itself once it does.",
         money(spent, currency),
         month.unwrap_or_default(),
         money(cap, currency)

@@ -1339,6 +1339,7 @@ async fn main() -> anyhow::Result<()> {
             }
             tokio::spawn(plane::run(app.clone()));
             tokio::spawn(push::run_key(app.clone()));
+            overflow_cap::start(app.clone());
             tokio::spawn(peers::run(app.clone()));
             tokio::spawn(peer_link::run_dialler(app.clone()));
             peer_msgs::reconcile(&app.db).await;
