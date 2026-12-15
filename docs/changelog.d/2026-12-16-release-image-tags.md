@@ -1,0 +1,1 @@
+- **Release images carry the release's tag.** `scripts/build-images` on a commit with a release tag (`v0.4.33`) also pushes the control, node and node-bin images under that tag, beside the commit's. A registry that keeps only recent commit images can then keep every release by its tag.

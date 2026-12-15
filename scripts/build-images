@@ -9,6 +9,8 @@
 #   <registry>/fleetlayer/node-bin:<sha>  (the Linux fleetlayer, fleetlayer-node and plugin binaries, and the release's
 #                                          skills in /skills: put that folder beside the binaries, FROM scratch; exactly
 #                                          two layers, binaries then skills, as the deployer checks)
+# A commit with a release tag (v0.4.33) gets that tag on all three images too, so the registry's retention, which keeps
+# only recent commit images, can keep releases by their tag.
 # Progress: /opt/code/fleetlayer/images/<sha>.log on the build host; <sha>.status there says "done 0" when both are
 # pushed (anything else is a failure, and <sha>.why says why: the compiler's error lines, or the signal that killed it).
 #
@@ -42,14 +44,14 @@ ssh_q() { ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=15 -o
 
 # The waiter, run inside the slot: start the build, then wait for its status file and say how it ended.
 if [ "${1:-}" = --in-slot ]; then
-  sha=$2 full=$3
+  sha=$2 full=$3 vtag=${4:-}
   src="$root/src-$sha-$$"
   # A source folder of the build's own (two builds at once never overwrite each other's source), removed when it ends.
   # Cargo's target folder is shared, so builds keep their compile cache; cargo locks it, so two builds take turns.
   git -C "$dir" archive "$sha" | ssh_q "$host" "if [ -d $root/src/target ] && [ ! -e $root/target ]; then mv $root/src/target $root/target; fi; mkdir -p $root/target $src && tar -x -m -C $src" 2>&1 | grep -v setlocale || true
   bins="fleetlayer-control fleetlayer fleetlayer-node fleetlayer-herdr fleetlayer-rex fleetlayer-orca fleetlayer-tmux fleetlayer-claude-code fleetlayer-harness fleetlayer-acp fleetlayer-summaries fleetlayer-file-sync fleetlayer-ai-auth fleetlayer-claude-accounts fleetlayer-pages fleetlayer-signin fleetlayer-shared-folders fleetlayer-scheduler fleetlayer-leases fleetlayer-machines fleetlayer-presence fleetlayer-questions fleetlayer-mail fleetlayer-plane-signer fleetlayer-capacity fleetlayer-spend fleetlayer-cookies fleetlayer-1password fleetlayer-egress fleetlayer-herdr-fleet fleetlayer-dashboard fleetlayer-gateway fleetlayer-slack fleetlayer-approve-mac fleetlayer-sync-server"
   pkgs="-p fleetlayer-control -p fleetlayer-cli -p fleetlayer-node -p fleetlayer-herdr -p fleetlayer-rex -p fleetlayer-orca -p fleetlayer-t3code -p fleetlayer-tmux -p fleetlayer-claude-code -p fleetlayer-harness -p fleetlayer-acp -p fleetlayer-summaries -p fleetlayer-file-sync -p fleetlayer-ai-auth -p fleetlayer-accounts -p fleetlayer-pages -p fleetlayer-signin -p fleetlayer-shared-folders -p fleetlayer-scheduler -p fleetlayer-leases -p fleetlayer-machines -p fleetlayer-presence -p fleetlayer-questions -p fleetlayer-mail -p fleetlayer-plane-signer -p fleetlayer-capacity -p fleetlayer-spend -p fleetlayer-cookies -p fleetlayer-1password -p fleetlayer-egress -p fleetlayer-herdr-fleet -p fleetlayer-dashboard -p fleetlayer-gateway -p fleetlayer-slack -p fleetlayer-approve-mac -p fleetlayer-sync-server"
-  ssh_q "$host" "SHA=$sha FULL=$full SRC=$src R=$registry/fleetlayer ROOT=$root PUSH='$push_env' BINS='$bins' PKGS='$pkgs' bash -s" > /dev/null 2>&1 <<'REMOTE'
+  ssh_q "$host" "SHA=$sha FULL=$full VTAG=$vtag SRC=$src R=$registry/fleetlayer ROOT=$root PUSH='$push_env' BINS='$bins' PKGS='$pkgs' bash -s" > /dev/null 2>&1 <<'REMOTE'
 cd $SRC
 rm -f $ROOT/$SHA.status $ROOT/$SHA.why
 # Four jobs at once, inside a 12 GB cap; when that runs out of memory (the node binary at opt-level 3 beside three
@@ -69,7 +71,11 @@ rm dist/fleetlayer-control && rm -rf dist/control dist/node &&
 cd dist && printf 'FROM scratch\nCOPY fleetlayer-matrix $BINS /\nCOPY skills /skills\n' | sed 's/fleetlayer-control //' > Dockerfile.node-bin &&
 DOCKER_BUILDKIT=1 docker build --platform linux/amd64 -f Dockerfile.node-bin -t $R/node-bin:$SHA . >> $ROOT/$SHA.log 2>&1 &&
 test \"\$(docker image inspect -f '{{len .RootFS.Layers}}' $R/node-bin:$SHA)\" = 2 &&
-$PUSH docker push $R/node-bin:$SHA >> $ROOT/$SHA.log 2>&1
+$PUSH docker push $R/node-bin:$SHA >> $ROOT/$SHA.log 2>&1 &&
+{ [ -z \"$VTAG\" ] || {
+  docker tag $R/control:$SHA $R/control:$VTAG && $PUSH docker push $R/control:$VTAG >> $ROOT/$SHA.log 2>&1 &&
+  docker tag $R/node:$SHA $R/node:$VTAG && $PUSH docker push $R/node:$VTAG >> $ROOT/$SHA.log 2>&1 &&
+  docker tag $R/node-bin:$SHA $R/node-bin:$VTAG && $PUSH docker push $R/node-bin:$VTAG >> $ROOT/$SHA.log 2>&1; }; }
 rc=\$?
 # Why it failed, said plainly: the compiler's own error lines, or the signal that stopped it (the out-of-memory killer).
 if [ \$rc -ne 0 ]; then
@@ -102,6 +108,8 @@ if [ "${1:-}" = --wait ]; then wait=1; shift; fi
 sha=$(git rev-parse --short=7 "${1:-HEAD}")
 # The whole commit, built into every binary (`--version`, the node's hello, /version).
 full=$(git rev-parse "${1:-HEAD}")
+# Its release tag, if it has one (v0.4.33): pushed beside the sha on every image.
+vtag=$(git describe --exact-match --tags --match 'v[0-9]*' "$full" 2>/dev/null || true)
 # A build slot, as scripts/on-dev takes (its helper from $FLEETLAYER_DEV_SLOT, .dev-slot or fleetlayer-dev-slot on PATH).
 slot=${FLEETLAYER_DEV_SLOT:-}
 [ -z "$slot" ] && [ -f "$dir/.dev-slot" ] && slot=$(cat "$dir/.dev-slot")
@@ -111,7 +119,7 @@ if [ -n "$slot" ] && ! "$slot" can-run; then
   echo "build-images: the build-slot helper ($slot) can't hold a slot for a command here (it needs \`fleetlayer lease run\`), so not building. Update Fleetlayer, or set FLEETLAYER_DEV_SLOT=none to build without a slot on purpose." >&2
   exit 75
 fi
-waiter=("$self" --in-slot "$sha" "$full")
+waiter=("$self" --in-slot "$sha" "$full" "$vtag")
 [ -n "$slot" ] && waiter=("$slot" run "fleetlayer build-images $sha" -- "${waiter[@]}")
 if [ -n "$wait" ]; then
   exec "${waiter[@]}"
