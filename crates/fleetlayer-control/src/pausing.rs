@@ -8,8 +8,11 @@
 //! since sends on one node never come through here). A session still working after `interrupt_after` has its turn
 //! interrupted. Carrying on tells it, then its node hands it what was held.
 //!
+//! The same check parks a session on the overflow account that isn't open to it, once that account spends extra usage
+//! and the rotator can't move the session (`overflow_park.rs`, sc-13039), and carries it on when that ends.
+//!
 //! A loop runs the check every minute and records when it last ran: `problems` reports a check that stopped while
-//! sessions are paused, since they'd stay paused for good.
+//! sessions are paused, or while an overflow account is in use, since nothing would park a session on it.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
@@ -154,7 +157,8 @@ pub async fn run(app: Arc<App>) {
     loop {
         tokio::time::sleep(EVERY).await;
         let tenants: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT tenant FROM session_tiers UNION SELECT DISTINCT tenant FROM usage_pauses",
+            "SELECT DISTINCT tenant FROM session_tiers UNION SELECT DISTINCT tenant FROM usage_pauses
+             UNION SELECT DISTINCT tenant FROM readings WHERE kind LIKE '%.overflow'",
         )
         .fetch_all(&app.db)
         .await
@@ -180,6 +184,8 @@ struct Paused {
     harness: String,
     tier: u8,
     interrupt_at: Option<i64>,
+    /// `overflow`: parked on the overflow account (sc-13039). None: a tier's pause.
+    reason: Option<String>,
 }
 
 async fn tiered(app: &App, tenant: &str) -> anyhow::Result<Vec<Tiered>> {
@@ -199,10 +205,11 @@ async fn tiered(app: &App, tenant: &str) -> anyhow::Result<Vec<Tiered>> {
 }
 
 async fn paused_now(app: &App, tenant: &str) -> anyhow::Result<Vec<Paused>> {
-    let rows = sqlx::query("SELECT node, session_id, harness, tier, interrupt_at FROM usage_pauses WHERE tenant = ?")
-        .bind(tenant)
-        .fetch_all(&app.db)
-        .await?;
+    let rows =
+        sqlx::query("SELECT node, session_id, harness, tier, interrupt_at, reason FROM usage_pauses WHERE tenant = ?")
+            .bind(tenant)
+            .fetch_all(&app.db)
+            .await?;
     Ok(rows
         .into_iter()
         .map(|r| Paused {
@@ -211,6 +218,7 @@ async fn paused_now(app: &App, tenant: &str) -> anyhow::Result<Vec<Paused>> {
             harness: r.get(2),
             tier: r.get::<i64, _>(3).clamp(1, 9) as u8,
             interrupt_at: r.get(4),
+            reason: r.get(5),
         })
         .collect())
 }
@@ -230,11 +238,33 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
         .collect();
     let paused = paused_now(app, tenant).await?;
     let chosen = crate::overflow::chosen(app, tenant).await?;
+    let parks = Box::pin(crate::overflow_park::parks(app, tenant, now, &chosen)).await?;
     let is_paused = |node: &str, id: &str| paused.iter().any(|x| x.node == node && x.session_id == id);
     let mut touched: Vec<String> = vec![];
+    // Parked on the overflow account: carry on once it may go on (moved, chosen, reopened or reset).
+    for x in paused.iter().filter(|x| x.reason.as_deref() == Some(PARKED)) {
+        if !parks.contains_key(&(x.node.clone(), x.session_id.clone())) {
+            resume(
+                app,
+                tenant,
+                x,
+                Some("it may go on: another account has room, or the overflow account is open to it"),
+            )
+            .await;
+            touched.push(x.node.clone());
+        }
+    }
+    for ((node, id), park) in &parks {
+        if is_paused(node, id) {
+            continue;
+        }
+        let Some(s) = sessions.get(&(node.clone(), id.clone())).filter(|s| live(s)) else { continue };
+        self::park(app, tenant, node, id, park, s, now).await?;
+        touched.push(node.clone());
+    }
     // Carry on: the pool is back, or the session is no longer tiered.
     let tiers = tiered(app, tenant).await?;
-    for x in &paused {
+    for x in paused.iter().filter(|x| x.reason.is_none()) {
         let still = tiers.iter().find(|t| t.node == x.node && t.session_id == x.session_id);
         let back = match (still, pools.get(&x.harness)) {
             (None, _) => true,
@@ -267,7 +297,11 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
             }
             continue;
         }
-        if pause && live(s) && !is_paused(&t.node, &t.session_id) {
+        if pause
+            && live(s)
+            && !is_paused(&t.node, &t.session_id)
+            && !parks.contains_key(&(t.node.clone(), t.session_id.clone()))
+        {
             // Asked to switch to a harness with room, and still within its time: not paused yet.
             if let Some(sw) = p.switch.as_ref().filter(|sw| sw.tiers.contains(&t.tier) && sw.to != harness)
                 && let Some(target) = pools.get(&sw.to)
@@ -387,6 +421,48 @@ async fn pause(
     Ok(())
 }
 
+/// The `reason` of a session parked on the overflow account.
+const PARKED: &str = "overflow";
+
+/// Park a session on the overflow account that isn't open to it: its turn is interrupted at once (it's spending), and
+/// its messages are held.
+async fn park(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    id: &str,
+    p: &crate::overflow_park::Park,
+    s: &Value,
+    now: i64,
+) -> anyhow::Result<()> {
+    let line = format!("The overflow account spends extra usage now, and {}", p.why);
+    sqlx::query(
+        "INSERT OR REPLACE INTO usage_pauses (tenant, node, session_id, harness, tier, paused_at, interrupt_at, until, why, reason)
+         VALUES (?, ?, ?, ?, 0, ?, ?, NULL, ?, ?)",
+    )
+    .bind(tenant)
+    .bind(node)
+    .bind(id)
+    .bind(&p.harness)
+    .bind(now)
+    .bind(now)
+    .bind(&line)
+    .bind(PARKED)
+    .execute(&app.db)
+    .await?;
+    let who = name_of(s, node, id);
+    let text = format!(
+        "{line}: every account is spent, and you're on the overflow account, which pays with extra usage. You're \
+         paused: stop now, and park your work (commit what's done, note where you are and what's next). Your turn is \
+         interrupted if you're still working. Messages to you are held meanwhile; you'll be told when to carry on, and \
+         get them then."
+    );
+    notify(app, tenant, node, id, "usage.paused", text).await;
+    publish(app, tenant, "usage.overflow_parked", &who, format!("{who} paused: {line}.")).await;
+    tracing::info!(session = %who, "parked on the overflow account");
+    Ok(())
+}
+
 async fn resume(app: &App, tenant: &str, x: &Paused, why: Option<&str>) {
     let s =
         crate::db::session_data(&app.db, tenant, &x.node, &x.session_id).await.ok().flatten().unwrap_or(Value::Null);
@@ -405,7 +481,12 @@ async fn resume(app: &App, tenant: &str, x: &Paused, why: Option<&str>) {
         .bind(&x.session_id)
         .execute(&app.db)
         .await;
-    publish(app, tenant, "usage.resumed", &who, format!("{who} carries on{why} (tier {}).", x.tier)).await;
+    let what = if x.reason.as_deref() == Some(PARKED) {
+        "off the overflow account".to_string()
+    } else {
+        format!("tier {}", x.tier)
+    };
+    publish(app, tenant, "usage.resumed", &who, format!("{who} carries on{why} ({what}).")).await;
     tracing::info!(session = %who, "carries on after a usage pause");
 }
 
@@ -844,10 +925,28 @@ pub async fn mark_sessions(app: &App, tenant: &str, sessions: &mut [Value]) -> a
 /// For `/healthz`: the check stopped while sessions are paused (they'd stay paused for good).
 pub async fn problems(db: &crate::db::Db) -> Vec<String> {
     let paused: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM usage_pauses").fetch_one(db).await.unwrap_or(0);
-    if paused == 0 {
+    // An overflow account in use (released by its hub in the last hour): the check is what parks sessions on it.
+    let overflow: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM readings WHERE kind LIKE '%.overflow' AND json_extract(data, '$.released') = 1 AND at > ?",
+    )
+    .bind(now_ms() - 60 * MIN)
+    .fetch_one(db)
+    .await
+    .unwrap_or(0);
+    if paused == 0 && overflow == 0 {
         return vec![];
     }
     let last: Option<i64> = sqlx::query_scalar("SELECT MAX(at) FROM usage_checks").fetch_one(db).await.unwrap_or(None);
+    if paused == 0 {
+        return match last {
+            Some(at) if now_ms() - at <= STALE => vec![],
+            _ => vec![
+                "the usage pause check isn't running while the overflow account is in use: sessions it isn't open to \
+                 would spend extra usage"
+                    .to_string(),
+            ],
+        };
+    }
     match last {
         Some(at) if now_ms() - at <= STALE => vec![],
         Some(at) => vec![format!(
