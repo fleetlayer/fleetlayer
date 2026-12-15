@@ -281,6 +281,10 @@ data class UsageTrend(
         val avgCostPerHour: Double? = null,
         val apiCostToNextReset: Double? = null,
         val series: List<Point>? = null,
+        /** The soonest any account the hub read lately has room again (sc-12808): now or past when one has room. */
+        val roomAt: String? = null,
+        /** That account's email (else its key). */
+        val roomAccount: String? = null,
     ) {
         /** How much of the pool is left, 0 to 100. */
         val percentLeft: Double?
@@ -324,6 +328,8 @@ data class UsageTrend(
                     avgCostPerHour = o.optional("avgCostPerHour") { it.asDouble() },
                     apiCostToNextReset = o.optional("apiCostToNextReset") { it.asDouble() },
                     series = o.optional("series") { list -> list.asList { Point.fromJson(it) } },
+                    roomAt = o.optional("roomAt") { it.asString() },
+                    roomAccount = o.optional("roomAccount") { it.asString() },
                 )
             }
         }

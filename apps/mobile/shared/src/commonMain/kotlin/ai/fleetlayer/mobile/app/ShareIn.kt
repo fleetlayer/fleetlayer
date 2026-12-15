@@ -533,7 +533,7 @@ class ShareIn(
         fun order(sessions: List<HandoffSession>, last: String?): List<HandoffSession> {
             fun rank(s: HandoffSession): Int = when {
                 s.address == last -> 0
-                s.status == Status.BLOCKED.raw -> 1
+                s.shownMark == StatusMark.NEEDS_YOU -> 1
                 s.status == Status.WORKING.raw -> 2
                 else -> 3
             }

@@ -230,10 +230,11 @@ to an account with room ([Claude accounts](guides/ai-accounts.md)). When no acco
 menu. The node tries it again every five minutes, so it carries on within minutes of the first account's reset.
 
 Nobody has to answer that menu, so it isn't a Needs you item and it sends no phone notification. Overview and Sessions
-show one line instead, for as long as sessions wait: "Claude usage is back at 12:00, in 9 hours. 3 sessions are waiting
+in the dashboard, and the top of Sessions in the phone app, show one line instead, for as long as sessions wait: "Claude usage is back at 12:00, in 9 hours. 3 sessions are waiting
 for it." The time is the soonest that any account the hub reads has room by the rotator's own marks (the week under
 98% and five hours under 90%), in your own time zone. The overflow account counts like any other, since it's an
-ordinary account until its own limit. The waiting sessions show "Out of usage" where they're listed. When the overflow
+ordinary account until its own limit. The waiting sessions show "Out of usage" where they're listed, and the phone marks them with a grey pause, not
+the amber hand of Needs you. When the overflow
 account's daily cap has closed it, the cap's Needs you item also says how many sessions are waiting for it.
 
 Claude Code's own "continue automatically at" time on that menu knows only the session's own account, so Fleetlayer

@@ -396,6 +396,25 @@ class SessionListsTest {
         assertEquals(StatusMark.READ, statusMark(session("a", status = Status.IDLE, at = just), now))
         assertEquals(StatusMark.STOPPED, statusMark(session("a", status = Status.WORKING, running = false), now))
     }
+
+    /** Claude Code's usage-limit menu waits on nobody (sc-12808): its own mark, never Needs you, and not sorted first. */
+    @Test
+    fun aSessionAtItsUsageLimitNeedsNobody() {
+        val now = parseTime("2026-11-29T12:00:30Z")!!
+        val menu = BlockedPrompt(id = "${USAGE_LIMIT_PROMPT}0123456789abcdef", kind = BlockedPrompt.Kind.QUESTION, source = "screen")
+        val out = session("a", status = Status.BLOCKED).copy(prompt = menu)
+        assertTrue(out.outOfUsage)
+        assertFalse(out.needsYou)
+        assertEquals(StatusMark.OUT_OF_USAGE, statusMark(out, now))
+        // A permission prompt is never the menu, whatever its ID; nor a question the agent asked.
+        val permission = session("b", status = Status.BLOCKED).copy(prompt = menu.copy(kind = BlockedPrompt.Kind.PERMISSION))
+        assertEquals(StatusMark.NEEDS_YOU, statusMark(permission, now))
+        assertTrue(permission.needsYou)
+        val hook = session("c", status = Status.BLOCKED).copy(prompt = menu.copy(source = "hook"))
+        assertEquals(StatusMark.NEEDS_YOU, statusMark(hook, now))
+        val asked = session("d", status = Status.BLOCKED).copy(prompt = menu.copy(id = "screen-0011"))
+        assertEquals(StatusMark.NEEDS_YOU, statusMark(asked, now))
+    }
 }
 
 class TimelinesTest {

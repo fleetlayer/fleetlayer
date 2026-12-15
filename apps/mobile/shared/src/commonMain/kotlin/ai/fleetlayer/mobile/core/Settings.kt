@@ -61,7 +61,7 @@ data class ViewSettings(
             StatusMark.JUST_FINISHED -> colours.justFinished
             StatusMark.UNREAD -> colours.unread
             StatusMark.READ -> colours.read
-            StatusMark.MUTED_IDLE, StatusMark.STOPPED -> colours.mutedIdle
+            StatusMark.MUTED_IDLE, StatusMark.STOPPED, StatusMark.OUT_OF_USAGE -> colours.mutedIdle
         }
         return chosen ?: MarkColours.standard(of, working, dark)
     }
@@ -264,7 +264,7 @@ data class MarkColours(
                 StatusMark.NEEDS_YOU -> if (dark) "#efa831" else "#e19b1b"
                 StatusMark.WORKING -> if (dark) "#4998fe" else "#006ce2"
                 StatusMark.JUST_FINISHED, StatusMark.UNREAD -> if (dark) "#54b66e" else "#399d57"
-                StatusMark.READ, StatusMark.MUTED_IDLE, StatusMark.STOPPED -> if (dark) "#2d333d" else "#d9dfe6"
+                StatusMark.READ, StatusMark.MUTED_IDLE, StatusMark.STOPPED, StatusMark.OUT_OF_USAGE -> if (dark) "#2d333d" else "#d9dfe6"
             }
             return HexColour.parse(hex)!!
         }

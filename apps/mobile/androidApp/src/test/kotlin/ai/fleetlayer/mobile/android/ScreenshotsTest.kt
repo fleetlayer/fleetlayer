@@ -109,6 +109,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "prompt-form" to Screen(listOf("-demoExtras", "-demoPrompt", "form", "-place.sessions", "onboarding-1@server"), "Inline annotations"),
             "prompt-plan" to Screen(listOf("-demoExtras", "-demoPrompt", "plan", "-place.sessions", "onboarding-1@server"), "Tell Claude what to change"),
             "prompt-permission" to Screen(listOf("-demoExtras", "-demoPrompt", "permission", "-place.sessions", "onboarding-1@server"), "No, and tell Claude what to do differently"),
+            // Every Claude account spent (sc-12808): one quiet line at the top of Sessions, and the two sessions marked out of usage.
+            "sessions-out-of-usage" to Screen(listOf("-demoOutOfUsage"), "sessions are waiting for it"),
             "approval" to Screen(listOf("-demoApprover", "-demoPage", "ap_1"), "For 10 minutes"),
             "proposal" to Screen(listOf("-demoApprover", "-demoPage", "ap_2"), "Three sessions this week wrote dates"),
             // Both again at a large text size: the agent's words beside the orange bar, which alone marks them (sc-11403).

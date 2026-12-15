@@ -90,8 +90,8 @@ fun arrange(
     val before = Comparator<Session> { a, b ->
         // Waiting on the person: first in its group, whatever the order.
         if (needsYouFirst) {
-            val x = a.status == Status.BLOCKED
-            if (x != (b.status == Status.BLOCKED)) return@Comparator if (x) -1 else 1
+            val x = a.needsYou
+            if (x != b.needsYou) return@Comparator if (x) -1 else 1
         }
         when (order) {
             SessionOrder.MANAGER -> {
@@ -140,6 +140,9 @@ enum class StatusMark(val raw: String) {
     NEEDS_YOU("needsYou"),
     WORKING("working"),
 
+    /** At its usage limit, waiting for usage to come back: nobody needs to do anything (sc-12808). */
+    OUT_OF_USAGE("outOfUsage"),
+
     /** Finished within the last minute (when the person keeps that mark on). */
     JUST_FINISHED("justFinished"),
     UNREAD("unread"),
@@ -150,11 +153,17 @@ enum class StatusMark(val raw: String) {
     STOPPED("stopped"),
 }
 
+/** At Claude Code's usage-limit menu: it carries on by itself once usage is back, so it needs nobody (sc-12808). */
+val Session.outOfUsage: Boolean get() = status == Status.BLOCKED && prompt?.isUsageLimit == true
+
+/** Waiting on a person: a permission prompt or a question, but not the usage-limit menu. */
+val Session.needsYou: Boolean get() = status == Status.BLOCKED && !outOfUsage
+
 /** A session's mark at `now`. `justFinished` is how long a finished session shows as just finished (null: never). */
 fun statusMark(s: Session, now: Instant, justFinished: Duration? = 60.seconds): StatusMark {
     if (!s.running) return StatusMark.STOPPED
     when (s.status) {
-        Status.BLOCKED -> return StatusMark.NEEDS_YOU
+        Status.BLOCKED -> return if (s.outOfUsage) StatusMark.OUT_OF_USAGE else StatusMark.NEEDS_YOU
         Status.WORKING -> return StatusMark.WORKING
         Status.IDLE, Status.DONE, Status.UNKNOWN -> {}
     }

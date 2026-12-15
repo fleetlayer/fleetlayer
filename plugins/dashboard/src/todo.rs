@@ -698,7 +698,8 @@ fn cap_waiting(a: &Approval, limited: usize) -> String {
     if a.verb != "spend" || !a.to.starts_with("overflow:") || limited == 0 {
         return String::new();
     }
-    let (n, are) = if limited == 1 { ("1 session".to_string(), "is") } else { (format!("{limited} sessions"), "are") };
+    let (n, are) =
+        if limited == 1 { ("1&nbsp;session".to_string(), "is") } else { (format!("{limited}&nbsp;sessions"), "are") };
     format!(r#"<p class="todo-waiting"><a href="/sessions?by=status#s-limited">{n}</a> {are} waiting for it.</p>"#)
 }
 

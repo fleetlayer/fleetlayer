@@ -5,6 +5,7 @@ import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.HexColour
 import ai.fleetlayer.mobile.core.SessionIcon
+import ai.fleetlayer.mobile.core.USAGE_LIMIT_PROMPT
 import ai.fleetlayer.mobile.core.ShareLevel
 import ai.fleetlayer.mobile.core.Theme
 import ai.fleetlayer.mobile.core.Transport
@@ -151,6 +152,11 @@ data class DemoOptions(
      * two paragraphs. Named, not passed: the iPhone's UI tests lose the launch arguments after one holding a line break.
      */
     val draft: String? = null,
+    /**
+     * Every Claude account spent (`-demoOutOfUsage`): docs and mobile wait at Claude Code's usage-limit menu, and the
+     * trend says usage is back in 9 hours, for the line at the top of Sessions (sc-12808).
+     */
+    val outOfUsage: Boolean = false,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -210,6 +216,7 @@ data class DemoOptions(
                 typed = after("-demoTyped"),
                 caughtUp = "-demoCaughtUp" in arguments,
                 draft = after("-demoDraft")?.let { if (it == "long") LONG_DRAFT else it },
+                outOfUsage = "-demoOutOfUsage" in arguments,
             )
         }
     }
@@ -935,7 +942,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
                     "accounts" to 2, "capacity" to 200, "left" to 61.6, "ratePerHour" to 3.1, "avgPerHour" to 2.2,
                     "outlook" to obj("dryAt" to time(now + 20.hours), "backAt" to week, "gapHours" to 76, "apiCost" to 2371),
                     "costPerHour" to 31.2, "avgCostPerHour" to 26.0, "series" to JsonArray(series),
-                ),
+                ).let { if (options.outOfUsage) JsonObject(it.jsonObject + mapOf("roomAt" to JsonPrimitive(time(now + 9.hours)))) else it },
             ),
         )
     }
@@ -1339,6 +1346,28 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         if (formOpen) {
             sessions.firstOrNull { (it["title"] as? JsonPrimitive)?.content == "docs" }?.let {
                 it["meta"] = JsonObject(it.getValue("meta").jsonObject + mapOf("forms" to JsonArray(listOf(docsForm()))))
+            }
+        }
+        // With `-demoOutOfUsage`, two at the usage-limit menu: they wait for usage, not for the person.
+        if (options.outOfUsage) {
+            for (s in sessions.filter { (it["title"] as? JsonPrimitive)?.content in setOf("docs", "mobile") }) {
+                val title = (s["title"] as JsonPrimitive).content
+                s["meta"] = JsonObject(
+                    s.getValue("meta").jsonObject + mapOf(
+                        "status" to JsonPrimitive("blocked"),
+                        "prompt" to obj(
+                            "id" to "${USAGE_LIMIT_PROMPT}$title", "kind" to "question", "source" to "screen",
+                            "questions" to JsonArray(
+                                listOf(
+                                    obj(
+                                        "header" to "Usage limit", "question" to "What do you want to do?", "multiSelect" to false,
+                                        "options" to JsonArray(listOf(obj("n" to 1, "label" to "Stop and wait for limit to reset"), obj("n" to 2, "label" to "Switch to extra usage"))),
+                                    ),
+                                ),
+                            ),
+                        ),
+                    ),
+                )
             }
         }
         // One the fleet paused while usage is low.

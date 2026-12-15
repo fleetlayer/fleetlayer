@@ -49,7 +49,7 @@ fn clock(at: i64) -> String {
 pub fn line(s: &Snapshot, now: i64, sessions: &str) -> String {
     let mut o = String::new();
     for (harness, n) in limited(s) {
-        let waiting = if n == 1 { "1 session".to_string() } else { format!("{n} sessions") };
+        let waiting = if n == 1 { "1&nbsp;session".to_string() } else { format!("{n}&nbsp;sessions") };
         let link = format!(r#"<a href="{}">{waiting}</a>"#, esc(sessions));
         let fleet: Option<&Value> = s.usage_trend.as_ref().map(|t| &t["fleets"][&harness]);
         let room = fleet.and_then(|f| f["roomAt"].as_str()).and_then(|t| t.parse::<jiff::Timestamp>().ok());

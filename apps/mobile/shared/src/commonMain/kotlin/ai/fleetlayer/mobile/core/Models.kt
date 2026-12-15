@@ -590,6 +590,9 @@ data class QueuedMessage(
     object Serializer : JsonShapeSerializer<QueuedMessage>("ai.fleetlayer.mobile.core.QueuedMessage", { QueuedMessage.fromJson(it) }, { it.toJson() })
 }
 
+/** The start of the ID the node gives Claude Code's usage-limit menu ([BlockedPrompt.isUsageLimit]). */
+const val USAGE_LIMIT_PROMPT = "screen-limit-"
+
 /** What a blocked session is waiting for: a question with options, a permission to run a tool, or a plan to approve. */
 data class BlockedPrompt(
     val id: String,
@@ -602,6 +605,13 @@ data class BlockedPrompt(
     val plan: String? = null,
     val options: List<Option> = emptyList(),
 ) {
+    /**
+     * Claude Code's usage-limit menu, read off the screen ("What do you want to do?" when every account is spent): it
+     * waits on nobody, so it's never a Needs you (sc-12808). Read off the screen, a question, and the node's ID for it;
+     * a permission prompt never counts, whatever its ID. The same rule as the control plane's `is_usage_limit_prompt`.
+     */
+    val isUsageLimit: Boolean get() = source == "screen" && kind == Kind.QUESTION && id.startsWith(USAGE_LIMIT_PROMPT)
+
     enum class Kind(val raw: String) {
         QUESTION("question"), PERMISSION("permission"), PLAN("plan"), OTHER("other");
 

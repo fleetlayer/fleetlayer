@@ -135,6 +135,17 @@ class ShareInTests {
     }
 
     @Test
+    fun aSessionAtItsUsageLimitIsNotSortedWithThoseThatNeedThePerson() {
+        val sessions = listOf(
+            HandoffSession("api@mac", "api", "mac", "idle"),
+            HandoffSession("search@mac", "search", "mac", "blocked", StatusMark.OUT_OF_USAGE),
+            HandoffSession("site@vm", "site", "vm", "blocked", StatusMark.NEEDS_YOU),
+        )
+        assertEquals(listOf("site@vm", "api@mac", "search@mac"), ShareIn.order(sessions, null).map { it.address })
+        assertEquals(StatusMark.OUT_OF_USAGE, sessions[1].shownMark)
+    }
+
+    @Test
     fun aSuggestionPicksItsFleetAndSession() {
         val share = ShareIn(handoff(), tokens(home, work), { Scripted { 200 to "{}" } }, tiny, suggested = "ops@box")
         assertEquals(work, share.fleet?.account)

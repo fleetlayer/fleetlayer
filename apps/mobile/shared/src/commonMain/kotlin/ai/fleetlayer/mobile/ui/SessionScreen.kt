@@ -9,6 +9,7 @@ import ai.fleetlayer.mobile.core.Capabilities
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.SessionWatch
 import ai.fleetlayer.mobile.core.Standing
+import ai.fleetlayer.mobile.core.Copy
 import ai.fleetlayer.mobile.core.Session
 import ai.fleetlayer.mobile.core.StatusMark
 import ai.fleetlayer.mobile.core.Subagent
@@ -627,6 +628,7 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
                     val doing = when (mark) {
                         StatusMark.NEEDS_YOU -> "needs you"
                         StatusMark.WORKING -> "working"
+                        StatusMark.OUT_OF_USAGE -> Copy.Status.outOfUsage.lowercase()
                         else -> null
                     }
                     Txt(listOfNotNull(where, doing).joinToString(" · "), Type.caption, colours.secondary, maxLines = 1)
