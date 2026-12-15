@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import ai.fleetlayer.mobile.core.DisplayClock
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -67,6 +68,9 @@ private fun BoxScope.ScrollBar(
             lingering = false
         }
     }
+    // The pictures of the app (`-frozen`) never show it: it lingers 0.9 s and then fades, and a picture taken in that
+    // time had it (iPhone build 6427's composer-long, sc-12932). It shows only while a finger moves the page anyway.
+    if (DisplayClock.fixed != null) return
     val now = place()
     val visible = now != null && (scrolling || grabbed || lingering)
     val alpha by animateFloatAsState(if (visible) 1f else 0f, tween(if (visible) 120 else 300))

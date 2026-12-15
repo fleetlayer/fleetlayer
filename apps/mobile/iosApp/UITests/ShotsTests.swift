@@ -40,10 +40,18 @@ final class ShotsTests: XCTestCase {
         Screen(
             name: "conversation-working", arguments: ["-demoWorking", "-place.sessions", "planning-1@server"],
             shows: "Why do some rows show twice?",
+            // Waits for the runs before the tap, and then for the opened one: build 5932 pictured a blank conversation,
+            // and another its run still closed and the page 156 points up (sc-12932). Only an opened run says "Bash
+            // command"; a closed one says "Ran 1 shell command".
             then: { app in
                 let runs = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Ran 1 shell command"))
-                runs.element(boundBy: runs.count - 1).tap()
-            }),
+                guard runs.firstMatch.waitForExistence(timeout: 10) else { return }
+                let last = runs.element(boundBy: runs.count - 1)
+                ShotsTests.settle(app, last)
+                last.tap()
+                ShotsTests.arrived(app, "Bash command")
+            },
+            ends: "Bash command"),
         // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
         // latest message sits above the box, never over it.
         Screen(
