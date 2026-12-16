@@ -822,10 +822,15 @@ looks for: a privacy manifest (`PrivacyInfo.xcprivacy`, crash data and the reaso
 `UserDefaults`), `ITSAppUsesNonExemptEncryption` set to NO, and iPhone only, since a build that runs on iPad needs
 iPad screenshots in the listing.
 
-**Crash reports** go to Sentry ([sentry-cocoa](https://github.com/getsentry/sentry-cocoa), `CrashReports.swift`) only
-from a build given a DSN: `SENTRY_DSN=… scripts/publish`. The repository holds none, so nobody else's build reports to
-the publisher's Sentry, and the demo fleet never reports. With `SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT`
-set too, the script uploads the archive's debug symbols, so a report names functions and lines. Reports carry only the
+**Crash reports** go to Sentry ([sentry-cocoa](https://github.com/getsentry/sentry-cocoa), through Sentry's Kotlin
+Multiplatform SDK: `CrashReports.kt`) only from a build given a DSN: `SENTRY_DSN=… scripts/publish`. The repository
+holds none, so nobody else's build reports to the publisher's Sentry, and the demo fleet never reports. With
+`SENTRY_AUTH_TOKEN`, `SENTRY_ORG` and `SENTRY_PROJECT` set too, every build of the app sends its debug symbols to Sentry
+as its last step, so a report names functions and lines: an archive for the App Store, a build put on a phone with
+`devicectl` or one from Xcode. Keep the token for the builds that reach phones; a crash from a build whose symbols never
+went up can only be read by rebuilding the same commit. An uncaught Kotlin exception arrives as that exception, with
+its type and the stack it was thrown from. Sentry's C++ exception monitor is off for that: left on, it reports every
+Kotlin exception that escapes Compose as a bare "C++ Exception" that stops where Compose rethrew it. Reports carry only the
 crash: no breadcrumbs, screenshots, view trees, network capture, hang or performance tracking, user, Objective-C
 exception reasons (they can quote a string's text), or the per-install hash and folder paths Sentry adds. Sentry also
 works out the sender's town from the connection's IP address on its side, whatever the app sends: turn on the

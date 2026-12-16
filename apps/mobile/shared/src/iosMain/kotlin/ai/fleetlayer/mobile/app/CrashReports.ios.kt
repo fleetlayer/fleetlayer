@@ -1,5 +1,8 @@
 package ai.fleetlayer.mobile.app
 
+import Internal.Sentry.SentryCrashMonitorTypeCPPException
+import Internal.Sentry.sentrycrash_setMonitoring
+import Internal.Sentry.sentrycrashcm_getActiveMonitors
 import cocoapods.Sentry.SentryDebugMeta
 import cocoapods.Sentry.SentryEvent
 import cocoapods.Sentry.SentryException
@@ -39,6 +42,20 @@ internal actual object CrashReporter {
             options.setAttachViewHierarchy(false)
             options.setBeforeSend({ event: SentryEvent? -> event?.let(::anonymous) })
         }
+        reportKotlinExceptionsAsKotlin()
+    }
+
+    /**
+     * An uncaught Kotlin exception is a C++ exception underneath (Kotlin/Native throws its exceptions that way), and
+     * sentry-cocoa's C++ monitor reports it as one: "C++ Exception", with no Kotlin type and a stack that ends where
+     * Compose rethrew it (FLEETLAYER-IOS-6 and -8, sc-13245). With that monitor off, sentry-kmp's own hook reports it
+     * instead, with its type and the stack it was thrown from. `Sentry.init` turns the monitor off through
+     * `enableUnhandledCppExceptionMonitoring`, which `initWithPlatformOptions` never reads, so this does what that
+     * option does, with the same call. A C++ exception from C++ code (Skia, which Compose draws with) still ends in
+     * an abort, which the signal monitor reports, without its C++ type.
+     */
+    private fun reportKotlinExceptionsAsKotlin() {
+        sentrycrash_setMonitoring(sentrycrashcm_getActiveMonitors() and SentryCrashMonitorTypeCPPException.inv())
     }
 
     actual fun close() = Sentry.close()
