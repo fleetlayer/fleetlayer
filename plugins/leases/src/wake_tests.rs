@@ -108,25 +108,52 @@ fn a_down_kind_is_marked_up_when_its_node_comes_back_after_going_offline() {
     let mut e = Engine::new(State::default(), t0());
     let fleet =
         |online: &[&str]| FleetView { online: online.iter().map(|n| n.to_string()).collect(), ..Default::default() };
+    let off = crate::engine::NODE_OFF_FOR;
     down(&mut e, "box");
     // Marked down while the box still runs (taken out by hand): it stays down while the node stays online.
-    assert!(e.nodes_back(&s, &fleet(&["box-node"])).is_empty());
+    assert!(e.nodes_back(&s, &fleet(&["box-node"]), t0()).is_empty());
     assert!(e.state.down.contains_key("box"));
     // Paused: the node goes offline. Someone starts the box without `lease kind up`: it comes back, and so does the kind.
-    assert!(e.nodes_back(&s, &fleet(&[])).is_empty());
+    assert!(e.nodes_back(&s, &fleet(&[]), t0()).is_empty());
+    assert!(e.nodes_back(&s, &fleet(&[]), t0() + off).is_empty());
     assert!(e.state.down_quiet.contains("box"));
-    assert_eq!(e.nodes_back(&s, &fleet(&["box-node"])), vec![("box".to_string(), "box-node".to_string())]);
-    assert!(!e.state.down.contains_key("box") && e.state.down_quiet.is_empty());
+    let later = t0() + off + secs(60);
+    assert_eq!(e.nodes_back(&s, &fleet(&["box-node"]), later), vec![("box".to_string(), "box-node".to_string())]);
+    assert!(
+        !e.state.down.contains_key("box") && e.state.down_quiet.is_empty() && e.state.down_offline_since.is_empty()
+    );
     // Another node's coming online means nothing.
     down(&mut e, "box");
-    e.nodes_back(&s, &fleet(&[]));
-    assert!(e.nodes_back(&s, &fleet(&["other"])).is_empty());
+    e.nodes_back(&s, &fleet(&[]), later);
+    e.nodes_back(&s, &fleet(&[]), later + off);
+    assert!(e.nodes_back(&s, &fleet(&["other"]), later + off).is_empty());
     // A kind without the setting stays down whatever its machine does.
     let plain = settings::parse("kinds:\n  box:\n    slots: 2\n").unwrap();
-    assert!(e.nodes_back(&plain, &fleet(&["box-node"])).is_empty() && e.state.down_quiet.is_empty());
+    assert!(e.nodes_back(&plain, &fleet(&["box-node"]), later + off).is_empty() && e.state.down_quiet.is_empty());
     assert!(e.state.down.contains_key("box"));
     let bad = settings::parse("kinds:\n  box:\n    slots: 2\n    up_when_node_back: 'two words'\n").unwrap_err();
     assert!(bad.contains("up_when_node_back"), "{bad}");
+}
+
+/// A node that drops for a moment while its box is being paused (16 Dec 2026), or that a round's fleet view misses,
+/// doesn't mark the kind up: only one offline for `NODE_OFF_FOR` does, and a return sooner starts that wait again.
+#[test]
+fn a_node_offline_only_briefly_leaves_its_kind_down() {
+    let s = settings::parse("kinds:\n  box:\n    slots: 2\n    up_when_node_back: box-node\n").unwrap();
+    let mut e = Engine::new(State::default(), t0());
+    let fleet =
+        |online: &[&str]| FleetView { online: online.iter().map(|n| n.to_string()).collect(), ..Default::default() };
+    let off = crate::engine::NODE_OFF_FOR;
+    down(&mut e, "box");
+    assert!(e.nodes_back(&s, &fleet(&[]), t0()).is_empty());
+    assert!(e.nodes_back(&s, &fleet(&["box-node"]), t0() + secs(30)).is_empty());
+    assert!(e.state.down.contains_key("box") && e.state.down_offline_since.is_empty());
+    // Offline again: the wait starts over, so nearly NODE_OFF_FOR after the first drop isn't enough.
+    assert!(e.nodes_back(&s, &fleet(&[]), t0() + secs(60)).is_empty());
+    assert!(e.nodes_back(&s, &fleet(&[]), t0() + off).is_empty());
+    assert!(!e.state.down_quiet.contains("box"));
+    assert!(e.nodes_back(&s, &fleet(&["box-node"]), t0() + off + secs(5)).is_empty());
+    assert!(e.state.down.contains_key("box"));
 }
 
 /// Through the authority: the round marks the kind up, says so as `lease.kind_up`, and the waiter starts there.
@@ -140,6 +167,13 @@ async fn the_authority_marks_a_restarted_box_up_and_says_so() {
     *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "box-node", "online": false}], "sessions": []});
     a.round().await;
     down(&mut *a.engine.lock().await, "box");
+    a.round().await;
+    // The rounds run on the real clock: the node went offline NODE_OFF_FOR ago.
+    {
+        let mut e = a.engine.lock().await;
+        let since = e.state.down_offline_since.get_mut("box").expect("its node's offline time is kept");
+        *since = *since - crate::engine::NODE_OFF_FOR;
+    }
     a.round().await;
     assert!(a.engine.lock().await.state.down_quiet.contains("box"));
     *fake.fleet.lock().unwrap() = json!({"nodes": [{"name": "box-node", "online": true}], "sessions": []});
