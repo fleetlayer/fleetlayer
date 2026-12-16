@@ -265,7 +265,7 @@ Or tick them on Needs you. Once every account is spent and sessions you haven't 
 dashboard and the phone) shows the organisation's admins one item: when usage is back, whose extra usage would pay and
 how much of its monthly limit is left, and the waiting sessions, each with a tick. A tick chooses that session at once,
 as `on` does, and unticking it is `off`. Past five sessions, the item lists them a machine to a line (ticking a machine
-ticks every session on it), with Show all for the list. Only a person ticks there: an agent still asks with
+ticks every session on it). On the dashboard, Show all opens each machine's sessions under it. Only a person ticks there: an agent still asks with
 `fleetlayer session overflow`. Your phone hears of it once when it first comes up (`usage.overflow_choose`). It goes
 by itself when no session you haven't chosen is waiting, or when the account can't pay (extra usage off, its monthly
 limit reached, or the daily cap closed it). With `sessions: all` there's nothing to choose, so it never comes up.

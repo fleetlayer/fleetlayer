@@ -566,7 +566,8 @@ function clocks(root) {
   root.querySelectorAll("time[data-clock]").forEach((t) => {
     const d = new Date(t.getAttribute("datetime"));
     if (Number.isNaN(d.getTime())) return;
-    t.textContent = (d.toDateString() === today ? clockToday : clockDay).format(d);
+    // One unbreakable piece: a narrow card broke "Tue / 9:00 PM" across lines (sc-13059).
+    t.textContent = (d.toDateString() === today ? clockToday : clockDay).format(d).replace(/\s/g, "\u00a0");
     t.title = clockFull.format(d);
   });
 }

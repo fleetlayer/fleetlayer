@@ -4,7 +4,7 @@
 //! Each tick goes to the control plane at once (`/_/todo/limits/<harness>/tick`); nothing else to press.
 //!
 //! Up to five sessions are listed one by one. Past five, one line per machine, each ticking every session there, and
-//! Show all for the list.
+//! Show all opens each machine's sessions under its line.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -60,7 +60,8 @@ fn headline(item: &Value, now: i64) -> String {
     let n = sessions(item).len();
     // The control plane sends only plain harness names, but this is HTML: escaped all the same.
     let name = esc(&crate::out_of_usage::title_of(harness(item)));
-    let (count, is) = if n == 1 { ("1 session".to_string(), "is") } else { (format!("{n} sessions"), "are") };
+    // The count stays with its noun, as the status line's does: at 390 the headline broke inside "3 / sessions".
+    let (count, is) = if n == 1 { ("1&nbsp;session".to_string(), "is") } else { (format!("{n}&nbsp;sessions"), "are") };
     match room_at(item).filter(|at| *at > now + 60_000) {
         Some(at) => format!(
             "{name} usage is back at {}, {}. {count} {is} waiting for it.",
@@ -73,7 +74,12 @@ fn headline(item: &Value, now: i64) -> String {
 
 fn clock(at: i64) -> String {
     let iso = jiff::Timestamp::from_millisecond(at).map(|t| t.to_string()).unwrap_or_default();
-    format!(r#"<time datetime="{}" data-clock>{}</time>"#, esc(&iso), esc(&crate::out_of_usage::clock(at)))
+    // One unbreakable piece ("21:00 UTC" here, "Tue 9:00 PM" once the page's script has run).
+    format!(
+        r#"<time datetime="{}" data-clock>{}</time>"#,
+        esc(&iso),
+        esc(&crate::out_of_usage::clock(at)).replace(' ', "&nbsp;")
+    )
 }
 
 /// The row's title: the headline, its time in the viewer's clock as the card's is (`time[data-clock]`). In plain UTC
@@ -143,13 +149,15 @@ pub fn card(item: &Value, can: Result<(), &str>, c: &Ctx) -> String {
         for s in list {
             by_machine.entry(s["node"].as_str().unwrap_or_default()).or_default().push(s);
         }
+        // Each machine's tick, its sessions under it. Show all opens every machine's list in place, so a session is
+        // never shown without its machine (the craftsman, on a flat list of 17 names under the machines).
         for (node, here) in &by_machine {
             let all = here.iter().all(|s| s["chosen"] == true);
             let some = !all && here.iter().any(|s| s["chosen"] == true);
             let n = here.len();
             let _ = write!(
                 o,
-                r#"<label class="choice is-machine"><input type="checkbox" data-machine="{}"{}{}{off}><span><span class="choice-title">{}</span><span class="sub">{} {}</span></span></label>"#,
+                r#"<label class="choice is-machine"><input type="checkbox" data-machine="{}"{}{}{off}><span><span class="choice-title">{}</span><span class="sub">{}&nbsp;{}</span></span></label><div class="todo-limits-under">"#,
                 esc(node),
                 if all { " checked" } else { "" },
                 if some { r#" data-mixed="true""# } else { "" },
@@ -157,22 +165,22 @@ pub fn card(item: &Value, can: Result<(), &str>, c: &Ctx) -> String {
                 n,
                 if n == 1 { "session" } else { "sessions" },
             );
+            for s in here {
+                o.push_str(&row(s, off, false));
+            }
+            o.push_str("</div>");
         }
         let _ = write!(
             o,
-            r#"<details class="todo-limits-all"><summary>{}</summary>"#,
+            r#"<details class="todo-limits-all"><summary>{}</summary></details>"#,
             words::show_all(&list.len().to_string())
         );
-        for s in list {
-            o.push_str(&row(s, off, false));
-        }
-        o.push_str("</details>");
     }
     o.push_str(r#"</fieldset><p class="todo-limits-note" role="status" aria-live="polite"></p></form></section>"#);
     o
 }
 
-/// One session's tick: its tab, and its machine under it when the rows aren't grouped by machine.
+/// One session's tick: its tab, and its machine under it when the rows aren't under their machine's.
 fn row(s: &Value, off: &str, with_machine: bool) -> String {
     let node = s["node"].as_str().unwrap_or_default();
     let id = s["sessionId"].as_str().unwrap_or_default();
@@ -226,7 +234,8 @@ mod tests {
         let stepup = |_: &str| None;
         let c = Ctx { can_act: true, csrf: "k", now: ctx_now(), stepup: &stepup, here: "/needs-you" };
         let o = card(&item(3), Ok(()), &c);
-        assert!(o.contains("in 9 hours. 3 sessions are waiting for it."), "{o}");
+        assert!(o.contains("in 9 hours. 3&nbsp;sessions are waiting for it."), "{o}");
+        assert!(o.contains("data-clock>21:00&nbsp;UTC</time>"), "the time stays in one piece: {o}");
         assert!(o.contains("Every Claude account is spent until"), "{o}");
         assert!(
             o.contains("paid with spare@example.com&#x27;s extra usage")
@@ -247,6 +256,11 @@ mod tests {
         assert_eq!(o.matches("data-machine=").count(), 2);
         assert!(o.contains("Show all 17"));
         assert!(o.contains(r#"data-machine="workers" data-mixed="true""#), "{o}");
+        // Every session is listed once, under its own machine.
+        assert_eq!(o.matches(r#"data-session=""#).count(), 17);
+        let laptop = &o[o.find(r#"data-machine="laptop""#).unwrap()..o.find(r#"data-machine="workers""#).unwrap()];
+        assert_eq!(laptop.matches(r#"data-node="laptop""#).count(), 6, "{laptop}");
+        assert!(!laptop.contains(r#"data-node="workers""#), "{laptop}");
     }
 
     #[test]
@@ -272,6 +286,9 @@ mod tests {
         // The row's time is the card's: in the viewer's clock once the page's script has run.
         let t = title(&i, ctx_now());
         assert!(t.starts_with(r#"Claude usage is back at <time datetime=""#), "{t}");
-        assert!(t.contains(r#"" data-clock>21:00 UTC</time>, in 9 hours. 1 session is waiting for it."#), "{t}");
+        assert!(
+            t.contains(r#"" data-clock>21:00&nbsp;UTC</time>, in 9 hours. 1&nbsp;session is waiting for it."#),
+            "{t}"
+        );
     }
 }

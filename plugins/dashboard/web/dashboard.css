@@ -1063,9 +1063,10 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 .todo-limits p { margin: 0; color: var(--color-ink-2); }
 .todo-limits-list { display: grid; gap: var(--space-xs); padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); }
 .todo-limits-list .choices { gap: var(--space-xs); }
-.todo-limits-all { display: grid; gap: var(--space-xs); }
+/* Past five sessions, each machine's are under its tick, shown once Show all is open. */
+.todo-limits-under { display: none; gap: var(--space-xs); padding-left: calc(1rem + var(--space-2xs)); }
+.todo-limits-list:has(.todo-limits-all[open]) .todo-limits-under { display: grid; }
 .todo-limits-all > summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-accent); }
-.todo-limits-all[open] > summary { margin-bottom: var(--space-2xs); }
 .todo-limits-note { font-size: var(--text-xs); }
 .todo-limits-note:empty { display: none; }
 .todo-limits-note.is-bad { color: var(--color-bad); }
