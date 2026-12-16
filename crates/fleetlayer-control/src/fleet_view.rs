@@ -255,11 +255,11 @@ const SHARED_FOR: Duration = Duration::from_secs(1);
 /// view in turn, parsing every session, reading and room from the database each time (sc-13078, profiled on the
 /// fleet). A change that matters moves `fleet_changed`; anything else is at most [`SHARED_FOR`] old.
 pub struct Cache {
-    views: std::sync::Mutex<HashMap<ViewKey, Shared<View>>>,
+    views: Slots<ViewKey, View>,
     /// Each node's decisions on what it may see ([`Decisions`]), by tenant: node names and markers can be the same in
     /// two tenants, never their decisions (hosted audit, #642).
     decisions: std::sync::Mutex<HashMap<String, Kept>>,
-    wholes: std::sync::Mutex<HashMap<(String, bool), Shared<Value>>>,
+    wholes: Slots<(String, bool), Value>,
     /// Off in this crate's unit tests, which write to the database directly and read the fleet straight after
     /// without a `fleet_touched`; on everywhere else, the end-to-end tests included. Waiting requests share either way.
     sharing: std::sync::atomic::AtomicBool,
@@ -298,25 +298,47 @@ where
     if !cache.sharing() {
         return Ok(Arc::new(make().await?));
     }
-    let key = (tenant.to_string(), summaries);
     let generation = *app.links.fleet_changed.borrow();
-    {
-        let m = cache.wholes.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, _, v)) = m.get(&key).filter(|(g, at, _)| *g == generation && at.elapsed() < SHARED_FOR) {
-            return Ok(v.clone());
+    once(&cache.wholes, (tenant.to_string(), summaries), generation, || async { Ok(Arc::new(make().await?)) }).await
+}
+
+/// The value kept under `key` for `generation`, made by the first request that asks and awaited by every other that
+/// asks while it's made. Without it, every node woke on one change at the same moment (they all wait [`SETTLE`]),
+/// found nothing kept, and each made the whole fleet itself: a node's view and the fleet were made once per node
+/// waiting, not once (sc-13078, profiled on the fleet after #646). A failed make keeps nothing: the next request
+/// that waits on it tries again.
+async fn once<K, T, E, F, Fut>(slots: &Slots<K, T>, key: K, generation: u64, make: F) -> Result<Arc<T>, E>
+where
+    K: std::hash::Hash + Eq,
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Arc<T>, E>>,
+{
+    let cell = {
+        let mut m = slots.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = m
+            .get(&key)
+            .filter(|(g, at, cell)| *g == generation && (!cell.initialized() || at.elapsed() < SHARED_FOR))
+            .map(|(_, _, cell)| cell.clone());
+        match kept {
+            Some(cell) => cell,
+            None => {
+                // Values for keys nobody asks for now go once they're stale; one still being made stays.
+                m.retain(|_, (_, at, cell)| !cell.initialized() || at.elapsed() < SHARED_FOR);
+                let cell = Arc::new(tokio::sync::OnceCell::new());
+                m.insert(key, (generation, tokio::time::Instant::now(), cell.clone()));
+                cell
+            }
         }
-    }
-    let v = Arc::new(make().await?);
-    let mut m = cache.wholes.lock().unwrap_or_else(|e| e.into_inner());
-    m.retain(|_, (_, at, _)| at.elapsed() < SHARED_FOR);
-    m.insert(key, (generation, tokio::time::Instant::now(), v.clone()));
-    Ok(v)
+    };
+    cell.get_or_try_init(make).await.cloned()
 }
 
 /// Tenant, node, `summaries`, `forms`, and who may see what when it was made ([`access_marker`]).
 type ViewKey = (String, String, bool, bool, String);
-/// The `fleet_changed` count a view was made at, when, and the view.
-type Shared<T> = (u64, tokio::time::Instant, Arc<T>);
+/// The `fleet_changed` count a view was asked for at, when, and the view, once it's made ([`once`]).
+type Shared<T> = (u64, tokio::time::Instant, Arc<tokio::sync::OnceCell<Arc<T>>>);
+/// Kept values by key.
+type Slots<K, T> = std::sync::Mutex<HashMap<K, Shared<T>>>;
 
 async fn view(
     app: &App,
@@ -336,20 +358,12 @@ async fn view(
     let access = access_marker(app, tenant).await.map_err(RpcError::internal)?;
     let key = (tenant.to_string(), node.to_string(), summaries, forms, access);
     let generation = *app.links.fleet_changed.borrow();
-    let shared = |m: &HashMap<ViewKey, Shared<View>>| {
-        m.get(&key).filter(|(g, at, _)| *g == generation && at.elapsed() < SHARED_FOR).map(|(_, _, v)| v.clone())
-    };
-    if let Some(v) = shared(&app.links.fleet_views.views.lock().unwrap_or_else(|e| e.into_inner())) {
-        return Ok(v);
-    }
-    // A decision per session, on one view of the policy and directory (sc-11652).
-    let v = crate::authz::consistently(view_now(app, tenant, node, (summaries, forms), Some(key.4.clone()))).await?;
-    let v = View::new(v);
-    let mut m = app.links.fleet_views.views.lock().unwrap_or_else(|e| e.into_inner());
-    // Views of nodes that stopped asking go once they're stale.
-    m.retain(|_, (_, at, _)| at.elapsed() < SHARED_FOR);
-    m.insert(key, (generation, tokio::time::Instant::now(), v.clone()));
-    Ok(v)
+    let marker = key.4.clone();
+    once(&app.links.fleet_views.views, key, generation, || async move {
+        // A decision per session, on one view of the policy and directory (sc-11652).
+        crate::authz::consistently(view_now(app, tenant, node, (summaries, forms), Some(marker))).await.map(View::new)
+    })
+    .await
 }
 
 /// What decides who sees what in `tenant`, as a marker that moves whenever it changes: the directory's change marker
@@ -702,6 +716,34 @@ mod tests {
         put("c").await;
         tokio::time::sleep(SHARED_FOR + Duration::from_millis(50)).await;
         assert_eq!(ids(&crate::api::fleet_with(&app, t, true).await.unwrap()), 3);
+    }
+
+    /// Requests that ask at the same moment, as every node does after a change, wait for one making of the fleet
+    /// rather than each making it (sc-13078); a make that fails keeps nothing, so the next one tries again.
+    #[tokio::test]
+    async fn requests_at_once_make_the_fleet_once() {
+        let app = crate::notifications::tests::app().await;
+        app.links.fleet_views.share_for_test();
+        let made = std::sync::atomic::AtomicUsize::new(0);
+        let make = || async {
+            made.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            Ok(json!({"made": true}))
+        };
+        let asks = (0..24).map(|_| whole(&app, "t", true, make));
+        for v in futures::future::join_all(asks).await {
+            assert_eq!(v.unwrap()["made"], true);
+        }
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 1, "made once for 24 requests");
+        // A failed make keeps nothing.
+        let failed = whole(&app, "u", true, || async { anyhow::bail!("no") }).await;
+        assert!(failed.is_err());
+        let v = whole(&app, "u", true, || async { Ok(json!({"again": true})) }).await.unwrap();
+        assert_eq!(v["again"], true);
+        // A change makes it again.
+        app.links.fleet_touched();
+        whole(&app, "t", true, make).await.unwrap();
+        assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 2);
     }
 
     /// A node's shared view is made again as soon as who may see what changes, with no `fleet_changed` (hosted
