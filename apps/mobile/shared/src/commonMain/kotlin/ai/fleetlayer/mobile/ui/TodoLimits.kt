@@ -68,9 +68,9 @@ internal fun LimitsItemScreen(item: TodoItem, limits: TodoItem.Limits, back: () 
                 val account = limits.account
                 Txt(
                     if (roomAt != null) {
-                        Copy.Usage.Choose.spentUntil(name, clockTime(roomAt, weekday = !sameDay(roomAt, now)), account)
+                        Copy.Usage.Choose.switchSpentUntil(name, clockTime(roomAt, weekday = !sameDay(roomAt, now)), account)
                     } else {
-                        Copy.Usage.Choose.spent(name, account)
+                        Copy.Usage.Choose.switchSpent(name, account)
                     },
                     Type.body,
                 )

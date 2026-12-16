@@ -191,6 +191,9 @@ command = "fleetlayer attach {tab}"
 [usage.choose]
 spent_until = "Every {harness} account is spent until {time}. The sessions you tick keep working now, paid with {account}'s extra usage."
 spent = "Every {harness} account is spent. The sessions you tick keep working now, paid with {account}'s extra usage."
+# The phone's, where each session has a switch.
+switch_spent_until = "Every {harness} account is spent until {time}. The sessions you switch on keep working now, paid with {account}'s extra usage."
+switch_spent = "Every {harness} account is spent. The sessions you switch on keep working now, paid with {account}'s extra usage."
 rate = "Spending about {amount} an hour now."
 left = "{left} is left of the {limit} monthly limit."
 show_all = "Show all {count}"

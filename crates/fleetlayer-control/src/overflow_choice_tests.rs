@@ -14,6 +14,9 @@ fn only_live_sessions_on_the_usage_limit_menu_wait_and_each_says_if_it_was_chose
     ended["ended"] = json!("2026-12-16T01:00:00Z");
     let mut codex = session("c", "cx", "2026-12-16T00:05:00Z", LIMIT_ID);
     codex["meta"]["harness"] = json!("codex");
+    // A harness name a node made up is no list's: it never reaches a screen or a push.
+    let mut odd = session("o", "odd", "2026-12-16T00:06:00Z", LIMIT_ID);
+    odd["meta"]["harness"] = json!("<b>x");
     let sessions = vec![
         ("workers".to_string(), session("b", "docs", "2026-12-16T00:10:00Z", LIMIT_ID)),
         ("workers".to_string(), session("a", "api", "2026-12-16T00:01:00Z", LIMIT_ID)),
@@ -21,6 +24,7 @@ fn only_live_sessions_on_the_usage_limit_menu_wait_and_each_says_if_it_was_chose
         ("laptop".to_string(), session("q", "web", "2026-12-16T00:02:00Z", "p1")),
         ("laptop".to_string(), ended),
         ("laptop".to_string(), codex),
+        ("laptop".to_string(), odd),
     ];
     let chosen = crate::overflow::Chosen::for_test(&[("workers", "b")]);
     let w = waiting(&sessions, &chosen);

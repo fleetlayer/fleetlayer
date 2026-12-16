@@ -146,6 +146,8 @@ object Copy {
             fun showAll(count: String): String = "Show all ${count}"
             fun spent(harness: String, account: String): String = "Every ${harness} account is spent. The sessions you tick keep working now, paid with ${account}'s extra usage."
             fun spentUntil(harness: String, time: String, account: String): String = "Every ${harness} account is spent until ${time}. The sessions you tick keep working now, paid with ${account}'s extra usage."
+            fun switchSpent(harness: String, account: String): String = "Every ${harness} account is spent. The sessions you switch on keep working now, paid with ${account}'s extra usage."
+            fun switchSpentUntil(harness: String, time: String, account: String): String = "Every ${harness} account is spent until ${time}. The sessions you switch on keep working now, paid with ${account}'s extra usage."
         }
     }
 }

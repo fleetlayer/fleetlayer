@@ -61,6 +61,10 @@ fn waiting(sessions: &[(String, Value)], chosen: &crate::overflow::Chosen) -> BT
         let at =
             meta["prompt"]["at"].as_str().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond());
         let harness = meta["harness"].as_str().unwrap_or("claude").to_string();
+        // The node names its harness: only a plain name (as the push requires) reaches a screen.
+        if !crate::overflow_cap::plain_harness(&harness) {
+            continue;
+        }
         out.entry(harness).or_default().push(json!({"node": node, "sessionId": id,
             "tab": meta["tab"].as_str().filter(|t| !t.is_empty()).unwrap_or(id), "chosen": chosen.has(node, id),
             "at": at.unwrap_or(0)}));

@@ -58,7 +58,8 @@ fn money(v: f64, cur: &str) -> String {
 /// The status line's words, the time in the viewer's clock once the page's script has run.
 fn headline(item: &Value, now: i64) -> String {
     let n = sessions(item).len();
-    let name = crate::out_of_usage::title_of(harness(item));
+    // The control plane sends only plain harness names, but this is HTML: escaped all the same.
+    let name = esc(&crate::out_of_usage::title_of(harness(item)));
     let (count, is) = if n == 1 { ("1 session".to_string(), "is") } else { (format!("{n} sessions"), "are") };
     match room_at(item).filter(|at| *at > now + 60_000) {
         Some(at) => format!(
@@ -112,7 +113,8 @@ pub fn find(item: &Value) -> Vec<String> {
 /// The card: what's spent and until when, who pays, what's left, and the sessions to tick.
 pub fn card(item: &Value, can: Result<(), &str>, c: &Ctx) -> String {
     let l = &item["limits"];
-    let name = crate::out_of_usage::title_of(harness(item));
+    // The control plane sends only plain harness names, but this is HTML: escaped all the same.
+    let name = esc(&crate::out_of_usage::title_of(harness(item)));
     let account = l["account"].as_str().unwrap_or("the overflow account");
     let cur = l["currency"].as_str().unwrap_or("USD");
     let spent = match room_at(item).filter(|at| *at > c.now + 60_000) {
@@ -256,6 +258,17 @@ mod tests {
         assert_eq!(o.matches("data-machine=").count(), 2);
         assert!(o.contains("Show all 17"));
         assert!(o.contains(r#"data-machine="workers" data-mixed="true""#), "{o}");
+    }
+
+    #[test]
+    fn a_harness_name_is_escaped() {
+        let stepup = |_: &str| None;
+        let c = Ctx { can_act: true, csrf: "k", now: ctx_now(), stepup: &stepup, here: "/needs-you" };
+        let mut i = item(1);
+        i["limits"]["harness"] = json!("<b>x");
+        let o = card(&i, Ok(()), &c);
+        assert!(!o.contains("<b>"), "{o}");
+        assert!(o.contains("&lt;b&gt;x"), "{o}");
     }
 
     #[test]
