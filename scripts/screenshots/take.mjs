@@ -1,7 +1,8 @@
 // Screenshots of the dashboard's main pages for VisualCI: `fleetlayer-dashboard demo --frozen` serves a made-up fleet
 // on a fixed clock, so two runs of the same commit are identical and a changed pixel means changed code.
 //
-//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none | fleet-unread | fleet-capped]
+//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none | fleet-unread | fleet-capped |
+//     fleet-choose | fleet-choose-many]
 //
 // With `browser-keys`, against `demo --frozen --browser-keys`: a hosted plane's dashboard as its owner sees it, the page
 // that pairs a browser and the view-only pages signed in with a browser key (sc-9994).
@@ -82,6 +83,13 @@ const firstPages = {
     ["usage-wait-sessions", "/sessions"],
     ["usage-limited-by-state", "/sessions?by=status"],
     ["usage-wait-cap", "/needs-you?item=approval%2Fap_cap1"],
+  ],
+  // Every subscription spent on a fleet that chooses which sessions its overflow account carries on: Needs you lists
+  // the sessions to tick (sc-13059), three of them, or seventeen a machine to a line, with Show all closed and open.
+  "fleet-choose": [["usage-choose", "/needs-you?item=limits%2Fclaude"]],
+  "fleet-choose-many": [
+    ["usage-choose-many", "/needs-you?item=limits%2Fclaude"],
+    ["usage-choose-many-all", "/needs-you?item=limits%2Fclaude", ".todo-item:not([hidden]) details.todo-limits-all > summary"],
   ],
   "fleet-none": [
     ["first-none-overview", "/"],
@@ -491,7 +499,10 @@ const panelPages = ["session", "session-asked", "session-prompt", "session-quest
 async function midWidths(browser, theme) {
   mkdirSync(`${out}/mid`, { recursive: true });
   const waits = pages.map(([n]) => n).filter((n) => n.startsWith("usage-wait-"));
-  const runs = mode === "fleet-capped"
+  const choosing = mode.startsWith("fleet-choose");
+  const runs = choosing
+    ? [1024, 768, 400].map((width) => ({ width, height: width === 768 ? 1024 : 800, names: pages.map(([n]) => n) }))
+    : mode === "fleet-capped"
     ? [
         { width: 1024, height: 768, names: waits },
         { width: 768, height: 1024, names: waits },
@@ -508,9 +519,10 @@ async function midWidths(browser, theme) {
       ...(panel ? { extraHTTPHeaders: { "X-Fleetlayer-Panel": "1" } } : {}),
     });
     const page = await context.newPage();
-    for (const [name, path] of pages.filter(([n]) => names.includes(n))) {
+    for (const [name, path, open] of pages.filter(([n]) => names.includes(n))) {
       await page.goto(base + path, { waitUntil: "networkidle" });
       await page.evaluate(() => document.fonts.ready);
+      if (open) await page.locator(open).click();
       await page.evaluate(() => window.scrollTo(0, 0));
       // The whole conversation, so the shot is the same every run. In the panel it scrolls in its own box, which the
       // window's scroll doesn't move: Earlier is pressed until the start is in.
@@ -545,9 +557,11 @@ try {
     for (const [width, height] of widths) {
       const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
       const page = await context.newPage();
-      for (const [name, path] of pages) {
+      for (const [name, path, open] of pages) {
         await page.goto(base + path, { waitUntil: "networkidle" });
         await page.evaluate(() => document.fonts.ready);
+        // A fold to open first (Show all on the usage-limit card).
+        if (open) await page.locator(open).click();
         // A session's page is sent before its conversation, which its script reads (sc-12016): shot once it's in.
         await page.waitForFunction(() => !document.querySelector(".chat-loading"));
         // From the top: a page that scrolls itself (a session's chat opens at its newest message) would otherwise
@@ -606,7 +620,7 @@ try {
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);
-    if ((!browserKeys && !firstRun) || mode === "fleet-capped") await midWidths(browser, theme);
+    if ((!browserKeys && !firstRun) || mode === "fleet-capped" || mode.startsWith("fleet-choose")) await midWidths(browser, theme);
     if (browserKeys || firstRun) continue;
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const page = await context.newPage();

@@ -875,3 +875,50 @@ pub(crate) fn new_message_id(prefix: &str) -> String {
     }
     format!("{prefix}-{}", hex::encode(b))
 }
+
+/// `POST /_/todo/limits/<harness>/tick` `{csrf, node, sessionId, on}`: tick (or untick) a session stopped at its usage
+/// limit for the overflow account's extra usage (sc-13059), as the signed-in person. The control plane takes it only
+/// from one of the organisation's admins. Answered as JSON, as the page's script sends it.
+pub(super) async fn limits_tick(
+    State(app): St,
+    headers: HeaderMap,
+    UrlPath(harness): UrlPath<String>,
+    axum::Form(f): axum::Form<std::collections::HashMap<String, String>>,
+) -> Response {
+    let said = |ok: bool, words: String| {
+        let status = if ok { StatusCode::OK } else { StatusCode::UNPROCESSABLE_ENTITY };
+        no_store((status, axum::Json(serde_json::json!({"ok": ok, "words": words}))).into_response())
+    };
+    let v = match viewer(&app, &headers, "/needs-you").await {
+        Ok(v) => v,
+        Err(r) => return r,
+    };
+    if !auth_eq(&v.csrf, f.get("csrf").map(String::as_str).unwrap_or_default()) {
+        return said(false, "That page had expired: reload it and tick again.".into());
+    }
+    if let Err(why) = can_say(&app, &v) {
+        return said(false, why.to_string());
+    }
+    let (Some(node), Some(sid)) = (f.get("node"), f.get("sessionId")) else {
+        return said(false, "That tick named no session: reload the page.".into());
+    };
+    let on = f.get("on").is_some_and(|o| o == "1");
+    let body = serde_json::json!({"node": node, "sessionId": sid, "on": on});
+    let answer = match (&app.source, app.acting_as(&v)) {
+        (Source::Demo(_), _) => Ok(serde_json::json!({"ok": true})),
+        (Source::Control(c), person) => {
+            c.post_for(&format!("/v1/todo/{}/overflow", enc(&format!("limits:{harness}"))), &body, person).await
+        }
+    };
+    match answer {
+        Ok(_) => {
+            tracing::info!(who = %v.label(), %node, session = %sid, on, "overflow account for a session, from Needs you");
+            app.cache.forget().await;
+            said(true, String::new())
+        }
+        Err(Failed::Down(m)) => said(false, format!("That didn't go through: {m}. Try again.")),
+        Err(Failed::Refused(m) | Failed::Unauthorized(m) | Failed::Missing(m)) => {
+            said(false, format!("Not changed: {}.", m.trim_end_matches('.')))
+        }
+    }
+}

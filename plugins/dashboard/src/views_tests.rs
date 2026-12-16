@@ -196,7 +196,7 @@ fn the_overview_puts_needs_you_first_and_marks_rented_machines() {
 /// A request opened on Needs you (`crate::todo`), as the first entry.
 fn approvals(s: &Snapshot, c: &Ctx) -> String {
     crate::todo::page(
-        &crate::todo::entries(&[], &s.pending_approvals(), &s.sessions),
+        &crate::todo::entries(&[], &s.pending_approvals(), &s.sessions, &s.limits),
         &[],
         None,
         None,

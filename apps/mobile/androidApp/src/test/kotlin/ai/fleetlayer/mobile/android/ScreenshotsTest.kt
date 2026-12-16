@@ -140,6 +140,11 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // A question typed into and withdrawn under the person (sc-12201): it stays with their words.
             "needs-you-withdrawn" to Screen(listOf("-demoWithdrawn", "-demoPage", "todo:form:studio:release-1:f-7"), "withdrew this question"),
             "needs-you-withdrawn-list" to Screen(listOf("-demoWithdrawn", "-place.tab", "5"), "withdrew this question"),
+            // Sessions at their usage limit to tick for the overflow account's extra usage (sc-13059): three, one a row;
+            // seventeen, a machine a row, and Show all.
+            "needs-you-limits" to Screen(listOf("-demoLimits", "3", "-demoPage", "todo:limits:claude"), "monthly limit"),
+            "needs-you-limits-many" to Screen(listOf("-demoLimits", "17", "-demoPage", "todo:limits:claude"), "Show all 17"),
+            "needs-you-limits-list" to Screen(listOf("-demoLimits", "17", "-place.tab", "5"), "Extra usage on spare@example.com"),
             // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),

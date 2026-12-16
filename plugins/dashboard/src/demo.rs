@@ -23,9 +23,19 @@ pub enum Fleet {
     Unread,
     /// The whole fleet, with every subscription spent and the overflow account closed by its daily cap (sc-12809).
     Capped,
+    /// The whole fleet with every subscription spent, on a fleet that chooses which sessions its overflow account
+    /// carries on: three sessions to tick on Needs you (sc-13059).
+    Choose,
+    /// [`Fleet::Choose`] with seventeen sessions waiting, listed a machine to a line.
+    ChooseMany,
 }
 
 impl Fleet {
+    /// Every subscription spent: the whole fleet, its Claude sessions stopped at their usage limit.
+    fn spent(self) -> bool {
+        matches!(self, Fleet::Capped | Fleet::Choose | Fleet::ChooseMany)
+    }
+
     pub fn parse(word: &str) -> Option<Fleet> {
         match word {
             "full" => Some(Fleet::Full),
@@ -33,6 +43,8 @@ impl Fleet {
             "none" => Some(Fleet::None),
             "unread" => Some(Fleet::Unread),
             "capped" => Some(Fleet::Capped),
+            "choose" => Some(Fleet::Choose),
+            "choose-many" => Some(Fleet::ChooseMany),
             _ => None,
         }
     }
@@ -155,7 +167,7 @@ impl Demo {
     /// build with room, the laptop full.
     pub fn start_options(&self) -> Value {
         match self.fleet {
-            Fleet::Full | Fleet::Capped => {}
+            Fleet::Full | Fleet::Capped | Fleet::Choose | Fleet::ChooseMany => {}
             Fleet::One | Fleet::Unread => {
                 return json!({"suggested": "laptop", "nodes": [
                     {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
@@ -248,7 +260,7 @@ impl Demo {
     /// The handoffs in the demo: one session's work moved to the workers machine.
     /// Answers given a little while ago, which Needs you leaves out until their sessions catch up.
     pub fn answered(&self, now: i64) -> Vec<crate::questions::Answered> {
-        if !matches!(self.fleet, Fleet::Full | Fleet::Capped) {
+        if !(self.fleet == Fleet::Full || self.fleet.spent()) {
             return vec![];
         }
         vec![
@@ -262,7 +274,7 @@ impl Demo {
     }
 
     pub fn handoffs(&self) -> Vec<Value> {
-        if !matches!(self.fleet, Fleet::Full | Fleet::Capped) {
+        if !(self.fleet == Fleet::Full || self.fleet.spent()) {
             return vec![];
         }
         let now = now_ms();
@@ -309,7 +321,7 @@ impl Demo {
     pub fn snapshot_at(&self, now: i64) -> Snapshot {
         let full = self.full_at(now);
         match self.fleet {
-            Fleet::Full | Fleet::Capped => full,
+            Fleet::Full | Fleet::Capped | Fleet::Choose | Fleet::ChooseMany => full,
             Fleet::One => first_run(full, &["laptop"]),
             Fleet::None => first_run(full, &[]),
             Fleet::Unread => {
@@ -525,7 +537,7 @@ impl Demo {
         sessions.insert(2, blocked);
         // Every subscription spent (sc-12808): three Claude sessions sit on Claude Code's usage-limit menu until the
         // first account resets, which Overview and Sessions say instead of three Needs you items.
-        if self.fleet == Fleet::Capped {
+        if self.fleet.spent() {
             for (id, at) in [("d1f0", 42), ("9be4", 31), ("b2d9", 12)] {
                 if let Some(x) = sessions.iter_mut().find(|x| x["sessionId"] == id) {
                     x["meta"]["status"] = json!("idle");
@@ -1086,6 +1098,10 @@ impl Demo {
             "mentioned": {"chosen": false, "routes": ["default"]},
         }, "routes": ["slack", "email"]}))));
         s.usage_trend = Some(trend(now, self.fleet == Fleet::Capped));
+        // Sessions to tick for the overflow account's extra usage (sc-13059), as the control plane lists them.
+        if matches!(self.fleet, Fleet::Choose | Fleet::ChooseMany) {
+            s.limits = vec![limits_item(now, self.fleet == Fleet::ChooseMany)];
+        }
         // Needs you's Done list (sc-11953): one of each kind, newest first, one on a session that has ended.
         let ago = |min: i64| now - min * 60_000;
         s.done = Some(crate::todo::done::parse(&json!([
@@ -1205,6 +1221,44 @@ type Acct = (&'static str, f64, i64, f64);
 
 /// A week of the demo's three Claude accounts in `GET /v1/usage/trend`'s shape, ending at their readings above (88%,
 /// 79% and 95% of their weeks, resetting in 2 days, 3 days and 20 hours): busier in working hours, quieter at night.
+/// Needs you's `limits` item: the three sessions at their usage limit, or seventeen across three machines, none ticked
+/// yet but one; usage back in nine hours, as the trend says.
+fn limits_item(now: i64, many: bool) -> Value {
+    let min = 60_000;
+    let mut sessions = vec![
+        json!({"node": "workers", "sessionId": "d1f0", "tab": "api-refactor", "chosen": false}),
+        json!({"node": "workers", "sessionId": "9be4", "tab": "release-notes", "chosen": true}),
+        json!({"node": "laptop", "sessionId": "b2d9", "tab": "design-review", "chosen": false}),
+    ];
+    if many {
+        let more = [
+            ("workers", "billing-export"),
+            ("workers", "search-index"),
+            ("workers", "flaky-tests"),
+            ("workers", "docs-sweep"),
+            ("workers", "pdf-renderer"),
+            ("workers", "api-keys"),
+            ("build", "release-build"),
+            ("build", "cache-warm"),
+            ("build", "image-scan"),
+            ("build", "arm-builds"),
+            ("laptop", "onboarding-copy"),
+            ("laptop", "pricing-page"),
+            ("laptop", "screenshots"),
+            ("laptop", "inbox-zero"),
+        ];
+        for (i, (node, tab)) in more.into_iter().enumerate() {
+            sessions.push(json!({"node": node, "sessionId": format!("e{i:03x}"), "tab": tab, "chosen": false}));
+        }
+    }
+    let n = sessions.len();
+    json!({"id": "limits:claude", "kind": "limits",
+        "title": format!("{n} sessions are waiting for Claude usage."), "askedAt": now - 42 * min,
+        "where": "anywhere", "needs": [], "ended": false, "done": null,
+        "limits": {"harness": "claude", "roomAt": iso(now + 9 * 3_600_000), "account": "spare@example.com",
+            "currency": "USD", "perHour": 4.2, "left": 589.7, "limit": 1000.0, "sessions": sessions}})
+}
+
 /// A week of the pool's use, and its overflow account with a $250 daily cap: $96.20 spent in the last 24 hours, or,
 /// `capped`, every subscription spent and $262.10 spent, closed.
 fn trend(now: i64, capped: bool) -> Value {
@@ -1430,7 +1484,7 @@ mod tests {
         assert!(!overview(&full, &c).contains("usage-wait"), "nothing while no session is out of usage");
         // The cap's item: how many wait for the overflow account.
         let pending = s.pending_approvals();
-        let entries = crate::todo::entries(&waiting, &pending, &s.sessions);
+        let entries = crate::todo::entries(&waiting, &pending, &s.sessions, &s.limits);
         let filter = crate::todo::Filter { limited: 3, ..Default::default() };
         let t = crate::todo::page(&entries, &[], None, Some("approval/ap_cap1"), filter, Ok(()), &c);
         assert!(
@@ -1480,12 +1534,12 @@ mod tests {
         assert!(super::Demo::of(super::Fleet::None).answered(0).is_empty());
         assert_eq!(super::Fleet::parse("one"), Some(super::Fleet::One));
         // A machine whose questions can't be read: Needs you names it and doesn't say "All caught up" (sc-12174).
-        let s = super::Demo::of(super::Fleet::Unread).snapshot_at(1_796_299_200_000);
-        let unread = crate::todo::unread(&s, 1_796_299_200_000);
+        let s = super::Demo::of(super::Fleet::Unread).snapshot_at(1_796_126_400_000);
+        let unread = crate::todo::unread(&s, 1_796_126_400_000);
         assert_eq!(unread.len(), 1, "{unread:?}");
         let none = |_: &str| None;
         let c =
-            crate::views::Ctx { can_act: true, csrf: "t", now: 1_796_299_200_000, stepup: &none, here: "/needs-you" };
+            crate::views::Ctx { can_act: true, csrf: "t", now: 1_796_126_400_000, stepup: &none, here: "/needs-you" };
         let a = crate::todo::page(&[], &unread, None, None, Default::default(), Ok(()), &c);
         assert!(a.contains("Questions on build can't be read right now") && a.contains("is-partial"), "{a}");
         assert!(a.contains("Nothing waiting from your other machines") && !a.contains("All caught up"), "{a}");
@@ -1513,7 +1567,7 @@ mod tests {
                     let waiting = crate::questions::waiting(&s, None, &d.answered(at), at);
                     let pending = s.pending_approvals();
                     crate::todo::page(
-                        &crate::todo::entries(&waiting, &pending, &s.sessions),
+                        &crate::todo::entries(&waiting, &pending, &s.sessions, &s.limits),
                         &[],
                         s.done.as_deref(),
                         None,

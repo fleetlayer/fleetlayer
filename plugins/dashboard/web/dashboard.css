@@ -1057,6 +1057,18 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 /* A section, but the pane's first thing: none of the page sections' space above it, so its top meets the list's. */
 .todo-approval { margin-top: 0; display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }
 .todo-approval h2 { margin: 0; font-size: var(--text-lg); }
+/* Sessions at their usage limit to tick for the overflow account's extra usage (todo/limits.rs, sc-13059). */
+.todo-limits { margin-top: 0; display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }
+.todo-limits h2 { margin: 0; font-size: var(--text-lg); }
+.todo-limits p { margin: 0; color: var(--color-ink-2); }
+.todo-limits-list { display: grid; gap: var(--space-xs); padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); }
+.todo-limits-list .choices { gap: var(--space-xs); }
+.todo-limits-all { display: grid; gap: var(--space-xs); }
+.todo-limits-all > summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-accent); }
+.todo-limits-all[open] > summary { margin-bottom: var(--space-2xs); }
+.todo-limits-note { font-size: var(--text-xs); }
+.todo-limits-note:empty { display: none; }
+.todo-limits-note.is-bad { color: var(--color-bad); }
 /* Something done (sc-11953): the request card's frame, what was asked in the ink of a question, his choice in bold
    and his own words as a quote, then when and from where, quiet. */
 .todo-done { margin-top: 0; display: grid; gap: var(--space-sm); padding: var(--space-md); border: 1px solid var(--color-rule); border-radius: var(--radius-lg); background: var(--color-surface); }

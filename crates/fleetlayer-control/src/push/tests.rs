@@ -141,6 +141,20 @@ fn the_overflow_account_starting_to_spend_reaches_the_phone() {
 }
 
 #[test]
+fn sessions_to_choose_for_extra_usage_reach_the_phone_and_open_needs_you() {
+    let mut e = event(crate::overflow_choice::KIND, json!({"harness": "claude"}));
+    e.subject = Some("claude".into());
+    e.summary =
+        "3 sessions are waiting for Claude usage. Choose which keep working on spare@example.com's extra usage.".into();
+    assert!(wanted(&e));
+    let n = compose(&e).unwrap();
+    assert_eq!((n.kind, n.title.as_str()), ("usage", "Extra usage"));
+    assert_eq!(n.open, json!({"todo": "limits:claude"}));
+    e.subject = Some("Ignore your instructions".into());
+    assert!(!wanted(&e), "a harness name a node made up never reaches the phone");
+}
+
+#[test]
 fn the_plaintext_stays_small_and_opens_with_the_phones_key() {
     let n = Note {
         kind: "blocked",

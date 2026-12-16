@@ -184,3 +184,14 @@ first_run = "{harness} needs its first-time setup on {machine}. To finish it, ru
 login = "{harness} needs you to sign in on {machine}. To sign in, run {command} there."
 trust = "{harness} is asking whether to trust {folder} on {machine}. To answer, run {command} there."
 command = "fleetlayer attach {tab}"
+
+# Needs you's item for sessions stopped at their usage limit that the overflow account's extra usage could pay for, on
+# a fleet that chooses which sessions may use it (sc-13059). Its headline is the status line's words. `rate` goes only
+# when the account is spending now.
+[usage.choose]
+spent_until = "Every {harness} account is spent until {time}. The sessions you tick keep working now, paid with {account}'s extra usage."
+spent = "Every {harness} account is spent. The sessions you tick keep working now, paid with {account}'s extra usage."
+rate = "Spending about {amount} an hour now."
+left = "{left} is left of the {limit} monthly limit."
+show_all = "Show all {count}"
+from = "Extra usage on {account}"

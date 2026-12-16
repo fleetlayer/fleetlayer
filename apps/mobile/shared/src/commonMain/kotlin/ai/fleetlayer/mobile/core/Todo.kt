@@ -67,6 +67,8 @@ data class TodoItem(
     val askedAt: Long? = null,
     /** What a note's words follow, as the control plane frames a note ("A note on your question …: "), so a sealed one reads the same (sc-12455). */
     val notePrefix: String? = null,
+    /** A `limits` item's sessions and the account that would pay for them. */
+    val limits: Limits? = null,
 ) {
     enum class Kind(val raw: String) {
         APPROVAL("approval"), QUESTION("question"),
@@ -78,7 +80,13 @@ data class TodoItem(
         PAGE("page"),
 
         /** A session stopped on its harness's prompt, answered in its conversation. */
-        PROMPT("prompt");
+        PROMPT("prompt"),
+
+        /**
+         * Sessions stopped at their usage limit that the overflow account's extra usage could pay for, to tick (sc-13059):
+         * only on a fleet that chooses which sessions may use it, and only for its admins.
+         */
+        LIMITS("limits");
 
         companion object {
             fun of(raw: String?): Kind? = entries.firstOrNull { it.raw == raw }
@@ -130,6 +138,53 @@ data class TodoItem(
         }
     }
 
+    /**
+     * What a `limits` item lists: when usage is back ([roomAt], ms), whose extra usage would pay, what's left of its
+     * monthly limit, how fast it's spending now, and the sessions waiting, each ticked or not.
+     */
+    data class Limits(
+        val harness: String,
+        val roomAt: Long?,
+        val account: String,
+        val currency: String,
+        val perHour: Double?,
+        val left: Double?,
+        val limit: Double?,
+        val sessions: List<Waiting>,
+    ) {
+        data class Waiting(val node: String, val sessionId: String, val tab: String, val chosen: Boolean) {
+            /** Its key in the phone's own ticks: `node/sessionId`. */
+            val key: String get() = "$node/$sessionId"
+        }
+
+        companion object {
+            fun fromJson(json: JsonElement): Limits {
+                val o = json.asObject()
+                return Limits(
+                    harness = lenient { o.optional("harness") { it.asString() } } ?: "claude",
+                    roomAt = lenient { o.optional("roomAt") { it.asString() } }?.let { lenient { kotlin.time.Instant.parse(it).toEpochMilliseconds() } },
+                    account = lenient { o.optional("account") { it.asString() } } ?: "the overflow account",
+                    currency = lenient { o.optional("currency") { it.asString() } } ?: "USD",
+                    perHour = lenient { o.optional("perHour") { it.asDouble() } },
+                    left = lenient { o.optional("left") { it.asDouble() } },
+                    limit = lenient { o.optional("limit") { it.asDouble() } },
+                    sessions = o.optional("sessions") { list -> list.asList { it } }.orEmpty().mapNotNull { s ->
+                        lenient {
+                            val q = s.asObject()
+                            val id = q.required("sessionId") { it.asString() }
+                            Waiting(
+                                node = q.required("node") { it.asString() },
+                                sessionId = id,
+                                tab = lenient { q.optional("tab") { it.asString() } } ?: id,
+                                chosen = lenient { q.optional("chosen") { it.asBoolean() } } == true,
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     /** `url`: where it opens, when the fleet has a pages service to say; without one there's nothing to open here. */
     data class Page(val url: String?, val space: String? = null, val folder: String? = null)
 
@@ -144,7 +199,9 @@ data class TodoItem(
     companion object {
         fun fromJson(json: JsonElement): TodoItem {
             val o = json.asObject()
-            val from = o.required("from") { f ->
+            val kind = Kind.of(o.required("kind") { it.asString() }) ?: throw JsonShapeException("kind: one this app doesn't know")
+            // A `limits` item comes from no one session: Fleetlayer itself.
+            val from = if (kind == Kind.LIMITS && o["from"] == null) From("Fleetlayer") else o.required("from") { f ->
                 val p = f.asObject()
                 From(
                     session = p.required("session") { it.asString() },
@@ -154,7 +211,7 @@ data class TodoItem(
             }
             return TodoItem(
                 id = o.required("id") { it.asString() },
-                kind = Kind.of(o.required("kind") { it.asString() }) ?: throw JsonShapeException("kind: one this app doesn't know"),
+                kind = kind,
                 title = o.required("title") { it.asString() },
                 from = from,
                 where = Where.of(lenient { o.optional("where") { it.asString() } }),
@@ -166,6 +223,7 @@ data class TodoItem(
                 approval = lenient { o.optional("approval") { ListedApproval.fromJson(it) } },
                 askedAt = lenient { o.optional("askedAt") { it.asLong() } }?.takeIf { it > 0 },
                 notePrefix = lenient { o.optional("notePrefix") { it.asString() } },
+                limits = if (kind == Kind.LIMITS) o.required("limits") { Limits.fromJson(it) } else null,
                 page = lenient {
                     o.optional("page") { p ->
                         val q = p.asObject()
@@ -182,6 +240,16 @@ fun APIRequest.Companion.todo(unless: String? = null, wait: Int? = null, signatu
     path = "v1/todo",
     query = listOfNotNull(unless?.let { QueryItem("unless", it) }, wait?.let { QueryItem("wait", it.toString()) }),
     headers = signature?.headers ?: emptyMap(),
+)
+
+/**
+ * `POST /v1/todo/<id>/overflow`: tick (or untick) a waiting session on a `limits` item for the overflow account's extra
+ * usage. Sent at once, never kept for later: it spends money, so a tick the fleet didn't take is shown undone.
+ */
+fun APIRequest.Companion.todoOverflow(item: String, node: String, sessionId: String, on: Boolean): APIRequest = APIRequest(
+    method = "POST",
+    path = "v1/todo/${item.pathSegment()}/overflow",
+    body = requestBody(jsonObjectOf("node" to node.json, "sessionId" to sessionId.json, "on" to on.json)),
 )
 
 /** What the person does to an item, besides answering a question or deciding an approval (those keep their own routes). */

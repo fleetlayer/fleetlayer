@@ -42,7 +42,7 @@ fn everything_waiting_is_one_list_in_asked_order_with_the_chosen_one_open() {
         "verb": "start", "to": "deploy@edge", "createdAt": at("2026-12-08T09:00:00Z"), "mayDecide": true}))
     .unwrap();
     let approvals = vec![&a];
-    let all = entries(&waiting, &approvals, &[]);
+    let all = entries(&waiting, &approvals, &[], &[]);
     assert_eq!(all.iter().map(Entry::key).collect::<Vec<_>>()[0], "approval/a1", "the older one first");
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: at("2026-12-08T11:00:00Z"), stepup: &none, here: "/needs-you" };
@@ -85,7 +85,7 @@ fn a_request_has_a_box_to_write_to_the_session_that_asked() {
     let approvals = vec![&a];
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now: 2, stepup: &none, here: "/needs-you" };
-    let o = page(&entries(&[], &approvals, &sessions), &[], None, None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &sessions, &[]), &[], None, None, Filter::default(), Ok(()), &c);
     assert!(
         o.contains(r#"<form class="todo-say" data-keep="todo-approval-a1-say" method="post" action="/_/sessions/studio/s7/say">"#)
             && o.contains(r#"placeholder="Write to the agent""#)
@@ -94,9 +94,9 @@ fn a_request_has_a_box_to_write_to_the_session_that_asked() {
     );
     // Writing comes before deciding.
     assert!(o.find("todo-say").unwrap() < o.find("todo-actions").unwrap(), "{o}");
-    let o = page(&entries(&[], &approvals, &[]), &[], None, None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &[], &[]), &[], None, None, Filter::default(), Ok(()), &c);
     assert!(!o.contains("todo-say"), "no session to write to: {o}");
-    let o = page(&entries(&[], &approvals, &sessions), &[], None, None, Filter::default(), Err("read-only"), &c);
+    let o = page(&entries(&[], &approvals, &sessions, &[]), &[], None, None, Filter::default(), Err("read-only"), &c);
     assert!(!o.contains("todo-say"), "not when they can't write: {o}");
 }
 
@@ -117,7 +117,7 @@ fn needs_are_the_protocols() {
         Waiting { session: &x, item: Item::Form(Box::new(said)), at: 1, first: false },
         Waiting { session: &x, item: Item::Form(Box::new(passkey)), at: 2, first: false },
     ];
-    let all = entries(&waiting, &[], &[]);
+    let all = entries(&waiting, &[], &[], &[]);
     assert_eq!(all[0].needs(), [Need::Desk]);
     assert_eq!(all[1].needs(), [Need::Passkey]);
     assert!(!Need::Passkey.at_desk() && !Need::OnePassword.at_desk() && Need::Desk.at_desk());
@@ -136,7 +136,7 @@ fn every_card_is_in_the_page_and_the_filter_hides_rows() {
         Waiting { session: &x, item: Item::Form(Box::new(step)), at: 1, first: false },
         Waiting { session: &x, item: Item::Form(Box::new(ask)), at: 2, first: false },
     ];
-    let all = entries(&waiting, &[], &[]);
+    let all = entries(&waiting, &[], &[], &[]);
     assert_eq!((all[0].kind(), all[1].kind()), (Kind::Tasks, Kind::Questions));
     // As the control plane reads it (forms::needs_of): Touch ID, which already means the desk.
     assert_eq!(all[0].needs(), [Need::TouchId]);
@@ -243,7 +243,7 @@ fn done_shows_what_was_asked_and_answered() {
 #[test]
 fn a_machine_whose_questions_cant_be_read_gets_a_quiet_line() {
     use crate::model::{Node, Reading, Snapshot};
-    let now: i64 = 1_796_299_200_000;
+    let now: i64 = 1_796_126_400_000;
     let at = jiff::Timestamp::from_millisecond(now - 30_000).unwrap().to_string();
     let broken = json!({"plugins": [{"name": "questions", "state": "broken", "reason": "exit code 1"}]});
     let reading = |key: &str| Reading {
@@ -322,7 +322,7 @@ fn each_row_and_the_open_one_say_how_long_ago_it_was_asked() {
     let approvals = vec![&a];
     let none = |_: &str| None;
     let c = Ctx { can_act: true, csrf: "tok", now, stepup: &none, here: "/needs-you" };
-    let o = page(&entries(&[], &approvals, &sessions), &[], None, None, Filter::default(), Ok(()), &c);
+    let o = page(&entries(&[], &approvals, &sessions, &[]), &[], None, None, Filter::default(), Ok(()), &c);
     assert!(
         o.contains(r#"<span class="todo-age" data-asked=""#) && o.contains(r#"">2h ago</span></span>"#),
         "the row: {o}"

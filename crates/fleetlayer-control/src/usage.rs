@@ -877,6 +877,8 @@ pub async fn check_now(app: &App, tenant: &str, now: i64) -> anyhow::Result<()> 
     let t = current(app, tenant, now).await?;
     for (harness, pool) in t["fleets"].as_object().into_iter().flatten() {
         overflow_events(app, tenant, harness, pool, now).await?;
+        // The sessions that could keep working on the overflow account's extra usage, where someone chooses them.
+        crate::overflow_choice::events(app, tenant, harness, pool, now).await?;
         // Boxed: this runs deep inside a reading's delivery, where Cedar's checks need the stack.
         Box::pin(crate::overflow_cap::check(app, tenant, harness, &pool["overflow"], now)).await;
         let gap = pool["outlook"]["gapHours"].as_f64().unwrap_or(0.0);
@@ -990,7 +992,15 @@ fn when(at: Option<&str>, now: i64) -> String {
     }
 }
 
-async fn publish(app: &App, tenant: &str, kind: &str, harness: &str, episode: i64, summary: String, pool: &Value) {
+pub(crate) async fn publish(
+    app: &App,
+    tenant: &str,
+    kind: &str,
+    harness: &str,
+    episode: i64,
+    summary: String,
+    pool: &Value,
+) {
     let mut body = pool.clone();
     if let Some(o) = body.as_object_mut() {
         o.remove("series");

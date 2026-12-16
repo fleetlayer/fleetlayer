@@ -102,6 +102,8 @@ pub(crate) async fn list(app: &App, headers: &HeaderMap, person: &str) -> Result
         let shown = crate::api::approvals_shown(app, headers, false).await.unwrap_or_default();
         items.extend(shown.iter().filter(|a| a["mayDecide"] == json!(true)).map(approval_item));
     }
+    // Sessions at their usage limit that the overflow account's extra usage could pay for, to choose (sc-13059).
+    items.extend(crate::overflow_choice::items(app, DEFAULT_TENANT, &handle).await);
     items.sort_by_key(|i| (i["askedAt"].as_i64().unwrap_or(0), i["id"].as_str().map(str::to_string)));
     // A page's address, where the fleet has a pages service: a phone has no other way to know it.
     if items.iter().any(|i| i["page"].is_object())
@@ -150,6 +152,12 @@ pub(crate) async fn count_for(app: &App, person: &str) -> Option<i64> {
         let decides = crate::api::approvals_person_decides(app, person).await.ok()?;
         ids.extend(decides.iter().filter_map(|a| a["id"].as_str().map(str::to_string)));
     }
+    ids.extend(
+        crate::overflow_choice::items(app, DEFAULT_TENANT, &handle)
+            .await
+            .iter()
+            .filter_map(|i| i["id"].as_str().map(str::to_string)),
+    );
     let snoozed = snoozes(app, person, jiff::Timestamp::now().as_millisecond()).await.ok()?;
     Some(ids.iter().filter(|id| snoozed.get(*id).is_none_or(|s| s["until"].as_i64().is_none())).count() as i64)
 }
@@ -334,7 +342,7 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 300
         && id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:".contains(c))
-        && (id.starts_with("form:") || id.starts_with("prompt:") || id.starts_with("ap_"))
+        && (id.starts_with("form:") || id.starts_with("prompt:") || id.starts_with("ap_") || id.starts_with("limits:"))
 }
 
 fn bad_id(id: &str) -> (StatusCode, String) {
@@ -441,6 +449,7 @@ fn note_prefix(item: &Value) -> String {
     let about = match item["kind"].as_str() {
         Some("approval") => format!("your request \"{}\"", item["title"].as_str().unwrap_or_default()),
         Some("prompt") => "what you're waiting on".to_string(),
+        Some("limits") => "the sessions waiting for usage".to_string(),
         _ => format!(
             "your question {} (\"{}\")",
             item["form"]["id"].as_str().unwrap_or_default(),

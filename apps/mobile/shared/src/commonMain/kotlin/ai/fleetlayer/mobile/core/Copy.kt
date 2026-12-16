@@ -138,4 +138,14 @@ object Copy {
         const val unread: String = "Unread"
         const val working: String = "Working"
     }
+    object Usage {
+        object Choose {
+            fun from(account: String): String = "Extra usage on ${account}"
+            fun left(left: String, limit: String): String = "${left} is left of the ${limit} monthly limit."
+            fun rate(amount: String): String = "Spending about ${amount} an hour now."
+            fun showAll(count: String): String = "Show all ${count}"
+            fun spent(harness: String, account: String): String = "Every ${harness} account is spent. The sessions you tick keep working now, paid with ${account}'s extra usage."
+            fun spentUntil(harness: String, time: String, account: String): String = "Every ${harness} account is spent until ${time}. The sessions you tick keep working now, paid with ${account}'s extra usage."
+        }
+    }
 }

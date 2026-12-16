@@ -10,6 +10,7 @@ import ai.fleetlayer.mobile.core.SealMark
 import ai.fleetlayer.mobile.core.Sealing
 import ai.fleetlayer.mobile.core.todoFollowUpSealed
 import ai.fleetlayer.mobile.core.todoNoteSealed
+import ai.fleetlayer.mobile.core.todoOverflow
 import ai.fleetlayer.mobile.core.APIRequest
 import ai.fleetlayer.mobile.core.TodoActed
 import ai.fleetlayer.mobile.core.todoDone
@@ -281,6 +282,9 @@ class Todos(
         // What the control plane no longer lists, or now lists as it was set here, needs no local stand-in.
         finished = finished.filter { it in ids }.toSet()
         snoozes = snoozes.filter { (id, snooze) -> ids[id]?.let { it.snooze != snooze } == true }
+        // A tick the list now shows as set here needs no stand-in; one still on its way stays.
+        val listed = got.items.mapNotNull { it.limits }.flatMap { it.sessions }.associate { it.key to it.chosen }
+        ticks = ticks.filter { (key, on) -> key in ticking || (key in listed && listed[key] != on) }
         val changed = got.rev != list.rev || !doneRead
         list = got
         loaded = true
@@ -374,6 +378,48 @@ class Todos(
         if (item(id)?.ended == true) return if (resume) act(TodoAction.Done(id, words)) else TODO_DONE_RESUME_ASK
         act(TodoAction.Note(id, words, noteKey))?.let { return it }
         return act(TodoAction.Done(id))
+    }
+
+    /**
+     * Ticks set here on `limits` items (`node/sessionId` to on) that the list hasn't read back yet, and the ones on their
+     * way to the fleet.
+     */
+    var ticks: Map<String, Boolean> by mutableStateOf(emptyMap())
+        private set
+    var ticking: Set<String> by mutableStateOf(emptySet())
+        private set
+
+    /** Whether a waiting session on a `limits` item is ticked, as the person last left it. */
+    fun ticked(waiting: TodoItem.Limits.Waiting): Boolean = ticks[waiting.key] ?: waiting.chosen
+
+    /**
+     * Ticks (or unticks) a waiting session on a `limits` item for the overflow account's extra usage (sc-13059). Sent at
+     * once and never kept: it spends money. Null when the fleet took it, else why not (and the tick goes back).
+     */
+    suspend fun tick(item: String, waiting: TodoItem.Limits.Waiting, on: Boolean): String? {
+        val key = waiting.key
+        ticks = ticks + (key to on)
+        ticking = ticking + key
+        val why = scope.async {
+            try {
+                client.raw(APIRequest.todoOverflow(item, waiting.node, waiting.sessionId, on))
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: APIError) {
+                when {
+                    e.isTemporary -> "Your fleet couldn't be reached. Try again."
+                    e is APIError.Refused && e.reason.isNotBlank() && e.reason.length < 200 -> e.reason
+                    else -> "That didn't go through."
+                }
+            } catch (_: Exception) {
+                "That didn't go through."
+            } finally {
+                ticking = ticking - key
+            }
+        }.await()
+        if (why != null) ticks = ticks - key
+        return why
     }
 
     /** Stops trying to send what's kept for an item: it stays in the list as it was. */
