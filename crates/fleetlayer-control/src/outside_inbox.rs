@@ -35,6 +35,11 @@ pub const SENT_MAX: i64 = 10_000;
 pub const STUCK_MS: i64 = 2 * 60 * 1000;
 /// The longest ID an outside agent may give its own message.
 pub const CLIENT_ID_MAX: usize = 64;
+/// The longest an `inbox` read may wait for something new, in seconds.
+pub const WAIT_MAX_SECS: u64 = 25;
+
+/// Woken whenever anything lands in any outside agent's inbox, so a read waiting for new answers looks again.
+static ARRIVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 /// An outside agent's own ID for a message: `[A-Za-z0-9._-]`, 1 to [`CLIENT_ID_MAX`] characters.
 pub fn check_client_id(id: &str) -> Result<(), String> {
@@ -296,6 +301,7 @@ async fn store(
     .await?;
     sqlx::query("PRAGMA secure_delete = OFF").execute(&mut *tx).await?;
     tx.commit().await?;
+    ARRIVED.notify_waiters();
     Ok(())
 }
 
@@ -310,7 +316,31 @@ pub async fn note(db: &Db, agent: &OutsideAgent, id: &str, text: &str) -> anyhow
     .bind(now_ms())
     .execute(db)
     .await?;
+    ARRIVED.notify_waiters();
     Ok(())
+}
+
+/// [`read`], waiting up to `wait` for an answer after `after` when there's none yet.
+pub async fn read_waiting(
+    db: &Db,
+    agent_id: &str,
+    after: i64,
+    wait: std::time::Duration,
+) -> anyhow::Result<Vec<Value>> {
+    let until = tokio::time::Instant::now() + wait.min(std::time::Duration::from_secs(WAIT_MAX_SECS));
+    loop {
+        // Listening before reading, so an answer stored between the two still wakes it.
+        let arrived = ARRIVED.notified();
+        tokio::pin!(arrived);
+        arrived.as_mut().enable();
+        let list = read(db, agent_id, after).await?;
+        if !list.is_empty() || tokio::time::Instant::now() >= until {
+            return Ok(list);
+        }
+        if tokio::time::timeout_at(until, arrived).await.is_err() {
+            return Ok(list);
+        }
+    }
 }
 
 /// `agent`'s answers after row `after`, oldest first, at most [`PAGE`].

@@ -33,12 +33,31 @@ new `id` for each new message. The same `id` with a different text is refused.
 - If a message is refused, the answer says so. You can't write to that agent. Ask the person who set you up to
   allow it.
 
+## Starting an agent
+
+When none of the person's agents is running, or a job needs an agent of its own, call `session_start` with `text`:
+what you want the new agent to do. It starts on one of the person's machines and gets your words as a message from
+you. You get back its address and the message's ID, and its answers arrive in your inbox like any other.
+
+You may also name the `machine`, the session's `name`, the `folder` it works in and the `harness` it runs (such as
+`claude` or `codex`). Leave them out and the machine decides. If you aren't allowed to start agents on a machine, the
+answer says so: ask the person who set you up.
+
+## Using shared tools
+
+Some of the person's machines share tools, such as one for a media library. Call `tools` to list the ones you may
+use. Call it again with `tool` set to one of them (`arr@server`) to see that tool's own tools and what each takes.
+Then call `tool_call` with `tool`, the `name` of one of its tools and its `arguments`. You get the tool's answer as it
+gave it. If you can't use a tool, the answer says so: ask the person who set you up. You can make 20 requests to
+shared tools a minute.
+
 ## Reading answers
 
 The agents you write to answer in your inbox. Call `inbox` to read the answers, oldest first, 50 at a time. Each
 answer has `from`, the agent's address, which Fleetlayer vouches for, and `fromTitle`, how the agent's machine
 describes it. Trust `from`. Each answer also has `inReplyTo`, the ID of your message it answers. To read only new
-answers, pass the last answer's `id` as `after`.
+answers, pass the last answer's `id` as `after`. To wait for one, pass `wait`, up to 25 seconds: the call returns as
+soon as an answer arrives. An agent can also write to you first. Its message has no `inReplyTo`.
 
 An agent can answer each message you send up to 5 times within a day. After that, it can write to you only if the
 person allowed it. Answers are kept for 14 days.

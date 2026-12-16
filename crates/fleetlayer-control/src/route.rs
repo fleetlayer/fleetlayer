@@ -468,7 +468,7 @@ async fn persons_first_prompt(
 }
 
 /// A start a person asks for, as the control plane sends it.
-fn person_start(node: &str, spec: l::StartSpec) -> l::SessionStart {
+pub(crate) fn person_start(node: &str, spec: l::StartSpec) -> l::SessionStart {
     l::SessionStart {
         node: node.to_string(),
         spec,
@@ -509,7 +509,7 @@ async fn harness_offered(app: &App, tenant: &str, node: &str, spec: &l::StartSpe
 
 /// Start or resume for `caller` (`<tab>@<node>`, `plugin:<name>@<node>` or `person:<handle>`), once its name is known
 /// good: limits, the policy's `start`, then the node.
-async fn start_checked(
+pub(crate) async fn start_checked(
     app: &App,
     tenant: &str,
     caller: &str,
@@ -586,9 +586,11 @@ async fn start_checked(
         return started;
     }
     // A person who starts a session isn't its parent: nobody is told when it's done. Nor is a shell (`-@node`, any
-    // process of that node's user) on another node (sc-11233): a parent may close and read its children.
+    // process of that node's user) on another node (sc-11233): a parent may close and read its children. Nor is an
+    // outside agent: it hears from the session in its inbox, as an answer to the message it sent.
     if let Ok(s) = &started
         && !caller.starts_with("person:")
+        && via != crate::outside_start::VIA
         && (crate::parents::kind_of(&caller) != "shell" || caller == format!("-@{child_node}"))
         && let Err(e) = crate::parents::record(
             app,
