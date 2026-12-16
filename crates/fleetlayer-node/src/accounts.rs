@@ -422,8 +422,17 @@ async fn manager_peer(node: &Node, s: &Session) -> Option<fleetlayer_plugin::Pee
 mod tests {
     use super::*;
 
+    /// The tests of [`may_move`] one at a time: they share its record of moves, and one test's later clock would
+    /// otherwise forget another's move halfway through it.
+    static MOVES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
+        MOVES.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn a_session_is_moved_once_in_half_an_hour() {
+        let _one = one_at_a_time();
         let t = Instant::now();
         assert!(may_move("moved-once", t));
         assert!(!may_move("moved-once", t + Duration::from_secs(60)), "it met the limit again: it stays on the menu");
@@ -433,6 +442,7 @@ mod tests {
 
     #[test]
     fn a_session_that_stayed_is_tried_again_within_minutes() {
+        let _one = one_at_a_time();
         let t = Instant::now() + MOVE_EVERY;
         assert!(may_move("stayed", t));
         retry_soon("stayed", t);
@@ -512,6 +522,7 @@ mod tests {
 
     #[test]
     fn a_move_put_off_can_be_made_on_the_next_look() {
+        let _one = one_at_a_time();
         let t = Instant::now();
         assert!(may_move("put-off", t));
         unmark_move("put-off");
