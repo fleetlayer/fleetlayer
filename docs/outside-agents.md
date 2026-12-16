@@ -6,7 +6,8 @@ your own agents (`kiwi@muse`), and signs in with a key of its own. It's one of t
 what their other agents reach. Every message it sends arrives as outside data.
 
 An outside agent connects through the door: an MCP server on a listener of its own, which you put on the internet
-through your tunnel. Answers sent back to it come next (sc-12802).
+through your tunnel. It needs no machine of its own. Through the door it messages its person's agents and reads their
+answers. It can also start new sessions on its person's machines and use the shared tools it's allowed.
 
 ## Add one
 
@@ -87,7 +88,7 @@ In the other app, add a custom MCP connector:
 
 Your tunnel's provider ends TLS, so it sees the key, as it sees your webhooks' secrets.
 
-The agent gets three tools and a short manual:
+The agent gets six tools and a short manual:
 
 - `agents` lists the agents it may message now. Each line comes from the `why:` of the rule that allows it, so write
   those for the outside agent to read. Its person's own agents come with no line. A pattern in a rule (`fin*@laptop`) shows as the sessions it matches today,
@@ -95,7 +96,24 @@ The agent gets three tools and a short manual:
 - `msg_send` sends a message to one of them and answers with the message's ID. The agent may give the message an
   `id` of its own: a retry with the same `id` and text is never delivered twice, and the same `id` with another text
   is refused.
-- `inbox` reads the answers waiting for it, oldest first, 50 at a time.
+- `inbox` reads the answers waiting for it, oldest first, 50 at a time. With `wait` (up to 25 seconds), a read with
+  nothing new waits for the next answer, so an agent that can run a loop needn't call it over and over.
+- `session_start` starts a session on one of its person's machines and sends it the agent's words as a message. The
+  machine, name, folder and harness are optional. Without a machine, its person's own machine with the most room
+  is used. The start is decided like `fleetlayer session start` by the agent, under `start` rules, and the session
+  starts idle. The words go after it, as one of the agent's messages, which waits until the session runs. So the
+  session answers into the agent's inbox, and the agent isn't the session's parent. Where the policy doesn't let it
+  start sessions on that machine, it reads the same refusal whether the machine exists or not.
+- `tools` lists the shared tools it may use. Given one of them (`arr@server`), it lists that tool's own tools.
+- `tool_call` calls one of a shared tool's own tools and answers with what the tool answered.
+
+An outside agent has no node to open a tool stream from, so the control plane opens one for it, as the agent, for each
+request. The tool's node decides each call as it would one from the person's own machines. The node's own `allow:` for
+the tool must name the agent (`kiwi@muse`, or `*@muse`), and the policy must let it `use_tool` and `call`. A pattern
+for the person's machines (`*@mashas-laptop`) doesn't take it in. It never reaches a sensitive tool, one that acts as
+its owner (a shared browser, folders that allow delete). A tool it may not use reads the same refusal whether the tool
+exists or not. An answer is at most 1 MiB, a request takes at most 90 seconds, and an agent makes at most 20 requests
+to shared tools a minute.
 
 When a message is refused, the agent reads "You can't send messages to finances@laptop. Ask the person who set you up
 to allow it." It reads the same words whether that session exists or not, so it can't learn what's on your machines.

@@ -41,6 +41,8 @@ pub const AT_ONCE: usize = 2;
 const AGENTS_MAX: usize = 500;
 /// Times one outside agent may call `agents` in a minute: each call decides the policy once per session.
 pub const AGENTS_PER_MINUTE: usize = 6;
+/// Requests to shared tools (`tools` naming one, and `tool_call`) one outside agent may make in a minute.
+pub const TOOL_USES_PER_MINUTE: usize = 20;
 /// Bad keys recorded one by one in a minute, across every client; the rest of that minute are summed up in one row.
 pub const BAD_KEY_ROWS_PER_MINUTE: usize = 100;
 /// Client addresses the door keeps a count of bad keys for. Past this, a new address's bad key gets 429.
@@ -69,6 +71,8 @@ struct Door {
     calls: Mutex<HashMap<String, Vec<i64>>>,
     /// Calls of `agents` by agent ID, in the last minute.
     lists: Mutex<HashMap<String, Vec<i64>>>,
+    /// Requests to shared tools by agent ID, in the last minute.
+    tool_uses: Mutex<HashMap<String, Vec<i64>>>,
     /// Bad keys recorded in the audit in the current window: (when it started, how many). A window is the minute from
     /// the first bad key after the last one ended, never a calendar minute, so a burst is counted whole.
     audited: Mutex<(i64, usize)>,
@@ -84,6 +88,7 @@ pub fn router(app: Arc<App>, trusted: Vec<(IpAddr, u8)>) -> Router {
         bad: Mutex::default(),
         calls: Mutex::default(),
         lists: Mutex::default(),
+        tool_uses: Mutex::default(),
         audited: Mutex::default(),
         busy: Mutex::default(),
     });
@@ -310,7 +315,7 @@ fn initialize(params: &Value) -> Value {
         "capabilities": {"tools": {}, "resources": {}},
         "serverInfo": {"name": "fleetlayer-door", "title": "Fleetlayer"},
         "instructions": format!(
-            "This connection lets you send messages to a person's AI agents. Read {MANUAL_URI} first: it explains \
+            "This connection lets you message a person's AI agents, start new ones and use their shared tools. Read {MANUAL_URI} first: it explains \
              your address, the tools and the limits."
         ),
     })
@@ -342,12 +347,57 @@ fn tools() -> Value {
         {
             "name": "inbox",
             "title": "Answers to you",
-            "description": "Answers agents sent you, oldest first, 50 at a time. Pass the last answer's id as `after` for the next ones. Answers are kept 14 days.",
+            "description": "Answers agents sent you, oldest first, 50 at a time. Pass the last answer's id as `after` for the next ones, and `wait` to wait for one when there's none yet. Answers are kept 14 days.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "after": {"type": "integer", "description": "Only answers after this one. Optional."},
+                    "wait": {"type": "integer", "minimum": 0, "maximum": 25, "description": "When there's no answer yet, wait up to this many seconds for one. Optional."},
                 },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "session_start",
+            "title": "Start an agent",
+            "description": "Start a new agent session on one of your person's machines and send it your message. Answers with the session's address and the message's ID: its answers arrive in your inbox.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "What you want the new agent to do, at most 16 KiB."},
+                    "machine": {"type": "string", "description": "The machine to start it on. Optional: your person's machine with the most room."},
+                    "name": {"type": "string", "description": "The session's name. Optional: the machine picks one."},
+                    "folder": {"type": "string", "description": "The folder it works in, a full path or one under ~/. Optional: a scratch folder of its own."},
+                    "harness": {"type": "string", "description": "The agent to run, such as claude or codex. Optional: the machine's default."},
+                },
+                "required": ["text"],
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "tools",
+            "title": "Shared tools you may use",
+            "description": "Without `tool`: the shared tools you may use, such as a media library's. With `tool`: that tool's own tools and what each takes, to call with tool_call.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tool": {"type": "string", "description": "A shared tool as the list names it, such as arr@server. Optional."},
+                },
+                "additionalProperties": false,
+            },
+        },
+        {
+            "name": "tool_call",
+            "title": "Use a shared tool",
+            "description": "Call one of a shared tool's own tools, as `tools` describes them. Answers with what the tool answered.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tool": {"type": "string", "description": "The shared tool, such as arr@server."},
+                    "name": {"type": "string", "description": "The tool's own tool to call, as `tools` with `tool` lists it."},
+                    "arguments": {"type": "object", "description": "Its arguments. Optional."},
+                },
+                "required": ["tool", "name"],
                 "additionalProperties": false,
             },
         },
@@ -407,7 +457,8 @@ async fn call(door: &Door, agent: &OutsideAgent, client: &str, params: &Value) -
         }
         Some("inbox") => {
             let after = args.get("after").and_then(Value::as_i64).unwrap_or(0);
-            match crate::outside_inbox::read(&app.db, &agent.id, after).await {
+            let wait = std::time::Duration::from_secs(args.get("wait").and_then(Value::as_u64).unwrap_or(0));
+            match crate::outside_inbox::read_waiting(&app.db, &agent.id, after, wait).await {
                 Ok(list) => {
                     let text = if list.is_empty() {
                         "No answers since then.".to_string()
@@ -424,9 +475,84 @@ async fn call(door: &Door, agent: &OutsideAgent, client: &str, params: &Value) -
                 }
             }
         }
-        Some(other) => {
-            tool_result(format!("there's no tool named {other:?}: the tools are agents, msg_send and inbox"), true)
+        Some("session_start") => {
+            let Some(text) = args.get("text").and_then(Value::as_str) else {
+                return tool_result("session_start needs `text`: what you want the new agent to do".into(), true);
+            };
+            let arg = |k: &str| args.get(k).and_then(Value::as_str).map(str::to_string);
+            let ask = crate::outside_start::Ask {
+                node: arg("machine"),
+                tab: arg("name"),
+                cwd: arg("folder"),
+                harness: arg("harness"),
+            };
+            match start(app, agent, client, ask, text).await {
+                Ok((address, id)) => {
+                    let mut r = tool_result(
+                        format!(
+                            "Started {address}. Your message (ID {id}) reaches it as soon as it's running, and its answers \
+                             arrive in your inbox."
+                        ),
+                        false,
+                    );
+                    r["structuredContent"] = json!({"address": address, "id": id});
+                    r
+                }
+                Err(text) => tool_result(text, true),
+            }
         }
+        Some("tools") => match args.get("tool").and_then(Value::as_str) {
+            None => {
+                let list = crate::door_tools::list(app, agent).await;
+                let text = if list.is_empty() {
+                    "You can't use any shared tools yet. Ask the person who set you up.".to_string()
+                } else {
+                    serde_json::to_string_pretty(&list).unwrap_or_default()
+                };
+                let mut r = tool_result(text, false);
+                r["structuredContent"] = json!({"tools": list});
+                r
+            }
+            Some(tool) => {
+                if !take(&door.tool_uses, &agent.id, TOOL_USES_PER_MINUTE) {
+                    return tool_result("You've used shared tools a lot this minute: try again later.".into(), true);
+                }
+                match crate::door_tools::request(app, agent, tool, "tools/list", json!({})).await {
+                    Ok(v) => {
+                        let tools = v.get("tools").cloned().unwrap_or(json!([]));
+                        let mut r = tool_result(serde_json::to_string_pretty(&tools).unwrap_or_default(), false);
+                        r["structuredContent"] = json!({"tools": tools});
+                        r
+                    }
+                    Err(text) => tool_result(text, true),
+                }
+            }
+        },
+        Some("tool_call") => {
+            let (Some(tool), Some(name)) =
+                (args.get("tool").and_then(Value::as_str), args.get("name").and_then(Value::as_str))
+            else {
+                return tool_result("tool_call needs `tool` and `name`".into(), true);
+            };
+            if !take(&door.tool_uses, &agent.id, TOOL_USES_PER_MINUTE) {
+                return tool_result("You've used shared tools a lot this minute: try again later.".into(), true);
+            }
+            let arguments = args.get("arguments").cloned().unwrap_or(json!({}));
+            let params = json!({"name": name, "arguments": arguments});
+            match crate::door_tools::request(app, agent, tool, "tools/call", params).await {
+                // The tool's own answer, as it gave it: its content, whether it's an error, its structured content.
+                Ok(v) if v.get("content").is_some_and(Value::is_array) => v,
+                Ok(_) => tool_result(format!("{tool} gave an answer that isn't a tool's result."), true),
+                Err(text) => tool_result(text, true),
+            }
+        }
+        Some(other) => tool_result(
+            format!(
+                "there's no tool named {other:?}: the tools are agents, msg_send, inbox, session_start, tools and \
+                 tool_call"
+            ),
+            true,
+        ),
         None => tool_result("name the tool to call".into(), true),
     }
 }
@@ -467,6 +593,41 @@ pub async fn send(
     };
     let _ = app.audit.record(&app.db, &agent.tenant, e).await;
     out.map_err(|e| if may { e.message } else { cannot_message(to) })
+}
+
+/// The door's `session_start`: start a session as `agent` ([`crate::outside_start`]), then send it `text` as one of the
+/// agent's messages, which waits for it to run. Answers the session's address and the message's ID. A start the policy
+/// doesn't allow reads the same whether that machine exists or not; the audit has the reason.
+pub(crate) async fn start(
+    app: &Arc<App>,
+    agent: &OutsideAgent,
+    client: &str,
+    ask: crate::outside_start::Ask,
+    text: &str,
+) -> Result<(String, String), String> {
+    if text.len() > outside_agents::OUTSIDE_AGENT_MAX_TEXT {
+        return Err(format!("A message is at most {} KiB.", outside_agents::OUTSIDE_AGENT_MAX_TEXT / 1024));
+    }
+    // Asked quietly first, as for a message: a refusal for a machine it may not start on never says whether it exists.
+    let from = agent.address();
+    if let Some(m) = ask.node.as_deref().filter(|m| !m.trim().is_empty()) {
+        let target = format!("{}@{m}", ask.tab.as_deref().filter(|t| !t.trim().is_empty()).unwrap_or("new"));
+        if !crate::authz::may_quietly(app, &agent.tenant, &from, "start", &target).await {
+            let e = crate::audit::Entry {
+                decision: "denied".into(),
+                subject: from,
+                verb: "outside_agent.start".into(),
+                target,
+                reason: format!("key {}, from {client}: the policy doesn't let it start sessions there", agent.id),
+            };
+            let _ = app.audit.record(&app.db, &agent.tenant, e).await;
+            return Err(format!("You can't start agents on {m}. Ask the person who set you up to allow it."));
+        }
+    }
+    let started = crate::outside_start::start(app, agent, ask).await.map_err(|e| e.message)?;
+    let address = format!("{}@{}", crate::route::started_name(&started), started.node);
+    let id = send(app, agent, client, &address, text, None).await?;
+    Ok((address, id))
 }
 
 /// The agents `agent` may message now: each session the plane knows that the policy lets it write to, with the `why:`

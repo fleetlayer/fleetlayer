@@ -439,6 +439,74 @@ pub struct SideQuery {
     side: Side,
 }
 
+/// The caller's side of a stream the control plane holds itself: the door's, for an outside agent with no node
+/// (sc-8177). `tx` sends frames to the tool; `rx` has the tool's. Dropping both closes the stream.
+pub struct LocalLeg {
+    pub tx: futures::channel::mpsc::Sender<Message>,
+    pub rx: futures::channel::mpsc::Receiver<Message>,
+}
+
+/// A stream whose caller side the control plane holds, made and waiting for the tool's node to connect.
+pub struct Pairing {
+    pub id: String,
+    rx: oneshot::Receiver<WebSocket>,
+    key: (String, String, String),
+    grants: Vec<Grant>,
+    who: Who,
+}
+
+impl Streams {
+    /// Make a stream for `caller` (an outside agent, `<name>@<label>`) to reach `tool` on `serve_node` through the
+    /// control plane itself, opened under `grants`, and log it. Its caller side waits from now, so the tool's node
+    /// may connect as soon as it's asked to. No node can join the caller's side: no node has an empty name.
+    pub async fn create_local(
+        &self,
+        db: &db::Db,
+        tenant: &str,
+        tool: &str,
+        serve_node: &str,
+        caller: &str,
+        grants: Vec<Grant>,
+    ) -> anyhow::Result<Pairing> {
+        let who = Who { caller: caller.into(), ..Who::default() };
+        let id = self.make(db, tenant, tool, "", serve_node, who.clone()).await?;
+        let (tx, rx) = oneshot::channel();
+        if let Some(p) = self.pending.lock().await.get_mut(&id) {
+            p.grants = grants.clone();
+            p.waiting = Some((Side::Use, tx));
+        }
+        let key = (tenant.to_string(), serve_node.to_string(), tool.to_string());
+        Ok(Pairing { id, rx, key, grants, who })
+    }
+}
+
+/// Wait for the tool's node to connect to `pairing`'s stream, then copy frames between it and the leg returned, as
+/// [`join`] does between two nodes: rechecked while it runs, ended with the plane, and logged when it closes. None
+/// when the node never connected.
+pub async fn connect_local(app: Arc<App>, pairing: Pairing) -> Option<LocalLeg> {
+    let Pairing { id, rx, key, grants, who } = pairing;
+    let serve_ws = match tokio::time::timeout(PAIR_WITHIN, rx).await {
+        Ok(Ok(s)) => s,
+        _ => {
+            app.streams.forget(&id).await;
+            finish(&app, &id, 0, 0, "the other side never connected").await;
+            return None;
+        }
+    };
+    let (to_local, from_tool) = futures::channel::mpsc::channel::<Message>(16);
+    let (to_tool, from_local) = futures::channel::mpsc::channel::<Message>(16);
+    let (stop_tx, stop) = tokio::sync::watch::channel(None);
+    app.streams.active.lock().await.insert(id.clone(), Active { key, grants, who, stop: stop_tx });
+    tokio::spawn(async move {
+        let (serve_tx, serve_rx) = serve_ws.split();
+        let from_local = from_local.map(Ok::<Message, axum::Error>);
+        let (up, down, why) = relay(to_local, from_local, serve_tx, serve_rx, app.links.closing(), (None, stop)).await;
+        app.streams.active.lock().await.remove(&id);
+        finish(&app, &id, up, down, why).await;
+    });
+    Some(LocalLeg { tx: to_tool, rx: from_tool })
+}
+
 pub async fn upgrade(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
