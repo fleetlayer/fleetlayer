@@ -23,13 +23,13 @@ pub fn limited(s: &Snapshot) -> BTreeMap<String, usize> {
 }
 
 /// "Claude", "Codex": a harness as the line names it.
-fn title_of(harness: &str) -> String {
+pub(crate) fn title_of(harness: &str) -> String {
     let mut c = harness.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
 }
 
 /// "in 40 minutes", "in 9 hours", "in 2 days".
-fn in_words(at: i64, now: i64) -> String {
+pub(crate) fn in_words(at: i64, now: i64) -> String {
     let m = ((at - now).max(0) + 30_000) / 60_000;
     let (n, unit) = match m {
         0..=59 => (m.max(1), "minute"),
@@ -40,7 +40,7 @@ fn in_words(at: i64, now: i64) -> String {
 }
 
 /// "12:00" in UTC, for a reader whose script doesn't run; the script puts the viewer's own clock in.
-fn clock(at: i64) -> String {
+pub(crate) fn clock(at: i64) -> String {
     jiff::Timestamp::from_millisecond(at).map(|t| t.strftime("%H:%M UTC").to_string()).unwrap_or_default()
 }
 

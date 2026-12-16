@@ -137,4 +137,17 @@ public enum Copy {
         public static let unread = "Unread"
         public static let working = "Working"
     }
+    public enum Usage {
+        public enum Choose {
+            public static func from(account: String) -> String { "Extra usage on \(account)" }
+            public static func left(left: String, limit: String) -> String { "\(left) is left of the \(limit) monthly limit." }
+            public static func rate(amount: String) -> String { "Spending about \(amount) an hour now." }
+            public static func showAll(count: String) -> String { "Show all \(count)" }
+            public static let showFewer = "Show fewer"
+            public static func spent(harness: String, account: String) -> String { "Every \(harness) account is spent. The sessions you tick keep working now, paid with \(account)'s extra usage." }
+            public static func spentUntil(harness: String, time: String, account: String) -> String { "Every \(harness) account is spent until \(time). The sessions you tick keep working now, paid with \(account)'s extra usage." }
+            public static func switchSpent(harness: String, account: String) -> String { "Every \(harness) account is spent. The sessions you switch on keep working now, paid with \(account)'s extra usage." }
+            public static func switchSpentUntil(harness: String, time: String, account: String) -> String { "Every \(harness) account is spent until \(time). The sessions you switch on keep working now, paid with \(account)'s extra usage." }
+        }
+    }
 }

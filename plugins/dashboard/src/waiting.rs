@@ -16,7 +16,7 @@ impl Counts {
     /// `questions` waiting on the viewer, and the pending requests they may decide here (`can_act`).
     pub fn of(questions: usize, s: &crate::model::Snapshot, can_act: bool) -> Counts {
         let approvals = if can_act { s.pending_approvals().iter().filter(|a| a.may_decide).count() } else { 0 };
-        Counts { questions, waiting: questions + approvals }
+        Counts { questions, waiting: questions + approvals + s.limits.len() }
     }
 
     /// The live view's headers: the sidebar's count and the tab's.

@@ -17,6 +17,7 @@ use crate::questions::{Item, Waiting, form_card};
 use crate::views::{self, Ctx, enc, esc};
 
 pub mod done;
+pub mod limits;
 use done::Done;
 
 /// One thing waiting on the person.
@@ -24,6 +25,8 @@ pub enum Entry<'a, 'b> {
     Asked(&'b Waiting<'a>),
     /// A request, with the session that asked when it's one of the fleet's (for the box that writes to it).
     Approval(&'b Approval, Option<&'a Session>),
+    /// Sessions at their usage limit that the overflow account's extra usage could pay for (sc-13059).
+    Limits(&'b serde_json::Value),
 }
 
 impl Entry<'_, '_> {
@@ -32,6 +35,7 @@ impl Entry<'_, '_> {
         match self {
             Entry::Asked(w) => w.key(),
             Entry::Approval(a, _) => format!("approval/{}", a.id),
+            Entry::Limits(i) => limits::key(i),
         }
     }
 
@@ -40,6 +44,7 @@ impl Entry<'_, '_> {
         match self {
             Entry::Asked(w) => w.at,
             Entry::Approval(a, _) => a.created_at,
+            Entry::Limits(i) => i["askedAt"].as_i64().unwrap_or(0),
         }
     }
 
@@ -54,6 +59,7 @@ impl Entry<'_, '_> {
                 Item::Prompt(_) => views::tile("help-circle", "warn"),
             },
             Entry::Approval(..) => views::tile("key", "accent"),
+            Entry::Limits(_) => limits::tile(),
         }
     }
 
@@ -65,6 +71,7 @@ impl Entry<'_, '_> {
                 Item::Prompt(_) => esc(&w.session.prompt_line().unwrap_or_else(|| "It's stopped for you".into())),
             },
             Entry::Approval(a, _) => ask_title(a),
+            Entry::Limits(i) => limits::title(i, views::now_ms()),
         }
     }
 
@@ -78,7 +85,8 @@ impl Entry<'_, '_> {
                 Item::Prompt(_) if matches!(w.session.prompt_kind(), Some("permission" | "plan")) => Kind::Approvals,
                 Item::Prompt(_) => Kind::Questions,
             },
-            Entry::Approval(..) => Kind::Approvals,
+            // Spending money is the person's to approve.
+            Entry::Approval(..) | Entry::Limits(_) => Kind::Approvals,
         }
     }
 
@@ -123,6 +131,7 @@ impl Entry<'_, '_> {
                 )));
                 o.push(a.to.clone());
             }
+            Entry::Limits(i) => o.extend(limits::find(i)),
         }
         o.join(" ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     }
@@ -132,6 +141,7 @@ impl Entry<'_, '_> {
         match self {
             Entry::Asked(w) => session_title(w.session),
             Entry::Approval(a, _) => asker_title(&a.from),
+            Entry::Limits(i) => limits::who(i),
         }
     }
 }
@@ -330,10 +340,15 @@ pub fn entries<'a, 'b>(
     waiting: &'b [Waiting<'a>],
     approvals: &'b [&'b Approval],
     sessions: &'a [Session],
+    limits: &'b [serde_json::Value],
 ) -> Vec<Entry<'a, 'b>> {
     let asker = |a: &Approval| sessions.iter().find(|x| x.address() == a.from);
-    let mut all: Vec<Entry> =
-        waiting.iter().map(Entry::Asked).chain(approvals.iter().map(|a| Entry::Approval(a, asker(a)))).collect();
+    let mut all: Vec<Entry> = waiting
+        .iter()
+        .map(Entry::Asked)
+        .chain(approvals.iter().map(|a| Entry::Approval(a, asker(a))))
+        .chain(limits.iter().map(Entry::Limits))
+        .collect();
     all.sort_by_key(|e| e.at());
     all
 }
@@ -689,6 +704,7 @@ fn detail(e: &Entry<'_, '_>, next: Option<&str>, can: Result<(), &str>, c: &Ctx,
                 views::approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
             )
         }
+        Entry::Limits(i) => limits::card(i, can, c),
     }
 }
 

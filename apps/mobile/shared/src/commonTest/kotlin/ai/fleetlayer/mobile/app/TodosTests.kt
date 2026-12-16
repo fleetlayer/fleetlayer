@@ -176,6 +176,49 @@ class TodosTests {
     }
 
     @Test
+    fun aLimitsItemListsItsSessionsAndATickGoesAtOnceOrComesBack() = runTest {
+        val server = DemoServer(DemoOptions(frozen = true, numbered = false, limits = 3), backgroundScope)
+        val gate = Gate(DemoTransport(server, DemoOptions.ADDRESS))
+        val todos = Todos(backgroundScope, Client(gate), MemoryStore(), approver = { null }) { 1_796_100_000_000 }
+        todos.refresh()
+        val item = assertNotNull(todos.item("limits:claude"))
+        assertEquals(TodoItem.Kind.LIMITS, item.kind)
+        val limits = assertNotNull(item.limits)
+        assertEquals("spare@example.com", limits.account)
+        assertEquals(listOf("docs", "mobile", "billing"), limits.sessions.map { it.tab })
+        assertEquals(listOf(false, true, false), limits.sessions.map { todos.ticked(it) })
+        assertEquals("Spending about $4.20 an hour now. $423.60 is left of the $1,000 monthly limit.", ai.fleetlayer.mobile.ui.spendLine(limits))
+
+        val docs = limits.sessions[0]
+        assertNull(todos.tick(item.id, docs, on = true))
+        assertTrue(todos.ticked(docs))
+        assertEquals("POST /v1/todo/limits:claude/overflow", gate.acted.last())
+        todos.refresh()
+        assertTrue(todos.ticked(todos.item(item.id)!!.limits!!.sessions[0]), "read back as ticked")
+
+        // Refused (not an admin): the tick goes back, with why, and nothing is kept to send later.
+        gate.refuse = "only the organisation's admins choose who spends extra usage"
+        assertEquals("only the organisation's admins choose who spends extra usage", todos.tick(item.id, limits.sessions[2], on = true))
+        assertFalse(todos.ticked(limits.sessions[2]))
+        assertTrue(todos.queued.isEmpty())
+    }
+
+    @Test
+    fun aLimitsItemFromNoSessionStillReads() {
+        val list = TodoList.fromJson(
+            Json.parseToJsonElement(
+                """{"items":[{"id":"limits:claude","kind":"limits","title":"t","askedAt":5,
+                "limits":{"harness":"claude","roomAt":"2026-12-01T21:00:00Z","account":"spare@example.com","sessions":[
+                {"node":"server","sessionId":"a","tab":"api","chosen":true}]}}]}""",
+            ),
+        )
+        val item = list.items.single()
+        assertEquals("Fleetlayer", item.from.session)
+        assertEquals(1_796_158_800_000, item.limits?.roomAt)
+        assertEquals(listOf(true), item.limits?.sessions?.map { it.chosen })
+    }
+
+    @Test
     fun aRefusalPutsTheItemBackWithTheReason() = runTest {
         val server = DemoServer(DemoOptions(frozen = true, numbered = false), backgroundScope)
         val gate = Gate(DemoTransport(server, DemoOptions.ADDRESS))

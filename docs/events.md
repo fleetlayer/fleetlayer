@@ -416,7 +416,7 @@ harness dry at least an hour before the first one resets, and `usage.ok` when th
 subject is the harness (`claude`). Only the control plane publishes on `usage`, as on `session.status` and `access`.
 [Usage](usage.md) has the figures in its body, and the channel's other events: sessions paused and resumed for
 usage (`usage.paused`, `usage.resumed`, `usage.dropped`), a session switched to another harness (`usage.switch_asked`,
-`usage.switched`) and extra usage (`usage.overflow`, `usage.overflow_ended`, `usage.overflow_limit`).
+`usage.switched`) and extra usage (`usage.overflow`, `usage.overflow_ended`, `usage.overflow_limit`, `usage.overflow_choose`).
 
 ## Nodes trusting the wrong bundle key: `secrets`
 

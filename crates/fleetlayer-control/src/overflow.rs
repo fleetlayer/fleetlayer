@@ -54,6 +54,11 @@ impl Chosen {
     pub fn has(&self, node: &str, id: &str) -> bool {
         self.all || self.sessions.contains(&(node.to_string(), id.to_string()))
     }
+
+    #[cfg(test)]
+    pub fn for_test(sessions: &[(&str, &str)]) -> Chosen {
+        Chosen { all: false, sessions: sessions.iter().map(|(n, i)| (n.to_string(), i.to_string())).collect() }
+    }
 }
 
 pub async fn chosen(app: &App, tenant: &str) -> anyhow::Result<Chosen> {

@@ -26,7 +26,7 @@
 2500 crates/fleetlayer-sync/tests/integration/sync_props.rs
 2600 plugins/ai-auth/src/hub.rs
 4800 plugins/dashboard/src/web.rs
-2160 plugins/dashboard/web/dashboard.js
+2240 plugins/dashboard/web/dashboard.js
 2300 plugins/harness/src/main.rs
 2100 plugins/leases/src/runner.rs
 2400 plugins/leases/src/tests.rs

@@ -36,6 +36,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
  * A made-up fleet served inside the app, for anyone without a fleet of their own yet (the sign-in screen offers it) and
@@ -157,6 +158,11 @@ data class DemoOptions(
      * trend says usage is back in 9 hours, for the line at the top of Sessions (sc-12808).
      */
     val outOfUsage: Boolean = false,
+    /**
+     * Sessions at their usage limit to tick for the overflow account's extra usage (`-demoLimits 3` or `17`, sc-13059):
+     * a Needs you item listing that many, usage back in 9 hours. 0: none.
+     */
+    val limits: Int = 0,
 ) {
     /** Tuesday 1 December 2026, 9:41 in the morning in California. */
     val launched: Instant = if (frozen) Instant.fromEpochSeconds(1_796_146_860) else Clock.System.now()
@@ -217,6 +223,7 @@ data class DemoOptions(
                 caughtUp = "-demoCaughtUp" in arguments,
                 draft = after("-demoDraft")?.let { if (it == "long") LONG_DRAFT else it },
                 outOfUsage = "-demoOutOfUsage" in arguments,
+                limits = after("-demoLimits")?.toIntOrNull() ?: 0,
             )
         }
     }
@@ -476,6 +483,9 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
 
     /** The Needs you list's made-up items finished, and those snoozed, by their IDs. */
     private val todoFinished = mutableSetOf<String>()
+
+    /** Sessions ticked (or unticked) here on the `-demoLimits` item, by `node/sessionId`. */
+    private val demoTicks = mutableMapOf<String, Boolean>()
     private val todoSnoozes = mutableMapOf<String, JsonElement>(
         "form:server:support-1:t-4" to obj("until" to (1_796_200_000_000L)),
     )
@@ -486,6 +496,13 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         val path = "/" + request.path.trimStart('/')
         Regex("^/v1/todo/done/([^/]+)/note$").find(path)?.let { m ->
             return if (m.groupValues[1] in DONE_IDS) 200 to obj("ok" to true) else 404 to obj("error" to "not_found", "message" to "No such answer.")
+        }
+        Regex("^/v1/todo/(limits:[^/]+)/overflow$").find(path)?.let {
+            return lock.withLock {
+                demoTicks["${body["node"]?.jsonPrimitive?.content}/${body["sessionId"]?.jsonPrimitive?.content}"] = body["on"]?.jsonPrimitive?.content == "true"
+                rev += 1
+                200 to obj("ok" to true)
+            }
         }
         Regex("^/v1/todo/([^/]+)/(snooze|note|done|cant)$").find(path)?.let { m ->
             return lock.withLock { todoAct(request.method, m.groupValues[1], m.groupValues[2], body) }
@@ -1117,6 +1134,7 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
             // Its session has ended: Done resumes it.
             ended = true,
         )
+        if (options.limits > 0) items += limitsItem(options.limits)
         // In the order they were asked, as the control plane gives them.
         items.sortBy { ((it as JsonObject)["askedAt"] as? JsonPrimitive)?.content?.toLongOrNull() ?: 0 }
         val shown = items.map { it as JsonObject }.filter { (it["id"] as JsonPrimitive).content !in todoFinished }.map { item ->
@@ -1127,6 +1145,28 @@ class DemoServer(private val options: DemoOptions, private val scope: CoroutineS
         return obj(
             "rev" to todoRev(), "count" to count,
             "presence" to (options.presence ?: "unknown"), "items" to JsonArray(shown),
+        )
+    }
+
+    /** The `-demoLimits` item: `n` sessions on server, studio and laptop, one ticked, usage back in 9 hours. */
+    private fun limitsItem(n: Int): JsonObject {
+        val tabs = listOf(
+            "docs" to "server", "mobile" to "server", "billing" to "server", "api" to "studio", "design" to "studio",
+            "release" to "studio", "infra" to "studio", "deploy" to "server", "support" to "server", "search" to "server",
+            "onboarding" to "laptop", "pricing" to "laptop", "screens" to "laptop", "tests" to "server", "cache" to "studio",
+            "exports" to "server", "notes" to "laptop",
+        )
+        val sessions = tabs.take(n).mapIndexed { i, (tab, node) ->
+            val key = "$node/$tab-1"
+            obj("node" to node, "sessionId" to "$tab-1", "tab" to tab, "chosen" to (demoTicks[key] ?: (i == 1)))
+        }
+        return obj(
+            "id" to "limits:claude", "kind" to "limits", "title" to "$n sessions are waiting for Claude usage.",
+            "where" to "anywhere", "askedAt" to (launched - 42.minutes).toEpochMilliseconds(),
+            "limits" to obj(
+                "harness" to "claude", "roomAt" to time(launched + 9.hours), "account" to "spare@example.com",
+                "currency" to "USD", "perHour" to 4.2, "left" to 423.6, "limit" to 1000.0, "sessions" to JsonArray(sessions),
+            ),
         )
     }
 

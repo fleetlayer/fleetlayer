@@ -140,9 +140,14 @@ from your other machines", its squares grey, never "All caught up".
             "form": {"id": "q_3", "version": 1, "…": "…"}}]}
 ```
 
-- **kind** is `approval`, `question`, `task` (every question a Done step), `page` or `prompt`. The item carries its
+- **kind** is `approval`, `question`, `task` (every question a Done step), `page`, `prompt` or `limits`. The item carries its
   `form`, `approval` or `prompt`, and a page its `page` (`{space, folder}`, with its `url` when the fleet has a pages service). `done` says what Done does: `answer`
   (ticks the task's Done) or `looked` (a page), and is null where there's no Done.
+- **limits** (`limits:<harness>`) lists the sessions stopped at their usage limit that the overflow account's extra
+  usage could pay for, to the organisation's admins only, on a fleet that chooses which sessions may use it
+  ([An overflow account](../usage.md#an-overflow-account)). It has no `from`. Its `limits` is `{harness, roomAt,
+  account, currency, perHour, left, limit, sessions: [{node, sessionId, tab, chosen}]}`; `title` is the status line's
+  words, with the time in UTC.
 - **where** and **needs** are about doing the thing, not answering: an approval or a prompt is always `anywhere`, with
   no needs, since a phone can decide it.
 - **title** is the asker's title, else the first question's header when it's longer than three characters, else the
@@ -162,6 +167,7 @@ The actions, each as the person, safe to repeat (Done on an item that's gone ans
 | `POST /v1/todo/<id>/snooze` `{"until": <ms>}` or `{"desk": true}` | out of the way until then, or until they're at their desk (it moves to the desk row and still counts); the session is told nothing. `DELETE` the same path wakes it. |
 | `POST /v1/todo/<id>/note` `{"text", "key"}` | the person's words to the owning session, deciding nothing; a retry with the same `key` arrives once. The apps and the dashboard send `{"sealed", "messageId", "key"}` instead: the whole note (the item's `notePrefix`, then the words), encrypted to the session's machine, which the plane passes on unread ([Envelopes](../envelopes.md)) |
 | `POST /v1/todo/<id>/done` `{"text"?}` | a task's or a page's Done, with their words: the apps answer tasks here |
+| `POST /v1/todo/limits:<harness>/overflow` `{"node", "sessionId", "on"}` | ticks (or unticks) a session the `limits` item lists for the overflow account, as `fleetlayer session overflow` does. Only from an admin's own device or the dashboard signed in as them, never an agent's token. A session the item no longer lists is refused (409) |
 
 Questions are answered through `POST /v1/sessions/form-answer`, approvals decided through `POST /v1/approvals/<id>`,
 prompts answered through the session's prompt route, as before. A snooze is the only state Needs you keeps (each person's,

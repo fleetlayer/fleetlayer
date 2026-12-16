@@ -351,6 +351,9 @@ fn wanted(e: &Event) -> bool {
             && (e.kind == OVERFLOW_KIND || e.kind == UNREAD_KIND)
             && e.subject.as_deref().is_some_and(crate::overflow_cap::plain_harness))
         || (e.channel == crate::usage::CHANNEL && e.kind == CAP_SET_KIND)
+        || (e.channel == crate::usage::CHANNEL
+            && e.kind == crate::overflow_choice::KIND
+            && e.subject.as_deref().is_some_and(crate::overflow_cap::plain_harness))
 }
 
 /// The overflow account started spending extra usage (sc-12809): it's the person's money, so their phone hears of it.
@@ -441,6 +444,15 @@ pub fn compose(e: &Event) -> Option<Note> {
                 count: None,
             })
         }
+        // Sessions wait that its extra usage could pay for: Needs you lists them to choose (sc-13059).
+        crate::overflow_choice::KIND => Some(Note {
+            kind: "usage",
+            title: "Extra usage".into(),
+            body: clip(&e.summary, 300),
+            open: json!({"todo": format!("limits:{}", e.subject.as_deref().unwrap_or_default())}),
+            collapse: Some(format!("c{}", hex8(&format!("choose/{}", e.subject.as_deref().unwrap_or_default())))),
+            count: None,
+        }),
         OVERFLOW_KIND | UNREAD_KIND | CAP_SET_KIND => Some(Note {
             kind: "usage",
             title: "Extra usage".into(),
@@ -555,7 +567,7 @@ async fn concerns(app: &App, tenant: &str, person: &str, e: &Event) -> bool {
             }
         }
         // The tenant's admins: they decide what the overflow account may spend.
-        OVERFLOW_KIND | UNREAD_KIND | CAP_SET_KIND => fleet
+        OVERFLOW_KIND | UNREAD_KIND | CAP_SET_KIND | crate::overflow_choice::KIND => fleet
             .tenant(tenant)
             .and_then(|t| t.people.get(&handle))
             .is_some_and(|p| p.id == person && p.role == "admin"),

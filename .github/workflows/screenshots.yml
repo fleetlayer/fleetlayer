@@ -144,6 +144,13 @@ jobs:
           target/debug/fleetlayer-dashboard demo --frozen --fleet capped --listen 127.0.0.1:7688 &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7688/healthz >/dev/null && break; sleep 0.2; done
           PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7688 screenshots fleet-capped
+          # The sessions to tick for the overflow account's extra usage (sc-13059): three, and seventeen.
+          target/debug/fleetlayer-dashboard demo --frozen --fleet choose --listen 127.0.0.1:7720 &
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7720/healthz >/dev/null && break; sleep 0.2; done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7720 screenshots fleet-choose
+          target/debug/fleetlayer-dashboard demo --frozen --fleet choose-many --listen 127.0.0.1:7721 &
+          for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7721/healthz >/dev/null && break; sleep 0.2; done
+          PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/take.mjs http://127.0.0.1:7721 screenshots fleet-choose-many
           target/debug/fleetlayer-pages demo --listen 127.0.0.1:7695 2> "$RUNNER_TEMP/pages-demo.log" &
           for _ in $(seq 1 50); do curl -sf http://127.0.0.1:7695/healthz >/dev/null && break; sleep 0.2; done
           vault=$(sed -n 's/.*made-up pages in \(.*\)): .*/\1/p' "$RUNNER_TEMP/pages-demo.log")/vault

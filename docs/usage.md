@@ -261,6 +261,15 @@ fleetlayer session overflow review@laptop on    # may carry on on the overflow a
 fleetlayer session overflow review@laptop off   # back to waiting for a reset
 ```
 
+Or tick them on Needs you. Once every account is spent and sessions you haven't chosen are waiting, Needs you (on the
+dashboard and the phone) shows the organisation's admins one item: when usage is back, whose extra usage would pay and
+how much of its monthly limit is left, and the waiting sessions, each with a tick. A tick chooses that session at once,
+as `on` does, and unticking it is `off`. Past five sessions, the item lists them a machine to a line (ticking a machine
+ticks every session on it). On the dashboard, Show all opens each machine's sessions under it. Only a person ticks there: an agent still asks with
+`fleetlayer session overflow`. Your phone hears of it once when it first comes up (`usage.overflow_choose`). It goes
+by itself when no session you haven't chosen is waiting, or when the account can't pay (extra usage off, its monthly
+limit reached, or the daily cap closed it). With `sessions: all` there's nothing to choose, so it never comes up.
+
 An agent can run `on` for any session, its own included, but it's `spend` on that session, so you're asked each time
 (Approvals, your phone), whatever your own `ask:` rules say about other things. A role window you open skips the
 asking for that role, this included. `off` is a session's own to give up, and another's needs `close` on it. To let every session
@@ -299,7 +308,8 @@ usage:
   credits, or the monthly limit reached), since then it's no backstop.
 - **Events:** `usage.overflow` when sessions start spending on it (with the day's dollars an hour), which also reaches
   your phone. `usage.overflow_ended` when it's held back again, and `usage.overflow_limit` once a month when it has used
-  80% of its monthly limit.
+  80% of its monthly limit. `usage.overflow_choose` when sessions you haven't chosen are waiting that it could pay for,
+  once each time, which reaches the admins' phones.
 
 ### A daily cap
 

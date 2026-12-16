@@ -275,6 +275,10 @@ is the number waiting.
   with one pick answers on one tap: each choice is a button, and **Send answer** appears only for words you type. A
   question with several parts or several picks takes **Send answer** once each part has its answer. A stopped session
   opens its conversation.
+- **Sessions waiting for usage that the overflow account could pay for** come as one item, to the organisation's
+  admins, on a fleet that chooses which sessions may use it: when usage is back, whose extra usage pays and what's left
+  of its monthly limit, then each session with a switch (past five, one per machine, and Show all). A switch chooses
+  that session at once; one the fleet refuses goes back, with why. Nothing is kept to send later: it spends money.
 - **Every item has a box to write in,** always open, because words to the agent are how you redirect it. On a step or
   a page, the arrow inside the box (shown once there are words) gives the agent your words and keeps the item, and
   **Done** finishes it, with your words or without.

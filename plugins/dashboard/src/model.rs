@@ -591,6 +591,9 @@ pub struct Snapshot {
     /// Needs you's Done list (`GET /v1/todo/done`, sc-11953), fetched for Needs you only; None from a control plane
     /// without it.
     pub done: Option<Vec<crate::todo::done::Done>>,
+    /// Needs you's `limits` items (`GET /v1/todo`, sc-13059): sessions at their usage limit that the overflow
+    /// account's extra usage could pay for, to choose. Read only while a session is at its limit.
+    pub limits: Vec<serde_json::Value>,
 }
 
 impl Snapshot {

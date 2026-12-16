@@ -64,6 +64,7 @@ mod outside_start;
 mod outside_waiting;
 mod overflow;
 mod overflow_cap;
+mod overflow_choice;
 mod overflow_park;
 mod pages;
 mod pair_asks;
@@ -3250,6 +3251,7 @@ async fn serve(
         .route("/v1/todo/{id}/snooze", axum::routing::post(todo::post_snooze).delete(todo::delete_snooze))
         .route("/v1/todo/{id}/note", axum::routing::post(todo::post_note))
         .route("/v1/todo/{id}/done", axum::routing::post(todo::post_done))
+        .route("/v1/todo/{id}/overflow", axum::routing::post(overflow_choice::post_tick))
         .route("/v1/todo/done", get(todo_done::get_done))
         .route("/v1/todo/done/{id}/note", axum::routing::post(todo_done::post_followup))
         .route("/v1/audit/verify", get(api::get_audit_verify))

@@ -566,11 +566,26 @@ function clocks(root) {
   root.querySelectorAll("time[data-clock]").forEach((t) => {
     const d = new Date(t.getAttribute("datetime"));
     if (Number.isNaN(d.getTime())) return;
-    t.textContent = (d.toDateString() === today ? clockToday : clockDay).format(d);
+    // One unbreakable piece: a narrow card broke "Tue / 9:00 PM" across lines (sc-13059).
+    t.textContent = (d.toDateString() === today ? clockToday : clockDay).format(d).replace(/\s/g, "\u00a0");
     t.title = clockFull.format(d);
   });
 }
 clocks(document);
+
+// Needs you's usage-limit card (todo/limits.rs): a machine's tick shows whether all, some or none of its sessions are.
+function limitsSync(root) {
+  const forms = root.matches?.("form.todo-limits-list") ? [root] : root.querySelectorAll("form.todo-limits-list");
+  for (const f of forms) {
+    for (const m of f.querySelectorAll("input[data-machine]")) {
+      const here = [...f.querySelectorAll("input[data-session]")].filter((x) => x.dataset.node === m.dataset.machine);
+      const on = here.filter((x) => x.checked).length;
+      m.checked = here.length > 0 && on === here.length;
+      m.indeterminate = on > 0 && on < here.length;
+    }
+  }
+}
+limitsSync(document);
 
 function swapKeeping(target, html) {
   const kept = new Map();
@@ -587,6 +602,7 @@ function swapKeeping(target, html) {
   const inPane = new Set([...kept.values()].filter((el) => el.closest(".todo-pane")));
   target.innerHTML = html;
   clocks(target);
+  limitsSync(target);
   scrolled.forEach(([cls, top]) => { const el = target.querySelector(`.${cls}`); if (el) el.scrollTop = top; });
   if (pinned) target.prepend(pinned);
   kept.forEach((el, key) => {
@@ -1781,6 +1797,41 @@ document.addEventListener("submit", (e) => {
     // The box's own arrow first: in a prompt, the words go with their option, never the first option.
     const send = e.target.closest?.(".box")?.querySelector(".box-send:not([disabled])") || f.querySelector('[data-step-send]:not([disabled])') || f.querySelector('button[type="submit"]:not([name="dismiss"]):not([disabled])');
     if (send) f.requestSubmit(send);
+  });
+
+  // Needs you's sessions at their usage limit (todo/limits.rs, sc-13059): each tick goes to the control plane at once.
+  // A machine's tick ticks every session on it; a session's tick keeps its machine's in step.
+  document.addEventListener("change", async (e) => {
+    const box = e.target;
+    const f = box.closest?.("form.todo-limits-list");
+    if (!f || box.type !== "checkbox") return;
+    const note = f.querySelector(".todo-limits-note");
+    const csrf = f.querySelector('input[name="csrf"]')?.value || "";
+    const on = box.checked;
+    const sessions = box.dataset.machine
+      ? [...f.querySelectorAll("input[data-session]")].filter((x) => x.dataset.node === box.dataset.machine && x.checked !== on)
+      : [box];
+    for (const x of sessions) x.checked = on;
+    limitsSync(f);
+    note.textContent = "";
+    note.classList.remove("is-bad");
+    for (const x of sessions) {
+      let data;
+      try {
+        const body = new URLSearchParams({ csrf, node: x.dataset.node, sessionId: x.dataset.session, on: on ? "1" : "0" });
+        const res = await fetch(f.getAttribute("action"), { method: "POST", body, credentials: "same-origin", headers: { Accept: "application/json" } });
+        data = await res.json().catch(() => ({ ok: false }));
+      } catch {
+        data = { ok: false };
+      }
+      if (!data.ok) {
+        x.checked = !on;
+        limitsSync(f);
+        note.textContent = data.words || "That didn't go through: try again.";
+        note.classList.add("is-bad");
+        return;
+      }
+    }
   });
 
   // Needs you's box for anything else to tell the agent (Nathan, 9 Dec): a message it reads next. The item stays
