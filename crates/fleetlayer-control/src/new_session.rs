@@ -69,7 +69,12 @@ async fn node_owners(
 /// The node to start on when the person doesn't choose (sc-10256): the emptiest of their own with room, else the
 /// emptiest with room that no team owns. Never a team's machine, where the team reads the session: a private session
 /// must not land there because it had more room. They can still choose one.
-async fn first_choice(app: &App, tenant: &str, who: &str, table: &[crate::room::NodeRoom]) -> Option<String> {
+pub(crate) async fn first_choice(
+    app: &App,
+    tenant: &str,
+    who: &str,
+    table: &[crate::room::NodeRoom],
+) -> Option<String> {
     let owners = node_owners(app, tenant, table).await;
     let ok = crate::room::with_room(app, tenant, who, table, "").await;
     let owner = |r: &&&crate::room::NodeRoom| owners.get(&r.node).map(String::as_str).unwrap_or("").to_string();
@@ -289,7 +294,7 @@ pub async fn post(State(app): State<Arc<App>>, headers: HeaderMap, Json(r): Json
 
 /// The harness a start runs when the person names none: its preset's, else the node's default, `claude` (as the
 /// node decides).
-async fn runs_harness(app: &App, node: &str, harness: Option<&str>, preset: Option<&str>) -> String {
+pub(crate) async fn runs_harness(app: &App, node: &str, harness: Option<&str>, preset: Option<&str>) -> String {
     if let Some(h) = harness {
         return h.to_string();
     }
@@ -304,7 +309,7 @@ async fn runs_harness(app: &App, node: &str, harness: Option<&str>, preset: Opti
 }
 
 /// The name a session started with none gets on `node`: `<harness>-<n>`, past every name the node's sessions have had.
-async fn next_tab(app: &App, tenant: &str, node: &str, harness: &str) -> anyhow::Result<String> {
+pub(crate) async fn next_tab(app: &App, tenant: &str, node: &str, harness: &str) -> anyhow::Result<String> {
     let tabs: Vec<(String,)> =
         sqlx::query_as("SELECT DISTINCT tab FROM session_names WHERE tenant = ? AND node = ? AND tab LIKE ?")
             .bind(tenant)
