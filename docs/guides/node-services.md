@@ -142,14 +142,13 @@ logs that a release is out, even with `mode: auto`.
 Releases are tagged once per set of features, and each one can need a backup or a look at the release notes first.
 Set `mode: notify` on a machine where you want to choose the moment.
 
-**Only signed releases.** With cosign installed, `verify_signature: true` under `update:` makes the node install only a
-release signed by Fleetlayer's release workflow; a refused update leaves the node as it was and shows as a problem in
-its heartbeat ([Install only signed releases](../releasing.md#install-only-signed-releases)).
+**Only signed releases.** The node installs only a release signed by Fleetlayer's release workflow, and checks the
+signature itself. A refused update leaves the node as it was and shows as a problem in its heartbeat ([Only signed
+releases](../releasing.md#only-signed-releases)).
 
 **Following main.** `channel: main` under `update:` makes the node follow every commit on main that passed CI instead
 of releases: the newest main build at least `min_age_minutes` old (30 by default), never past the commit its control
-control plane runs, so the control plane always goes first. It always checks the main build workflow's signature, so cosign must be
-installed. If the control plane hasn't named its build for a day, or hasn't taken a build that's been out a day, the node says
+control plane runs, so the control plane always goes first. It always checks the main build workflow's signature. If the control plane hasn't named its build for a day, or hasn't taken a build that's been out a day, the node says
 so in its heartbeat: update the control plane, and its nodes follow. Each build the node updates itself to (on either channel)
 is on trial for ten minutes: if it hasn't linked to its control plane by then, a plugin that ran on the build before
 never ran on it (or is broken at the end), or it crashes three times (even before it reads node.yaml), the node goes back to the build

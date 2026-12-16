@@ -51,9 +51,8 @@ The macOS binaries are signed with a Developer ID and notarised by Apple; `codes
 ## Self-update is on by default
 
 A node the installer put in place checks for a new release every 6 hours and installs it by itself, after checking
-it against `SHA256SUMS`. By default it trusts the GitHub release as published; with cosign installed,
-`update: {verify_signature: true}` makes it install only releases signed by Fleetlayer's release workflow
-([Install only signed releases](releasing.md#install-only-signed-releases)). To choose the moment yourself, in each machine's `~/.config/fleetlayer/node.yaml`:
+its Sigstore signature and its `SHA256SUMS`. It installs only releases signed by Fleetlayer's release workflow, and
+needs no cosign for that ([Only signed releases](releasing.md#only-signed-releases)). To choose the moment yourself, in each machine's `~/.config/fleetlayer/node.yaml`:
 
 ```yaml
 update:
