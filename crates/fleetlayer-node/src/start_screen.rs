@@ -14,11 +14,29 @@ pub const JOIN_WITHIN: Duration = Duration::from_secs(10 * 60);
 pub fn join_later(node: &std::sync::Arc<crate::Node>, manager: &str, address: &str, id: &str, name: &str) {
     let (node, manager, pane, id, name) =
         (node.clone(), manager.to_string(), ext::unnamed_session_id(address), id.to_string(), name.to_string());
+    opening().insert(pane.clone(), id.clone());
     tokio::spawn(async move {
-        if join_when_listed(&node.registry, &manager, &pane, &id, JOIN_WITHIN).await {
+        let joined = join_when_listed(&node.registry, &manager, &pane, &id, JOIN_WITHIN).await;
+        opening().remove(&pane);
+        if joined {
             node.registry.alias(&name, &id, &format!("start:{manager}"));
         }
     });
+}
+
+/// Each pane waiting to join the session its start made through its harness plugin (`@<address>` to the session's
+/// ID), while it waits.
+fn opening() -> std::sync::MutexGuard<'static, std::collections::HashMap<String, String>> {
+    static OPENING: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+        std::sync::OnceLock::new();
+    OPENING.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The session a start made for the pane `unnamed` (`@<address>`), while the pane hasn't joined it: closing the pane
+/// then lets go of that session too. A Codex start that stopped on a screen before its TUI opened the thread left the
+/// thread loaded in Codex's daemon, listed as an idle session with no tab after its pane was closed (sc-13257).
+pub fn opened_for(unnamed: &str) -> Option<String> {
+    opening().get(unnamed).cloned()
 }
 
 /// Join the pane `unnamed` (its session manager's `@<address>`) to session `id` once its harness plugin lists it, as a
@@ -95,6 +113,15 @@ mod tests {
         .unwrap();
         r.replace("codex", crate::sessions::Role::Harness, vec![thread]).await;
         assert_eq!(super::on_screen(&r, Some("01a26768"), "w5:pBS").await, "01a26768");
+    }
+
+    /// A pane still waiting to join names the session its start made, so closing the pane lets go of it (sc-13257).
+    #[test]
+    fn a_pane_waiting_to_join_names_the_session_its_start_made() {
+        super::opening().insert("@w9:pX".into(), "t-1".into());
+        assert_eq!(super::opened_for("@w9:pX").as_deref(), Some("t-1"));
+        assert_eq!(super::opened_for("@w9:pY"), None);
+        super::opening().remove("@w9:pX");
     }
 
     /// The pane of a resume its harness plugin listed late joins the plugin's session once it's listed: one row, not
