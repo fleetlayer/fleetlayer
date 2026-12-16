@@ -1632,7 +1632,8 @@ impl Handler for FromNode {
                 crate::room::check(app, tenant, &format!("{caller}@{}", self.node), &self.node).await?;
                 Ok(json!({}))
             }
-            l::method::FLEET => answer(&crate::fleet_view::for_node(app, tenant, &self.node, p).await?),
+            // Already a Value: answered as it is, not copied once more (sc-13078).
+            l::method::FLEET => crate::fleet_view::for_node(app, tenant, &self.node, p).await,
             l::method::ME => {
                 let req: l::MeRequest = params(p)?;
                 answer(&crate::me::answer(app, tenant, &self.node, &req.caller).await?)

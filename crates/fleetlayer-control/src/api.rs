@@ -443,6 +443,11 @@ pub async fn fleet(app: &App, tenant: &str) -> anyhow::Result<Value> {
 /// The fleet, with each session's latest summary when `summaries` is set: shared by every caller until it changes
 /// (`fleet_view::whole`, sc-13078).
 pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Result<Value> {
+    Ok(std::sync::Arc::unwrap_or_clone(fleet_shared(app, tenant, summaries).await?))
+}
+
+/// [`fleet_with`] as it's shared, for a reader that only reads it (a node's view) and so needn't copy it.
+pub async fn fleet_shared(app: &App, tenant: &str, summaries: bool) -> anyhow::Result<std::sync::Arc<Value>> {
     crate::fleet_view::whole(app, tenant, summaries, || fleet_fresh(app, tenant, summaries)).await
 }
 
