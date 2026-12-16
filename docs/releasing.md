@@ -58,24 +58,29 @@ up to date at each check and cloned again if it can't be. Each node checks at it
 minutes, backing off, and once checks have failed for a whole interval it's a problem in the node's heartbeat, so a node
 falling behind is heard about.
 
-### Install only signed releases
+### Only signed releases
 
-With [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) on the machine, a node can also refuse any
-release whose `SHA256SUMS` doesn't carry the release workflow's signature for its tag ([Check a
-release](#check-a-release)):
-
-```yaml
-update:
-  verify_signature: true
-  cosign: /usr/local/bin/cosign   # optional: else it's looked for on PATH, ~/.local/bin, /usr/local/bin, /opt/homebrew/bin
-```
+A node installs only a release whose `SHA256SUMS` carries the release workflow's Sigstore signature for its tag
+([Check a release](#check-a-release)). It checks the signature itself, so there's nothing to install or set up. The
+check is the one `cosign verify-blob` makes. The certificate must chain to Sigstore's root, and the signature must
+be in Sigstore's public log. The certificate must also name `release.yml` at the release's tag, run in Fleetlayer's
+repository by a tag push. A main build's signature must name `main-build.yml` on main.
 
 The node checks the signature before it downloads the tarball, so a refused update changes nothing: the node keeps
 running the version it has and tries again at its next check. It says so in its log, and as a problem in its heartbeat
-and its status on the fleet (the dashboard shows it), so a missing signature or a missing cosign (or one that isn't
-executable) raises the node's alert instead of quietly leaving it behind; installing cosign clears it at the next
-check. It's off by default. Releases before v0.4.28 have no signature, so a node
-with the check on won't install them.
+and its status on the fleet (the dashboard shows it), so a missing or wrong signature raises the node's alert instead
+of quietly leaving it behind. Releases before v0.4.28 have no signature, so a node won't update itself to them.
+
+Sigstore's keys come from its [TUF repository](https://tuf-repo-cdn.sigstore.dev), cached in
+`~/.local/state/fleetlayer/sigstore-tuf/`, so a key Sigstore rotates reaches the node without a new release. When the
+repository can't be reached, the node uses the copy built into its binary.
+
+To install releases without the check (your own fork's, say), turn it off. A node following main always checks:
+
+```yaml
+update:
+  verify_signature: false
+```
 
 ## Which build is running
 
@@ -197,7 +202,7 @@ gh attestation verify oci://ghcr.io/fleetlayer/fleetlayer-control@sha256:… --r
 With `cosign` on the path, the installer checks the `SHA256SUMS` signature itself, and refuses any release after
 v0.4.27 whose signature is missing or doesn't match; v0.4.27 and older were released before signing began, and
 install on their checksum alone, with a note. The node's
-own updates check it too when you turn that on ([Install only signed releases](#install-only-signed-releases)).
+own updates always check it, without cosign ([Only signed releases](#only-signed-releases)).
 
 On a Mac, also check the signature of the installed binaries:
 

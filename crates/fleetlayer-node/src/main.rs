@@ -63,6 +63,7 @@ mod pq;
 mod pr_check;
 mod projects;
 mod readings;
+mod release_sig;
 mod replies;
 mod restart;
 mod restart_needed;
