@@ -175,8 +175,9 @@ private fun LazyListScope.todoRows(group: String, items: List<TodoItem>, open: (
                 Modifier.weight(1f).padding(vertical = Measure.rowPadding(false)),
                 verticalArrangement = Arrangement.spacedBy(Measure.lineGap(false)),
             ) {
-                // A usage-limit item's time in the phone's own clock, and the account that would pay (sc-13059).
-                Txt(item.limits?.let { limitsTitle(it) } ?: item.title, Measure.name(false), maxLines = 2)
+                // A usage-limit item's time in the phone's own clock, and the account that would pay (sc-13059). Its
+                // sentence ends with how many sessions wait, which a narrow phone cut at two lines: it gets three.
+                Txt(item.limits?.let { limitsTitle(it) } ?: item.title, Measure.name(false), maxLines = if (item.limits != null) 3 else 2)
                 // Who asked, and at the end of the line how long ago (Nathan, 10 Dec, as on the dashboard): the name gives
                 // way first, so the age is never cut.
                 // The account that would pay wraps rather than end in "Extra usage…", which says nothing (sc-13059).
