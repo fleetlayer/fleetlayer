@@ -139,8 +139,8 @@ pub(super) async fn say_into(
                         "left",
                         "left_unchecked",
                         format!(
-                            "Only part of this message is in {name}'s input line. Send anyway sends that part, or \
-                             Delete gives it up."
+                            "Only part of this message reached {name}'s input line. Send anyway sends just that \
+                             part. Delete drops the message, and Clear empties the line."
                         ),
                     );
                 } else {
@@ -154,8 +154,9 @@ pub(super) async fn say_into(
                     "left",
                     "left_unchecked",
                     format!(
-                        "This message is in {name}'s input line as a pasted block Fleetlayer can't check. Send anyway \
-                         sends it as it is, or Delete gives it up."
+                        "This message is in {name}'s input line as a pasted block, so Fleetlayer can't tell whether \
+                         all of it is there. Send anyway sends the block as it is. Delete drops the message, and \
+                         Clear empties the line."
                     ),
                 );
             }

@@ -1826,7 +1826,7 @@ const CLEAR_PRESSES: usize = 40;
 /// Empty Claude Code's input line with ctrl+u, reading it back after each press: true once it reads empty. Each press
 /// takes the text before the cursor on its line, a paste's pill included, or the line break before it; it never
 /// stops the agent, idle or working (Claude Code 2.1.348; ctrl+l, its `chat:clearInput`, left the line as it was
-/// there, and ctrl+c stops a working agent, sc-13270). It stops early when two presses in a row change nothing.
+/// there, and ctrl+c stops a working agent, sc-13270). It stops early when two presses in a row change nothing, or when the line grows (someone typing there).
 pub(crate) async fn press_clear(peer: &fleetlayer_plugin::Peer, session: &Session) -> Result<bool, RpcError> {
     let keys = ext::SessionKeys {
         session_id: session.manager_session_id().to_string(),
@@ -1839,6 +1839,10 @@ pub(crate) async fn press_clear(peer: &fleetlayer_plugin::Peer, session: &Sessio
         let Some(line) = input_line(&screen(peer, session.manager_session_id(), true).await?) else { return Ok(false) };
         if line.is_empty() {
             return Ok(true);
+        }
+        // Longer than before: someone is typing at the terminal, and what they type isn't ours to take.
+        if last.as_ref().is_some_and(|l: &String| line.chars().count() > l.chars().count()) {
+            return Ok(false);
         }
         // Twice unchanged: the key does nothing here (a slow terminal gets one more look).
         still = if last.as_ref() == Some(&line) { still + 1 } else { 0 };
@@ -4639,6 +4643,12 @@ pub(crate) mod live_tests {
         let (node, fake, peer, s) = setup(Status::Idle, None, &[idle("❯ stuck")]).await;
         assert_eq!(clear_input(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
         assert_eq!(keys(&fake).len(), 3);
+
+        // The line grows between presses: someone is typing there, so it stops.
+        let (node, fake, peer, s) =
+            setup(Status::Idle, None, &[idle("❯ one\n  two"), idle("❯ one"), idle("❯ one and more")]).await;
+        assert_eq!(clear_input(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
+        assert_eq!(keys(&fake).len(), 2);
 
         // At a prompt or a menu: nothing pressed.
         for (status, screen) in [(Status::Blocked, idle("❯ x")), (Status::Idle, format!("{}{DIALOG}", idle("❯ x")))]
