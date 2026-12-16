@@ -151,9 +151,8 @@ node leaves that alone.
   once its sessions have moved off. The version starts at the clock in milliseconds. A rotator's own coordinator
   holding `coordinator.lock` is asked to shut down, and a `claude.coordinator` reading says who holds it.
 - The node half chooses the account each Claude session starts on (its `accounts` role,
-  `_fleetlayer.dev/harness/account`): of the accounts whose token works, that aren't held back (being removed, or the
-  overflow account while another has room) and aren't spent (5-hour window at 90%, week at 98%), the one with the
-  least of its week used, counting each model's own week; one with no reading yet only after every one with a reading.
+  `_fleetlayer.dev/harness/account`): of the accounts whose token works, that aren't being removed and aren't spent
+  (5-hour window at 90%, week at 98%), the one with the least of its week used, counting each model's own week; one with no reading yet only after every one with a reading.
   The answer is `CLAUDE_SECURESTORAGE_CONFIG_DIR` set to its slot (empty for Claude Code's own sign-in), and nothing
   else: the session's config, transcripts and settings stay in `~/.claude`, so it resumes on any account. Asked with
   `limited: true` (the session shows the usage-limit menu), it first counts the session's account spent, as the
@@ -165,8 +164,8 @@ node leaves that alone.
   stale. When the time is within an hour of one of the account's windows' reset times, the menu is the account's, and
   the account counts spent. When it matches none of them and a fresh reading has room, another account drew the menu
   (the session was moved since it showed). The session's account isn't counted spent then. The session moves to the
-  account with the most room, which may be its own, and never to the account whose window resets then. The overflow
-  account stays held back either way.
+  account with the most room, which may be its own, and never to the account whose window resets then. Past its own
+  limit, the overflow account has room only for the sessions it's open to.
 - It needs the rotator 0.10.2 or later, the first that knows this coordinator by its name (`GET /hello` answers
   `fleetlayer-ai-auth`) and leaves it alone; from 0.7.7 the rotator also hides Sign in, Add and Remove.
 - The hub polls each signed-in account's usage every five minutes and publishes it as `claude.usage` with

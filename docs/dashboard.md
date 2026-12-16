@@ -29,7 +29,9 @@ own address as before:
 
 - **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
   offline machine, a failing plugin), then four numbers (machines online, sessions, what's waiting on you, problems),
-  every machine with its nodes, sessions and plugins, the newest events and the sessions working now. A machine the
+  every machine with its nodes, sessions and plugins, the newest events and the sessions working now. While sessions
+  wait for usage, a line says when it's back and how many are waiting ([When every account is
+  spent](usage.md#when-every-account-is-spent)). A machine the
   [machines plugin](plugins/machines.md) rented carries a purple **rented** pill (its profile, type and place on
   hover); one it paused to a snapshot shows as paused, not offline, and isn't a problem.
   Before your first computer joins, Overview, Sessions and Machines show only the line that installs Fleetlayer on one,
@@ -99,7 +101,7 @@ own address as before:
   desk, from where each question's agent said it can be done and what it needs (Touch ID, 1Password, a passkey, the
   browser; the item marks it), read from its words when the agent didn't say, as the phone reads it. Approvals and
   stopped sessions can be answered anywhere. 1Password and passkeys don't mean the desk. On
-  a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. Type in the filter box above the list (`/` jumps to it, Esc clears it) to narrow it to what has every word you typed, in its title, who asked, or any of its questions and options; the open item stays open while it still matches. **Done** beside Waiting lists what you've answered, done, decided or dismissed, newest first, kept for good: each shows what was asked, your answer and when, and a box to follow it up with the agent in your own words (a session that has ended picks up where it left off). The follow-up is sealed to the session's machine where the dashboard can seal; when the session has ended, the dashboard says that resuming sends your note unsealed, so the fleet's server can read it, and resumes only when you press Send again. The filter box looks through Done too. When a machine's questions can't be read (its questions plugin stopped or is restarting, or the machine went quiet), a line above the list names the machine and why, so a missing question is never taken for an answered one; the list then reads "Nothing waiting from your other machines". With nothing waiting, the list's place says "All caught up", how many of your sessions are working (with a link to Sessions) and the last three things you answered, each opening its card to follow up. In the card: pick an option or write your own words
+  a phone it starts on Away from desk. The filter is in the page's address, so a link keeps it. Type in the filter box above the list (`/` jumps to it, Esc clears it) to narrow it to what has every word you typed, in its title, who asked, or any of its questions and options; the open item stays open while it still matches. **Done** beside Waiting lists what you've answered, done, decided or dismissed, newest first, kept for good: each shows what was asked, your answer and when, and a box to follow it up with the agent in your own words (a session that has ended picks up where it left off). Where the dashboard can, the follow-up is encrypted end to end to the session's machine. When the session has ended, resuming it sends your note unencrypted, so the fleet's server can read it: the dashboard says so, and resumes only when you press Send again. The filter box looks through Done too. When a machine's questions can't be read (its questions plugin stopped or is restarting, or the machine went quiet), a line above the list names the machine and why, so a missing question is never taken for an answered one; the list then reads "Nothing waiting from your other machines". With nothing waiting, the list's place says "All caught up", how many of your sessions are working (with a link to Sessions) and the last three things you answered, each opening its card to follow up. In the card: pick an option or write your own words
   (Enter sends, Shift+Enter starts a new line), or Approve and Deny. Every item has a box for anything else you want to tell
   its agent: a question's words are its answer, a prompt's go as "what to do instead", and under a request they go to
   the session that asked as a message it reads next. A step for you to do (`fleetlayer ask --done`) shows its steps
@@ -108,7 +110,8 @@ own address as before:
   ones leave the list and the next one below opens. Your place stays put: coming back to the tab, a live update or one
   answered elsewhere never jumps you back to the first, and what you've typed stays in its box. An answer you're typing
   is kept in this browser as you type (for a week since you last typed in it), so it's back after a reload and carries into a new version of the same question.
-  If the agent withdraws the question while you're typing, the card stays with your words and says so, even after a
+  While you type, the agent can't withdraw or replace the question unless it insists
+  ([questions plugin](plugins/questions.md#what-you-answered)). If it does, the card stays with your words and says so, even after a
   reload: send them to the session as a message, copy them, or discard them. A session's page shows its questions at the end of its conversation
   too, and Sessions marks a session that has one. `/questions` and `/approvals` lead here.
 
@@ -128,9 +131,10 @@ own address as before:
 - **What you answered** stays on Needs you after it leaves the list: every question, task, prompt and approval you
   dealt with, newest first, searchable, with a box under each to send that session a follow-up (an ended one is
   resumed with it). See [What you answered](plugins/questions.md#what-you-answered).
-- **Sessions**: every running session, grouped by whether it needs you, is working, idle or finished. A
-  session needs you when it's stopped on a prompt, or when it has finished its turn and waits on a
-  question it asked you. Each row shows who started it, its model (its harness until it says one) and its latest one-line summary, its usage tier, and "Saving usage" while the tiers hold it back
+- **Sessions**: every running session, grouped by whether it needs you, is working, is out of usage, is idle or has
+  finished. A session needs you when it's stopped on a prompt, or when it has finished its turn and waits on a
+  question it asked you. One stopped at its account's usage limit is "Out of usage" and never needs you; Overview's
+  line on when usage is back shows here too. Each row shows who started it, its model (its harness until it says one) and its latest one-line summary, its usage tier, and "Saving usage" while the tiers hold it back
   ([Pausing](usage.md#pausing-optional-sessions); the tier and why are on hover); filter by node, or by session manager from the Managers page. On machines with `projects:` in their node.yaml,
   sessions show under their project's heading instead, in those machines' order, waiting ones first in each, with
   **By state** for the grouping above ([Group sessions by project](guides/project-groups.md)). **Sessions | Models**

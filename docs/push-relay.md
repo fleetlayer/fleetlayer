@@ -11,8 +11,8 @@ it a readable notification:
 - **The handle is the permission.** There are no sender accounts. Whoever holds a handle can send encrypted pushes to
   that one phone and do nothing else. The relay keeps only the handle's hash.
 
-The phone apps use the public relay at push.fleetlayer.ai. You only run your own if you build and sign the apps
-yourself.
+The iPhone app uses the public relay at push.fleetlayer.ai. The Android app has no push notifications yet. The relay
+already takes Google's pushes for when it does. You only run your own relay if you build and sign the apps yourself.
 
 ## What the phone opens
 
