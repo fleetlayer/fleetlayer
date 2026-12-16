@@ -24,8 +24,8 @@ pub async fn for_node(app: &App, tenant: &str, node: &str, p: Value) -> Result<V
     let summaries = !forms && p.get("summaries").and_then(Value::as_bool).unwrap_or(true);
     let unless = p.get("unless").and_then(Value::as_str).map(str::to_string);
     let wait = Duration::from_secs(p.get("wait").and_then(Value::as_u64).unwrap_or(0).min(MAX_WAIT_S));
-    // Only waiting requests share a view: one asked once gets it fresh.
-    let share = !wait.is_zero();
+    // Waiting requests share a view; so does one asked once, outside this crate's unit tests (`Cache::sharing`).
+    let share = !wait.is_zero() || app.links.fleet_views.sharing();
     when_changed(app, unless.as_deref(), wait, || view(app, tenant, node, summaries, forms, share)).await
 }
 
@@ -172,8 +172,61 @@ const SHARED_FOR: Duration = Duration::from_secs(1);
 /// Every session's terminal waits on its questions' view (`fleetlayer ask pending --follow`), so each change woke
 /// dozens of requests that each made the same view again: the whole fleet, an access decision per session, a digest.
 /// That kept a core busy on a fleet of 40 sessions (sc-13078). Now the first makes it and the rest share it.
-#[derive(Default)]
-pub struct Cache(std::sync::Mutex<HashMap<ViewKey, Shared>>);
+///
+/// Requests asked once share it too, and every caller of [`crate::api::fleet_with`] shares the whole fleet it's made
+/// from ([`whole`]): after #632 the plane still spent half a core making it, for plugins, key lookups and each node's
+/// view in turn, parsing every session, reading and room from the database each time (sc-13078, profiled on the
+/// fleet). A change that matters moves `fleet_changed`; anything else is at most [`SHARED_FOR`] old.
+pub struct Cache {
+    views: std::sync::Mutex<HashMap<ViewKey, Shared>>,
+    wholes: std::sync::Mutex<HashMap<(String, bool), Shared>>,
+    /// Off in this crate's unit tests, which write to the database directly and read the fleet straight after
+    /// without a `fleet_touched`; on everywhere else, the end-to-end tests included. Waiting requests share either way.
+    sharing: std::sync::atomic::AtomicBool,
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self { views: Default::default(), wholes: Default::default(), sharing: (!cfg!(test)).into() }
+    }
+}
+
+impl Cache {
+    pub fn sharing(&self) -> bool {
+        self.sharing.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub fn share_for_test(&self) {
+        self.sharing.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The whole fleet for `tenant` ([`crate::api::fleet_with`]), shared until `fleet_changed` moves or it's
+/// [`SHARED_FOR`] old.
+pub async fn whole<F, Fut>(app: &App, tenant: &str, summaries: bool, make: F) -> anyhow::Result<Value>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Value>>,
+{
+    let cache = &app.links.fleet_views;
+    if !cache.sharing() {
+        return make().await;
+    }
+    let key = (tenant.to_string(), summaries);
+    let generation = *app.links.fleet_changed.borrow();
+    {
+        let m = cache.wholes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, _, v)) = m.get(&key).filter(|(g, at, _)| *g == generation && at.elapsed() < SHARED_FOR) {
+            return Ok(v.clone());
+        }
+    }
+    let v = make().await?;
+    let mut m = cache.wholes.lock().unwrap_or_else(|e| e.into_inner());
+    m.retain(|_, (_, at, _)| at.elapsed() < SHARED_FOR);
+    m.insert(key, (generation, tokio::time::Instant::now(), v.clone()));
+    Ok(v)
+}
 
 /// Tenant, node, `summaries`, `forms`.
 type ViewKey = (String, String, bool, bool);
@@ -197,12 +250,12 @@ async fn view(
     let shared = |m: &HashMap<ViewKey, Shared>| {
         m.get(&key).filter(|(g, at, _)| *g == generation && at.elapsed() < SHARED_FOR).map(|(_, _, v)| v.clone())
     };
-    if let Some(v) = shared(&app.links.fleet_views.0.lock().unwrap_or_else(|e| e.into_inner())) {
+    if let Some(v) = shared(&app.links.fleet_views.views.lock().unwrap_or_else(|e| e.into_inner())) {
         return Ok(v);
     }
     // A decision per session, on one view of the policy and directory (sc-11652).
     let v = crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await?;
-    let mut m = app.links.fleet_views.0.lock().unwrap_or_else(|e| e.into_inner());
+    let mut m = app.links.fleet_views.views.lock().unwrap_or_else(|e| e.into_inner());
     // Views of nodes that stopped asking go once they're stale.
     m.retain(|_, (_, at, _)| at.elapsed() < SHARED_FOR);
     m.insert(key, (generation, tokio::time::Instant::now(), v.clone()));
@@ -381,5 +434,35 @@ mod tests {
         // The fleet changed: made again.
         app.links.fleet_touched();
         assert_eq!(ids(&view(&app, t, "laptop", false, false, true).await.unwrap()), 2);
+    }
+
+    /// On the plane, every caller shares the whole fleet until it changes, and nodes asking once share their view
+    /// (sc-13078: half a core went on making it again for each).
+    #[tokio::test]
+    async fn every_caller_shares_the_whole_fleet_until_it_changes() {
+        let app = crate::notifications::tests::app().await;
+        app.links.fleet_views.share_for_test();
+        let t = crate::db::DEFAULT_TENANT;
+        let put = |id: &'static str| {
+            let app = app.clone();
+            async move {
+                let s = json!({"sessionId": id, "status": "working", "meta": {"tab": id}});
+                crate::db::upsert_session(&app.db, t, "laptop", &s).await.unwrap();
+            }
+        };
+        let ids = |v: &Value| v["sessions"].as_array().unwrap().len();
+        put("a").await;
+        assert_eq!(ids(&crate::api::fleet_with(&app, t, true).await.unwrap()), 1);
+        put("b").await;
+        assert_eq!(ids(&crate::api::fleet_with(&app, t, true).await.unwrap()), 1, "shared");
+        assert_eq!(ids(&crate::api::fleet_with(&app, t, false).await.unwrap()), 2, "without summaries: its own");
+        let once = for_node(&app, t, "laptop", json!({"summaries": true})).await.unwrap();
+        assert_eq!(ids(&once), 1, "a node asking once is made from the shared fleet");
+        app.links.fleet_touched();
+        assert_eq!(ids(&crate::api::fleet_with(&app, t, true).await.unwrap()), 2, "changed: made again");
+        // And at most a second old without a signal.
+        put("c").await;
+        tokio::time::sleep(SHARED_FOR + Duration::from_millis(50)).await;
+        assert_eq!(ids(&crate::api::fleet_with(&app, t, true).await.unwrap()), 3);
     }
 }
