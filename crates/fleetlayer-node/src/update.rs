@@ -74,6 +74,7 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer-claude-code",
     "fleetlayer-harness",
     "fleetlayer-acp",
+    "fleetlayer-inbox",
     "fleetlayer-summaries",
     "fleetlayer-file-sync",
     "fleetlayer-ai-auth",

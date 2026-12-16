@@ -601,7 +601,7 @@ async fn release(node: &Node, session: &Session) -> Result<bool, RpcError> {
 }
 
 /// The session's harness plugin and its role, when it speaks for the session's agent.
-async fn harness_of(node: &Node, session: &Session) -> Option<(fleetlayer_plugin::Peer, ext::HarnessRole)> {
+pub(crate) async fn harness_of(node: &Node, session: &Session) -> Option<(fleetlayer_plugin::Peer, ext::HarnessRole)> {
     let plugin = node.plugin(session.harness_plugin.as_deref()?)?;
     let role = plugin.roles().await.harness?;
     let harness = session.meta.harness.as_deref();

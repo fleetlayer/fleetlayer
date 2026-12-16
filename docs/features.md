@@ -77,6 +77,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Search everything your agents said, across every machine](guides/day-to-day.md#5-search-what-your-agents-did); a machine whose search index breaks rebuilds it by itself
 - [Watches: your session hears once when something happens](events.md)
 - [Any ACP agent (the Antigravity CLI, Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)
+- [An agent with no terminal, such as a hosted assistant with a shell, as a session that reads its own messages](plugins/inbox.md)
 
 ### Events from outside
 

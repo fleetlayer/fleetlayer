@@ -14,6 +14,7 @@ mod admin;
 mod ask;
 mod ask_hook;
 mod ask_pending;
+mod inbox;
 mod browser_upload;
 mod caller;
 #[cfg(test)]
@@ -405,6 +406,9 @@ enum Command {
     /// Ask the person something without stopping: the question shows on this session in their apps, the answer
     /// comes back as a message (`fleetlayer ask "Ship it today?"`, `--option` for choices; `status`, `cancel`).
     Ask(ask::AskArgs),
+    /// What reached this session, for an agent that reads its own messages (a session of the inbox plugin):
+    /// `--follow` prints each new one as it arrives; `inbox report working|idle` says how it is.
+    Inbox(inbox::InboxArgs),
     /// Whether the person is at their desk, on their phone, away or asleep: check before background work nobody may
     /// read, and record it when they tell you they're going out (`set away --for 1h --note lunch`).
     Presence(presence::PresenceArgs),
@@ -2552,6 +2556,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         let Command::Ask(args) = cli.command else { unreachable!() };
         return ask::run(&socket, args, cli.json).await;
     }
+    if let Command::Inbox(_) = &cli.command {
+        let Command::Inbox(args) = cli.command else { unreachable!() };
+        return inbox::run(&socket, args, cli.json).await;
+    }
     if let Command::Presence(_) = &cli.command {
         let Command::Presence(args) = cli.command else { unreachable!() };
         return presence::run(&socket, args, cli.json).await;
@@ -3374,6 +3382,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         | Command::Presence(_)
         | Command::Todo { .. }
         | Command::Ask(_)
+        | Command::Inbox(_)
         | Command::Machines { .. }
         | Command::Attach { .. }
         | Command::Pages { command: PagesCommand::Push { .. } } => {}
