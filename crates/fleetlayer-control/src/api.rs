@@ -440,8 +440,13 @@ pub async fn fleet(app: &App, tenant: &str) -> anyhow::Result<Value> {
     fleet_with(app, tenant, true).await
 }
 
-/// The fleet, with each session's latest summary when `summaries` is set.
+/// The fleet, with each session's latest summary when `summaries` is set: shared by every caller until it changes
+/// (`fleet_view::whole`, sc-13078).
 pub async fn fleet_with(app: &App, tenant: &str, summaries: bool) -> anyhow::Result<Value> {
+    crate::fleet_view::whole(app, tenant, summaries, || fleet_fresh(app, tenant, summaries)).await
+}
+
+async fn fleet_fresh(app: &App, tenant: &str, summaries: bool) -> anyhow::Result<Value> {
     let online = app.links.online(tenant).await;
     // Each linked node's room (`room.rs`), for nodes whose node.yaml sets `capacity:`.
     let any_limits = app.links.capacity.lock().await.keys().any(|(t, _)| t == tenant)

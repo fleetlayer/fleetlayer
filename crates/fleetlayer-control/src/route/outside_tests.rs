@@ -8,7 +8,7 @@ use super::start::{deliveries, fleet};
 use super::*;
 
 const KIWI_TO_REVIEW: &str =
-    "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: review@home }\n";
+    "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: review@home }\n";
 
 async fn kiwi(app: &App) -> crate::outside_agents::OutsideAgent {
     crate::people::person_add(&app.db, "default", "masha", Some("Masha"), "admin").await.unwrap();
@@ -47,8 +47,8 @@ async fn count(app: &App, sql: &str) -> i64 {
     sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string())).fetch_one(&app.db).await.unwrap()
 }
 
-/// An outside agent's message (sc-12800) is refused until a rule names it, then arrives as outside data under the
-/// title and address from its record.
+/// An outside agent's message (sc-12800) is decided like its person's agents' (sc-8177): refused where the policy
+/// allows nothing, and arriving as outside data, under the title and address from its record, where a rule allows it.
 #[tokio::test]
 async fn an_outside_agents_message_needs_a_rule_and_arrives_as_outside_data() {
     let (app, home) = fleet().await;
@@ -63,15 +63,15 @@ async fn an_outside_agents_message_needs_a_rule_and_arrives_as_outside_data() {
     )
     .await
     .unwrap();
-    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
     let e = crate::outside_agents::send(&app, &kiwi, "review@home", "hi".into(), None).await.unwrap_err();
     assert!(e.message.to_lowercase().contains("kiwi@muse"), "{}", e.message);
-    assert!(deliveries(&home).await.is_empty(), "the default lets it reach nothing");
+    assert!(deliveries(&home).await.is_empty(), "no rule allows it");
 
     crate::authz::store(
         &app.db,
         "default",
-        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: review@home }\n",
+        "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: review@home }\n",
     )
     .await
     .unwrap();
@@ -179,7 +179,7 @@ async fn a_deny_naming_the_outside_agent_refuses_an_answer() {
 async fn an_outside_agents_own_id_never_delivers_twice() {
     let (app, home) = fleet().await;
     let kiwi = kiwi(&app).await;
-    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
     let send_o1 = |text: &'static str| {
         let (app, kiwi) = (app.clone(), kiwi.clone());
         async move { crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", text, Some("o1")).await }
@@ -192,7 +192,7 @@ async fn an_outside_agents_own_id_never_delivers_twice() {
     let e = send_o1("bye").await.unwrap_err();
     assert!(e.contains("another message"), "{e}");
     // A rule taken away: the replay still answers the first ID (it tells the agent nothing new), nothing more is sent.
-    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
     assert_eq!(send_o1("hi").await.unwrap(), id);
     assert_eq!(deliveries(&home).await.len(), 1);
     assert!(crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "x", Some("bad id")).await.is_err());
@@ -337,7 +337,7 @@ async fn a_message_waits_for_its_session_and_is_decided_again() {
     home.asleep.store(true, SeqCst);
     let id2 = crate::door::send(&app, &kiwi, "203.0.113.7", "review@home", "and the band?", None).await.unwrap();
     assert!(crate::outside_waiting::is_waiting(&app.db, &id2).await);
-    crate::authz::store(&app.db, "default", "version: 2\ndefault: allow\nask: []\n").await.unwrap();
+    crate::authz::store(&app.db, "default", "version: 2\ndefault: deny\nask: []\n").await.unwrap();
     home.asleep.store(false, SeqCst);
     let before = deliveries(&home).await.len();
     crate::outside_waiting::round(&app).await.unwrap();

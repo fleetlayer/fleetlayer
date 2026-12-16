@@ -1,0 +1,32 @@
+name: inbox
+summary: Makes an agent that runs outside any terminal, such as a hosted assistant with a shell, a session that reads its own messages.
+kind: plugin
+roles: [harness]
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/inbox
+install: bundled
+command: fleetlayer-inbox
+platforms: [linux, macos]
+min_fleetlayer: 0.4.34
+protocol: 1
+needs: [an agent with a shell that can run a background process]
+grants: []
+config: |
+  plugins:
+    - name: inbox
+      command: fleetlayer-inbox
+      config:
+        sessions:
+          - { id: <uuidgen>, tab: kiwi, cwd: /home/kiwi, harness: muse }
+security: >-
+  The inbox and transcript are files only the node's Unix user can read. The node hands each agent only its own
+  inbox, the session its caller resolves to. Like any session, anything running as that Unix user can claim to be it,
+  so give the agent a machine or a Unix user of its own.
+docs: plugins/inbox
+description: |
+  The agent runs `fleetlayer inbox --follow` in the background and gets each message, event and word from its person
+  as it arrives. It says how it is and what it did with `fleetlayer inbox report`, which the dashboard shows and its
+  transcript keeps. Every other command works as for any session.

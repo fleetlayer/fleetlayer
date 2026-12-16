@@ -53,7 +53,8 @@ pub fn line(s: &Snapshot, now: i64, sessions: &str) -> String {
         let link = format!(r#"<a href="{}">{waiting}</a>"#, esc(sessions));
         let fleet: Option<&Value> = s.usage_trend.as_ref().map(|t| &t["fleets"][&harness]);
         let room = fleet.and_then(|f| f["roomAt"].as_str()).and_then(|t| t.parse::<jiff::Timestamp>().ok());
-        let name = title_of(&harness);
+        // The node names its harness: this is HTML.
+        let name = esc(&title_of(&harness));
         let is = if n == 1 { "is" } else { "are" };
         let words = match room.map(|t| t.as_millisecond()) {
             // An account has room: the node moves them within minutes.
@@ -83,6 +84,7 @@ pub fn line(s: &Snapshot, now: i64, sessions: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_time_in_words_rounds_to_what_matters() {
@@ -93,5 +95,18 @@ mod tests {
         assert_eq!(in_words(now + 61 * 60_000, now), "in 1 hour");
         assert_eq!(in_words(now + 50 * 3_600_000, now), "in 2 days");
         assert_eq!(clock(1_765_800_000_000), "12:00 UTC");
+    }
+
+    #[test]
+    fn a_harness_name_is_escaped() {
+        let prompt = json!({"source": "screen", "kind": "question", "id": "screen-limit-1"});
+        let meta = json!({"tab": "api", "status": "idle", "prompt": prompt, "harness": "<b>x"});
+        let s = Snapshot {
+            sessions: vec![serde_json::from_value(json!({"sessionId": "s1", "node": "laptop", "meta": meta})).unwrap()],
+            ..Default::default()
+        };
+        let o = line(&s, 1_765_000_000_000, "/sessions");
+        assert!(o.contains("&lt;b&gt;x usage"), "{o}");
+        assert!(!o.contains("<b>"), "{o}");
     }
 }

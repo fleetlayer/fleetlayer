@@ -29,6 +29,7 @@ const COMMANDS: &[(usize, &str, &str, bool)] = &[
     (1, "presence", "Whether the person is at their desk, away or asleep", false),
     (1, "todo", "What the person answered on Needs you, here", false),
     (1, "me", "What this session may use from here", false),
+    (1, "inbox", "Read this session's messages, for an agent with no terminal", false),
     (2, "fleet", "Every machine and session in the fleet", true),
     (2, "find", "Find any session, ended ones too", true),
     (2, "pages", "Show a person a page: a report, screenshots, a mock-up", true),

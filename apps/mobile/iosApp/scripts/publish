@@ -14,7 +14,8 @@
 # With --xcode-account it signs and uploads as Xcode's signed-in account instead (Apple's cloud signing), for anyone
 # without those. Optional:
 #   SENTRY_DSN          where the build's crash reports go (CrashReports.kt). Unset: the build sends none.
-#   SENTRY_AUTH_TOKEN   with SENTRY_ORG and SENTRY_PROJECT, uploads the archive's debug symbols to Sentry.
+#   SENTRY_AUTH_TOKEN   with SENTRY_ORG and SENTRY_PROJECT, sends the build's debug symbols to Sentry (project.yml's
+#                       last build phase, which every build of the app runs).
 #   JAVA_HOME           a JDK 17 or later, for the shared Kotlin's build.
 set -euo pipefail
 xcode_account=false
@@ -94,9 +95,6 @@ xcodebuild archive -project FleetlayerNext.xcodeproj -scheme Fleetlayer -configu
   DEVELOPMENT_TEAM="$DEVELOPMENT_TEAM" "${signing[@]}" \
   APP_ID="$app_id" INFOPLIST_KEY_CFBundleDisplayName=Fleetlayer \
   CURRENT_PROJECT_VERSION="$build" SENTRY_DSN="${SENTRY_DSN:-}"
-if [ -n "${SENTRY_AUTH_TOKEN:-}" ]; then
-  sentry-cli debug-files upload --include-sources "$archive/dSYMs"
-fi
 cat >"$out/export.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

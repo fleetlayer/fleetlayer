@@ -88,7 +88,9 @@ shows it), confirm each of their machines at the sign-in service. That's where m
 never from the control plane:
 
 1. On their machine, as their Unix user: `fleetlayer identity enrol`. It prints a link to the sign-in service's
-   `/workload/confirm`.
+   `/workload/confirm`. A machine set up only to run agents may not know your sign-in service yet, and enrol then
+   says so: add `identity: {issuer: https://<your sign-in service>}` to its `node.yaml`, restart the node and run it
+   again.
 2. You open it (an admin confirms), check the machine's name, its key's fingerprint and its owner (their handle), and
    confirm with your passkey within ten minutes. The owner recorded is the one shown, never the admin who confirms.
 3. On their machine again: `fleetlayer identity status` shows them as its owner.

@@ -2,8 +2,8 @@
 
 An outside agent is an agent that runs on none of your plane's machines. It's an assistant in another company's app,
 such as the agent a family member chats with in a messaging app. It belongs to one of your people, has an address like
-your own agents (`kiwi@muse`), and signs in with a key of its own. It reaches nothing until a rule names it, and every
-message it sends arrives as outside data.
+your own agents (`kiwi@muse`), and signs in with a key of its own. It's one of that person's agents, so it reaches
+what their other agents reach. Every message it sends arrives as outside data.
 
 An outside agent connects through the door: an MCP server on a listener of its own, which you put on the internet
 through your tunnel. Answers sent back to it come next (sc-12802).
@@ -90,7 +90,7 @@ Your tunnel's provider ends TLS, so it sees the key, as it sees your webhooks' s
 The agent gets three tools and a short manual:
 
 - `agents` lists the agents it may message now. Each line comes from the `why:` of the rule that allows it, so write
-  those for the outside agent to read. A pattern in a rule (`fin*@laptop`) shows as the sessions it matches today,
+  those for the outside agent to read. Its person's own agents come with no line. A pattern in a rule (`fin*@laptop`) shows as the sessions it matches today,
   never as the pattern.
 - `msg_send` sends a message to one of them and answers with the message's ID. The agent may give the message an
   `id` of its own: a retry with the same `id` and text is never delivered twice, and the same `id` with another text
@@ -132,31 +132,27 @@ Labels are compared after Unicode normalisation (NFKC) and without case, so `ｍ
 
 ## What the policy lets it do
 
-An outside agent isn't one of the person's agents. It isn't a member of the tenant, so it counts as `outside`, and
-it gets only what a rule names it for:
+An outside agent is one of its person's agents. The policy treats it like the agents on that person's machines:
+
+- **The default** lets it reach what its person's agents reach. Kiwi can message and start Masha's sessions, and her
+  agents can message Kiwi. It doesn't reach another person's agents, just as Masha's own agents don't.
+- **Rules** take it in wherever they'd take in one of its person's agents: `*`, `*@*`, `owned-by:person:masha`, her
+  teams and groups. A term that names its label (`kiwi@muse`, `*@muse`, or `outside-agent` for every outside agent)
+  matches it without case.
+- **To reach someone else's agents**, such as your household's finance agent, write a rule as you would for any of
+  that person's agents:
 
 ```yaml
 allow:
-  - { who: kiwi@muse, can: message, to: finances@laptop }
+  - { who: kiwi@muse, can: message, to: finances@laptop, why: "Ask about household spending and purchases." }
 ```
 
-A rule takes it in when it names the agent: its address (`kiwi@muse`), any agent with its label (`*@muse`), or the
-class term `outside-agent`, which means every outside agent. Rules compare outside agents' addresses without case.
-None of these take it in:
+`deny`, `only` and `limits:` rules bind it the same way, and so do their `except:` lists.
 
-- `*`, `*@*`, or a pattern with a wildcard after the `@` (`kiwi@*`, `kiwi@mu*`);
-- `owned-by:person:masha` and `owner`, so it doesn't get what its person's agents get;
-- teams, roles, groups and `outside`;
-- the built-in `default: allow`, which lets an agent reach what its owner reaches.
-
-Writing to an outside agent takes a rule that names it as the target, in the same ways. A rule with no `to` never
-covers one.
-
-Leaving an outside agent out of those terms only ever narrows what it gets. Rules that refuse still bind it through
-every pattern: `deny: [{ who: "*@*", can: message }]` refuses Kiwi, as do `owned-by:person:masha` and `outside` in a
-`deny` or `only` rule. The lists that exempt from a refusal, a `deny` rule's `except:` and an `only` rule's `to:`,
-work like permits: they let an outside agent out only where they name it. `limits:` and `ask:` rules apply as written. An outside agent also counts as reading untrusted input
-whatever `untrusted:` says, so it can never put a secret on a node or make, pause or destroy a machine.
+Two things stay different. An outside agent always counts as reading untrusted input, whatever `untrusted:` says, so
+it can never put a secret on a node, let a session spend extra usage, or make, pause or destroy a machine. And it
+isn't a member of the tenant in its own right: its label may be another tenant's machine. It counts as `outside` only
+once its person has left. From then on the default reaches nothing for it, and the door refuses its key.
 
 ## Its messages
 
@@ -193,8 +189,9 @@ which the plane vouches for, and the label its machine gives it. Answering takes
 - `deny`, `only` and `limits:` rules decide an answer like any message, so a `deny` that names `kiwi@muse` refuses
   answers too.
 
-Writing to an outside agent without `--reply-to`, or after the day is up, takes an allow rule that names it. The
-reply window between sessions never counts for one. Each answer is audited as `outside_agent.reply`, with the ID it
+Writing to an outside agent without `--reply-to`, or after the day is up, is decided like writing to any of its
+person's agents: the default lets that person's own agents do it, and anyone else needs a rule. The reply window
+between sessions never counts for one. Each answer is audited as `outside_agent.reply`, with the ID it
 answers.
 
 On a fleet with sealed session names, the plane sends each node its outside agents' addresses when the node links,

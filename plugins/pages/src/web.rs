@@ -211,6 +211,35 @@ pub(crate) const FILE_CSP: &str = "sandbox allow-same-origin allow-popups allow-
     style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; media-src 'self'; \
     form-action 'none'; frame-ancestors 'self'; base-uri 'none'";
 
+/// For a video or audio file opened on its own. Safari plays a bare video with its own scripted controls, which a
+/// sandbox without `allow-scripts` stops: a direct link showed a broken-video icon on an iPhone (sc-13250). A media
+/// document holds no markup of the page's (every answer is `nosniff`, and its type comes from its extension), so it's
+/// left unsandboxed and allowed to load nothing but itself.
+pub(crate) const MEDIA_CSP: &str =
+    "default-src 'none'; media-src 'self'; form-action 'none'; frame-ancestors 'self'; base-uri 'none'";
+
+/// Whether a file is played by the browser's own player ([`MEDIA_CSP`]).
+pub(crate) fn is_media(kind: &str) -> bool {
+    kind.starts_with("video/") || kind.starts_with("audio/")
+}
+
+/// Whether a file's address asks for it as a download (`?save`): the Download button under a page's players, so an iPhone
+/// offers to keep it (Download, then Files or Photos), which its inline player never does (sc-13250).
+pub(crate) fn wants_save(query: Option<&str>) -> bool {
+    query.is_some_and(|q| q.split('&').any(|p| p == "save" || p.starts_with("save=")))
+}
+
+/// Send a file as a download named after its last part, kept to characters every browser reads in a header.
+pub(crate) fn save_as(h: &mut HeaderMap, path: &str) {
+    let last = path.rsplit('/').next().unwrap_or_default();
+    let name: String =
+        last.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' }).collect();
+    let name = if name.trim_matches(['.', '_']).is_empty() { "file".to_string() } else { name };
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+}
+
 // ------------------------------------------------------------ assets
 
 /// The pages site's stylesheet: Fleetlayer's faces first (web/fonts.css, at /_/fonts/, which every service serves),
@@ -2304,6 +2333,7 @@ async fn file(
     State(app): Ctx,
     headers: HeaderMap,
     UrlPath((name, folder, rest)): UrlPath<(String, String, String)>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
 ) -> Response {
     let v = match viewer(&app, &headers, &format!("/{name}/{folder}/{rest}")).await {
         Ok(v) => v,
@@ -2330,11 +2360,14 @@ async fn file(
     let mut res = file_body(f, m.len(), &headers, None);
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(FILE_CSP));
+    let csp = if is_media(kind) { MEDIA_CSP } else { FILE_CSP };
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-cache"));
     if kind == "application/octet-stream" {
         h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+    } else if wants_save(query.as_deref()) {
+        save_as(h, &rest);
     }
     res
 }
@@ -2683,6 +2716,45 @@ pub(crate) mod tests {
         assert_eq!(r.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "audio/mpeg");
         assert_eq!(body(r).await, "2345");
+    }
+
+    /// A video or audio file opened on its own plays in the browser's own player, which a sandbox stops in Safari;
+    /// each player on a page has a Download button that sends the same file as a download (sc-13250).
+    #[tokio::test]
+    async fn a_page_s_video_plays_on_its_own_and_saves() {
+        let (app, d) = app();
+        let sid = signed_in(&app).await;
+        let page = d.path().join("2026-11-27-qa");
+        std::fs::write(page.join("index.md"), "# Launch\n\n![The launch](launch-film.mp4)\n").unwrap();
+        std::fs::write(page.join("launch-film.mp4"), b"0123456789").unwrap();
+        let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&sid)).await).await;
+        assert!(
+            b.contains(r#"<a class="btn btn-sm save" href="launch-film.mp4?v="#)
+                && b.contains(r#"&amp;save" download>Download</a>"#),
+            "{b}"
+        );
+        let r = get(&app, "/personal/2026-11-27-qa/launch-film.mp4", Some(&sid)).await;
+        assert_eq!(r.headers()[header::CONTENT_TYPE], "video/mp4");
+        let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        assert_eq!(csp, MEDIA_CSP);
+        assert!(!csp.contains("sandbox") && csp.contains("default-src 'none'"), "{csp}");
+        assert!(r.headers().get(header::CONTENT_DISPOSITION).is_none(), "plays in place");
+        let r = get(&app, "/personal/2026-11-27-qa/launch-film.mp4?v=1&save", Some(&sid)).await;
+        assert_eq!(r.headers()[header::CONTENT_DISPOSITION], r#"attachment; filename="launch-film.mp4""#);
+        // Anything else stays sandboxed, even asked to save.
+        let r = get(&app, "/personal/2026-11-27-qa/img/a.svg?save", Some(&sid)).await;
+        assert!(r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().starts_with("sandbox"));
+    }
+
+    #[test]
+    fn only_a_save_part_asks_for_a_download_and_its_name_is_plain() {
+        assert!(wants_save(Some("save")) && wants_save(Some("v=1&save")) && wants_save(Some("save=1")));
+        assert!(!wants_save(None) && !wants_save(Some("v=save")) && !wants_save(Some("saved")));
+        let mut h = HeaderMap::new();
+        save_as(&mut h, "a/b/\"evil\r\n.mp4");
+        assert_eq!(h[header::CONTENT_DISPOSITION], r#"attachment; filename="_evil__.mp4""#);
+        save_as(&mut h, "dir/..");
+        assert_eq!(h[header::CONTENT_DISPOSITION], r#"attachment; filename="file""#);
     }
 
     #[tokio::test]

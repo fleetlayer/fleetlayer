@@ -81,6 +81,30 @@ targets:
           fi
           cd "$SRCROOT/.."
           ./gradlew --console=plain :shared:embedAndSignAppleFrameworkForXcode
+    postBuildScripts:
+      # Debug symbols to Sentry, so a crash report names functions and lines: every build given SENTRY_AUTH_TOKEN (with
+      # SENTRY_ORG and SENTRY_PROJECT) sends its own, whether it's an archive for the App Store, a build put on a phone
+      # with devicectl or one from Xcode (sc-13245: a phone build's crash couldn't be read once its DerivedData was
+      # gone). One folder holds the app's, the extensions' and the shared Kotlin's, which is linked into the app.
+      # Its environment stays out of the build log, since the token is in it.
+      - name: Send debug symbols to Sentry
+        basedOnDependencyAnalysis: false
+        showEnvVars: false
+        inputFiles:
+          - $(DWARF_DSYM_FOLDER_PATH)/$(DWARF_DSYM_FILE_NAME)/Contents/Resources/DWARF/$(EXECUTABLE_NAME)
+        script: |
+          set -e
+          [ -n "${SENTRY_AUTH_TOKEN:-}" ] || exit 0
+          if [ "$DEBUG_INFORMATION_FORMAT" != dwarf-with-dsym ]; then
+            echo "warning: SENTRY_AUTH_TOKEN is set, but a $CONFIGURATION build makes no dSYM: nothing sent to Sentry"
+            exit 0
+          fi
+          PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+          if ! command -v sentry-cli > /dev/null; then
+            echo "error: SENTRY_AUTH_TOKEN is set, but sentry-cli isn't installed (brew install getsentry/tools/sentry-cli)"
+            exit 1
+          fi
+          sentry-cli debug-files upload --include-sources "$DWARF_DSYM_FOLDER_PATH"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)

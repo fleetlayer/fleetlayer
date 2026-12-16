@@ -175,6 +175,15 @@ the agent's own API, so neither needs a session manager that types:
 a start goes to its `create` and opens no tab, and closing one sends it `session/close`. `withdraw: true` means it keeps
 a session's queue itself, so a person's queued message is taken back out through it.
 
+`inbox: true` means its sessions read what reaches them themselves (the [inbox plugin](plugins/inbox.md)): a delivery
+or a person's words wait in a queue the plugin keeps until the agent reads them with `fleetlayer inbox`. The node
+passes the agent's reads and reports on, for the session the caller resolves to and never one named in the request:
+
+| Request | Params | Result |
+|---|---|---|
+| `_fleetlayer.dev/harness/inbox` | `{sessionId, after?, wait}` | `{items: [{n, at, kind, subkind?, from?, text, body?, untrusted?, id?}], next, missed?}`: the items after `after`, at most 50, waiting up to `wait` seconds (25 at most) when there are none |
+| `_fleetlayer.dev/harness/report` | `{sessionId, status, note?}` | `{}`: the agent's status as it says it, and a note for its transcript |
+
 `interrupt: true` means the plugin stops a running turn through the agent's API (Codex: `turn/interrupt`): the node
 asks it instead of pressing a key, with the same checks (working, no prompt) and the same answers (`stopped` once it
 reads as idle, else `interrupted`), and the session can be stopped with no session manager at all.
@@ -1754,7 +1763,9 @@ Errors, so the sender can say what happened:
 | `-32013` no channel | This plugin has no way in for this session (no socket); the node may try another | (internal) |
 | `-32011` refused | Anything else, with a sentence why | the sentence |
 
-**Nothing is queued or retried**: the sender learns at once and can do the work another way.
+**Nothing is queued or retried**: the sender learns at once and can do the work another way. The one queue is an
+inbox plugin's: a session that reads its own messages takes each one into its inbox, and the plugin refuses a delivery
+when nobody has read the inbox for 10 minutes.
 
 **The node owns delivery order and deduplication.** It claims each `deliveryId` before choosing a plugin and never
 hands the same one over twice. A repeat of one that went in is answered as the first was ("delivered"); a repeat of

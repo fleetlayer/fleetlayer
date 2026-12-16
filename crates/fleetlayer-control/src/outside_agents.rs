@@ -392,6 +392,12 @@ pub async fn remove(db: &Db, tenant: &str, address: &str, by: &str) -> anyhow::R
     Ok(true)
 }
 
+/// Whether `agent`'s person is still one of its tenant's people. Its key opens nothing once they've left.
+pub fn person_present(fleet: &crate::directory::Fleet, agent: &OutsideAgent) -> bool {
+    let handle = agent.owner.strip_prefix("person:");
+    fleet.tenant(&agent.tenant).is_some_and(|t| handle.is_some_and(|h| t.people.contains_key(h)))
+}
+
 /// The outside agent `key` belongs to: its shape and checksum first, then its ID, then its hash compared in constant
 /// time.
 pub async fn for_key(db: &Db, key: &str) -> anyhow::Result<Option<OutsideAgent>> {
@@ -415,7 +421,7 @@ pub async fn for_key(db: &Db, key: &str) -> anyhow::Result<Option<OutsideAgent>>
 pub const OUTSIDE_AGENT_MAX_TEXT: usize = 16 * 1024;
 
 /// A message from outside agent `agent` (sc-12800) to `to` (`<tab>@<node>`), from the door (`crate::door`), with its ID. The
-/// policy decides it like any message, and a permit takes an outside agent in only where it names it. It always
+/// policy decides it like any message, as for one of its person's agents (sc-8177). It always
 /// arrives as outside data, under the agent's address and title from the plane's own record: nothing the agent sends
 /// sets either.
 pub async fn send(

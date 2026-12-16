@@ -57,7 +57,7 @@ agents they limit can't change.
 | The sessions the asker started | `children` in `to` | `to: [children]` |
 | A session on another node than the asker's | `another-machine` in `to` | `to: another-machine` |
 | An agent from outside this tenant | `outside` | |
-| Every [outside agent](outside-agents.md) (only `outside-agent`, a pattern naming its label, or its address take one in) | `outside-agent` | `*@muse`, `kiwi@muse` |
+| Every [outside agent](outside-agents.md). It's one of its person's agents, so the terms for those take it in too | `outside-agent` | `*@muse`, `kiwi@muse` |
 | A peer's agent, as a message's target ([connected fleets](connected-fleets.md#messages-across)) | `<tab>@<node>@<peer>` | `desk@home@acme` |
 
 Rules for messages bind messages to a peer's agents too (`deny` and `only` on `<tab>@<node>@<peer>`), on top of the
