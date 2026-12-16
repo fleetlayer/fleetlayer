@@ -128,7 +128,7 @@ async fn handle(State(app): State<Arc<App>>, req: Request) -> Response {
         None => (StatusCode::PERMANENT_REDIRECT, [(header::LOCATION, format!("/s/{token}/"))]).into_response(),
         Some("") => page(&app, token),
         Some(f) => match percent_decode(f) {
-            Some(f) => file_of(&app, token, &f, req.headers()).await,
+            Some(f) => file_of(&app, token, &f, req.headers(), req.uri().query()).await,
             None => not_found(),
         },
     }
@@ -310,7 +310,7 @@ fn referenced_cached(cfg: &SpaceConfig, folder: &str) -> Option<Arc<BTreeSet<Pat
     Some(set)
 }
 
-async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Response {
+async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap, query: Option<&str>) -> Response {
     // The slot first: nothing below (finding the share, reading what the page refers to) runs past the limit.
     let Ok(permit) = SENDING.try_acquire() else {
         return (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "5")], "busy").into_response();
@@ -352,12 +352,18 @@ async fn file_of(app: &App, token: &str, rest: &str, headers: &HeaderMap) -> Res
     };
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-    let csp = if kind == "application/pdf" { PDF_CSP } else { FILE_CSP };
+    let csp = match kind {
+        "application/pdf" => PDF_CSP,
+        k if web::is_media(k) => web::MEDIA_CSP,
+        _ => FILE_CSP,
+    };
     h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(csp));
     // A PDF's own JavaScript (in the browser's viewer) can read its address, the link included: from a space whose
     // agent reads outside input, a PDF is a download, never opened in the browser.
     if kind == "application/pdf" && cfg.untrusted {
         h.insert(header::CONTENT_DISPOSITION, HeaderValue::from_static("attachment"));
+    } else if web::wants_save(query) {
+        web::save_as(h, rest);
     }
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("SAMEORIGIN"));
     res
@@ -728,6 +734,22 @@ mod tests {
         assert_eq!(body(send(&app, req).await).await, "789");
         let req = Request::get(format!("{at}clip.mp4")).header(header::RANGE, "bytes=20-").body(Body::empty()).unwrap();
         assert_eq!(send(&app, req).await.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+    }
+
+    /// A shared page's video plays on its own (no sandbox: Safari's player needs its scripts) and saves as a download
+    /// (sc-13250).
+    #[tokio::test]
+    async fn a_shared_video_plays_on_its_own_and_saves() {
+        let (app, _d) = app();
+        let at = share(&app, QA);
+        let r = get(&app, &format!("{at}clip.mp4")).await;
+        assert_eq!(r.headers()[header::CONTENT_SECURITY_POLICY], web::MEDIA_CSP);
+        assert!(r.headers().get(header::CONTENT_DISPOSITION).is_none());
+        let r = get(&app, &format!("{at}clip.mp4?save")).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.headers()[header::CONTENT_DISPOSITION], r#"attachment; filename="clip.mp4""#);
+        let r = get(&app, &format!("{at}notes.txt")).await;
+        assert!(r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().starts_with("sandbox"));
     }
 
     #[tokio::test]
