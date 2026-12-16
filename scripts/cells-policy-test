@@ -11,7 +11,7 @@
 set -euo pipefail
 bin=$(realpath "${1:-target/debug/fleetlayer-cells}")
 [ -x "$bin" ] || { echo "cells-policy-test: build fleetlayer-cells first ($bin)" >&2; exit 2; }
-image=${K3S_IMAGE:-rancher/k3s:v1.33.6-k3s1@sha256:d7119ab9e0054692a86a8eda454f2d3370dafc1c3a96b3ace5c5599f0c1e9f15}
+image=${K3S_IMAGE:-mirror.gcr.io/rancher/k3s:v1.33.6-k3s1@sha256:d7119ab9e0054692a86a8eda454f2d3370dafc1c3a96b3ace5c5599f0c1e9f15}
 name=fleetlayer-cells-policy-$$
 work=$(mktemp -d)
 cleanup() {
