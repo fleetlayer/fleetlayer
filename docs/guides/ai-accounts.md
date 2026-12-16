@@ -253,7 +253,7 @@ starts on the account with the most room by those readings, never on one that's 
 gives the agent that account as it opens it (`CLAUDE_SECURESTORAGE_CONFIG_DIR`). A session that meets its account's
 limit anyway and stops on Claude Code's usage-limit menu is moved: the node closes it and resumes it on an account with
 room, telling it to carry on. The move shows as a `session.moved` event on the `session.status` channel, credited to
-the account rotation ([Events](../events.md#session-status-sessionstatus)). The phone app shows the move in the
+the account rotation ([Events](../events.md#session-status-sessionstatus)). The dashboard and the phone app show the move in the
 session's conversation, at the moment it happened. If it can't be resumed after two tries, it stays closed and the node says so on the
 `accounts` channel, with the command that resumes it ([Events](../events.md#sessions-a-move-left-closed-accounts)). A
 session left on the menu until its own account resets carries on there. With no account left with room, sessions

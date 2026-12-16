@@ -113,10 +113,11 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 
 ### Accounts and shared tools
 
-- [Your own Claude accounts on every machine, with each account's usage](guides/ai-accounts.md); every session starts on the account with the most room, and one stopped at its usage limit moves to another by itself
+- [Your own Claude accounts on every machine, with each account's usage](guides/ai-accounts.md); every session starts on the account with the most room, and one stopped at its usage limit moves to another by itself. The dashboard, the phone app and `fleetlayer fleet` show which sessions moved, and when
 - [Codex on your ChatGPT Plus or Pro plan on every machine, from one sign-in that only the hub renews](plugins/ai-auth.md#codex-sign-ins)
 - [Each account's burn rate, when it runs out, and a warning before they all run dry](usage.md)
 - [Optional agents that pause themselves when usage runs low, and carry on after the reset](usage.md#pausing-optional-sessions)
+- [When every account is spent, sessions wait quietly: one line on the dashboard and the phone says when usage is back and how many sessions wait for it, and none of them fills Needs you](usage.md#when-every-account-is-spent)
 - [An overflow account with Claude's extra usage: an ordinary account while it has room, and once every account is spent, the sessions you choose carry on on it](usage.md#an-overflow-account)
 - [A daily cap on what the overflow account spends, which only you can raise](usage.md#a-daily-cap)
 - [An agent handed to Codex (or back) in its own tab when one plan runs low](usage.md#switching-a-session-to-another-agent)
@@ -142,7 +143,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Tag a teammate in a page's chat: they hear about it directly, and the agent never sees it](plugins/pages.md#chat)
 - [People hear of shares and mentions by Slack, email or both, as each of them chooses](guides/working-with-your-team.md#tell-people-by-slack-and-email)
 - [Share one page publicly with a link, from the page](plugins/pages.md#sharing-a-page-with-a-link)
-- [Pages play audio and video in place: a line for each voice sample makes a column of players to compare](plugins/pages.md#indexmd)
+- [Pages play audio and video in place: a line for each voice sample makes a column of players to compare, and each player has a Download button, so your phone can keep the file](plugins/pages.md#indexmd)
 - [Review a page's audio or video with its agent: comment at moments and ranges, and mark places on a paused frame](plugins/pages.md#reviewing-audio-and-video). Each review is a round: the agent marks what it's done, and an earlier round still plays the cut it was about
 - [Agents email you a page, pictures inside, once you've turned it on: a daily report in your inbox](plugins/pages.md#sending-a-page-as-an-email)
 - [Edit a page from the browser or your phone, with its agent told what you changed](plugins/pages.md#editing)

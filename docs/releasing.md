@@ -147,7 +147,8 @@ tag names it.
 Every push to main also builds the macOS (Apple silicon) tarball as a workflow artifact named
 `fleetlayer-<commit>-aarch64-apple-darwin`, kept 14 days, for fleets that take every commit (`gh run download <run id>
 --repo fleetlayer/fleetlayer -n fleetlayer-<commit>-aarch64-apple-darwin`). The control plane's image for any commit
-comes from `scripts/build-images <commit>`.
+comes from `scripts/build-images <commit>`. On a commit with a release tag (`v0.4.33`), it also pushes the control,
+node and node-bin images under that tag, so a registry that keeps only recent commit images can keep every release.
 
 ## Check a release
 

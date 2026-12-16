@@ -141,7 +141,9 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
   hear when it frees up with `fleetlayer watch --session <tab>@<node> --status idle,done,working`, or, if the work
   can't wait, start a session with a similar role (`fleetlayer session start`, briefed, in its own worktree or on
   other files) and leave the waiting one a note (`--queue`) of what you handed off. More: fleetlayer.ai's guide "When
-  an agent is waiting on you".
+  an agent is waiting on you". A refusal that says the session is stopped at its usage limit isn't waiting on anyone:
+  don't pass it on to your person. It carries on by itself once an account has room, and `--queue` leaves your
+  message for then.
 - An answer that says **it may still arrive** (a timeout, a closed connection) means just that. Sending the same
   text to the same session again within ten minutes is safe: it isn't delivered twice. If that answer also says it
   may still arrive, it won't be confirmed: ask the recipient rather than sending again. "Held" means the session is
