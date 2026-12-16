@@ -179,6 +179,8 @@ const SHARED_FOR: Duration = Duration::from_secs(1);
 /// fleet). A change that matters moves `fleet_changed`; anything else is at most [`SHARED_FOR`] old.
 pub struct Cache {
     views: std::sync::Mutex<HashMap<ViewKey, Shared>>,
+    /// Each node's decisions on what it may see ([`Decisions`]).
+    decisions: std::sync::Mutex<Kept>,
     wholes: std::sync::Mutex<HashMap<(String, bool), Shared>>,
     /// Off in this crate's unit tests, which write to the database directly and read the fleet straight after
     /// without a `fleet_touched`; on everywhere else, the end-to-end tests included. Waiting requests share either way.
@@ -187,7 +189,12 @@ pub struct Cache {
 
 impl Default for Cache {
     fn default() -> Self {
-        Self { views: Default::default(), wholes: Default::default(), sharing: (!cfg!(test)).into() }
+        Self {
+            views: Default::default(),
+            wholes: Default::default(),
+            decisions: Default::default(),
+            sharing: (!cfg!(test)).into(),
+        }
     }
 }
 
@@ -281,9 +288,84 @@ async fn access_marker(app: &App, tenant: &str) -> anyhow::Result<String> {
     Ok(format!("{directory}|{policy}"))
 }
 
+/// How long a node's decision to see a session (or a node) is kept for its listings. Who may see what is decided by
+/// the policy and the directory (the access marker: kept decisions go when it moves), by the session's names (its tab
+/// and ID, in the key) and by the clock: an `until:` rule, a share's `until` or a role window's end. Only the clock can
+/// change a decision without changing the marker or the key, so a listing can show a session up to this long after
+/// such a time passes (hosted audit accepted 5 s on sc-13078). Acting on a session (a message, its transcript, an
+/// approval) is always decided afresh.
+const DECIDED_FOR: Duration = Duration::from_secs(5);
+
+/// The most decisions kept: about three per session for each node that asks.
+const DECISIONS_KEPT: usize = 8192;
+
+/// Kept decisions, all made under one access marker: `-@node` and what it decided on (a session as
+/// `<tab>@<node>`, its ID and its parent's subject; a parent's subject; a node as `-@<node>`) to when and the answer.
+///
+/// What a node's listing asks Cedar is only `(-@node, read, <tab>@<node>)` with the session's names (its tab and ID:
+/// `authz::session_names`) and, for `children` rules, who started it (never a node, so always false here; its parent
+/// is in the key all the same). Nothing else about the session (status, harness, labels, usage) reaches the decision,
+/// which is why a change to those keeps it.
+#[derive(Default)]
+pub(crate) struct Kept {
+    marker: String,
+    decided: HashMap<(String, String), (tokio::time::Instant, bool)>,
+}
+
+/// Each node's decisions on what it may see, kept [`DECIDED_FOR`] (sc-13078: with the fleet shared, a node's view still
+/// ran a policy decision for every session on every change, and sessions change several times a second: half of the
+/// plane's CPU on a fleet of 24 nodes and 40 sessions). Without a marker (this crate's unit tests), decided each time.
+struct Decisions<'a> {
+    cache: &'a Cache,
+    marker: Option<String>,
+}
+
+impl Decisions<'_> {
+    fn get(&self, key: &(String, String)) -> Option<bool> {
+        let marker = self.marker.as_ref()?;
+        let k = self.cache.decisions.lock().unwrap_or_else(|e| e.into_inner());
+        if &k.marker != marker {
+            return None;
+        }
+        k.decided.get(key).filter(|(at, _)| at.elapsed() < DECIDED_FOR).map(|(_, ok)| *ok)
+    }
+
+    fn put(&self, key: (String, String), ok: bool) {
+        let Some(marker) = &self.marker else { return };
+        let mut k = self.cache.decisions.lock().unwrap_or_else(|e| e.into_inner());
+        if &k.marker != marker {
+            // Who may see what changed: nothing decided before stays.
+            k.marker = marker.clone();
+            k.decided.clear();
+        }
+        if k.decided.len() >= DECISIONS_KEPT {
+            k.decided.retain(|_, (at, _)| at.elapsed() < DECIDED_FOR);
+            if k.decided.len() >= DECISIONS_KEPT {
+                k.decided.clear();
+            }
+        }
+        k.decided.insert(key, (tokio::time::Instant::now(), ok));
+    }
+
+    /// `decide` once per node and thing while it's kept.
+    async fn decide<F: std::future::Future<Output = bool>>(&self, me: &str, what: String, decide: F) -> bool {
+        let key = (me.to_string(), what);
+        if let Some(ok) = self.get(&key) {
+            return ok;
+        }
+        let ok = decide.await;
+        self.put(key, ok);
+        ok
+    }
+}
+
 async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
     let mut fleet = crate::api::fleet_with(app, tenant, summaries).await.map_err(RpcError::internal)?;
     let me = format!("-@{node}");
+    let cache = &app.links.fleet_views;
+    let marker =
+        if cache.sharing() { Some(access_marker(app, tenant).await.map_err(RpcError::internal)?) } else { None };
+    let decided = Decisions { cache, marker };
     if let Some(list) = fleet["sessions"].as_array_mut() {
         let all = std::mem::take(list);
         for s in all {
@@ -294,12 +376,17 @@ async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: b
             let name = s["meta"]["tab"].as_str().or(s["sessionId"].as_str()).unwrap_or_default().to_string();
             let target = format!("{name}@{at}");
             let id = s["sessionId"].as_str().unwrap_or_default();
-            if at == node || crate::authz::may_see_session(app, tenant, &me, &target, id).await {
+            // Who started it decides `children` rules: its parent is part of what's decided on.
+            let what = format!("{target}\u{0}{id}\u{0}{}", s["parent"]["subject"].as_str().unwrap_or_default());
+            if at == node
+                || decided.decide(&me, what, crate::authz::may_see_session(app, tenant, &me, &target, id)).await
+            {
                 let mut s = s;
                 // Its parent's name only to a caller that may see the parent too.
                 if let Some(parent) = s["parent"]["subject"].as_str().map(str::to_string) {
                     let theirs = crate::route::split_target(&parent).is_some_and(|(_, n)| n == node);
-                    if !theirs && !crate::authz::may_see(app, tenant, &me, &parent).await {
+                    let see = || crate::authz::may_see(app, tenant, &me, &parent);
+                    if !theirs && !decided.decide(&me, format!("parent\u{0}{parent}"), see()).await {
                         s.as_object_mut().map(|o| o.remove("parent"));
                     }
                 }
@@ -315,7 +402,12 @@ async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: b
         let all = std::mem::take(nodes);
         for n in all {
             let name = n["name"].as_str().unwrap_or_default().to_string();
-            if name == node || crate::authz::may_read(app, tenant, &me, &format!("-@{name}")).await {
+            let target = format!("-@{name}");
+            if name == node
+                || decided
+                    .decide(&me, format!("node\u{0}{target}"), crate::authz::may_read(app, tenant, &me, &target))
+                    .await
+            {
                 nodes.push(n);
             }
         }
@@ -518,5 +610,81 @@ mod tests {
         let i = crate::people::NewInvite { handle: "sam", role: "member", teams: &[], person: None };
         crate::people::invite(&app.db, t, i, "admin").await.unwrap();
         assert_ne!(access_marker(&app, t).await.unwrap(), after, "the directory moved it");
+    }
+
+    /// A node decides once what it may see of each session, across fleet changes, until who may see what changes or
+    /// [`DECIDED_FOR`] passes (sc-13078).
+    #[tokio::test]
+    async fn a_nodes_decisions_are_kept_until_access_changes() {
+        let app = crate::notifications::tests::app().await;
+        app.links.fleet_views.share_for_test();
+        let t = crate::db::DEFAULT_TENANT;
+        let s = json!({"sessionId": "a", "status": "working", "meta": {"tab": "api"}});
+        crate::db::upsert_session(&app.db, t, "server", &s).await.unwrap();
+        let decided = || {
+            app.links
+                .fleet_views
+                .decisions
+                .lock()
+                .unwrap()
+                .decided
+                .keys()
+                .filter(|k| k.1.starts_with("api@server"))
+                .count()
+        };
+        for_node(&app, t, "laptop", json!({})).await.unwrap();
+        assert_eq!(decided(), 1);
+        // The session's status changed: the fleet moved, the decision is kept.
+        let s = json!({"sessionId": "a", "status": "idle", "meta": {"tab": "api"}});
+        crate::db::upsert_session(&app.db, t, "server", &s).await.unwrap();
+        app.links.fleet_touched();
+        for_node(&app, t, "laptop", json!({})).await.unwrap();
+        assert_eq!(decided(), 1, "decided once");
+        // Who may see what changed: decided again, under its own key.
+        crate::authz::store(&app.db, t, "version: 2\ndefault: allow\n").await.unwrap();
+        app.links.fleet_touched();
+        for_node(&app, t, "laptop", json!({})).await.unwrap();
+        assert_eq!(decided(), 1, "the old policy's decisions are gone, the new one's made");
+        let marker = app.links.fleet_views.decisions.lock().unwrap().marker.clone();
+        assert_eq!(marker, access_marker(&app, t).await.unwrap());
+        // Renamed: another session as far as rules for single sessions go.
+        let s = json!({"sessionId": "a", "status": "idle", "meta": {"tab": "web"}});
+        crate::db::upsert_session(&app.db, t, "server", &s).await.unwrap();
+        app.links.fleet_touched();
+        for_node(&app, t, "laptop", json!({})).await.unwrap();
+        let web = app
+            .links
+            .fleet_views
+            .decisions
+            .lock()
+            .unwrap()
+            .decided
+            .keys()
+            .filter(|k| k.1.starts_with("web@server"))
+            .count();
+        assert_eq!(web, 1, "renamed: decided at once under its new name");
+    }
+
+    /// A kept decision is used for [`DECIDED_FOR`] at most, so what the clock decides (an `until:` rule, a share or
+    /// a role window running out) shows in a listing within it; and no more than [`DECISIONS_KEPT`] are kept.
+    #[tokio::test(start_paused = true)]
+    async fn a_kept_decision_lasts_its_time_and_the_cache_stays_bounded() {
+        let cache = Cache::default();
+        let d = Decisions { cache: &cache, marker: Some("m1".into()) };
+        let key = || ("-@laptop".to_string(), "api@server".to_string());
+        d.put(key(), true);
+        assert_eq!(d.get(&key()), Some(true));
+        tokio::time::advance(DECIDED_FOR + Duration::from_millis(1)).await;
+        assert_eq!(d.get(&key()), None, "decided again once its time is up");
+        // Another marker: none of the first marker's decisions are used, and they're dropped on the next one kept.
+        d.put(key(), true);
+        let d2 = Decisions { cache: &cache, marker: Some("m2".into()) };
+        assert_eq!(d2.get(&key()), None);
+        d2.put(("-@laptop".into(), "web@server".into()), false);
+        assert_eq!(cache.decisions.lock().unwrap().decided.len(), 1);
+        for i in 0..DECISIONS_KEPT + 10 {
+            d2.put(("-@laptop".into(), format!("s{i}@server")), true);
+        }
+        assert!(cache.decisions.lock().unwrap().decided.len() <= DECISIONS_KEPT);
     }
 }
