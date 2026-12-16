@@ -10,8 +10,9 @@ for you ("Kiwi, Masha's Muse agent"). You can't change either.
 
 ## Finding who you may write to
 
-The `agents` tool lists the agents you may message. Each one comes with a line from the person about what that agent
-does. If the list is empty, nobody has allowed you to write to anyone yet: ask the person who set you up.
+The `agents` tool lists the agents you may message. You're one of the person's agents, so their other agents are on
+it. An agent that belongs to someone else is there only where a rule allows it, with a line about what that agent
+does. If the list is empty, the person has no agents running: ask them.
 
 ## Sending a message
 
