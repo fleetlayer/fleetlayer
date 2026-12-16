@@ -76,21 +76,10 @@ fn clock(at: i64) -> String {
     format!(r#"<time datetime="{}" data-clock>{}</time>"#, esc(&iso), esc(&crate::out_of_usage::clock(at)))
 }
 
-/// The row's title: the headline without markup.
+/// The row's title: the headline, its time in the viewer's clock as the card's is (`time[data-clock]`). In plain UTC
+/// words the row said "back at 21:00 UTC" beside a card saying "back at Tue 9:00 PM" (sc-13059). HTML, escaped.
 pub fn title(item: &Value, now: i64) -> String {
-    let h = headline(item, now);
-    // The row is plain text: the clock's tag goes, its UTC words stay.
-    let mut out = String::new();
-    let mut in_tag = false;
-    for ch in h.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => out.push(c),
-            _ => {}
-        }
-    }
-    out
+    headline(item, now)
 }
 
 /// Who it's from, under the row's title: the account that would pay.
@@ -280,6 +269,9 @@ mod tests {
         let o = card(&i, Err("view only"), &c);
         assert!(o.contains(r#"<p class="todo-limits-spend">$423.60 is left"#), "{o}");
         assert!(o.contains(" disabled"), "a viewer who can't act sees the ticks greyed: {o}");
-        assert_eq!(title(&i, ctx_now()), "Claude usage is back at 21:00 UTC, in 9 hours. 1 session is waiting for it.");
+        // The row's time is the card's: in the viewer's clock once the page's script has run.
+        let t = title(&i, ctx_now());
+        assert!(t.starts_with(r#"Claude usage is back at <time datetime=""#), "{t}");
+        assert!(t.contains(r#"" data-clock>21:00 UTC</time>, in 9 hours. 1 session is waiting for it."#), "{t}");
     }
 }

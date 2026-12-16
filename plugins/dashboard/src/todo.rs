@@ -71,7 +71,7 @@ impl Entry<'_, '_> {
                 Item::Prompt(_) => esc(&w.session.prompt_line().unwrap_or_else(|| "It's stopped for you".into())),
             },
             Entry::Approval(a, _) => ask_title(a),
-            Entry::Limits(i) => esc(&limits::title(i, views::now_ms())),
+            Entry::Limits(i) => limits::title(i, views::now_ms()),
         }
     }
 
