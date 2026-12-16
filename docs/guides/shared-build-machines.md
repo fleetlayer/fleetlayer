@@ -115,7 +115,8 @@ What a lease gives you that a lock file doesn't:
 fleetlayer lease run build-server --reason "test fleetlayer-node (my-branch)" -- cargo test -j 8 -p fleetlayer-node
 ```
 
-`lease run` holds the slot only while the command runs and releases it however the command ends. Most waits for a
+`lease run` holds the slot only while the command runs and releases it however the command ends. Without `--ttl`, its
+limit is the kind's `max_ttl`, so a long test run keeps its machine. Most waits for a
 shared build machine aren't missing room but slots held and unused after a build finished (a forgotten `release`):
 `lease run` leaves nothing to forget, and the `lease.kind` reading counts held-but-idle time apart from real waits,
 so you add a machine only when builds really wait (a kind's `alert` says when).
