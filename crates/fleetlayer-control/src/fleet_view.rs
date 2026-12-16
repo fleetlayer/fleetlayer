@@ -179,8 +179,9 @@ const SHARED_FOR: Duration = Duration::from_secs(1);
 /// fleet). A change that matters moves `fleet_changed`; anything else is at most [`SHARED_FOR`] old.
 pub struct Cache {
     views: std::sync::Mutex<HashMap<ViewKey, Shared>>,
-    /// Each node's decisions on what it may see ([`Decisions`]).
-    decisions: std::sync::Mutex<Kept>,
+    /// Each node's decisions on what it may see ([`Decisions`]), by tenant: node names and markers can be the same in
+    /// two tenants, never their decisions (hosted audit, #642).
+    decisions: std::sync::Mutex<HashMap<String, Kept>>,
     wholes: std::sync::Mutex<HashMap<(String, bool), Shared>>,
     /// Off in this crate's unit tests, which write to the database directly and read the fleet straight after
     /// without a `fleet_touched`; on everywhere else, the end-to-end tests included. Waiting requests share either way.
@@ -250,7 +251,7 @@ async fn view(
 ) -> Result<Value, RpcError> {
     if !share {
         // A decision per session, on one view of the policy and directory (sc-11652).
-        return crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await;
+        return crate::authz::consistently(view_now(app, tenant, node, (summaries, forms), None)).await;
     }
     // A node's view is filtered by the policy and the directory: one made before either changed is never shared, so a
     // session someone just lost access to doesn't stay in their view for the second a view is shared (hosted audit,
@@ -265,7 +266,7 @@ async fn view(
         return Ok(v);
     }
     // A decision per session, on one view of the policy and directory (sc-11652).
-    let v = crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await?;
+    let v = crate::authz::consistently(view_now(app, tenant, node, (summaries, forms), Some(key.4.clone()))).await?;
     let mut m = app.links.fleet_views.views.lock().unwrap_or_else(|e| e.into_inner());
     // Views of nodes that stopped asking go once they're stale.
     m.retain(|_, (_, at, _)| at.elapsed() < SHARED_FOR);
@@ -296,7 +297,7 @@ async fn access_marker(app: &App, tenant: &str) -> anyhow::Result<String> {
 /// approval) is always decided afresh.
 const DECIDED_FOR: Duration = Duration::from_secs(5);
 
-/// The most decisions kept: about three per session for each node that asks.
+/// The most decisions kept in one tenant: about three per session for each node that asks.
 const DECISIONS_KEPT: usize = 8192;
 
 /// Kept decisions, all made under one access marker: `-@node` and what it decided on (a session as
@@ -317,13 +318,15 @@ pub(crate) struct Kept {
 /// plane's CPU on a fleet of 24 nodes and 40 sessions). Without a marker (this crate's unit tests), decided each time.
 struct Decisions<'a> {
     cache: &'a Cache,
+    tenant: &'a str,
     marker: Option<String>,
 }
 
 impl Decisions<'_> {
     fn get(&self, key: &(String, String)) -> Option<bool> {
         let marker = self.marker.as_ref()?;
-        let k = self.cache.decisions.lock().unwrap_or_else(|e| e.into_inner());
+        let m = self.cache.decisions.lock().unwrap_or_else(|e| e.into_inner());
+        let k = m.get(self.tenant)?;
         if &k.marker != marker {
             return None;
         }
@@ -332,7 +335,12 @@ impl Decisions<'_> {
 
     fn put(&self, key: (String, String), ok: bool) {
         let Some(marker) = &self.marker else { return };
-        let mut k = self.cache.decisions.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m = self.cache.decisions.lock().unwrap_or_else(|e| e.into_inner());
+        if !m.contains_key(self.tenant) {
+            // Tenants whose nodes stopped asking go once their decisions are stale.
+            m.retain(|_, k| k.decided.values().any(|(at, _)| at.elapsed() < DECIDED_FOR));
+        }
+        let k = m.entry(self.tenant.to_string()).or_default();
         if &k.marker != marker {
             // Who may see what changed: nothing decided before stays.
             k.marker = marker.clone();
@@ -359,13 +367,18 @@ impl Decisions<'_> {
     }
 }
 
-async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
+/// `marker`: the access marker the view is shared under, which its decisions are kept under too; none, decided each
+/// time.
+async fn view_now(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    (summaries, forms): (bool, bool),
+    marker: Option<String>,
+) -> Result<Value, RpcError> {
     let mut fleet = crate::api::fleet_with(app, tenant, summaries).await.map_err(RpcError::internal)?;
     let me = format!("-@{node}");
-    let cache = &app.links.fleet_views;
-    let marker =
-        if cache.sharing() { Some(access_marker(app, tenant).await.map_err(RpcError::internal)?) } else { None };
-    let decided = Decisions { cache, marker };
+    let decided = Decisions { cache: &app.links.fleet_views, tenant, marker };
     if let Some(list) = fleet["sessions"].as_array_mut() {
         let all = std::mem::take(list);
         for s in all {
@@ -622,11 +635,7 @@ mod tests {
         let s = json!({"sessionId": "a", "status": "working", "meta": {"tab": "api"}});
         crate::db::upsert_session(&app.db, t, "server", &s).await.unwrap();
         let decided = || {
-            app.links
-                .fleet_views
-                .decisions
-                .lock()
-                .unwrap()
+            app.links.fleet_views.decisions.lock().unwrap()[t]
                 .decided
                 .keys()
                 .filter(|k| k.1.starts_with("api@server"))
@@ -645,19 +654,14 @@ mod tests {
         app.links.fleet_touched();
         for_node(&app, t, "laptop", json!({})).await.unwrap();
         assert_eq!(decided(), 1, "the old policy's decisions are gone, the new one's made");
-        let marker = app.links.fleet_views.decisions.lock().unwrap().marker.clone();
+        let marker = app.links.fleet_views.decisions.lock().unwrap()[t].marker.clone();
         assert_eq!(marker, access_marker(&app, t).await.unwrap());
         // Renamed: another session as far as rules for single sessions go.
         let s = json!({"sessionId": "a", "status": "idle", "meta": {"tab": "web"}});
         crate::db::upsert_session(&app.db, t, "server", &s).await.unwrap();
         app.links.fleet_touched();
         for_node(&app, t, "laptop", json!({})).await.unwrap();
-        let web = app
-            .links
-            .fleet_views
-            .decisions
-            .lock()
-            .unwrap()
+        let web = app.links.fleet_views.decisions.lock().unwrap()[t]
             .decided
             .keys()
             .filter(|k| k.1.starts_with("web@server"))
@@ -670,7 +674,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_kept_decision_lasts_its_time_and_the_cache_stays_bounded() {
         let cache = Cache::default();
-        let d = Decisions { cache: &cache, marker: Some("m1".into()) };
+        let d = Decisions { cache: &cache, tenant: "home", marker: Some("m1".into()) };
         let key = || ("-@laptop".to_string(), "api@server".to_string());
         d.put(key(), true);
         assert_eq!(d.get(&key()), Some(true));
@@ -678,13 +682,31 @@ mod tests {
         assert_eq!(d.get(&key()), None, "decided again once its time is up");
         // Another marker: none of the first marker's decisions are used, and they're dropped on the next one kept.
         d.put(key(), true);
-        let d2 = Decisions { cache: &cache, marker: Some("m2".into()) };
+        let d2 = Decisions { cache: &cache, tenant: "home", marker: Some("m2".into()) };
         assert_eq!(d2.get(&key()), None);
         d2.put(("-@laptop".into(), "web@server".into()), false);
-        assert_eq!(cache.decisions.lock().unwrap().decided.len(), 1);
+        assert_eq!(cache.decisions.lock().unwrap()["home"].decided.len(), 1);
         for i in 0..DECISIONS_KEPT + 10 {
             d2.put(("-@laptop".into(), format!("s{i}@server")), true);
         }
-        assert!(cache.decisions.lock().unwrap().decided.len() <= DECISIONS_KEPT);
+        assert!(cache.decisions.lock().unwrap()["home"].decided.len() <= DECISIONS_KEPT);
+    }
+
+    /// Two tenants can have the same node names and the same marker (both on the default policy): one's decisions
+    /// are never used for the other, and neither clears the other's (hosted audit, #642).
+    #[test]
+    fn a_tenants_decisions_are_its_own() {
+        let cache = Cache::default();
+        let a = Decisions { cache: &cache, tenant: "a", marker: Some("1|-/0".into()) };
+        let b = Decisions { cache: &cache, tenant: "b", marker: Some("1|-/0".into()) };
+        let key = || ("-@laptop".to_string(), "node\u{0}-@server".to_string());
+        a.put(key(), true);
+        assert_eq!(b.get(&key()), None, "a's answer is never b's");
+        b.put(key(), false);
+        assert_eq!((a.get(&key()), b.get(&key())), (Some(true), Some(false)));
+        // Another marker in b leaves a's decisions alone.
+        let b2 = Decisions { cache: &cache, tenant: "b", marker: Some("2|-/0".into()) };
+        b2.put(key(), true);
+        assert_eq!(a.get(&key()), Some(true));
     }
 }
