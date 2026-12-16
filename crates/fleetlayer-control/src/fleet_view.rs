@@ -228,8 +228,8 @@ where
     Ok(v)
 }
 
-/// Tenant, node, `summaries`, `forms`.
-type ViewKey = (String, String, bool, bool);
+/// Tenant, node, `summaries`, `forms`, and who may see what when it was made ([`access_marker`]).
+type ViewKey = (String, String, bool, bool, String);
 /// The `fleet_changed` count a view was made at, when, and the view.
 type Shared = (u64, tokio::time::Instant, Value);
 
@@ -245,7 +245,11 @@ async fn view(
         // A decision per session, on one view of the policy and directory (sc-11652).
         return crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await;
     }
-    let key = (tenant.to_string(), node.to_string(), summaries, forms);
+    // A node's view is filtered by the policy and the directory: one made before either changed is never shared, so a
+    // session someone just lost access to doesn't stay in their view for the second a view is shared (hosted audit,
+    // #637). Those changes don't move `fleet_changed`; this marker moves with each.
+    let access = access_marker(app, tenant).await.map_err(RpcError::internal)?;
+    let key = (tenant.to_string(), node.to_string(), summaries, forms, access);
     let generation = *app.links.fleet_changed.borrow();
     let shared = |m: &HashMap<ViewKey, Shared>| {
         m.get(&key).filter(|(g, at, _)| *g == generation && at.elapsed() < SHARED_FOR).map(|(_, _, v)| v.clone())
@@ -260,6 +264,21 @@ async fn view(
     m.retain(|_, (_, at, _)| at.elapsed() < SHARED_FOR);
     m.insert(key, (generation, tokio::time::Instant::now(), v.clone()));
     Ok(v)
+}
+
+/// What decides who sees what in `tenant`, as a marker that moves whenever it changes: the directory's change marker
+/// (people, teams, nodes and their owners, machines, endpoints: [`crate::directory::Fleet::version`]) and the stored
+/// policy, signed or not.
+async fn access_marker(app: &App, tenant: &str) -> anyhow::Result<String> {
+    let directory = crate::directory::Fleet::version(&app.db).await?;
+    let policy: String = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT applied_at || ':' || length(text) FROM policy_files WHERE tenant = ?1), '-') || '/' ||
+                COALESCE((SELECT MAX(version) FROM signed_policies WHERE tenant = ?1), 0)",
+    )
+    .bind(tenant)
+    .fetch_one(&app.db)
+    .await?;
+    Ok(format!("{directory}|{policy}"))
 }
 
 async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
@@ -464,5 +483,40 @@ mod tests {
         put("c").await;
         tokio::time::sleep(SHARED_FOR + Duration::from_millis(50)).await;
         assert_eq!(ids(&crate::api::fleet_with(&app, t, true).await.unwrap()), 3);
+    }
+
+    /// A node's shared view is made again as soon as who may see what changes, with no `fleet_changed` (hosted
+    /// audit on #637): a session someone lost access to never lingers in their view.
+    #[tokio::test]
+    async fn a_change_in_access_makes_a_nodes_view_again() {
+        let app = crate::notifications::tests::app().await;
+        app.links.fleet_views.share_for_test();
+        let t = crate::db::DEFAULT_TENANT;
+        let put = |id: &'static str| {
+            let app = app.clone();
+            async move {
+                let s = json!({"sessionId": id, "status": "working", "meta": {"tab": id}});
+                crate::db::upsert_session(&app.db, t, "laptop", &s).await.unwrap();
+            }
+        };
+        let ids = |v: &Value| v["sessions"].as_array().unwrap().len();
+        let before = access_marker(&app, t).await.unwrap();
+        put("a").await;
+        assert_eq!(ids(&for_node(&app, t, "laptop", json!({})).await.unwrap()), 1);
+        // Written without a signal: still the shared view.
+        put("b").await;
+        assert_eq!(ids(&for_node(&app, t, "laptop", json!({})).await.unwrap()), 1);
+        // The policy changed: the view is made again (its access decisions anew) without fleet_touched. Its contents
+        // still come from the shared whole fleet, which may be a second old; who sees them never is.
+        crate::authz::store(&app.db, t, "version: 2\ndefault: allow\n").await.unwrap();
+        let after = access_marker(&app, t).await.unwrap();
+        assert_ne!(before, after);
+        for_node(&app, t, "laptop", json!({})).await.unwrap();
+        let made = app.links.fleet_views.views.lock().unwrap().keys().filter(|k| k.1 == "laptop").count();
+        assert_eq!(made, 2, "one view per access marker");
+        // So does a change in the directory (a person invited is audited).
+        let i = crate::people::NewInvite { handle: "sam", role: "member", teams: &[], person: None };
+        crate::people::invite(&app.db, t, i, "admin").await.unwrap();
+        assert_ne!(access_marker(&app, t).await.unwrap(), after, "the directory moved it");
     }
 }
