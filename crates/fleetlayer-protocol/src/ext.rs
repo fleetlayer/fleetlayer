@@ -8,6 +8,8 @@ use serde_json::Value;
 
 use crate::acp::Meta;
 
+pub use crate::inbox::{InboxItem, InboxPage, InboxReport, InboxRequest};
+
 pub mod method {
     pub const PING: &str = "_fleetlayer.dev/ping";
     pub const LOG: &str = "_fleetlayer.dev/log";
@@ -88,6 +90,13 @@ pub mod method {
     /// sent meanwhile).
     /// Asked only of a plugin whose harness role says `withdraw`.
     pub const HARNESS_WITHDRAW: &str = "_fleetlayer.dev/harness/withdraw";
+    /// Node → harness plugin: what reached one of its sessions after a point, for an agent that reads its messages
+    /// itself (`fleetlayer inbox`). `InboxRequest` → `InboxPage`, waiting up to `wait` seconds when nothing is new.
+    /// Asked only of a plugin whose harness role says `inbox`, for the session the node resolved as the caller.
+    pub const HARNESS_INBOX: &str = "_fleetlayer.dev/harness/inbox";
+    /// Node → harness plugin: the agent says how it is (`fleetlayer inbox report`). `InboxReport` → `{}`. Asked only of
+    /// a plugin whose harness role says `inbox`, for the session the node resolved as the caller.
+    pub const HARNESS_REPORT: &str = "_fleetlayer.dev/harness/report";
     /// Node → session manager: the command that streams one of its sessions' terminals in the terminal stream format
     /// (`docs/protocol.md`, "Terminals"). `TerminalCommandRequest` → `TerminalCommand`.
     pub const TERMINAL_COMMAND: &str = "_fleetlayer.dev/terminal/command";
@@ -473,6 +482,10 @@ pub struct HarnessRole {
     /// keeps itself.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub withdraw: bool,
+    /// Its sessions read what reaches them themselves (`fleetlayer inbox`): a delivery waits in a queue the plugin
+    /// keeps until the agent reads it, and it answers `_fleetlayer.dev/harness/inbox` and `_fleetlayer.dev/harness/report`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inbox: bool,
     /// What its agent supports, for every harness it speaks for: the node publishes each session's
     /// [`SessionCapabilities`] from this, less what its session manager or the node itself can't do. Absent: the node
     /// uses what it knows of the harness by name (Claude Code's terminal; the interrupt key for the others).
@@ -1932,3 +1945,4 @@ pub struct MessageSend {
 #[cfg(test)]
 #[path = "ext_tests.rs"]
 mod tests;
+

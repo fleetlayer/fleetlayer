@@ -2376,6 +2376,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-inbox"
+version = "0.4.33"
+dependencies = [
+ "async-trait",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "jiff 1.0.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fleetlayer-leases"
 version = "0.4.33"
 dependencies = [

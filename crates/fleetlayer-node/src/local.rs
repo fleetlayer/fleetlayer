@@ -23,6 +23,9 @@
 //!   session, stop, or list shares, through the control plane (`crate::pages::share`).
 //! - `node/host_ask` `{to, why}` → `AccessDecision`: ask the control plane whether this node (`-@<node>`) may connect
 //!   to `host:<name>[:<port>]`, filing an approval request in its own name (`fleetlayer-egress ask`, `docs/egress.md`).
+//! - `node/inbox` `{after?, wait?, caller}` → `InboxPage`, `node/session_report` `{status, note?, caller}` → `{}`: what reached
+//!   the calling session, for an agent that reads its own messages (`fleetlayer inbox`), and how it says it is. Only
+//!   for a session whose harness plugin says `inbox`.
 //! - `_fleetlayer.dev/message/send` `{to, text, caller?: {sessionId?, address?}}` → `{via}`.
 //!
 //! Only the node's own Unix user can open the socket, so the caller's claim about which session it runs in
@@ -228,6 +231,12 @@ struct SubscribeArgs {
 }
 
 impl Local {
+    /// `node/inbox` and `node/session_report`, as the session the caller resolves to.
+    async fn inbox(&self, method: &str, p: Value) -> Result<Value, RpcError> {
+        let c = self.caller(p.get("caller").and_then(|c| serde_json::from_value(c.clone()).ok()).as_ref()).await;
+        inbox(&self.node, c, method, p).await
+    }
+
     /// The session the caller says it runs in, if this node knows it.
     async fn caller(&self, c: Option<&Caller>) -> Option<crate::sessions::Session> {
         let c = c?;
@@ -237,6 +246,37 @@ impl Local {
             return Some(s);
         }
         self.node.registry.by_address(c.address.as_deref()?).await
+    }
+}
+
+/// `node/inbox` and `node/session_report` for the session `c` the caller resolved to: only ever its own inbox, never
+/// one named in the arguments.
+async fn inbox(node: &Node, c: Option<crate::sessions::Session>, method: &str, p: Value) -> Result<Value, RpcError> {
+    let s = c.ok_or_else(|| {
+        RpcError::refused(
+            "this node doesn't know the session you're calling from: run it as the session that reads its own inbox \
+             (FLEETLAYER_SESSION_ID set to its ID)",
+        )
+    })?;
+    let (peer, _) = crate::act::harness_of(node, &s).await.filter(|(_, r)| r.inbox).ok_or_else(|| {
+        RpcError::refused(format!(
+            "{} doesn't read its own inbox: messages reach it through its harness or its terminal",
+            s.name()
+        ))
+    })?;
+    if method == "node/inbox" {
+        let wait = p["wait"].as_u64().unwrap_or(0).min(25);
+        let req = ext::InboxRequest { session_id: s.session_id.clone(), after: p["after"].as_u64(), wait };
+        let page: ext::InboxPage = peer
+            .request_within(ext::method::HARNESS_INBOX, &req, std::time::Duration::from_secs(wait + 15))
+            .await?;
+        answer(&page)
+    } else {
+        let status: ext::Status = params(p["status"].clone())?;
+        let note = p["note"].as_str().map(str::to_string);
+        let req = ext::InboxReport { session_id: s.session_id.clone(), status, note };
+        let _: Value = peer.request_within(ext::method::HARNESS_REPORT, &req, std::time::Duration::from_secs(15)).await?;
+        Ok(json!({}))
     }
 }
 
@@ -999,6 +1039,10 @@ impl Local {
                 let page = p["page"].as_str().ok_or_else(|| RpcError::invalid_params("say which page"))?;
                 crate::pages::email(node, page, &p, caller).await
             }
+            // An agent that reads its own messages (`fleetlayer inbox`): only ever its own inbox, the session the caller
+            // resolves to, never one named in the arguments.
+            // Boxed whole: kept out of this match's future, which is already large (see `one_request`).
+            "node/inbox" | "node/session_report" => Box::pin(self.inbox(method, p)).await,
             "node/sessions" => answer(&json!({"node": node.name, "sessions": node.registry.all().await})),
             ext::method::MESSAGE_SEND => {
                 let s: Send = params(p)?;
