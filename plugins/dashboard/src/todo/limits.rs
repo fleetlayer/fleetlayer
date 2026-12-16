@@ -172,8 +172,9 @@ pub fn card(item: &Value, can: Result<(), &str>, c: &Ctx) -> String {
         }
         let _ = write!(
             o,
-            r#"<details class="todo-limits-all"><summary>{}</summary></details>"#,
-            words::show_all(&list.len().to_string())
+            r#"<details class="todo-limits-all"><summary><span class="when-closed">{}</span><span class="when-open">{}</span></summary></details>"#,
+            words::show_all(&list.len().to_string()),
+            words::SHOW_FEWER
         );
     }
     o.push_str(r#"</fieldset><p class="todo-limits-note" role="status" aria-live="polite"></p></form></section>"#);
@@ -254,7 +255,10 @@ mod tests {
         let c = Ctx { can_act: true, csrf: "k", now: ctx_now(), stepup: &stepup, here: "/needs-you" };
         let o = card(&item(17), Ok(()), &c);
         assert_eq!(o.matches("data-machine=").count(), 2);
-        assert!(o.contains("Show all 17"));
+        assert!(
+            o.contains(r#"<span class="when-closed">Show all 17</span><span class="when-open">Show fewer</span>"#),
+            "{o}"
+        );
         assert!(o.contains(r#"data-machine="workers" data-mixed="true""#), "{o}");
         // Every session is listed once, under its own machine.
         assert_eq!(o.matches(r#"data-session=""#).count(), 17);

@@ -197,4 +197,6 @@ switch_spent = "Every {harness} account is spent. The sessions you switch on kee
 rate = "Spending about {amount} an hour now."
 left = "{left} is left of the {limit} monthly limit."
 show_all = "Show all {count}"
+# The same toggle once the list is open (the dashboard's).
+show_fewer = "Show fewer"
 from = "Extra usage on {account}"

@@ -1066,7 +1066,12 @@ button.prompt-option > *, summary.prompt-option > * { grid-column: 1; }
 /* Past five sessions, each machine's are under its tick, shown once Show all is open. */
 .todo-limits-under { display: none; gap: var(--space-xs); padding-left: calc(1rem + var(--space-2xs)); }
 .todo-limits-list:has(.todo-limits-all[open]) .todo-limits-under { display: grid; }
-.todo-limits-all > summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-accent); }
+.todo-limits-all > summary { cursor: pointer; font-size: var(--text-sm); color: var(--color-accent); list-style: none; width: max-content; }
+.todo-limits-all > summary::-webkit-details-marker { display: none; }
+.todo-limits-all > summary::before { content: "\25B6\FE0E"; display: inline-block; margin-right: 0.35em; font-size: 0.7em; }
+.todo-limits-all[open] > summary::before { content: "\25B2\FE0E"; }
+.todo-limits-all > summary .when-open, .todo-limits-all[open] > summary .when-closed { display: none; }
+.todo-limits-all[open] > summary .when-open { display: inline; }
 .todo-limits-note { font-size: var(--text-xs); }
 .todo-limits-note:empty { display: none; }
 .todo-limits-note.is-bad { color: var(--color-bad); }

@@ -144,6 +144,7 @@ object Copy {
             fun left(left: String, limit: String): String = "${left} is left of the ${limit} monthly limit."
             fun rate(amount: String): String = "Spending about ${amount} an hour now."
             fun showAll(count: String): String = "Show all ${count}"
+            const val showFewer: String = "Show fewer"
             fun spent(harness: String, account: String): String = "Every ${harness} account is spent. The sessions you tick keep working now, paid with ${account}'s extra usage."
             fun spentUntil(harness: String, time: String, account: String): String = "Every ${harness} account is spent until ${time}. The sessions you tick keep working now, paid with ${account}'s extra usage."
             fun switchSpent(harness: String, account: String): String = "Every ${harness} account is spent. The sessions you switch on keep working now, paid with ${account}'s extra usage."
