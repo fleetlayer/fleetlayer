@@ -290,12 +290,15 @@ fn player(img: &Img, kind: Media) -> String {
     let label = if img.alt.is_empty() { String::new() } else { format!(r#" aria-label="{}""#, esc(&img.alt)) };
     let caption =
         if img.alt.is_empty() { String::new() } else { format!("<figcaption>{}</figcaption>", esc(&img.alt)) };
+    // A phone's inline player has no way to keep the file: the same file as a download (`?save`, sc-13250).
+    let join = if img.src.contains('?') { '&' } else { '?' };
+    let save = format!(r#"<a class="save" href="{}" download>Save</a>"#, esc(&format!("{}{join}save", img.src)));
     match kind {
         Media::Audio => format!(
-            r#"<figure class="player">{caption}<audio controls preload="metadata" src="{src}"{label}{title}></audio></figure>"#
+            r#"<figure class="player">{caption}<audio controls preload="metadata" src="{src}"{label}{title}></audio>{save}</figure>"#
         ),
         Media::Video => format!(
-            r#"<figure class="single video"><video controls playsinline preload="metadata" src="{src}"{label}{title}></video>{caption}</figure>"#
+            r#"<figure class="single video"><video controls playsinline preload="metadata" src="{src}"{label}{title}></video>{caption}{save}</figure>"#
         ),
     }
 }
@@ -1139,7 +1142,7 @@ mod tests {
                 ),
             "{b}"
         );
-        assert!(b.contains("<figcaption>The demo</figcaption></figure>"), "{b}");
+        assert!(b.contains(r#"<figcaption>The demo</figcaption><a class="save" href="demo.mp4?v="#), "{b}");
         assert!(!b.contains("autoplay") && !b.contains("<img"), "{b}");
         assert!(b.contains(r#" and <a href="bright.m4a?v="#) && b.contains(r#"">this one</a> inline."#), "{b}");
         assert_eq!(media_kind("clip.MOV?v=3"), Some(Media::Video));

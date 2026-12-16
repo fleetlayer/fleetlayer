@@ -64,7 +64,9 @@ What this shows, from when and from where, in one paragraph: this paragraph is t
   is a player with its caption as the label, and audio lines together make a column of labelled players to pick from.
   `![The demo](demo.mp4)` is a video with its controls, sized like an image. Neither plays by itself. Audio is mp3,
   m4a, aac, wav, ogg, opus or flac; video is mp4, webm, mov or m4v. Inside a sentence either is a link to its file, and
-  a page sent as an email links to them.
+  a page sent as an email links to them. Under each player, **Save** downloads the file, so a phone can keep it (on an
+  iPhone: Save, then Download, then Save Video from the Files app). Opened on its own, a video or audio file plays in
+  the browser's own player.
 - **Callouts:** a block quote that starts with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`
   (GitHub's alerts). A plain block quote is a plain box.
 - **Tables, lists, task lists, code blocks, strikethrough and footnotes** are ordinary GitHub-flavoured Markdown.

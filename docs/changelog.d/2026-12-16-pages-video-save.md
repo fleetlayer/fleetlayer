@@ -1,0 +1,1 @@
+- **Pages: videos play from their own link on an iPhone, and every player has a Save link.** A direct link to a page's video showed Safari's broken-video icon. Video and audio files now load without the sandbox that stopped Safari's player, and they still load nothing else. A Save link under each video and audio player downloads the file, so a phone can keep it (sc-13250).

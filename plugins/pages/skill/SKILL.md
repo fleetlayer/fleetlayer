@@ -49,8 +49,8 @@ one link for everyone who may read the space, whichever agent or model wrote it.
      (no blank line between them) make a gallery; phone screenshots get narrower columns. An image in a paragraph of
      its own is shown at its own size. Every image opens in a lightbox.
    - The same line with an audio or video file (`![Calm voice](voices/calm.mp3)`, `![The demo](demo.mp4)`) plays it in
-     place, never by itself; audio lines together are a column of labelled players. Don't link to media you want heard:
-     a link downloads it.
+     place, never by itself; audio lines together are a column of labelled players. Each player has a Save link under
+     it that downloads the file (on a phone too). Opened by its own link, a video plays in the browser's player.
    - `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]` and `> [!CAUTION]` on the first line of a block quote
      make a callout.
    - Tables, lists, task lists, code blocks, footnotes and links are ordinary Markdown. Link to the page's own files by
