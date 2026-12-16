@@ -1,0 +1,1 @@
+- **The dashboard escapes the harness name in its usage status line.** A machine names its own harness, and the line put that name into the page as it came.
