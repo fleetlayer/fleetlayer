@@ -86,7 +86,7 @@ internal fun LimitsItemScreen(item: TodoItem, limits: TodoItem.Limits, back: () 
                 }
             } else {
                 FormSection(gap = 20.dp) {
-                    for ((node, here) in sessions.groupBy { it.node }.toSortedMap()) {
+                    for ((node, here) in sessions.groupBy { it.node }.entries.sortedBy { it.key }) {
                         val on = here.all { todos.ticked(it) }
                         val sub = if (here.size == 1) "1 session" else "${here.size} sessions"
                         row { place -> WaitingRow(place, node, sub, on, busy = here.any { it.key in todos.ticking }) { tick(here, it) } }
