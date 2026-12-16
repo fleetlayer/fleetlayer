@@ -37,7 +37,10 @@ impl Queue {
                 }
             }
         }
-        let last = items.back().map_or(0, |i| i.n);
+        // The numbering carries on from the highest it reached, even once every item has aged out: kept beside the
+        // queue, so a reader further on than what's left is never handed new items under numbers it has passed.
+        let kept = std::fs::read_to_string(next_path(path)).ok().and_then(|t| t.trim().parse::<u64>().ok());
+        let last = items.back().map_or(0, |i| i.n).max(kept.map_or(0, |n| n.saturating_sub(1)));
         let dropped = items.front().map_or(last, |i| i.n.saturating_sub(1));
         let mut q = Queue { path: path.to_path_buf(), items, next: last + 1, dropped };
         if q.trim(jiff::Timestamp::now()) {
@@ -51,6 +54,9 @@ impl Queue {
         item.n = self.next;
         self.next += 1;
         let n = item.n;
+        if let Err(e) = write_private(&next_path(&self.path), &self.next.to_string()) {
+            tracing::warn!(path = %self.path.display(), "keeping the inbox's numbering: {e}");
+        }
         let line = serde_json::to_string(&item).unwrap_or_default();
         self.items.push_back(item);
         if self.trim(jiff::Timestamp::now()) {
@@ -66,8 +72,9 @@ impl Queue {
         let from = after.unwrap_or(0);
         let items: Vec<InboxItem> = self.items.iter().filter(|i| i.n > from).take(PAGE).cloned().collect();
         let next = items.last().map_or(from.max(self.dropped).min(self.last()), |i| i.n);
-        // Asked from a point before what's kept, with something dropped after it: the reader missed those.
-        let missed = after.is_some() && from < self.dropped;
+        // Asked from a point before what's kept, with something dropped after it: the reader missed those. Asked from
+        // past the newest (the numbering was lost with its file): told so, with `next` back at the newest.
+        let missed = after.is_some() && (from < self.dropped || from > self.last());
         (items, next, missed)
     }
 
@@ -92,21 +99,34 @@ impl Queue {
     }
 
     fn rewrite(&self) {
-        let tmp = self.path.with_extension("jsonl.tmp");
         let text: String =
             self.items.iter().map(|i| serde_json::to_string(i).unwrap_or_default() + "\n").collect::<String>();
-        let written = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .and_then(|mut f| f.write_all(text.as_bytes()))
-            .and_then(|()| std::fs::rename(&tmp, &self.path));
+        let written = write_private(&next_path(&self.path), &self.next.to_string())
+            .and_then(|()| write_private(&self.path, &text));
         if let Err(e) = written {
             tracing::warn!(path = %self.path.display(), "rewriting the inbox: {e}");
         }
     }
+}
+
+/// Where the number the next item gets is kept: beside the queue.
+fn next_path(path: &Path) -> PathBuf {
+    path.with_extension("next")
+}
+
+/// Replace `path`'s content through a 0600 file beside it.
+fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(text.as_bytes()))
+        .and_then(|()| std::fs::rename(&tmp, path))
 }
 
 fn append(path: &Path, line: &str) -> std::io::Result<()> {
@@ -166,6 +186,32 @@ mod tests {
         assert!(!q.page(Some(3)).2, "a reader that got as far as what was dropped missed nothing");
         let q = Queue::load(&path);
         assert_eq!((q.items.len(), q.last()), (MAX_ITEMS, MAX_ITEMS as u64 + 3));
+    }
+
+    #[test]
+    fn the_numbering_carries_on_after_every_item_aged_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut q = Queue::load(&path);
+        let old = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(15 * 24);
+        for _ in 0..3 {
+            q.push(item("old", old));
+        }
+        // Loaded twice: the first load empties the file, the second finds nothing in it.
+        Queue::load(&path);
+        let mut q = Queue::load(&path);
+        assert_eq!(q.last(), 3);
+        assert_eq!(q.page(Some(3)), (vec![], 3, false), "a reader at 3 missed nothing new");
+        assert_eq!(q.push(item("new", jiff::Timestamp::now())), 4);
+        assert_eq!(q.page(Some(3)).0[0].text, "new");
+    }
+
+    #[test]
+    fn a_reader_past_the_newest_is_told_and_brought_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut q = Queue::load(&dir.path().join("s.jsonl"));
+        q.push(item("one", jiff::Timestamp::now()));
+        assert_eq!(q.page(Some(300)), (vec![], 1, true));
     }
 
     #[test]

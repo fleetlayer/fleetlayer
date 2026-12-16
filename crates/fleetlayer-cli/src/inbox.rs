@@ -136,7 +136,8 @@ pub async fn run(socket: &Path, args: InboxArgs, as_json: bool) -> anyhow::Resul
             };
         backoff = Duration::from_secs(2);
         if page["missed"].as_bool() == Some(true) {
-            let why = "some items were dropped before they were read (the inbox keeps 1,000, for 14 days)";
+            let why = "some items may have been missed: dropped before they were read (the inbox keeps 1,000, for 14 \
+                       days), or the inbox lost its place";
             if as_json {
                 crate::to_stdout(format_args!("{}\n", json!({"missed": true, "why": why})));
             } else {
@@ -155,7 +156,10 @@ pub async fn run(socket: &Path, args: InboxArgs, as_json: bool) -> anyhow::Resul
                 write_cursor(cursor.as_deref(), n);
             }
         }
-        if let Some(next) = page["next"].as_u64().filter(|n| Some(*n) > after) {
+        // Further on (nothing new past dropped items), or back (the inbox lost its numbering and said so): either way,
+        // read on from where it says.
+        let back = page["missed"].as_bool() == Some(true);
+        if let Some(next) = page["next"].as_u64().filter(|n| Some(*n) > after || back) {
             after = Some(next);
             write_cursor(cursor.as_deref(), next);
         }

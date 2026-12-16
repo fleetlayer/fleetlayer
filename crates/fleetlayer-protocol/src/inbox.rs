@@ -47,7 +47,8 @@ pub struct InboxItem {
 pub struct InboxPage {
     pub items: Vec<InboxItem>,
     pub next: u64,
-    /// Items were dropped before `after` because the queue was full or they were too old: the reader missed them.
+    /// The reader may have missed items: some after `after` were dropped (the queue was full, or they were too old),
+    /// or `after` is past the newest item, and `next` is back at the newest.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missed: bool,
 }
