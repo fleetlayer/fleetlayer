@@ -83,22 +83,10 @@ pub fn verify(root: &TrustedRoot, signer: &Signer, sums: &[u8], bundle: &[u8]) -
             && result.identity_policy_checked(),
         "the signature was only partly checked"
     );
-    check_claims(&leaf(bundle)?, signer)
-}
-
-/// The bundle's signing certificate (DER): the one `verify` checked.
-fn leaf(bundle: &[u8]) -> anyhow::Result<Vec<u8>> {
-    use base64::Engine as _;
-    let v: serde_json::Value = serde_json::from_slice(bundle)?;
-    let m = &v["verificationMaterial"];
-    let raw = match (
-        m["certificate"]["rawBytes"].as_str(),
-        m["x509CertificateChain"]["certificates"][0]["rawBytes"].as_str(),
-    ) {
-        (Some(c), None) | (None, Some(c)) => c,
-        _ => anyhow::bail!("the signature carries no single signing certificate"),
-    };
-    Ok(base64::engine::general_purpose::STANDARD.decode(raw)?)
+    // The claims come from the certificate the verifier checked: the typed bundle's, never a second reading of the
+    // JSON, which could pick another of two `certificate` keys (hosted audit, on #655).
+    let leaf = parsed.signing_certificate().ok_or_else(|| anyhow::anyhow!("the signature has no certificate"))?;
+    check_claims(leaf.as_bytes(), signer)
 }
 
 /// What Fulcio wrote about the run that signed: each claim once, and the one `signer` names.
@@ -201,6 +189,27 @@ mod tests {
             let e = verify(&root, &s, &sums, &sig).unwrap_err().to_string();
             assert!(e.contains(what), "{what}: {e}");
         }
+    }
+
+    /// A bundle naming two certificates: whichever one the verifier takes, the claims are that one's. Here the
+    /// release's certificate, then a main build's (which claims `refs/heads/main` and `workflow_run`).
+    #[test]
+    fn the_claims_are_the_verified_certificates_even_with_two_named() {
+        let root = built_in().unwrap();
+        let sums = read("v0.4.33.SHA256SUMS");
+        let other: serde_json::Value = serde_json::from_slice(&read("main-9bb483200bbb.sigstore.json")).unwrap();
+        let other = other["verificationMaterial"]["certificate"].to_string();
+        let bundle = String::from_utf8(read("v0.4.33.sigstore.json")).unwrap();
+        let at = bundle.find(r#""certificate":"#).unwrap();
+        let end = at + bundle[at..].find('}').unwrap() + 1;
+        let twice = format!("{},\"certificate\":{other}{}", &bundle[..end], &bundle[end..]);
+        assert_eq!(twice.matches(r#""certificate":"#).count(), 2);
+        // Refused by the parser, or verified with the release's certificate and its claims: never a mix.
+        if let Err(e) = verify(&root, &release("v0.4.33"), &sums, twice.as_bytes()) {
+            let e = e.to_string();
+            assert!(!e.contains("ref is refs/heads/main") && !e.contains("is workflow_run"), "{e}");
+        }
+        assert!(verify(&root, &main_build(), &sums, twice.as_bytes()).is_err());
     }
 
     #[test]
