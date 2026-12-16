@@ -26,6 +26,9 @@ needs_you = "Needs you"
 working = "Working"
 # Stopped at its usage limit until an account has room again: nothing for the person to do (sc-12808).
 out_of_usage = "Out of usage"
+# Held back by the usage tiers while Claude usage is low: there is usage left, and Fleetlayer keeps it for higher tiers
+# (sc-13062). Neutral like out_of_usage: neither waits on the person.
+saving_usage = "Saving usage"
 idle = "Idle"
 finished = "Finished"
 just_finished = "Just finished"
@@ -40,6 +43,12 @@ every_on_machine = "every session on {machine}"
 
 # A session moved to another Claude account, at its place in the conversation (sc-12966, sc-12967). Each surface adds
 # " · " and the time. Today only the account rotation moves sessions; `by` is for a mover named some other way.
+# A session the usage tiers hold back (status.saving_usage), with when it carries on, and the tier's half of the reason
+# shown after the pool's own line ("Claude usage is low: 13% of the week left across 3 accounts.").
+[session.saving]
+until = "Saving usage until {time}"
+tier_waits = "Tier {tier} sessions wait until it recovers."
+
 [session.moved]
 by_rotation = "Moved to another account by the account rotation"
 by = "Moved to another account by {who}"

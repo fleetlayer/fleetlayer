@@ -121,6 +121,10 @@ public enum Copy {
             public static func by(who: String) -> String { "Moved to another account by \(who)" }
             public static let byRotation = "Moved to another account by the account rotation"
         }
+        public enum Saving {
+            public static func tierWaits(tier: String) -> String { "Tier \(tier) sessions wait until it recovers." }
+            public static func until(time: String) -> String { "Saving usage until \(time)" }
+        }
     }
     public enum Status {
         public static let finished = "Finished"
@@ -129,6 +133,7 @@ public enum Copy {
         public static let needsYou = "Needs you"
         public static let other = "Other"
         public static let outOfUsage = "Out of usage"
+        public static let savingUsage = "Saving usage"
         public static let unread = "Unread"
         public static let working = "Working"
     }

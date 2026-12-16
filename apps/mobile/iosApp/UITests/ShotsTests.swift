@@ -32,7 +32,7 @@ final class ShotsTests: XCTestCase {
         Screen(name: "first-machines", arguments: ["-demoFleet", "one", "-place.tab", "2"], shows: "laptop"),
         // Its paused line is below the fold: the picture shows a loaded row and the Usage tab, which comes with the
         // fleet's readings (craftsman, build 5502's list caught mid-load).
-        Screen(name: "sessions", arguments: [], shows: "Paused for usage until", reads: ["Rewriting the install guide", "Usage"]),
+        Screen(name: "sessions", arguments: [], shows: "Saving usage until", reads: ["Rewriting the install guide", "Usage"]),
         // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
         Screen(name: "sessions-icons", arguments: ["-demoIcons"], shows: "Writing the invoice export"),
         Screen(name: "conversation", arguments: ["-place.sessions", "planning-1@server"], shows: "Why do some rows show twice?"),

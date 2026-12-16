@@ -85,11 +85,11 @@ fun movedBy(by: String?): String = if (by == null || by == ACCOUNT_ROTATION) Cop
 /** The control plane's name for the account rotation, in a move's `by`. */
 const val ACCOUNT_ROTATION = "account rotation"
 
-/** A paused session's line: that usage ran low, and when it carries on if the fleet can tell. */
+/** A session the usage tiers hold back: "Saving usage", and until when if the fleet can tell (sc-13062). */
 fun paused(pause: Session.UsagePause, now: Instant = DisplayClock.now): String {
     val resumes = pause.resumes
-    if (resumes == null || resumes <= now) return "Paused: usage is low"
-    return "Paused for usage until ${clockTime(resumes, weekday = !sameDay(resumes, now))}"
+    if (resumes == null || resumes <= now) return Copy.Status.savingUsage
+    return Copy.Session.Saving.until(clockTime(resumes, weekday = !sameDay(resumes, now)))
 }
 
 /**
