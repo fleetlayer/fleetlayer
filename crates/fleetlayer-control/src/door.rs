@@ -153,7 +153,11 @@ impl Door {
         if let Some(k) = key.filter(|k| outside_agents::is_key(k))
             && let Ok(Some(agent)) = outside_agents::for_key(&self.app.db, k).await
         {
-            return Ok(agent);
+            // Its person has left the plane: the key opens nothing (hosted audit, #633).
+            if self.app.authz.fleet(&self.app.db).await.is_ok_and(|f| outside_agents::person_present(&f, &agent)) {
+                return Ok(agent);
+            }
+            return Err(Box::new((StatusCode::FORBIDDEN, "this agent's person has left\n").into_response()));
         }
         if !take(&self.bad, client, BAD_KEYS_PER_MINUTE) {
             return Err(Box::new(

@@ -772,10 +772,10 @@ fn any(var: &str, terms: &[String], groups: &BTreeMap<String, Vec<String>>) -> a
 /// The term that names every outside agent (sc-12800): the one class term that takes them in.
 pub const OUTSIDE_AGENT: &str = "outside-agent";
 
-/// Whether term `t` names outside agents explicitly, so a permit may take one in (sc-12800): `outside-agent`, or a
-/// `<name>@<label>` pattern whose part after the `@` has no wildcard (`kiwi@muse`, `*@muse`). Bare `*`, `*@*`,
-/// `kiwi@mu*`, groups, `owned-by:`, `owner`, teams, roles and `outside` never do: an outside agent isn't one of the
-/// person's agents, and gets only what a rule names it for. Forbids, `untrusted:` and limits match as ever.
+/// Whether term `t` names outside agents by their label (sc-12800): `outside-agent`, or a `<name>@<label>` pattern
+/// whose part after the `@` has no wildcard (`kiwi@muse`, `*@muse`). Such a term matches an outside agent without case,
+/// since its address is kept lower-cased. Every other term matches one as it matches any of its person's agents
+/// (sc-8177).
 fn names_outside_agents(t: &str) -> bool {
     if t == OUTSIDE_AGENT {
         return true;
@@ -801,34 +801,26 @@ fn names_outside_agent(var: &str, terms: &[String]) -> String {
     if parts.is_empty() { "false".into() } else { format!("({})", parts.join(" || ")) }
 }
 
-/// A permit's condition on its subject: `who` as ever for everyone else; for an outside agent, only terms that name it
-/// (and none of `except`, matched as ever, since leaving out only narrows).
+/// A permit's condition on its subject: `who` and none of `except`. An outside agent matches as one of its person's
+/// agents (sc-8177), and a term naming its label matches it without case too.
 fn permit_subject(r: &Rule, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
-    let who = subject(r, groups)?;
-    let mut named = names_outside_agent("principal", &r.who.items());
-    if let Some(e) = &r.except {
-        named = format!("({named} && !{})", any("principal", &e.items(), groups)?);
-    }
-    Ok(format!("((!principal.outside_agent && {who}) || (principal.outside_agent && {named}))"))
-}
-
-/// A permit's condition on its target: `to` as ever for everything else; an outside agent only when a term names it.
-/// No `to` means anything, but never an outside agent: writing to one takes a rule that names it.
-fn permit_target(to: Option<&OneOrMany>, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
-    let (all, named) = match to {
-        Some(t) => (any("resource", &t.items(), groups)?, names_outside_agent("resource", &t.items())),
-        None => ("true".into(), "false".into()),
-    };
-    Ok(format!("((!resource.outside_agent && {all}) || (resource.outside_agent && {named}))"))
-}
-
-/// The condition on the subject: matches `who` and none of `except`.
-fn subject(r: &Rule, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
-    let who = any("principal", &r.who.items(), groups)?;
+    let who = format!(
+        "({} || (principal.outside_agent && {}))",
+        any("principal", &r.who.items(), groups)?,
+        names_outside_agent("principal", &r.who.items())
+    );
     Ok(match &r.except {
-        Some(e) => format!("({who} && !{})", any("principal", &e.items(), groups)?),
+        Some(e) => format!("({who} && !{})", binding("principal", &e.items(), groups)?),
         None => who,
     })
+}
+
+/// A permit's condition on its target: `to`, read as for the subject. No `to` means anything.
+fn permit_target(to: Option<&OneOrMany>, groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
+    match to {
+        Some(t) => binding("resource", &t.items(), groups),
+        None => Ok("true".into()),
+    }
 }
 
 fn actions(can: &OneOrMany) -> anyhow::Result<String> {
@@ -855,20 +847,16 @@ fn add(
     Ok(())
 }
 
-/// A list in a forbid that says whom it binds (a deny's `who` and `to`, an only's `who`): matched as ever, and an
-/// outside agent named in it binds without case too (sc-12800).
+/// A list of terms on one side of a rule: matched as ever, and an outside agent named by its label matches without case
+/// too (sc-12800).
 fn binding(var: &str, terms: &[String], groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
     Ok(format!("({} || ({var}.outside_agent && {}))", any(var, terms, groups)?, names_outside_agent(var, terms)))
 }
 
-/// A list in a forbid that exempts (a deny's `except`, an only's `to`): it exempts an outside agent only where it
-/// names it, as a permit takes one in (sc-12800). `*@*` there never lets an outside agent out of a forbid.
+/// A list in a forbid that exempts (a deny's `except`, an only's `to`): read as [`binding`], so it exempts an outside
+/// agent as it would any of its person's agents (sc-8177).
 fn exempting(var: &str, terms: &[String], groups: &BTreeMap<String, Vec<String>>) -> anyhow::Result<String> {
-    Ok(format!(
-        "((!{var}.outside_agent && {}) || ({var}.outside_agent && {}))",
-        any(var, terms, groups)?,
-        names_outside_agent(var, terms)
-    ))
+    binding(var, terms, groups)
 }
 
 /// A `deny` rule's condition, and an `only` rule's, with outside agents read as above.
@@ -1225,8 +1213,8 @@ impl Compiled {
                 "default".into(),
                 Some("the default is allow, within what the agent's owner reaches"),
                 // A sensitive tool given to someone else's agent is left out (sc-9039; a plane of one person keeps it).
-                "permit(principal, action, resource) when { !principal.person && !principal.outside_agent && \
-                 !resource.outside_agent && context.reach && !context.default_leaves_out };"
+                "permit(principal, action, resource) when { !principal.person && context.reach && \
+                 !context.default_leaves_out };"
                     .into(),
             )?;
             add(
@@ -1235,7 +1223,7 @@ impl Compiled {
                 "default_team_message".into(),
                 Some("a team's agents may message its members' sessions"),
                 "permit(principal, action == Action::\"message\", resource) when { !principal.person && \
-                 !principal.outside_agent && !resource.outside_agent && context.member_of_team };"
+                 context.member_of_team };"
                     .into(),
             )?;
         }
@@ -1609,8 +1597,9 @@ impl Compiled {
     ) -> bool {
         let Some(s) = scope else { return true };
         // Its node's owner doesn't belong here (a person outside the tenant, another tenant or its team), or it's
-        // another tenant's node: not nobody's, someone else's, and that reaches nothing here.
-        if s.tenant.foreign(s.fleet, who) {
+        // another tenant's node: not nobody's, someone else's, and that reaches nothing here. An outside agent has no
+        // node: its label may be another tenant's machine, and its record says whose it is.
+        if s.tenant.outside_agent(who).is_none() && s.tenant.foreign(s.fleet, who) {
             return false;
         }
         // A service sending as itself counts as the tenant's own, like the tenant's nodes, only when it's this
@@ -1733,8 +1722,15 @@ impl Compiled {
         s.tenant.teams_of(handle).contains(team)
     }
 
-    /// Whether `name` isn't a member of the scope's tenant (`outside`). Never true without a scope.
+    /// Whether `name` isn't a member of the scope's tenant (`outside`). Never true without a scope. An outside agent
+    /// isn't a member (its label may be another tenant's machine), but it's one of its person's agents (sc-8177): it's
+    /// outside only once its person has left.
     fn outside(scope: Option<Scope>, name: &str) -> bool {
+        if let Some(s) = scope
+            && let Some(a) = s.tenant.outside_agent(name)
+        {
+            return a.owner.strip_prefix("person:").is_none_or(|h| !s.tenant.people.contains_key(h));
+        }
         // Who can be outside: agents, people, and a service sending as itself (`service:<name>`, not someone's data
         // in a service, `service:<name>/<owner>/…`).
         let principal = crate::directory::is_agent_side(name)
@@ -2106,12 +2102,18 @@ impl Compiled {
         // The default leaves out a sensitive tool given to someone else's agent (`default_leaves_out`): it takes a rule
         // with `confirm_sensitive: true`, or a strong approval (sc-9039). A plane of one person keeps it.
         let sensitive = scope.is_some_and(|s| s.sensitive && !Compiled::one_person_exempt(s, who));
-        // An outside agent reaches nothing by default, and nothing reaches it: only rules that name it (sc-12800).
+        // An outside agent reaches what its person reaches, as the person's other agents do (sc-8177). Once its person
+        // has left it reaches nothing, and nothing reaches it, by default: its label isn't a node, so `foreign` can't
+        // tell (hosted audit, #633).
+        let orphan = |n: &str| outside_agent(n) && Compiled::outside(scope, n);
         let reach = !person
-            && !outside_agent(who)
-            && !outside_agent(target)
+            && !orphan(who)
+            && !orphan(target)
             && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner, self.names_owners(target));
-        let member_of_team = !person && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
+        let member_of_team = !person
+            && !orphan(who)
+            && !orphan(target)
+            && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
         let context = Context::from_pairs([
             // A reply to an outside agent is only ever one named by its message's ID (`outside_reply`, sc-12802): the
             // reply window between sessions never reaches one, nor exempts a message to one from an only list.

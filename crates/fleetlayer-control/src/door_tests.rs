@@ -147,15 +147,25 @@ async fn an_agent_gets_so_many_requests_a_minute() {
 }
 
 #[tokio::test]
-async fn it_lists_only_the_agents_a_rule_lets_it_write_to() {
+async fn it_lists_the_agents_it_may_write_to() {
     let app = app().await;
     let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
+    // Masha is an admin, so her agents reach a machine nobody owns, and so does Kiwi (sc-8177).
+    let all = tool(&url, &key, "agents", json!({})).await;
+    let all: Vec<&str> = all["structuredContent"]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["address"].as_str().unwrap())
+        .collect();
+    assert_eq!(all, ["finances@server", "planning@server"], "what the default reaches");
+    crate::authz::store(&app.db, T, "version: 2\ndefault: deny\nask: []\n").await.unwrap();
     let none = tool(&url, &key, "agents", json!({})).await;
-    assert_eq!(none["structuredContent"]["agents"], json!([]), "nothing by default");
+    assert_eq!(none["structuredContent"]["agents"], json!([]), "nothing where nothing allows it");
     crate::authz::store(
         &app.db,
         T,
-        "version: 2\ndefault: allow\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: \"fin*@server\", why: \"pays the bills\" }\n",
+        "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: kiwi@muse, can: message, to: \"fin*@server\", why: \"pays the bills\" }\n",
     )
     .await
     .unwrap();
@@ -170,6 +180,7 @@ async fn it_lists_only_the_agents_a_rule_lets_it_write_to() {
 #[tokio::test]
 async fn a_refusal_never_says_whether_its_target_exists() {
     let app = app().await;
+    crate::authz::store(&app.db, T, "version: 2\ndefault: deny\n").await.unwrap();
     let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
     let a = tool(&url, &key, "msg_send", json!({"to": "planning@server", "text": "hi"})).await;
     let b = tool(&url, &key, "msg_send", json!({"to": "nobody@server", "text": "hi"})).await;
@@ -286,4 +297,18 @@ fn wrong(key: &str) -> String {
 fn a_wrong_key_always_differs() {
     assert_eq!(wrong("flk_out_abcx"), "flk_out_abcy");
     assert_eq!(wrong("flk_out_abcd"), "flk_out_abcx");
+}
+
+/// Its person leaves the plane: its key opens nothing at the door from then on (hosted audit, #633).
+#[tokio::test]
+async fn its_key_stops_working_when_its_person_leaves() {
+    let app = app().await;
+    let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
+    assert_eq!(post(&url, Some(&key), rpc("ping", json!({})), &[]).await.0, 200);
+    let masha: String = sqlx::query_scalar("SELECT person FROM members WHERE handle = 'masha'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    crate::people::person_remove(&app.db, &masha, "admin").await.unwrap();
+    assert_eq!(post(&url, Some(&key), rpc("ping", json!({})), &[]).await.0, 403);
 }

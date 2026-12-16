@@ -1157,8 +1157,8 @@ async fn decide_in(
         let outside = home.is_some_and(|h| fleet.tenant(h).is_some_and(|t| t.outside_agent(who).is_some()));
         let because = if outside {
             format!(
-                "{target} isn't a member of any tenant, and {who} is an outside agent, which reaches only sessions a \
-                 rule names"
+                "{target} isn't a member of any tenant, and {who} is an outside agent, which reaches only its own \
+                 tenant's sessions"
             )
         } else {
             format!("neither {who} nor {target} is a member of any tenant")
