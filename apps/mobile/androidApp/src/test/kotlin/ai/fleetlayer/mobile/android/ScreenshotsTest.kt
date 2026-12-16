@@ -144,7 +144,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // seventeen, a machine a row, and Show all.
             "needs-you-limits" to Screen(listOf("-demoLimits", "3", "-demoPage", "todo:limits:claude"), "monthly limit"),
             "needs-you-limits-many" to Screen(listOf("-demoLimits", "17", "-demoPage", "todo:limits:claude"), "Show all 17"),
-            "needs-you-limits-list" to Screen(listOf("-demoLimits", "17", "-place.tab", "5"), "17 sessions are waiting"),
+            "needs-you-limits-list" to Screen(listOf("-demoLimits", "17", "-place.tab", "5"), "sessions are waiting for it"),
             // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
             "browsers" to Screen(listOf("-demoPage", "browsers"), "Chrome on MacBook"),
             "pair" to Screen(listOf("-demoPage", "pair"), "Paste it from Copy code on the dashboard."),

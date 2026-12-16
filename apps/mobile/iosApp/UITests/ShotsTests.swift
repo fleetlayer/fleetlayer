@@ -169,7 +169,7 @@ final class ShotsTests: XCTestCase {
         // Sessions at their usage limit to tick for the overflow account's extra usage (sc-13059).
         Screen(name: "needs-you-limits", arguments: ["-demoLimits", "3", "-demoPage", "todo:limits:claude"], shows: "monthly limit"),
         Screen(name: "needs-you-limits-many", arguments: ["-demoLimits", "17", "-demoPage", "todo:limits:claude"], shows: "Show all 17"),
-        Screen(name: "needs-you-limits-list", arguments: ["-demoLimits", "17", "-place.tab", "5"], shows: "17 sessions are waiting"),
+        Screen(name: "needs-you-limits-list", arguments: ["-demoLimits", "17", "-place.tab", "5"], shows: "sessions are waiting for it"),
         // The fleet's paired browsers, and pairing one (sc-9994): the code pasted, as a phone with no camera does.
         Screen(name: "browsers", arguments: ["-demoPage", "browsers"], shows: "Chrome on MacBook"),
         Screen(name: "pair", arguments: ["-demoPage", "pair"], shows: "Paste it from Copy code on the dashboard."),
