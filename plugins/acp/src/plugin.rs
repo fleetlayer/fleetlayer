@@ -384,6 +384,7 @@ impl Handler for Shared {
                         send_now: true,
                         hosts: true,
                         withdraw: true,
+                        inbox: false,
                         capabilities: Some(capabilities()),
                     }),
                     ..Default::default()

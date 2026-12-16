@@ -1706,6 +1706,7 @@ impl Handler for Shared {
                         send_now: kind == Kind::Codex,
                         hosts: false,
                         withdraw: false,
+                        inbox: false,
                         capabilities: Some(kind.capabilities()),
                     }),
                     ..Default::default()

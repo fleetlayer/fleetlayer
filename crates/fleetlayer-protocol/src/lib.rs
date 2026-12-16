@@ -17,6 +17,7 @@ pub mod contract;
 pub mod copy;
 pub mod ext;
 pub mod forms;
+pub mod inbox;
 pub mod link;
 pub mod local;
 pub mod mail;
