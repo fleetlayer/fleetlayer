@@ -305,12 +305,13 @@ pub async fn mentions(db: &Db, tenant: &str, text: &str, limit: i64) -> anyhow::
 /// at its 256 MiB limit).
 pub async fn latest(db: &Db, tenant: &str) -> anyhow::Result<std::collections::HashMap<String, Value>> {
     let rows = sqlx::query(
-        "SELECT s.session_id, s.sentence, s.activity_to, a.last_activity, s.paragraph, s.page, s.sealed FROM summaries s
-         LEFT JOIN session_activity a ON a.tenant = s.tenant AND a.session_id = s.session_id
-         WHERE s.tenant = ?
-           AND s.session_id IN (SELECT session_id FROM sessions WHERE tenant = s.tenant)
-           AND s.activity_to = (SELECT MAX(activity_to) FROM summaries t
-                                                 WHERE t.tenant = s.tenant AND t.session_id = s.session_id)",
+        // From the sessions there are now to each one's newest record, on the `summaries_latest` index. Starting from
+        // the summaries read every record ever kept, the whole 1.2 GB of them, on every fleet listing (sc-13078).
+        "SELECT s.session_id, s.sentence, s.activity_to, a.last_activity, s.paragraph, s.page, s.sealed
+         FROM (SELECT DISTINCT session_id FROM sessions WHERE tenant = ?1) x
+         JOIN summaries s ON s.tenant = ?1 AND s.session_id = x.session_id
+           AND s.activity_to = (SELECT MAX(activity_to) FROM summaries t WHERE t.tenant = ?1 AND t.session_id = x.session_id)
+         LEFT JOIN session_activity a ON a.tenant = s.tenant AND a.session_id = s.session_id",
     )
     .bind(tenant)
     .fetch_all(db)

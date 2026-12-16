@@ -24,7 +24,9 @@ pub async fn for_node(app: &App, tenant: &str, node: &str, p: Value) -> Result<V
     let summaries = !forms && p.get("summaries").and_then(Value::as_bool).unwrap_or(true);
     let unless = p.get("unless").and_then(Value::as_str).map(str::to_string);
     let wait = Duration::from_secs(p.get("wait").and_then(Value::as_u64).unwrap_or(0).min(MAX_WAIT_S));
-    when_changed(app, unless.as_deref(), wait, || view(app, tenant, node, summaries, forms)).await
+    // Only waiting requests share a view: one asked once gets it fresh.
+    let share = !wait.is_zero();
+    when_changed(app, unless.as_deref(), wait, || view(app, tenant, node, summaries, forms, share)).await
 }
 
 /// `GET /v1/fleet` for a reader that isn't a device (the dashboard, as a person; a read token): the fleet they may
@@ -161,9 +163,50 @@ pub(crate) fn etag(fleet: &Value) -> String {
     hex::encode(&Sha256::digest(shown.to_string().as_bytes())[..8])
 }
 
-async fn view(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
+/// How long a node's view is shared: long enough for every request woken by one change (they wake within [`SETTLE`]
+/// of each other, and each asks again at once), short enough that what changes without a signal stays fresh.
+const SHARED_FOR: Duration = Duration::from_secs(1);
+
+/// The last view per tenant, node and kind (`summaries`, `forms`), with the `fleet_changed` count it was made at.
+///
+/// Every session's terminal waits on its questions' view (`fleetlayer ask pending --follow`), so each change woke
+/// dozens of requests that each made the same view again: the whole fleet, an access decision per session, a digest.
+/// That kept a core busy on a fleet of 40 sessions (sc-13078). Now the first makes it and the rest share it.
+#[derive(Default)]
+pub struct Cache(std::sync::Mutex<HashMap<ViewKey, Shared>>);
+
+/// Tenant, node, `summaries`, `forms`.
+type ViewKey = (String, String, bool, bool);
+/// The `fleet_changed` count a view was made at, when, and the view.
+type Shared = (u64, tokio::time::Instant, Value);
+
+async fn view(
+    app: &App,
+    tenant: &str,
+    node: &str,
+    summaries: bool,
+    forms: bool,
+    share: bool,
+) -> Result<Value, RpcError> {
+    if !share {
+        // A decision per session, on one view of the policy and directory (sc-11652).
+        return crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await;
+    }
+    let key = (tenant.to_string(), node.to_string(), summaries, forms);
+    let generation = *app.links.fleet_changed.borrow();
+    let shared = |m: &HashMap<ViewKey, Shared>| {
+        m.get(&key).filter(|(g, at, _)| *g == generation && at.elapsed() < SHARED_FOR).map(|(_, _, v)| v.clone())
+    };
+    if let Some(v) = shared(&app.links.fleet_views.0.lock().unwrap_or_else(|e| e.into_inner())) {
+        return Ok(v);
+    }
     // A decision per session, on one view of the policy and directory (sc-11652).
-    crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await
+    let v = crate::authz::consistently(view_now(app, tenant, node, summaries, forms)).await?;
+    let mut m = app.links.fleet_views.0.lock().unwrap_or_else(|e| e.into_inner());
+    // Views of nodes that stopped asking go once they're stale.
+    m.retain(|_, (_, at, _)| at.elapsed() < SHARED_FOR);
+    m.insert(key, (generation, tokio::time::Instant::now(), v.clone()));
+    Ok(v)
 }
 
 async fn view_now(app: &App, tenant: &str, node: &str, summaries: bool, forms: bool) -> Result<Value, RpcError> {
@@ -311,5 +354,32 @@ mod tests {
         );
         assert_eq!(v["nodes"][0]["questionsReason"], "exit code 1", "the plugin's own reason, apart");
         assert_eq!(v["nodes"][1], json!({"name": "stale", "online": false}));
+    }
+
+    /// Requests waiting on the same node's view share one until the fleet changes; one asked once is made fresh
+    /// (sc-13078).
+    #[tokio::test]
+    async fn waiting_requests_share_a_view_until_the_fleet_changes() {
+        let app = crate::notifications::tests::app().await;
+        let t = crate::db::DEFAULT_TENANT;
+        let put = |id: &'static str| {
+            let app = app.clone();
+            async move {
+                let s = json!({"sessionId": id, "status": "working", "meta": {"tab": id}});
+                crate::db::upsert_session(&app.db, t, "laptop", &s).await.unwrap();
+            }
+        };
+        let ids = |v: &Value| v["sessions"].as_array().unwrap().len();
+        put("a").await;
+        assert_eq!(ids(&view(&app, t, "laptop", false, false, true).await.unwrap()), 1);
+        // Written without a signal: a waiting request still gets the shared view, one asked once sees it.
+        put("b").await;
+        assert_eq!(ids(&view(&app, t, "laptop", false, false, true).await.unwrap()), 1);
+        assert_eq!(ids(&view(&app, t, "laptop", false, false, false).await.unwrap()), 2);
+        // Another node, or the questions' kind, is its own view.
+        assert_eq!(ids(&view(&app, t, "laptop", true, false, true).await.unwrap()), 2);
+        // The fleet changed: made again.
+        app.links.fleet_touched();
+        assert_eq!(ids(&view(&app, t, "laptop", false, false, true).await.unwrap()), 2);
     }
 }

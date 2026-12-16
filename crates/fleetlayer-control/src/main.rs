@@ -24,6 +24,7 @@ mod chain_enrolments;
 mod chains;
 mod checkpoint;
 mod commit_summary;
+mod cpu;
 mod ct;
 mod db;
 mod devices;
@@ -1313,6 +1314,7 @@ async fn main() -> anyhow::Result<()> {
             reconnecting::touch_at(&app, db::now_ms() + reconnecting::grace());
             tokio::spawn(link::sync_approved(app.clone()));
             tokio::spawn(windows::run(app.clone()));
+            tokio::spawn(cpu::run());
             tokio::spawn(instructions::run(app.clone()));
             tokio::spawn(node_tokens::run(app.clone()));
             tokio::spawn(revocation::run(app.clone()));

@@ -2498,7 +2498,7 @@ pub async fn well_known() -> impl axum::response::IntoResponse {
 }
 
 /// `/healthz`: ok when the database answers, with the number of linked nodes (whose hello was welcomed).
-/// `{ok, linkedNodes, degraded: [reason], warnings: [line], memory: {rss, peak, limit}, database: {bytes, walBytes, freeBytes, autoVacuum}}` (bytes; the limit is the cgroup's, null without one; `database` as the last checkpoint left it, for an alert on growth). 200 while the server can answer, so Kubernetes' probes don't restart it
+/// `{ok, linkedNodes, degraded: [reason], warnings: [line], memory: {rss, peak, limit}, cpu: {share}, database: {bytes, walBytes, freeBytes, autoVacuum}}` (bytes; the limit is the cgroup's, null without one; `database` as the last checkpoint left it, for an alert on growth). 200 while the server can answer, so Kubernetes' probes don't restart it
 /// over a problem a restart won't fix; `ok` is false while something is degraded (an audit write failed within the
 /// last five minutes, a policy file couldn't be applied, the database was busy: no connection free within two
 /// seconds, a webhook parser failed within the hour or dropped every delivery for a day, or a subscription couldn't
@@ -2573,6 +2573,8 @@ pub async fn healthz(
     degraded.extend(crate::room::problem(&app, jiff::Timestamp::now().as_millisecond()));
     let (memory, near_limit) = crate::memory::now();
     degraded.extend(near_limit);
+    let (cpu, busy) = crate::cpu::now();
+    degraded.extend(busy);
     let (tls_degraded, tls_warnings, tls) = crate::tls::health();
     degraded.extend(tls_degraded);
     let status_waiting = crate::status::waiting(&app);
@@ -2615,7 +2617,7 @@ pub async fn healthz(
     Ok((
         status,
         Json(
-            json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "database": crate::checkpoint::database(), "statusWaiting": status_waiting,
+            json!({"ok": ok, "linkedNodes": linked, "degraded": degraded, "warnings": warnings, "memory": memory, "cpu": cpu, "database": crate::checkpoint::database(), "statusWaiting": status_waiting,
             "revocation": crate::revocation::summary(&app), "tls": tls, "relay": crate::relay::status(),
             "version": fleetlayer_protocol::build::VERSION, "commit": fleetlayer_protocol::build::commit(),
             "plane": crate::plane::own_id(), "planeWaiting": crate::plane::waiting_for_owner(), "planeRoot": plane_root,
