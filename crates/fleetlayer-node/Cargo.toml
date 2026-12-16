@@ -54,6 +54,13 @@ regex = "1.13"
 # The transcript index (`index.rs`): SQLite with FTS5, built in.
 rusqlite = { version = "0.43", features = ["bundled"] }
 
+# A release's Sigstore signature, checked before the node updates itself (`release_sig.rs`, sc-13028): the Sigstore
+# project's own verifier, and its trusted root refreshed over TUF. Apache-2.0. x509-parser reads Fulcio's claims about
+# the run from the certificate it checked; already in the tree through fleetlayer-plane (MIT OR Apache-2.0).
+sigstore-verify = "0.18"
+sigstore-trust-root = "0.18"
+x509-parser = "0.18.1"
+
 # Passkey assertions on puts from the sign-in service's form (ES256, EdDSA, RS256). Already in the tree through
 # fleetlayer-plane; Apache-2.0 AND ISC.
 ring = "0.17"

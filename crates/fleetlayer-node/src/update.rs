@@ -4,8 +4,7 @@
 //! update:
 //!   mode: auto        # auto | notify | off (default: auto when installed by the installer, else notify)
 //!   every_hours: 6
-//!   verify_signature: false   # true: install only a release whose SHA256SUMS carries the release workflow's cosign signature
-//!   cosign: /usr/local/bin/cosign   # optional; else cosign is looked for on PATH and in the usual install folders
+//!   verify_signature: true    # false: install a release without checking its signature
 //!   channel: releases  # releases | main: every commit on main that passed CI (main-<sha12> builds)
 //!   min_age_minutes: 30  # main: only a build published at least this long ago
 //! ```
@@ -13,7 +12,7 @@
 //! **The main channel** (`channel: main`, sc-10184) follows the main builds `.github/workflows/main-build.yml`
 //! publishes: prereleases tagged `main-<sha12>`, with a `build.json` (its commit, version and height, the number of
 //! commits on main) covered by `SHA256SUMS`, signed by that workflow on main; the signature is always checked on this
-//! channel (cosign must be installed). The node takes the highest published build (by height) at least
+//! channel, whatever `verify_signature` says. The node takes the highest published build (by height) at least
 //! `min_age_minutes` old, only if it's above its own (the last main build it installed, `~/.local/lib/fleetlayer/build.json`,
 //! or its commit's main build; from a release, a main build after that release), and only at or before its control
 //! plane's commit (named in the plane's welcome; GitHub's compare says which commits come before it): the plane goes
@@ -44,11 +43,13 @@
 //! of the program that asked: a signed build at an unchanged path keeps the answer, where a new path would be a new
 //! program and the person would be asked again (docs/releasing.md).
 //!
-//! With `verify_signature: true`, the node first checks the release's `SHA256SUMS.sigstore.json` with cosign: a keyless
-//! Sigstore signature whose certificate names `.github/workflows/release.yml` at the release's tag. That happens before
-//! the tarball is downloaded or anything is unpacked, so a refused update leaves the live install exactly as it was.
-//! A refusal (no signature, a signature that doesn't match, no cosign) is logged and reported as a problem in the
-//! node's heartbeat and status, and the node tries again at its next check. Off by default.
+//! **The signature** (sc-13028): first the node checks the release's `SHA256SUMS.sigstore.json` itself
+//! (`crate::release_sig`, no cosign needed): a keyless Sigstore signature, logged in Rekor, whose certificate names
+//! `.github/workflows/release.yml` at the release's tag, run in Fleetlayer's repository by a tag push. That happens
+//! before the tarball is downloaded or anything is unpacked, so a refused update leaves the live install exactly as it
+//! was. A refusal (no signature, a signature that doesn't match) is logged and reported as a problem in the node's
+//! heartbeat and status, and the node tries again at its next check. On by default; `verify_signature: false` turns it
+//! off (a fork's own releases, say).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -131,12 +132,9 @@ pub struct UpdateConfig {
     pub mode: Option<Mode>,
     #[serde(default = "six")]
     pub every_hours: u64,
-    /// Install only a release whose `SHA256SUMS` carries the release workflow's cosign signature.
-    #[serde(default)]
+    /// Install only a release whose `SHA256SUMS` carries the release workflow's Sigstore signature. On by default.
+    #[serde(default = "yes")]
     pub verify_signature: bool,
-    /// The cosign to run; else it's looked for on PATH and in the usual install folders.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cosign: Option<PathBuf>,
     #[serde(default)]
     pub channel: Channel,
     /// On the main channel, only a build published at least this long ago.
@@ -149,8 +147,7 @@ impl Default for UpdateConfig {
         UpdateConfig {
             mode: None,
             every_hours: six(),
-            verify_signature: false,
-            cosign: None,
+            verify_signature: true,
             channel: Channel::Releases,
             min_age_minutes: thirty(),
         }
@@ -165,8 +162,10 @@ fn thirty() -> u64 {
     30
 }
 
-/// The issuer of the certificates GitHub Actions' workflows sign with.
-const OIDC_ISSUER: &str = "https://token.actions.githubusercontent.com";
+fn yes() -> bool {
+    true
+}
+
 /// The release's signature over `SHA256SUMS`.
 const BUNDLE: &str = "SHA256SUMS.sigstore.json";
 
@@ -283,41 +282,26 @@ fn signer(tag: &str) -> String {
     }
 }
 
-/// What else the certificate must say about the run that signed (sc-10227): the repository, the event that started it
-/// and the ref it ran on, as cosign's `--certificate-github-workflow-*` flags check them.
-fn signer_run(tag: &str) -> [(&'static str, String); 3] {
+/// Who must have signed `tag`, and what the certificate must say about the run (sc-10227): the repository, the event
+/// that started it and the ref it ran on.
+fn signer_of(tag: &str) -> crate::release_sig::Signer {
     let (trigger, git_ref) = if is_main_tag(tag) {
         ("workflow_run", "refs/heads/main".to_string())
     } else {
         ("push", format!("refs/tags/{tag}"))
     };
-    [
-        ("--certificate-github-workflow-repository", REPO.to_string()),
-        ("--certificate-github-workflow-trigger", trigger.to_string()),
-        ("--certificate-github-workflow-ref", git_ref),
-    ]
+    crate::release_sig::Signer {
+        identity: signer(tag),
+        repository: format!("https://github.com/{REPO}"),
+        git_ref,
+        trigger: trigger.to_string(),
+    }
 }
 
 /// `main-<12 hex>`.
 fn is_main_tag(tag: &str) -> bool {
     tag.strip_prefix("main-")
         .is_some_and(|h| h.len() == 12 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
-}
-
-/// The cosign to run: the configured one, else the first on PATH or in the folders installers put it in (a service's
-/// PATH is often short).
-fn find_cosign(configured: Option<&Path>, home: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    // An executable file: a half-downloaded or empty `cosign` earlier on PATH doesn't hide a working one later.
-    let is_exec = |p: &Path| std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-    if let Some(c) = configured {
-        return is_exec(c).then(|| c.to_path_buf());
-    }
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path)
-        .chain([home.join(".local/bin"), "/usr/local/bin".into(), "/opt/homebrew/bin".into(), "/usr/bin".into()])
-        .map(|d| d.join("cosign"))
-        .find(|c| is_exec(c))
 }
 
 /// How many failed installs in a row (a missing asset, a bad checksum, a full disk) before the heartbeat says so: one
@@ -327,7 +311,7 @@ const FAILURES_BEFORE_PROBLEM: u32 = 2;
 /// The problem the update loop reports after a round, from what it saw.
 #[derive(Debug)]
 enum Round {
-    /// Nothing newer, or the check itself failed (the network): only a missing cosign is worth saying.
+    /// Nothing newer, or the check itself failed (the network).
     Quiet,
     Refused {
         tag: String,
@@ -340,61 +324,21 @@ enum Round {
 }
 
 /// The problem to report, and the failures in a row so far, after `round`.
-fn judge_round(failures: u32, round: Round, cosign_missing: bool) -> (u32, Option<String>) {
-    let missing = cosign_missing.then(|| {
-        "update.verify_signature is on and cosign isn't installed as an executable file (or update.cosign is wrong): \
-         this node won't update until it is"
-            .to_string()
-    });
+fn judge_round(failures: u32, round: Round) -> (u32, Option<String>) {
     let current = env!("CARGO_PKG_VERSION");
     match round {
-        Round::Quiet => (0, missing),
+        Round::Quiet => (0, None),
         Round::Refused { tag, why } => {
-            (
-                0,
-                Some(missing.unwrap_or_else(|| {
-                    format!("the update to {tag} was refused, so this node stays on {current}: {why}")
-                })),
-            )
+            (0, Some(format!("the update to {tag} was refused, so this node stays on {current}: {why}")))
         }
         Round::Failed { tag, why } => {
             let n = failures + 1;
             let p = (n >= FAILURES_BEFORE_PROBLEM).then(|| {
                 format!("the update to {tag} has failed {n} times in a row, so this node stays on {current}: {why}")
             });
-            (n, missing.or(p))
+            (n, p)
         }
     }
-}
-
-/// Check `sums` (the release's `SHA256SUMS`) against `bundle` with cosign: the signature must be the release
-/// workflow's, for `tag`. Both files are written to `dir` first.
-async fn verify_signature(cosign: &Path, dir: &Path, tag: &str, sums: &str, bundle: &[u8]) -> anyhow::Result<()> {
-    let (sums_path, bundle_path) = (dir.join("SHA256SUMS"), dir.join(BUNDLE));
-    std::fs::write(&sums_path, sums)?;
-    std::fs::write(&bundle_path, bundle)?;
-    let mut command = tokio::process::Command::new(cosign);
-    command
-        .arg("verify-blob")
-        .arg("--bundle")
-        .arg(&bundle_path)
-        .arg("--certificate-identity")
-        .arg(signer(tag))
-        .arg("--certificate-oidc-issuer")
-        .arg(OIDC_ISSUER);
-    for (flag, value) in signer_run(tag) {
-        command.arg(flag).arg(value);
-    }
-    let run = command.arg(&sums_path).kill_on_drop(true).output();
-    let out = tokio::time::timeout(Duration::from_secs(120), run)
-        .await
-        .map_err(|_| anyhow::anyhow!("cosign took over two minutes"))??;
-    anyhow::ensure!(
-        out.status.success(),
-        "cosign refused {tag}'s signature: {}",
-        String::from_utf8_lossy(&out.stderr).trim().lines().last().unwrap_or("no reason given")
-    );
-    Ok(())
 }
 
 /// This build's target triple, as the release's tarballs name it.
@@ -479,10 +423,6 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
     let installs = mode == Mode::Auto && installed;
     // The main channel always checks signatures: its tags are free-form, so only the signature says main-build made it.
     let verify = cfg.verify_signature || cfg.channel == Channel::Main;
-    // Looked for again every round, so installing cosign clears the problem without a restart.
-    let cosign_missing = || verify && installs && find_cosign(cfg.cosign.as_deref(), &node.home).is_none();
-    // Said at once, not only when a release comes out: the check is on and can't run.
-    set_problem(judge_round(0, Round::Quiet, cosign_missing()).1);
     let mut failures = 0;
     let builder = || {
         reqwest::Client::builder()
@@ -518,10 +458,8 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
         };
         let round = match found {
             Ok(Some((release, build))) if installs => {
-                let cosign = find_cosign(cfg.cosign.as_deref(), &node.home);
-                let check = verify.then_some(cosign.as_deref());
                 let previous = std::fs::read_to_string(lib.join("VERSION")).ok().map(|v| v.trim().to_string());
-                match install(&client, &node.home, &release, check, build.as_ref()).await {
+                match install(&client, &node.home, &release, verify, build.as_ref()).await {
                     Ok(()) => {
                         set_problem(None);
                         // On trial from its first start: rolled back unless it links within ten minutes.
@@ -576,7 +514,7 @@ pub async fn run(node: Arc<Node>, cfg: UpdateConfig) {
         if !matches!(round, Round::Quiet) {
             checks.passed();
         }
-        let (n, problem) = judge_round(failures, round, cosign_missing());
+        let (n, problem) = judge_round(failures, round);
         failures = n;
         set_problem(problem.or_else(|| checks.problem(interval, jiff::Timestamp::now().as_second())));
         tokio::time::sleep(checks.next_wait(interval, random_fraction())).await;
@@ -938,7 +876,7 @@ async fn install(
     client: &reqwest::Client,
     home: &Path,
     release: &Release,
-    cosign: Option<Option<&Path>>,
+    verify: bool,
     build: Option<&Build>,
 ) -> Result<(), Refused> {
     let target = target().ok_or_else(|| anyhow::anyhow!("no release is built for this platform"))?;
@@ -951,14 +889,19 @@ async fn install(
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging)?;
     // Before the tarball is downloaded: a refusal here leaves nothing behind but the staging folder.
-    if let Some(cosign) = cosign {
+    if verify {
         let checked = async {
-            let cosign = cosign.ok_or_else(|| {
-                anyhow::anyhow!("update.verify_signature is on, and cosign isn't installed (or update.cosign is wrong)")
-            })?;
             let url = asset(BUNDLE).map_err(|_| anyhow::anyhow!("{} has no signature ({BUNDLE})", release.tag_name))?;
-            let bundle = client.get(url).send().await?.error_for_status()?.bytes().await?;
-            verify_signature(cosign, &staging, &release.tag_name, &sums, &bundle).await
+            let bundle = client
+                .get(url)
+                .send()
+                .await?
+                .error_for_status()
+                .map_err(|e| anyhow::anyhow!("{} has no signature ({BUNDLE}): {e}", release.tag_name))?
+                .bytes()
+                .await?;
+            let root = crate::release_sig::trusted_root(client, home).await?;
+            crate::release_sig::verify(&root, &signer_of(&release.tag_name), sums.as_bytes(), &bundle)
         }
         .await;
         if let Err(e) = checked {
@@ -1299,14 +1242,15 @@ mod tests {
     }
 
     #[test]
-    fn signature_check_is_off_unless_asked_for() {
+    fn the_signature_is_checked_unless_turned_off() {
         let c: UpdateConfig = yaml_serde::from_str("mode: auto").unwrap();
-        assert!(!c.verify_signature);
-        assert_eq!(c.every_hours, 6);
-        assert!(!UpdateConfig::default().verify_signature);
-        let c: UpdateConfig = yaml_serde::from_str("verify_signature: true\ncosign: /opt/cosign").unwrap();
         assert!(c.verify_signature);
-        assert_eq!(c.cosign.as_deref(), Some(Path::new("/opt/cosign")));
+        assert_eq!(c.every_hours, 6);
+        assert!(UpdateConfig::default().verify_signature);
+        let c: UpdateConfig = yaml_serde::from_str("verify_signature: false").unwrap();
+        assert!(!c.verify_signature);
+        // cosign is no longer used: a node.yaml naming one is told so rather than quietly ignored.
+        assert!(yaml_serde::from_str::<UpdateConfig>("cosign: /opt/cosign").is_err());
     }
 
     #[test]
@@ -1318,82 +1262,28 @@ mod tests {
     }
 
     #[test]
-    fn a_configured_cosign_must_be_an_executable_file() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        assert_eq!(find_cosign(Some(&home.path().join("nope")), home.path()), None);
-        let c = home.path().join("cosign");
-        std::fs::write(&c, "").unwrap();
-        assert_eq!(find_cosign(Some(&c), home.path()), None, "not executable");
-        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(find_cosign(Some(&c), home.path()), Some(c));
-    }
-
-    #[test]
     fn a_refused_signature_is_a_problem_at_once_and_other_failures_from_the_second() {
         let refused = || Round::Refused { tag: "v0.5.0".into(), why: "no signature".into() };
         let failed = || Round::Failed { tag: "v0.5.0".into(), why: "disk full".into() };
-        let (n, p) = judge_round(0, refused(), false);
+        let (n, p) = judge_round(0, refused());
         assert_eq!(n, 0);
         assert!(p.unwrap().contains("v0.5.0 was refused"));
-        let (n, p) = judge_round(0, failed(), false);
+        let (n, p) = judge_round(0, failed());
         assert_eq!((n, p), (1, None), "one failure can be a blip");
-        let (n, p) = judge_round(n, failed(), false);
+        let (n, p) = judge_round(n, failed());
         assert_eq!(n, 2);
         assert!(p.unwrap().contains("failed 2 times in a row"));
-        assert_eq!(judge_round(n, Round::Quiet, false), (0, None), "nothing newer: clear");
-    }
-
-    #[test]
-    fn a_missing_cosign_is_said_every_round_and_clears_once_its_there() {
-        let p = judge_round(0, Round::Quiet, true).1.unwrap();
-        assert!(p.contains("cosign isn't installed"), "{p}");
-        let refused = Round::Refused { tag: "v0.5.0".into(), why: "x".into() };
-        assert!(judge_round(0, refused, true).1.unwrap().contains("cosign isn't installed"));
-        assert_eq!(judge_round(0, Round::Quiet, false).1, None);
-    }
-
-    /// A stand-in cosign that records its arguments and answers as told.
-    fn fake_cosign(dir: &Path, exit: i32) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
-        let c = dir.join("cosign");
-        std::fs::write(
-            &c,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}/args\necho 'Error: none of the expected identities matched' >&2\nexit {exit}\n",
-                dir.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&c, std::fs::Permissions::from_mode(0o755)).unwrap();
-        c
-    }
-
-    #[tokio::test]
-    async fn cosign_is_asked_for_the_release_workflows_signature_at_the_tag() {
-        crate::test_watchdog::watch();
-        let dir = tempfile::tempdir().unwrap();
-        let cosign = fake_cosign(dir.path(), 0);
-        verify_signature(&cosign, dir.path(), "v0.5.0", "abc  x.tar.gz\n", b"{}").await.unwrap();
-        let args = std::fs::read_to_string(dir.path().join("args")).unwrap();
-        let args: Vec<&str> = args.lines().collect();
-        assert_eq!(args[0], "verify-blob");
-        let after = |flag: &str| args[args.iter().position(|a| *a == flag).unwrap() + 1];
-        assert_eq!(after("--certificate-identity"), signer("v0.5.0"));
-        assert_eq!(after("--certificate-oidc-issuer"), OIDC_ISSUER);
-        assert_eq!(after("--certificate-github-workflow-repository"), REPO);
-        assert_eq!(after("--certificate-github-workflow-trigger"), "push");
-        assert_eq!(after("--certificate-github-workflow-ref"), "refs/tags/v0.5.0");
-        assert_eq!(after("--bundle"), dir.path().join(BUNDLE).to_str().unwrap());
-        assert_eq!(*args.last().unwrap(), dir.path().join("SHA256SUMS").to_str().unwrap());
-        assert_eq!(std::fs::read_to_string(dir.path().join("SHA256SUMS")).unwrap(), "abc  x.tar.gz\n");
+        assert_eq!(judge_round(n, Round::Quiet), (0, None), "nothing newer: clear");
     }
 
     #[test]
     fn a_main_build_is_pinned_to_its_trigger_and_ref() {
-        let run = signer_run("main-0123456789ab");
-        assert_eq!(run[1].1, "workflow_run");
-        assert_eq!(run[2].1, "refs/heads/main");
+        let main = signer_of("main-0123456789ab");
+        assert_eq!((main.trigger.as_str(), main.git_ref.as_str()), ("workflow_run", "refs/heads/main"));
+        let release = signer_of("v0.5.0");
+        assert_eq!((release.trigger.as_str(), release.git_ref.as_str()), ("push", "refs/tags/v0.5.0"));
+        assert_eq!(release.repository, "https://github.com/fleetlayer/fleetlayer");
+        assert_eq!(release.identity, signer("v0.5.0"));
     }
 
     #[test]
@@ -1471,16 +1361,6 @@ mod tests {
         assert!(!height_matches(&cmp("ahead", 5), &b(100), &b(1_000_000)), "a made-up height");
         assert!(!height_matches(&cmp("diverged", 5), &b(100), &b(105)), "not after this node's build");
         assert!(!height_matches(&cmp("ahead", 5), &b(100), &b(50)), "lower than this node's");
-    }
-
-    #[tokio::test]
-    async fn a_signature_cosign_refuses_is_an_error_with_its_reason() {
-        crate::test_watchdog::watch();
-        let dir = tempfile::tempdir().unwrap();
-        let cosign = fake_cosign(dir.path(), 1);
-        let e = verify_signature(&cosign, dir.path(), "v0.5.0", "", b"{}").await.unwrap_err().to_string();
-        assert!(e.contains("refused v0.5.0's signature"), "{e}");
-        assert!(e.contains("none of the expected identities matched"), "{e}");
     }
 
     #[test]
