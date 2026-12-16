@@ -1,7 +1,7 @@
 # Try a new session manager without switching
 
 A session manager is the app your agents' terminals live in: [herdr](https://herdr.dev), [Rex](../rex.md),
-[tmux](../plugins/tmux.md), [Orca](../plugins/orca.md), or none at all. Moving to a new one usually means moving
+[tmux](../plugins/tmux.md), [Orca](../plugins/orca.md), [T3 Code](../plugins/t3code.md), or none at all. Moving to a new one usually means moving
 everything at once, and finding out a week later what you miss. With Fleetlayer you don't have to. Each session manager has a plugin, the fleet sees
 sessions the same way whichever app holds them, and a session can move from one to another without losing its name,
 its messages or who started it.

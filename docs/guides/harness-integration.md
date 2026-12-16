@@ -116,7 +116,9 @@ menu or a dialog, which would leave the session at a screen nobody sees. Report 
 ### Gemini CLI and Cursor
 
 - **Their hooks report status and prompts**, but neither takes a message or an MCP server for one session from the
-  command line, so messages are typed in by the session manager, and Fleetlayer's tools need the person's own config.
+  command line. Fleetlayer can't read their input boxes either, so it doesn't type into them: messages don't reach their
+  sessions yet ([Typing a message in](../harnesses.md#typing-a-message-in)). Fleetlayer's tools need the person's own
+  config.
 - **Gemini CLI's queue lives only in its terminal**, and herdr doesn't recognise its process on every system (it runs
   as `node`); its hook reports the pane to herdr itself.
 

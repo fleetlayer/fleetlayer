@@ -4,9 +4,10 @@ Google is replacing Gemini CLI with the [Antigravity CLI](agy.md), which has a p
 working for people still on Gemini CLI.
 
 The harness plugin for [Gemini CLI](https://github.com/google-gemini/gemini-cli): Gemini CLI's sessions in your fleet
-with their status and prompts, through its hooks, and transcripts in Fleetlayer's shape. Messages to a Gemini CLI
-session are typed into its pane by the session manager (herdr). It's `fleetlayer-harness gemini`, which ships with
-Fleetlayer. What Gemini CLI can do with Fleetlayer, beside the other harnesses, is in [Harnesses](../harnesses.md).
+with their status and prompts, through its hooks, and transcripts in Fleetlayer's shape. Messages don't reach a Gemini
+CLI session yet: Fleetlayer can't read its input box, so it doesn't type into it, and the sender is told. It's
+`fleetlayer-harness gemini`, which ships with Fleetlayer. What Gemini CLI can do with Fleetlayer, beside the other
+harnesses, is in [Harnesses](../harnesses.md).
 
 ```yaml
 plugins:
@@ -64,6 +65,6 @@ Search covers the newest 300 sessions.
 
 - Prompts are reported, and answered in Gemini CLI's terminal (or with `fleetlayer attach`): answering from elsewhere
   (`fleetlayer session answer`) works for Claude Code, Codex, pi and OpenCode's permission prompts, not Gemini CLI.
-- Where herdr doesn't recognise Gemini CLI (seen on Linux), messages to its sessions fail: the session is listed, with
-  its status and prompts, but herdr won't type into it ([Harnesses](../harnesses.md#how-each-is-reached)).
+- Messages to its sessions aren't delivered: Fleetlayer types only into input boxes it can read, and it can't read
+  Gemini CLI's ([Typing a message in](../harnesses.md#typing-a-message-in)).
 - Subagents' transcripts aren't listed for Gemini CLI.

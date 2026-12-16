@@ -154,6 +154,9 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
   until its next turn ends: to reach agy at any time, start it as an ACP agent (`agy-acp`) instead.
 - It's also **held** when the message has to be typed into the session's terminal and its input box can't take it
   now: its person has unsent text there, or a menu covers it. It goes in once the box is empty. Don't send it again.
+  Only Claude Code's and the Antigravity CLI's boxes can be read. A message that would have to be typed into Gemini
+  CLI, Cursor's CLI, oh-my-pi, OpenCode (its first message), or Codex without its daemon is
+  "not delivered", with why: reach those another way.
 - A message from another session names its sender once, as `<tab> (<node>)`: in Claude Code, the message's sender;
   elsewhere, a first line `Message from <tab> (<node>) via Fleetlayer:`. Reply with `fleetlayer msg send --to
   '<tab>@<node>' "…"`. You may always answer a session that wrote to you in the last 24 hours.
@@ -178,7 +181,8 @@ fleetlayer msg send --to "review@server" "The migration is merged: please re-run
   its message's ID, as in `Kiwi, Masha's Muse agent (message m_4Fq9…)`. To answer, run `fleetlayer msg send --to
   kiwi@muse --reply-to m_4Fq9… "<answer>"` within a day: up to 5 answers per message. The answer waits in its inbox
   until it reads it. Writing to it without `--reply-to`, or after that, is decided as for any of that person's
-  agents.
+  agents. It can also start a session for an errand: that session's first message is the agent's request, answered
+  the same way.
 - If you're told your node "hosts an agent that talks to other fleets", every session on it is held in: you may send
   messages (to the other fleets' agents, and to the sessions an admin paired you with, where what you send arrives as
   outside data) and read your own events and instructions; tools, commands, starting or reading sessions, publishing

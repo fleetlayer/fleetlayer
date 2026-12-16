@@ -243,7 +243,7 @@ Each line is a reading's kind, account, node, time and data. `claude.token_healt
 check passed; `claude.usage` shows the five-hour and seven-day figures, and the hub's polls add each model's own week.
 The control plane keeps their history, so the dashboard and the phone show each account's burn rate and when it runs
 out, and a `usage.forecast` event warns before they all run dry ([Usage](../usage.md)). One account can be the
-overflow account, used only once every other is spent ([An overflow account](../usage.md#an-overflow-account)).
+overflow account: it's used like the others while it has room, and once every account is spent, the sessions you choose carry on on it with extra usage ([An overflow account](../usage.md#an-overflow-account)).
 
 The hub also reads each ChatGPT sign-in's usage through Codex every ten minutes, as `codex.usage` readings. The Usage
 page shows Codex's five-hour and weekly windows even when no Codex session is running.

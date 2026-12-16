@@ -306,6 +306,13 @@ pub(crate) async fn here(
             if let Err(e) = release(node, &session).await {
                 tracing::warn!(session = %session.session_id, "its harness plugin didn't let go of it: {}", e.message);
             }
+            // A pane closed before it joined the session its start made through the harness plugin: that one goes too.
+            if let Some(made) = crate::start_screen::opened_for(&session.session_id)
+                && let Some(made) = node.registry.get(&made).await
+                && let Err(e) = release(node, &made).await
+            {
+                tracing::warn!(session = %made.session_id, "its harness plugin didn't let go of it: {}", e.message);
+            }
             "closed"
         }
         SessionAction::Answer { prompt, answers } => {
@@ -2482,6 +2489,16 @@ const OTHER_STARTUPS: &[OtherStartup] = &[
         question: "Codex isn't signed in here and asks how to sign in.",
         todo: "Codex isn't signed in for {user} here: it shows its sign-in screen. Sign it in once (codex login as \
                {user})",
+    },
+    // A start passes `check_for_update_on_startup=false` (start.rs `start_args`), so this shows only in a tab the
+    // person opened, or from a Codex that no longer reads that setting (sc-13257).
+    OtherStartup {
+        key: "codex-update",
+        header: "Update available",
+        shows: &["Update available", "Skip until next version"],
+        question: "Codex is starting and offers to update itself first.",
+        todo: "Codex stopped on its \"Update available\" prompt as it started: answer it in the tab (fleetlayer \
+               attach), or update it once as {user} (codex update)",
     },
     OtherStartup {
         key: "gemini-trust",
@@ -5972,6 +5989,17 @@ pub(crate) mod live_tests {
  Enter to confirm · Esc to cancel
 ";
 
+    /// Codex 0.177.3's update prompt at start, read off a Mac's pane (sc-13257).
+    const CODEX_UPDATE: &str = "  Update available \u{b7} 0.177.3 \u{2192} 0.177.4
+  Release notes: https://github.com/openai/codex/releases/latest
+
+\u{203a} 1. Update now (runs `npm install -g @openai/codex`)
+  2. Skip
+  3. Skip until next version
+
+  enter continue \u{b7} esc skip
+    ";
+
     /// Codex 0.172 starting where a hook is new or changed (a captured pane).
     pub(crate) const CODEX_HOOKS: &str = "
   Hooks need review
@@ -6107,6 +6135,8 @@ Tips for getting started:
         // A start finding one says what to do.
         assert!(startup_reason(CODEX_HOOKS).unwrap().contains("\"Hooks need review\" screen"));
         assert!(startup_reason(CODEX_SIGN_IN).unwrap().contains("codex login"));
+        assert!(startup_reason(CODEX_UPDATE).unwrap().contains("\"Update available\" prompt"));
+        assert_eq!(read_startup(CODEX_UPDATE).unwrap().options.len(), 3, "update now, skip, skip until next version");
         assert!(startup_reason(GEMINI_AUTH).unwrap().contains("GEMINI_API_KEY"));
         // An agent that only mentions one, or a screen with no menu, isn't at it.
         assert!(read_startup("• I'll check the Hooks need review screen next.\n› 1. Review hooks").is_none());

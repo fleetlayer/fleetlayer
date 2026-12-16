@@ -86,6 +86,8 @@ tls:
 - The plain listeners (`listen`, `hooks_listen` at the top level) keep working beside the TLS ones. Keep them for the
   machine or the cluster's own traffic (health checks, a control plane signer in the same cell), and don't route outside
   traffic to them.
+- The door for [outside agents](outside-agents.md#open-the-door) (`door_listen`) has no HTTPS listener here. Put it
+  behind a tunnel or a proxy that serves HTTPS.
 - `relay` makes the name under the relay's (`k7m2qx4fpa.fleetlayer.link`, from `fleetlayer admin relay claim`)
   reach the control plane through [the relay](relay.md), for a control plane with no public address: `listen` can
   then stay on `127.0.0.1`.

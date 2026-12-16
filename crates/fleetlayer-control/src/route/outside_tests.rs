@@ -373,3 +373,68 @@ async fn waiting_is_bounded_and_expires() {
     assert_eq!(inbox.len(), 5);
     assert!(inbox[0]["text"].as_str().unwrap().contains("within a day"), "{}", inbox[0]);
 }
+
+/// An outside agent starts one of its person's sessions through the door (sc-8177): as itself, through the policy's
+/// `start`, idle, with its words sent after as one of its messages, which the session answers into its inbox. It
+/// isn't the session's parent. Where the policy doesn't let it start there, the refusal reads the same whether the
+/// machine exists or not, and the audit has it.
+#[tokio::test]
+async fn an_outside_agent_starts_a_session_and_its_words_follow_as_a_message() {
+    let (app, home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    let ask = |node: &str| crate::outside_start::Ask {
+        node: Some(node.into()),
+        tab: Some("errand".into()),
+        cwd: Some("~/work/errand".into()),
+        harness: None,
+    };
+    crate::authz::store(&app.db, "default", KIWI_TO_REVIEW).await.unwrap();
+    for node in ["home", "nowhere"] {
+        let e = crate::door::start(&app, &kiwi, "203.0.113.7", ask(node), "find the film").await.unwrap_err();
+        assert_eq!(e, format!("You can't start agents on {node}. Ask the person who set you up to allow it."));
+    }
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM audit_log WHERE verb = 'outside_agent.start'").await, 2);
+    assert!(home.served.lock().await.is_empty(), "nothing reached the node");
+
+    crate::authz::store(
+        &app.db,
+        "default",
+        "version: 2\ndefault: deny\nask: []\nallow:\n  - { who: kiwi@muse, can: [start, message], to: \"*@home\" }\n",
+    )
+    .await
+    .unwrap();
+    let (address, id) = crate::door::start(&app, &kiwi, "203.0.113.7", ask("home"), "find the film").await.unwrap();
+    assert_eq!(address, "errand@home");
+    let served = home.served.lock().await.clone();
+    let start = served.iter().find(|p| p["tab"] == "errand").expect("the node was asked to start it");
+    assert!(start["prompt"].is_null(), "it starts idle: {start}");
+    assert_eq!(start["caller"], "Kiwi@muse", "as the agent: {start}");
+    assert_eq!(start["cwd"], "~/work/errand");
+    let sent = deliveries(&home).await.iter().any(|d| d["deliveryId"] == id.as_str());
+    assert!(sent || crate::outside_waiting::is_waiting(&app.db, &id).await, "its words go as its message");
+    assert_eq!(count(&app, "SELECT COUNT(*) FROM session_parents").await, 0, "it isn't the parent");
+    send(&app, "default", "home", answer("errand", "kiwi@muse", Some(&id), "on it")).await.unwrap();
+    let inbox = crate::outside_inbox::read(&app.db, &kiwi.id, 0).await.unwrap();
+    assert_eq!(inbox.last().unwrap()["text"], "on it");
+}
+
+/// A read of the inbox may wait for an answer (sc-8177): woken by one landing, and back empty once its wait is up.
+#[tokio::test]
+async fn an_inbox_read_waits_for_an_answer() {
+    let (app, _home) = fleet().await;
+    let kiwi = kiwi(&app).await;
+    let started = std::time::Instant::now();
+    let none = crate::outside_inbox::read_waiting(&app.db, &kiwi.id, 0, std::time::Duration::from_millis(300)).await;
+    assert!(none.unwrap().is_empty());
+    assert!(started.elapsed() >= std::time::Duration::from_millis(300));
+
+    let (db, agent) = (app.db.clone(), kiwi.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        crate::outside_inbox::note(&db, &agent, "m_x", "it arrived").await.unwrap();
+    });
+    let started = std::time::Instant::now();
+    let got = crate::outside_inbox::read_waiting(&app.db, &kiwi.id, 0, std::time::Duration::from_secs(20)).await;
+    assert_eq!(got.unwrap()[0]["text"], "it arrived");
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "woken, not timed out");
+}

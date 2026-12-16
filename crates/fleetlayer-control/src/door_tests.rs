@@ -99,7 +99,7 @@ async fn it_speaks_mcp() {
         .iter()
         .map(|t| t["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names, ["agents", "msg_send", "inbox"]);
+    assert_eq!(names, ["agents", "msg_send", "inbox", "session_start", "tools", "tool_call"]);
     let (_, body) = post(&url, Some(&key), rpc("resources/read", json!({"uri": MANUAL_URI})), &[]).await;
     assert!(body.contains("Writing to someone's agents"));
     let (_, body) = post(&url, Some(&key), rpc("resources/read", json!({"uri": "file:///etc/passwd"})), &[]).await;
@@ -152,12 +152,8 @@ async fn it_lists_the_agents_it_may_write_to() {
     let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
     // Masha is an admin, so her agents reach a machine nobody owns, and so does Kiwi (sc-8177).
     let all = tool(&url, &key, "agents", json!({})).await;
-    let all: Vec<&str> = all["structuredContent"]["agents"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a["address"].as_str().unwrap())
-        .collect();
+    let all: Vec<&str> =
+        all["structuredContent"]["agents"].as_array().unwrap().iter().map(|a| a["address"].as_str().unwrap()).collect();
     assert_eq!(all, ["finances@server", "planning@server"], "what the default reaches");
     crate::authz::store(&app.db, T, "version: 2\ndefault: deny\nask: []\n").await.unwrap();
     let none = tool(&url, &key, "agents", json!({})).await;
@@ -305,10 +301,8 @@ async fn its_key_stops_working_when_its_person_leaves() {
     let app = app().await;
     let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
     assert_eq!(post(&url, Some(&key), rpc("ping", json!({})), &[]).await.0, 200);
-    let masha: String = sqlx::query_scalar("SELECT person FROM members WHERE handle = 'masha'")
-        .fetch_one(&app.db)
-        .await
-        .unwrap();
+    let masha: String =
+        sqlx::query_scalar("SELECT person FROM members WHERE handle = 'masha'").fetch_one(&app.db).await.unwrap();
     crate::people::person_remove(&app.db, &masha, "admin").await.unwrap();
     assert_eq!(post(&url, Some(&key), rpc("ping", json!({})), &[]).await.0, 403);
 }

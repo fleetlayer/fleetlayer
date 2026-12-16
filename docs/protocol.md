@@ -351,7 +351,7 @@ A session manager that renames tabs when asked sets `rename: true` in its role, 
 tabs. The node then offers it (`capabilities.rename`) and sends it `_fleetlayer.dev/session/rename` `{sessionId,
 tab}`, answered `{tab}`, only for a rename the control plane has allowed (`POST /v1/sessions/rename`). The herdr plugin
 renames the session's tab and refuses a name another tab has, and a tab that holds other panes, whose sessions would
-all take the new name. tmux, Rex and Orca don't rename yet.
+all take the new name. tmux, Rex, Orca and T3 Code don't rename yet.
 
 ### What a session can do: `capabilities`
 
@@ -471,10 +471,11 @@ overseer agent speaking for them) can answer from anywhere:
 - `kind` is `startup` for a screen the agent shows while it starts, before its session begins: Claude Code's folder
   trust ("Is this a project you created or one you trust?"), read off the screen by the node, with one question
   (`header` "Folder trust", the folder in its text) and the screen's `options`. Its `id` is
-  `screen-trust-<hash of the folder>`. Codex's "Hooks need review" screen, its folder access question and its sign-in, and Gemini CLI's "How
+  `screen-trust-<hash of the folder>`. Codex's "Hooks need review" screen, its folder access question, its sign-in and its update prompt, and Gemini CLI's "How
   would you like to authenticate for this project?" and its folder trust question, are `startup` prompts too, while
-  such an agent hasn't worked yet (`header` "Hooks to review", "Sign-in" or "Folder trust"; `id`
-  `screen-codex-hooks`, `screen-codex-trust`, `screen-codex-signin`, `screen-gemini-auth` or `screen-gemini-trust`),
+  such an agent hasn't worked yet (`header` "Hooks to review", "Sign-in", "Update available" or "Folder trust"; `id`
+  `screen-codex-hooks`, `screen-codex-trust`, `screen-codex-signin`, `screen-codex-update`, `screen-gemini-auth` or
+  `screen-gemini-trust`),
   and the session shows as `blocked` while it shows. It's answered in the session's terminal (`fleetlayer attach`): an answer from
   elsewhere is refused. An app that doesn't know a kind shows the session as waiting on a prompt in its terminal.
 - `id` stays the same while the prompt shows and is new for every prompt. `source` is `hook` when the agent's own
