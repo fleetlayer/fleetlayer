@@ -1373,6 +1373,7 @@ impl Authority {
             let mut engine = self.engine.lock().await;
             let was = engine.state.down.get(kind).cloned();
             engine.state.down_quiet.remove(kind);
+            engine.state.down_offline_since.remove(kind);
             if down {
                 engine.state.down.insert(
                     kind.to_string(),
@@ -1437,13 +1438,13 @@ impl Authority {
     /// queued). With no fleet view this round, nothing changes.
     async fn nodes_back(&self, engine: &mut Engine, settings: &Settings, fleet: Option<&FleetView>, now: Timestamp) {
         let Some(fleet) = fleet else { return };
-        let quiet = engine.state.down_quiet.clone();
-        for (kind, node) in engine.nodes_back(settings, fleet) {
+        let quiet = (engine.state.down_quiet.clone(), engine.state.down_offline_since.clone());
+        for (kind, node) in engine.nodes_back(settings, fleet, now) {
             tracing::info!(kind, node, "marked up: its node is online again");
             let why = format!("{node} is online again");
             self.kind_event(engine, settings, &kind, false, "leases (up_when_node_back)", Some(&why), false, now);
         }
-        if quiet != engine.state.down_quiet {
+        if quiet != (engine.state.down_quiet.clone(), engine.state.down_offline_since.clone()) {
             self.save(engine).await;
         }
     }
