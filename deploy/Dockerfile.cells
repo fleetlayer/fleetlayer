@@ -11,9 +11,9 @@ ARG BUILDPLATFORM=linux/amd64
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS litestream
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG TARGETARCH=amd64
-ARG LITESTREAM_VERSION=0.5.19
-ARG LITESTREAM_SHA256_AMD64=35d6df14ea5462e442a56f819318a6fd305ae7d9f8a5d9b71b27662124c2ec87
-ARG LITESTREAM_SHA256_ARM64=031b0929c903a52b3a90177f16c168b837bd01978027237806fdca88bbd970f9
+ARG LITESTREAM_VERSION=0.5.20
+ARG LITESTREAM_SHA256_AMD64=4e1688865b0b3e064de9ca3c6b4145389c4835b05c416e584f034b9c3bf424f6
+ARG LITESTREAM_SHA256_ARM64=3d6161620c67fbaa040e17a3cc829216199ecb6b0e0773d77ea93b0c75230328
 # Checked in a RUN step, not with ADD --checksum, so the image builds without BuildKit too.
 ADD https://github.com/benbjohnson/litestream/releases/download/v${LITESTREAM_VERSION}/litestream-${LITESTREAM_VERSION}-linux-x86_64.tar.gz \
     /litestream-amd64.tar.gz
