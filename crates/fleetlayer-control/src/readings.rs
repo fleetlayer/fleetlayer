@@ -142,6 +142,18 @@ async fn remember(
 
 #[cfg(test)]
 pub async fn remember_for_test(db: &Db, kind: &str, at: i64, data: &Value) {
+    // As `publish` does: the newest reading first, which also names the kind for `history`.
+    sqlx::query(
+        "INSERT INTO readings (tenant, kind, key, node, at, data) VALUES ('default', ?, 'acct', 'hub', ?, ?)
+         ON CONFLICT (tenant, kind, key, node) DO UPDATE SET at = excluded.at, data = excluded.data
+         WHERE excluded.at >= readings.at",
+    )
+    .bind(kind)
+    .bind(at)
+    .bind(data.to_string())
+    .execute(db)
+    .await
+    .unwrap();
     remember(db, "default", kind, "acct", "hub", at, data).await.unwrap();
 }
 
@@ -156,25 +168,32 @@ pub struct Past {
 }
 
 /// The history of the kinds ending in `suffix` (`.usage`, `.signin_age`) since `since` (ms), oldest first.
+///
+/// One query per kind, each a range on the `(tenant, kind, at)` index. `kind LIKE '%.usage'` couldn't use the index,
+/// so every call read the whole history, and the usage checks make several calls a minute (sc-13078). The kinds come
+/// from `readings`, which holds a row for every kind the history has: each history row is written with one.
 pub async fn history(db: &Db, tenant: &str, suffix: &str, since: i64) -> anyhow::Result<Vec<Past>> {
-    let rows = sqlx::query(
-        "SELECT kind, key, node, at, data FROM reading_history WHERE tenant = ? AND kind LIKE ? AND at >= ? ORDER BY at",
-    )
-    .bind(tenant)
-    .bind(format!("%{suffix}"))
-    .bind(since)
-    .fetch_all(db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|r| Past {
-            kind: r.get(0),
-            key: r.get(1),
-            node: r.get(2),
-            at: r.get(3),
-            data: serde_json::from_str(&r.get::<String, _>(4)).unwrap_or(Value::Null),
-        })
-        .collect())
+    let mut out = vec![];
+    for kind in kinds(db, tenant).await?.into_iter().filter(|k| k.ends_with(suffix)) {
+        let rows = sqlx::query(
+            "SELECT key, node, at, data FROM reading_history WHERE tenant = ? AND kind = ? AND at >= ? ORDER BY at",
+        )
+        .bind(tenant)
+        .bind(&kind)
+        .bind(since)
+        .fetch_all(db)
+        .await?;
+        out.extend(rows.into_iter().map(|r| Past {
+            kind: kind.clone(),
+            key: r.get(0),
+            node: r.get(1),
+            at: r.get(2),
+            data: serde_json::from_str(&r.get::<String, _>(3)).unwrap_or(Value::Null),
+        }));
+    }
+    // Oldest first across the kinds, as one query gave them; stable, so equal times keep their kind's order.
+    out.sort_by_key(|p| p.at);
+    Ok(out)
 }
 
 /// Detail is kept this long, then thinned to the first reading of each hour.
@@ -182,19 +201,62 @@ const HISTORY_DETAIL_MS: i64 = 14 * 24 * 3600 * 1000;
 /// Then deleted after this long.
 const HISTORY_KEEP_MS: i64 = 400 * 24 * 3600 * 1000;
 
+/// How far back each thinning looks past the detail cut-off. It runs every hour, so everything older was thinned
+/// before; two days covers a control plane that was down for a while.
+const THIN_WINDOW_MS: i64 = 2 * 24 * 3600 * 1000;
+/// Rows deleted per statement, so writes waiting behind a prune wait for one batch, not the whole of it.
+const PRUNE_BATCH: i64 = 500;
+
 /// Thin and delete old history (`HISTORY_DETAIL_MS`, `HISTORY_KEEP_MS`). Answers how many rows went.
+///
+/// Both work on a range of the `at` index, in batches with a pause between them. A single statement over the whole
+/// history held the write lock for 7 s on a 1.2 GB database, and every reading waited behind it (sc-13078).
 pub async fn prune_history(db: &Db) -> anyhow::Result<u64> {
-    let now = crate::db::now_ms();
-    let gone = sqlx::query("DELETE FROM reading_history WHERE at < ?").bind(now - HISTORY_KEEP_MS).execute(db).await?;
-    let thinned = sqlx::query(
-        "DELETE FROM reading_history WHERE at < ?1 AND rowid NOT IN (
-           SELECT MIN(rowid) FROM reading_history WHERE at < ?1 GROUP BY tenant, kind, key, node, at / 3600000)",
-    )
-    .bind(now - HISTORY_DETAIL_MS)
-    .execute(db)
-    .await?;
-    Ok(gone.rows_affected() + thinned.rows_affected())
+    prune_history_at(db, crate::db::now_ms()).await
 }
+
+async fn prune_history_at(db: &Db, now: i64) -> anyhow::Result<u64> {
+    let mut total = 0;
+    loop {
+        let gone = sqlx::query(
+            "DELETE FROM reading_history WHERE rowid IN (SELECT rowid FROM reading_history WHERE at < ? LIMIT ?)",
+        )
+        .bind(now - HISTORY_KEEP_MS)
+        .bind(PRUNE_BATCH)
+        .execute(db)
+        .await?
+        .rows_affected();
+        total += gone;
+        if gone < PRUNE_BATCH as u64 {
+            break;
+        }
+        tokio::time::sleep(crate::db::PRUNE_PAUSE).await;
+    }
+    // Whole hours, so no hour is split between the window and what's older.
+    let to = now - HISTORY_DETAIL_MS;
+    let from = (to - THIN_WINDOW_MS).div_euclid(HOUR_MS) * HOUR_MS;
+    let to_hour = to.div_euclid(HOUR_MS) * HOUR_MS;
+    let mut hour = from;
+    while hour < to_hour {
+        let thinned = sqlx::query(
+            "DELETE FROM reading_history WHERE at >= ?1 AND at < ?2 AND rowid NOT IN (
+               SELECT MIN(rowid) FROM reading_history WHERE at >= ?1 AND at < ?2 GROUP BY tenant, kind, key, node)",
+        )
+        .bind(hour)
+        .bind(hour + HOUR_MS)
+        .execute(db)
+        .await?
+        .rows_affected();
+        total += thinned;
+        hour += HOUR_MS;
+        if thinned > 0 {
+            tokio::time::sleep(crate::db::PRUNE_PAUSE).await;
+        }
+    }
+    Ok(total)
+}
+
+const HOUR_MS: i64 = 3600 * 1000;
 
 /// The newest reading of each key and source node, for the given kinds.
 pub async fn latest(db: &Db, tenant: &str, kinds: &[String]) -> anyhow::Result<Vec<Value>> {
@@ -325,5 +387,74 @@ mod tests {
         let gaps = anchoring_gaps(&db, "default").await.unwrap();
         assert_eq!(gaps.len(), 1, "{gaps:?}");
         assert!(gaps[0].starts_with("node home hasn't anchored build, phone's keys"), "{}", gaps[0]);
+    }
+
+    async fn put_history(db: &Db, kind: &str, node: &str, at: i64) {
+        sqlx::query(
+            "INSERT OR IGNORE INTO readings (tenant, kind, key, node, at, data) VALUES ('default', ?, 'a', ?, ?, '{}')",
+        )
+        .bind(kind)
+        .bind(node)
+        .bind(at)
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO reading_history (tenant, kind, key, node, at, data) VALUES ('default', ?, 'a', ?, ?, '{}')",
+        )
+        .bind(kind)
+        .bind(node)
+        .bind(at)
+        .execute(db)
+        .await
+        .unwrap();
+    }
+
+    /// Each kind on its own index range, merged oldest first; other kinds left out (sc-13078).
+    #[tokio::test]
+    async fn history_reads_each_kind_and_merges_them_by_time() {
+        let db = crate::db::open_memory().await.unwrap();
+        put_history(&db, "claude.usage", "hub", 30).await;
+        put_history(&db, "codex.usage", "hub", 20).await;
+        put_history(&db, "claude.usage", "laptop", 10).await;
+        put_history(&db, "claude.signin_age", "hub", 15).await;
+        put_history(&db, "codex.usage", "hub", 5).await;
+        let h = history(&db, "default", ".usage", 10).await.unwrap();
+        let got: Vec<(&str, i64)> = h.iter().map(|p| (p.kind.as_str(), p.at)).collect();
+        assert_eq!(got, [("claude.usage", 10), ("codex.usage", 20), ("claude.usage", 30)]);
+    }
+
+    /// Old history goes in batches; the thinning keeps each hour's first reading, and only looks at the last two days
+    /// before the detail cut-off, which every earlier run has thinned already (sc-13078).
+    #[tokio::test]
+    async fn pruning_deletes_in_batches_and_thins_only_the_recent_window() {
+        let db = crate::db::open_memory().await.unwrap();
+        let day = 24 * HOUR_MS;
+        let now = 1000 * day + 30 * 60 * 1000;
+        // More than two batches past the keep limit.
+        for i in 0..(PRUNE_BATCH * 2 + 7) {
+            put_history(&db, "claude.usage", "old", now - HISTORY_KEEP_MS - 1 - i).await;
+        }
+        // Three in one hour just past the detail cut-off: thinned to the first.
+        let hour = (now - HISTORY_DETAIL_MS - 5 * HOUR_MS).div_euclid(HOUR_MS) * HOUR_MS;
+        for m in [0, 10, 20] {
+            put_history(&db, "claude.usage", "recent", hour + m * 60 * 1000).await;
+        }
+        // Three in one hour well before the window: left as they are.
+        let older = (now - HISTORY_DETAIL_MS - 5 * day).div_euclid(HOUR_MS) * HOUR_MS;
+        for m in [0, 10, 20] {
+            put_history(&db, "claude.usage", "older", older + m * 60 * 1000).await;
+        }
+        // Within the detail: kept whole.
+        for m in [0, 10] {
+            put_history(&db, "claude.usage", "fresh", now - day + m * 60 * 1000).await;
+        }
+        let gone = prune_history_at(&db, now).await.unwrap();
+        assert_eq!(gone, (PRUNE_BATCH * 2 + 7 + 2) as u64);
+        let left: Vec<(String, i64)> =
+            sqlx::query_as("SELECT node, at FROM reading_history ORDER BY node, at").fetch_all(&db).await.unwrap();
+        let count = |n: &str| left.iter().filter(|(node, _)| node == n).count();
+        assert_eq!((count("old"), count("recent"), count("older"), count("fresh")), (0, 1, 3, 2), "{left:?}");
+        assert!(left.contains(&("recent".into(), hour)), "the hour's first stays: {left:?}");
     }
 }

@@ -285,9 +285,10 @@ refused connections: with a network policy, a new pod's first connections can be
 - **Alert on `/healthz?strict`** from your uptime checker. It answers 503 while something is degraded: an audit write
   failed (access decisions are being refused), the policy file couldn't be applied, the database is busy, session status
   events are falling behind (over 500 waiting, `statusWaiting`), the database's background checkpoint hasn't finished
-  for 5 minutes or its write-ahead log has grown past about 200 MiB, or the server uses over 80% of its memory limit.
+  for 5 minutes or its write-ahead log has grown past about 200 MiB, the server uses over 80% of its memory limit, or it has kept 80% of a CPU core busy for the last half hour.
   Plain `/healthz` stays 200 then, since a restart wouldn't fix any of those. Its `memory` says what the server uses now and at its peak, and the limit it runs under (the container's cgroup
-  limit, `null` without one), in bytes. Its `database` gives the database file's size and its WAL's (`bytes`,
+  limit, `null` without one), in bytes. Its `cpu.share` is the share of one core it used over the last half hour
+  (`null` for its first half hour). Its `database` gives the database file's size and its WAL's (`bytes`,
   `walBytes`), the space inside the file that pruning freed and that isn't given back yet (`freeBytes`), and
   `autoVacuum`: alert on growth with a condition such as Gatus's `[BODY].database.bytes < 2000000000`, set a little
   above what your fleet settles at once events have aged out. [Monitoring](monitoring.md) covers the nodes.
