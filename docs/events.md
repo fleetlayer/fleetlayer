@@ -411,8 +411,8 @@ None of them names a token. [Machines you delete and recreate](guides/recreated-
 
 ## Usage forecasts: `usage`
 
-The control plane publishes `usage.forecast` on the `usage` channel when the last day's rate would run every account
-of a harness dry before the first one resets, and `usage.ok` when that's no longer so, once each per episode. The
+The control plane publishes `usage.forecast` on the `usage` channel when the usage outlook runs every account of a
+harness dry at least an hour before the first one resets, and `usage.ok` when that's no longer so, once each per episode. The
 subject is the harness (`claude`). Only the control plane publishes on `usage`, as on `session.status` and `access`.
 [Usage](usage.md) has the figures in its body, and the channel's other events: sessions paused and resumed for
 usage (`usage.paused`, `usage.resumed`, `usage.dropped`), a session switched to another harness (`usage.switch_asked`,

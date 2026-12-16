@@ -169,8 +169,9 @@ fleetlayer msg send --to planning@laptop "the migration is done, rebase on main"
 ```
 
 `--to` takes `<tab>@<node>`, a bare `<tab>`, or a session ID. A bare tab name is looked up on this node first, then on
-the others, and a tab that's unique in the fleet wins. The message arrives in the session as a turn of its own. Typed
-into a terminal, it looks like this:
+the others, and a tab that's unique in the fleet wins. The message arrives in the session as a turn of its own. A message
+typed into a terminal waits until the input box is empty, so it never sends what someone is half way through writing
+([Typing a message in](../harnesses.md#typing-a-message-in)). It looks like this:
 
 ```text
 Message from a shell on laptop via Fleetlayer:

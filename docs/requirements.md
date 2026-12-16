@@ -11,7 +11,8 @@ What you need before you install Fleetlayer, what works with it today, and how t
     included (0.9.5 tested);
   - [Rex](rex.md), Superlogical's terminal and session manager;
   - tmux, through [the tmux plugin](plugins/tmux.md);
-  - [Orca](orca.md), the agent IDE, through [the Orca plugin](plugins/orca.md).
+  - [Orca](orca.md), the agent IDE, through [the Orca plugin](plugins/orca.md);
+  - [T3 Code](https://t3.codes), the agent GUI, through [the T3 Code plugin](plugins/t3code.md).
 
   Fleetlayer works with your session manager, so your own terminals and apps keep working beside it.
 - **An outbound connection** from each machine to the control plane: a WebSocket over TLS, or plain on a private
@@ -36,7 +37,8 @@ their builds need far more than Fleetlayer does.
 | **Claude Code** | Everything: listed with its status, messages through Claude Code's own channel, blocked prompts read from its hooks and answered from anywhere, sessions started, resumed and closed remotely, summaries, and [your own Claude accounts on every machine](guides/ai-accounts.md). |
 | **Codex** | Listed with its status and model, messages through Codex's own daemon, approvals and questions answered from anywhere, transcripts, sessions started, resumed and closed remotely, summaries, skills installed for it, and [your ChatGPT plan on every machine](plugins/ai-auth.md#codex-sign-ins). |
 | **pi, OpenCode** | Listed with their status, messages through the agent's own API (shown in its tab), permission prompts and questions seen from anywhere, transcripts, sessions started and resumed remotely. |
-| **Gemini CLI, Cursor's CLI** | Listed with their status, messages typed in by the session manager (not yet into Gemini CLI where herdr doesn't recognise it), permission prompts seen from anywhere (Gemini CLI), transcripts, sessions started and resumed remotely. |
+| **Antigravity CLI** | Listed with its status, messages through its Stop hook while it works (typed into its input box while it's idle), transcripts, usage, sessions started and resumed remotely. |
+| **Gemini CLI, Cursor's CLI** | Listed with their status, permission prompts seen from anywhere (Gemini CLI), transcripts, sessions started and resumed remotely. Messages don't reach them yet: Fleetlayer can't read their input boxes, so it doesn't type into them. |
 | **Aider** | Only listed: the tmux and Rex plugins show an Aider in a pane as a session, with its status unknown, so nothing is typed into it. Type into it by hand. |
 
 What each harness gets, and how, is in [Harnesses](harnesses.md).

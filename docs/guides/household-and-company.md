@@ -98,9 +98,9 @@ transcripts](../envelopes.md#sealed-transcripts)).
 
 What she types into her sessions from the dashboard or a page's chat can be encrypted end to end as well: give the
 plugin the `say.seal` grant and name it in `act_for_people`, and its own node encrypts each message to the session's
-machine ([people's messages](../envelopes.md#peoples-messages)). Today's phone apps don't encrypt her messages yet
-(the next release does), so leave `says: {sealed: true}` off her machines until hers does, or what she sends from her
-phone is refused.
+machine ([people's messages](../envelopes.md#peoples-messages)). The phone app encrypts her messages from version
+0.3.1, on Google Play now. The App Store still has 0.3.0, which doesn't, so on an iPhone leave `says: {sealed: true}`
+off her machines until the update arrives, or what she sends from her phone is refused.
 
 A machine of theirs can also be their own Unix user on a shared computer: its own node, with its own token, and the
 agent's harness installed and signed in for that user (a new user's login shell must find `claude`). Its sessions are

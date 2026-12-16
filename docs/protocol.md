@@ -351,7 +351,7 @@ A session manager that renames tabs when asked sets `rename: true` in its role, 
 tabs. The node then offers it (`capabilities.rename`) and sends it `_fleetlayer.dev/session/rename` `{sessionId,
 tab}`, answered `{tab}`, only for a rename the control plane has allowed (`POST /v1/sessions/rename`). The herdr plugin
 renames the session's tab and refuses a name another tab has, and a tab that holds other panes, whose sessions would
-all take the new name. tmux, Rex and Orca don't rename yet.
+all take the new name. tmux, Rex, Orca and T3 Code don't rename yet.
 
 ### What a session can do: `capabilities`
 
