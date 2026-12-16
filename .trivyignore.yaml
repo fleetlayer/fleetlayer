@@ -22,7 +22,23 @@ vulnerabilities:
     purls:
       - pkg:golang/github.com/go-jose/go-jose/v4
     statement: >-
-      only in the cells image's litestream binary (v0.5.19, the latest release, pins go-jose v4.1.4 as an indirect
+      only in the cells image's litestream binary (v0.5.20 still pins go-jose v4.1.4 as an indirect
       dependency of its cloud storage clients); a denial of service when parsing a hostile JWT, and litestream only
       talks to the one bucket endpoint its cell is configured with. Drop this when a litestream release takes 4.1.6
     expired_at: 2027-01-05
+  - id: CVE-2026-97044
+    purls:
+      - pkg:golang/golang.org/x/net
+    statement: >-
+      only in the cells image's litestream binary: v0.5.20 is built with Go 1.26.12 (which fixes the standard
+      library's copy) but still pins golang.org/x/net v0.62.0. Litestream v0.5.21 (15 Dec 2026) takes v0.64.0; move to
+      it once it's seven days old, and drop this. Litestream only resolves the one bucket endpoint its cell is
+      configured with
+    expired_at: 2026-12-23
+  - id: CVE-2026-97047
+    purls:
+      - pkg:golang/golang.org/x/net
+    statement: >-
+      the same as CVE-2026-97044: only litestream v0.5.20's golang.org/x/net v0.62.0, and it talks only to its own
+      configured bucket, never to a backend an attacker picks. Gone with litestream v0.5.21, due on 22 Dec 2026
+    expired_at: 2026-12-23
