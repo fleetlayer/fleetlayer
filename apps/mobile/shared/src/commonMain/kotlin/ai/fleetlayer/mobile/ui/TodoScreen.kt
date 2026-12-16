@@ -179,8 +179,10 @@ private fun LazyListScope.todoRows(group: String, items: List<TodoItem>, open: (
                 Txt(item.limits?.let { limitsTitle(it) } ?: item.title, Measure.name(false), maxLines = 2)
                 // Who asked, and at the end of the line how long ago (Nathan, 10 Dec, as on the dashboard): the name gives
                 // way first, so the age is never cut.
+                // The account that would pay wraps rather than end in "Extra usage…", which says nothing (sc-13059).
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Txt(item.limits?.let { Copy.Usage.Choose.from(it.account) } ?: item.from.words, Measure.detail(false), colours.secondary, Modifier.weight(1f), maxLines = 1)
+                    val from = item.limits?.let { Copy.Usage.Choose.from(it.account) }
+                    Txt(from ?: item.from.words, Measure.detail(false), colours.secondary, Modifier.weight(1f), maxLines = if (from != null) 2 else 1)
                     item.askedAt?.let {
                         Spacer(Modifier.width(8.dp))
                         Txt(shortAgo(it), Measure.detail(false), colours.tertiary, maxLines = 1)
