@@ -1820,16 +1820,34 @@ pub(crate) fn restored_reads_as(line: &str, typed: &str) -> bool {
     !typed.trim().is_empty() && (reads_as(line, typed) || words(line) == words(typed))
 }
 
-/// Press Claude Code's clear-input key (ctrl+l, `chat:clearInput`, 2.1.337) and read the line back: true when it's empty.
-async fn press_clear(peer: &fleetlayer_plugin::Peer, session: &Session) -> Result<bool, RpcError> {
+/// How many times [`press_clear`] presses ctrl+u before giving up on a line that still isn't empty.
+const CLEAR_PRESSES: usize = 40;
+
+/// Empty Claude Code's input line with ctrl+u, reading it back after each press: true once it reads empty. Each press
+/// takes the text before the cursor on its line, a paste's pill included, or the line break before it; it never
+/// stops the agent, idle or working (Claude Code 2.1.348; ctrl+l, its `chat:clearInput`, left the line as it was
+/// there, and ctrl+c stops a working agent, sc-13270). It stops early when two presses in a row change nothing.
+pub(crate) async fn press_clear(peer: &fleetlayer_plugin::Peer, session: &Session) -> Result<bool, RpcError> {
     let keys = ext::SessionKeys {
         session_id: session.manager_session_id().to_string(),
-        steps: vec![KeyStep::Key("ctrl+l".into())],
+        steps: vec![KeyStep::Key("ctrl+u".into())],
     };
-    peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &keys, Duration::from_secs(10)).await?;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let after = screen(peer, session.manager_session_id(), true).await?;
-    Ok(input_line(&after).is_some_and(|l| l.is_empty()))
+    let (mut last, mut still) = (None, 0);
+    for _ in 0..CLEAR_PRESSES {
+        peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &keys, Duration::from_secs(10)).await?;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let Some(line) = input_line(&screen(peer, session.manager_session_id(), true).await?) else { return Ok(false) };
+        if line.is_empty() {
+            return Ok(true);
+        }
+        // Twice unchanged: the key does nothing here (a slow terminal gets one more look).
+        still = if last.as_ref() == Some(&line) { still + 1 } else { 0 };
+        if still == 2 {
+            return Ok(false);
+        }
+        last = Some(line);
+    }
+    Ok(false)
 }
 
 /// Empty a session's input line for a person who chose to throw away what's there. Claude Code only (its
@@ -1869,7 +1887,7 @@ async fn clear_input(
     }
     no_prompt_now(node, &session.session_id, name).await?;
     if !press_clear(peer, session).await? {
-        return Err(busy(format!("{name}'s input line didn't read empty after clearing it: look at it")));
+        return Err(busy(format!("Couldn't empty {name}'s input line. Try Clear again in a moment.")));
     }
     clear_says(node, session);
     Ok(true)
@@ -4575,7 +4593,7 @@ pub(crate) mod live_tests {
         *fake.on_key.lock().unwrap() =
             Some(Box::new(|_| Some(SessionMeta { status: Some(Status::Idle), ..Default::default() })));
         assert!(interrupt(&node, &peer, &roles(), &s).await.unwrap());
-        assert_eq!(keys(&fake), ["key:esc", "key:ctrl+l"]);
+        assert_eq!(keys(&fake), ["key:esc", "key:ctrl+u"]);
 
         // Text Fleetlayer didn't type (someone at the terminal): left alone.
         let (node, fake, peer, s) =
@@ -4598,17 +4616,29 @@ pub(crate) mod live_tests {
         let (node, fake, peer, s) = setup(Status::Idle, None, &[idle("❯ something left here"), idle("❯ ")]).await;
         node.says.set_left("s1", Some("person:nathan/m-1"), "something", 0, &[]);
         assert!(clear_input(&node, &peer, &roles(), &s).await.unwrap());
-        assert_eq!(keys(&fake), ["key:ctrl+l"]);
+        assert_eq!(keys(&fake), ["key:ctrl+u"]);
         assert!(node.says.left("s1").is_none() && node.says.is_gone("person:nathan/m-1"));
+
+        // Claude Code's pill for a paste, with the rest typed after it (sc-13270), and text over several lines: one
+        // press a line, until it reads empty.
+        let (node, fake, peer, s) = setup(
+            Status::Working,
+            None,
+            &[working("❯ [Pasted text #10]to a corner"), working("❯ one\n  two"), working("❯ one"), working("❯ ")],
+        )
+        .await;
+        assert!(clear_input(&node, &peer, &roles(), &s).await.unwrap());
+        assert_eq!(keys(&fake), ["key:ctrl+u"; 3]);
 
         // Already empty: nothing pressed.
         let (node, fake, peer, s) = setup(Status::Idle, None, &[idle("❯ ")]).await;
         assert!(!clear_input(&node, &peer, &roles(), &s).await.unwrap());
         assert!(keys(&fake).is_empty());
 
-        // Still there after the key: refused, so the person looks.
-        let (node, _, peer, s) = setup(Status::Idle, None, &[idle("❯ stuck")]).await;
+        // A key that changes nothing: a few presses, then refused.
+        let (node, fake, peer, s) = setup(Status::Idle, None, &[idle("❯ stuck")]).await;
         assert_eq!(clear_input(&node, &peer, &roles(), &s).await.unwrap_err().code, code::BUSY);
+        assert_eq!(keys(&fake).len(), 3);
 
         // At a prompt or a menu: nothing pressed.
         for (status, screen) in [(Status::Blocked, idle("❯ x")), (Status::Idle, format!("{}{DIALOG}", idle("❯ x")))]
@@ -4798,18 +4828,14 @@ pub(crate) mod live_tests {
     #[tokio::test]
     async fn withdrawing_takes_back_only_that_messages_own_text() {
         crate::test_watchdog::watch();
-        let (node, fake, peer, s) = setup(
-            Status::Idle,
-            None,
-            &[screen_with("❯ Hello?", ""), screen_with("❯ Hello?", ""), screen_with("❯ ", "")],
-        )
-        .await;
+        let (node, fake, peer, s) =
+            setup(Status::Idle, None, &[screen_with("❯ Hello?", ""), screen_with("❯ ", "")]).await;
         assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap().0, "nothing");
         node.says.set_left("s1", Some("m-1"), "Hello?", 0, &[]);
         // Another message's withdraw touches nothing.
         assert_eq!(withdraw(&node, &peer, &s, "m-2").await.unwrap().0, "nothing");
         assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap().0, "withdrawn");
-        assert_eq!(keys(&fake), [back(6)]);
+        assert_eq!(keys(&fake), ["key:ctrl+u"]);
         // Not in the box any more: gone, and remembered as gone.
         node.says.set_left("s1", Some("m-3"), "Hello?", 0, &[]);
         assert_eq!(withdraw(&node, &peer, &s, "m-3").await.unwrap().0, "gone");
@@ -4817,16 +4843,15 @@ pub(crate) mod live_tests {
         assert!(node.says.is_gone("m-3"));
     }
 
-    /// A prompt hides the box: the withdraw waits, and the leftover is still known afterwards.
+    /// A prompt hides the box: the message is given up all the same (sc-13270), and nothing is pressed there.
     #[tokio::test]
-    async fn a_withdraw_while_a_prompt_shows_keeps_the_leftover() {
+    async fn a_withdraw_while_a_prompt_shows_gives_it_up_without_a_key() {
         crate::test_watchdog::watch();
         let (node, fake, peer, s) = setup(Status::Working, None, &[format!("{}{DIALOG}", working("❯ "))]).await;
         node.says.set_left("s1", Some("m-1"), "Hello?", 0, &[]);
-        let e = withdraw(&node, &peer, &s, "m-1").await.unwrap_err();
-        assert_eq!(data(&e, "reason"), "prompt");
+        assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap().0, "withdrawn");
         assert!(keys(&fake).is_empty());
-        assert_eq!(node.says.left("s1").unwrap().id.as_deref(), Some("m-1"));
+        assert!(node.says.left("s1").is_none() && node.says.is_gone("m-1"));
     }
 
     /// The person answered the prompt and pressed Enter on the leftover in the terminal: the phone's retry of the
@@ -4883,8 +4908,10 @@ pub(crate) mod live_tests {
         node.says.set_left("s1", Some("m-1"), long, 0, &[]);
         let e = say_into(&node, &peer, &s, long, Some("m-1"), true, soon(), &[]).await.unwrap_err();
         assert_eq!((data(&e, "typed"), data(&e, "reason")), ("left".into(), "left_unchecked".into()));
-        assert_eq!(data(&withdraw(&node, &peer, &s, "m-1").await.unwrap_err(), "reason"), "left_unchecked");
+        // Delete gives it up all the same, and leaves the box to the person.
+        assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap().0, "withdrawn");
         assert!(keys(&fake).is_empty());
+        assert!(node.says.left("s1").is_none());
     }
 
     /// A key request that times out may still have typed: it's counted as left (kept for the next try), never as
@@ -4991,7 +5018,7 @@ pub(crate) mod live_tests {
     }
 
     /// A leftover with its picture is finished with Enter alone; once the person drops a screenshot of their own into
-    /// the box, nothing of it is sent or taken out.
+    /// the box, nothing of it is sent or taken out (a Delete gives the message up and leaves the box).
     #[tokio::test]
     async fn a_leftover_with_pictures_is_matched_by_its_own_pills() {
         crate::test_watchdog::watch();
@@ -5005,7 +5032,7 @@ pub(crate) mod live_tests {
         node.says.set_left("s1", Some("m-1"), "look", 1, &[1]);
         let e = say_into(&node, &peer, &s, "look", Some("m-1"), true, soon(), &paths).await.unwrap_err();
         assert_eq!(data(&e, "typed"), "left");
-        assert!(withdraw(&node, &peer, &s, "m-1").await.is_err());
+        assert_eq!(withdraw(&node, &peer, &s, "m-1").await.unwrap().0, "withdrawn");
         assert!(keys(&fake).is_empty(), "the person's own picture is never sent or deleted");
         // A leftover whose pills were never read back (the node stopped first) can't be told from the person's.
         let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with("❯ look[Image #1]", "")]).await;
@@ -5924,17 +5951,13 @@ pub(crate) mod live_tests {
         let (node, fake, peer, s) = setup(
             Status::Idle,
             None,
-            &[
-                screen_with("❯ look at the footer\n  and the header", ""),
-                screen_with("❯ look at the footer\n  and the header", ""),
-                screen_with("❯ ", ""),
-            ],
+            &[screen_with("❯ look at the footer\n  and the header", ""), screen_with("❯ ", "")],
         )
         .await;
         node.says.set_left_with("s1", "person:nathan/m-2", &["person:nathan/m-1".to_string()], all);
         let (done, with) = withdraw(&node, &peer, &s, "person:nathan/m-1").await.unwrap();
         assert_eq!((done, with), ("withdrawn", vec!["m-2".to_string()]));
-        assert_eq!(keys(&fake), [back(all.chars().count())]);
+        assert_eq!(keys(&fake), ["key:ctrl+u"]);
         assert_eq!(node.says.left("s1"), None);
         assert!(node.says.is_gone("person:nathan/m-1") && node.says.is_gone("person:nathan/m-2"));
     }

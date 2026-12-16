@@ -110,8 +110,7 @@ pub(super) async fn say_into(
                     press_enter(node, peer, session, name).await.map_err(|e| typed("none", why("earlier_left", e)))?;
                     sent_first = node.says.resolve(sid, "sent");
                     box_emptied(peer, session).await;
-                } else if l.paths.len() == l.images && take_partial(node, peer, session, &l.text, t, l.images > 0).await
-                {
+                } else if l.paths.len() == l.images && take_partial(node, peer, session).await {
                     // Only part of it went in: taken out, and typed again in full (the earlier one first).
                     node.says.clear_left(sid);
                     if !mine {
@@ -140,8 +139,8 @@ pub(super) async fn say_into(
                         "left",
                         "left_unchecked",
                         format!(
-                            "Only part of this message is in {name}'s input line, in a form Fleetlayer can't take out: \
-                             send it (Enter) or clear it there"
+                            "Only part of this message is in {name}'s input line. Send anyway sends that part, or \
+                             Delete gives it up."
                         ),
                     );
                 } else {
@@ -155,8 +154,8 @@ pub(super) async fn say_into(
                     "left",
                     "left_unchecked",
                     format!(
-                        "This message is in {name}'s input line as a pasted block Fleetlayer can't check letter for \
-                         letter: send it as it is (Send anyway) or clear it there"
+                        "This message is in {name}'s input line as a pasted block Fleetlayer can't check. Send anyway \
+                         sends it as it is, or Delete gives it up."
                     ),
                 );
             }
@@ -218,32 +217,14 @@ pub(super) fn left_exactly(l: &crate::says::Left, line: &str) -> bool {
     (l.pills.len() == l.images && holds(line, &l.text, &l.pills)) || l.shown.as_deref() == Some(line)
 }
 
-/// Take out the part of `text` that a say left in a box reading `line` (its first line, typed out or as a pill), while
-/// no prompt or menu shows. True when the box then reads empty.
-pub(super) async fn take_partial(
-    node: &Node,
-    peer: &fleetlayer_plugin::Peer,
-    session: &Session,
-    text: &str,
-    line: &str,
-    pictures: bool,
-) -> bool {
-    // A say with pictures pastes them after all its text: its text alone, without them, is part of it too.
-    let words_only = || (pictures && wrapped_eq(line, text)).then(|| backspaces(text)).flatten();
-    let Some(n) = partial_backspaces(line, text).or_else(words_only) else { return false };
+/// Empty a box that holds exactly what a say left there (part of its message, however Claude Code drew it: typed out,
+/// or pills with the rest after them), once no prompt waits (the caller saw no menu). True when the box then reads empty. The caller
+/// has checked the box holds nothing else ([`left_exactly`]), so the whole line goes.
+pub(super) async fn take_partial(node: &Node, peer: &fleetlayer_plugin::Peer, session: &Session) -> bool {
     if no_prompt_now(node, &session.session_id, &session.name()).await.is_err() {
         return false;
     }
-    let back = ext::SessionKeys {
-        session_id: session.manager_session_id().to_string(),
-        steps: vec![KeyStep::Key(vec!["backspace"; n].join(" "))],
-    };
-    if peer.request_within::<_, Value>(ext::method::SESSION_KEYS, &back, Duration::from_secs(10)).await.is_err() {
-        return false;
-    }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    let Ok(after) = screen(peer, session.manager_session_id(), true).await else { return false };
-    input_line(&after).is_some_and(|l| l.is_empty())
+    press_clear(peer, session).await.unwrap_or(false)
 }
 
 /// Press Enter in the session, once no prompt waits.
@@ -275,9 +256,9 @@ pub(super) async fn box_emptied(peer: &fleetlayer_plugin::Peer, session: &Sessio
 }
 
 /// Press Enter on what message `id`'s say left in the box, for the person who chose to send it as it is ("Send
-/// anyway"): `sent`, `gone` when the box was already empty (sent or cleared there), `nothing` when no say of that
-/// message left anything there; with the other messages that were in the box with it. Never while a prompt or menu
-/// shows (Enter would answer it).
+/// anyway"), however much of it is there: `sent`, `gone` when the box was already empty (sent or cleared there),
+/// `nothing` when no say of that message left anything there; with the other messages that were in the box with it.
+/// Never while a prompt or menu shows (Enter would answer it).
 pub(super) async fn send_left(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
@@ -305,46 +286,23 @@ pub(super) async fn send_left(
         node.says.resolve(sid, "gone");
         return Ok(("gone", with));
     }
-    // Only part of the message went in (its first line, without the rest and its pictures): Enter would send the
-    // words without the pictures, and the session would never hear of them (sc-12604). Take the part out and type it
-    // all again, pictures included, which presses Enter once it reads back whole.
-    let whole = l.complete || (l.pills.len() == l.images && holds(&line, &l.text, &l.pills));
-    if left_exactly(&l, &line) && !whole {
-        if l.paths.len() != l.images || !take_partial(node, peer, session, &l.text, &line, l.images > 0).await {
-            return Err(why(
-                "left_unchecked",
-                busy(format!(
-                    "Only part of this message is in {name}'s input line, without its pictures, and Fleetlayer                      couldn't type it again whole, so Enter wasn't pressed: clear it there and send it again"
-                )),
-            ));
-        }
-        node.says.clear_left(sid);
-        let p = Progress::default();
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        let queues = session.capabilities().say.is_some_and(|c| c.while_working == ext::WhileWorking::Queue);
-        let r =
-            type_in(node, peer, session, &l.text, queues, deadline, None, &p, Some(l.id.as_deref()), &l.paths).await;
-        remember(node, sid, l.id.as_deref(), &l.text, &l.paths, &p, &r);
-        r?;
-        node.says.note_resolved(sid, &l.ids(), "sent");
-        return Ok(("sent", with));
-    }
+    // Whatever is there goes as it stands, even only part of the message (the person chose it; Nathan, 17 Dec 2026:
+    // "send anyway button is supposed to literally JUST press enter").
     press_enter(node, peer, session, name).await?;
     node.says.resolve(sid, "sent");
     Ok(("sent", with))
 }
 
 /// Take back what message `id`'s say left in a session's input box, for the person who gave it up. `withdrawn` when
-/// it came out, `gone` when it isn't there any more (sent or cleared in the terminal), `nothing` when no say of that
-/// message left anything there. Only that message's own text, letter for letter, is ever taken out.
+/// it came out or was given up, `gone` when it isn't there any more (sent or cleared in the terminal), `nothing` when no
+/// say of that message left anything there. The box is emptied only when it holds exactly what the say left; with
+/// anything else there, the message is given up and the box left as it is.
 pub(super) async fn withdraw(
     node: &Node,
     peer: &fleetlayer_plugin::Peer,
     session: &Session,
     id: &str,
 ) -> Result<(&'static str, Vec<String>), RpcError> {
-    let name = session.name();
-    let name: &str = &name;
     let sid = &session.session_id;
     let Some(l) = node.says.left(sid).filter(|l| l.names(id)) else {
         return Ok((if node.says.is_gone(id) { "gone" } else { "nothing" }, vec![]));
@@ -359,31 +317,25 @@ pub(super) async fn withdraw(
         node.says.set_gone(id);
     };
     let shown = screen(peer, session.manager_session_id(), true).await?;
-    let Some(line) = input_line(&shown).filter(|_| !menu_showing(&shown)) else {
-        // A prompt or menu hides the box: the text may be there behind it, so it's kept in mind.
-        return Err(why(
-            "prompt",
-            busy(format!("{name} is showing a prompt or menu, so the message couldn't be taken out yet: try again")),
-        ));
-    };
-    if line.is_empty() {
+    let line = input_line(&shown).filter(|_| !menu_showing(&shown));
+    if line.as_deref() == Some("") {
         resolved();
         return Ok(("gone", with));
     }
-    if l.pills.len() == l.images
-        && holds(&line, &l.text, &l.pills)
-        && take_back(node, peer, session, &l.text, false, &l.pills).await
+    // The box holds exactly what the say left (however Claude Code drew it): all of it goes.
+    if let Some(line) = line.as_deref()
+        && left_exactly(&l, line)
+        && take_partial(node, peer, session).await
     {
         resolved();
         return Ok(("withdrawn", with));
     }
-    Err(why(
-        "left_unchecked",
-        busy(format!(
-            "{name}'s input line holds more than this message (or a pasted block that can't be checked letter for \
-             letter), so nothing was taken out: clear it there"
-        )),
-    ))
+    // Anything else (other text beside it, a prompt or menu over the box, a line that wouldn't empty): the message is
+    // given up all the same, never sent again, and whatever is in the box stays for the person (sc-13270: Delete
+    // has to take it off the phone whatever the input line holds).
+    tracing::info!(session = %sid, "gave up a message left in the input line without taking it out");
+    resolved();
+    Ok(("withdrawn", with))
 }
 
 /// How long after a say Claude Code putting its text back in the input line is still recognised as that message.

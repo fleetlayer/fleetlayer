@@ -51,8 +51,8 @@ async fn send_anyway_never_presses_enter_into_a_prompt_or_menu() {
     assert!(node.says.left("s1").is_some(), "still held");
 }
 
-/// Nathan's case (6 Dec 2026): only the first paragraph went in, as a pill, and the say stopped. Its retry takes that
-/// pill out and types the whole message again.
+/// Nathan's case (6 Dec 2026): only the first paragraph went in, as a pill, and the say stopped. Its retry empties the
+/// box (ctrl+u) and types the whole message again.
 #[tokio::test]
 async fn a_retry_of_a_half_typed_message_types_it_again_in_full() {
     crate::test_watchdog::watch();
@@ -74,7 +74,10 @@ async fn a_retry_of_a_half_typed_message_types_it_again_in_full() {
     node.says.set_left("s1", Some("p/m-1"), &text, 0, &[]);
     node.says.set_shown("s1", Some("[Pasted text #4]"), false);
     say_into(&node, &peer, &s, &text, Some("p/m-1"), true, soon(), &[]).await.unwrap();
-    assert_eq!(keys(&fake), [back(1), format!("text:{first}"), "paste:\n\nand the rest".into(), "key:enter".into()]);
+    assert_eq!(
+        keys(&fake),
+        ["key:ctrl+u".to_string(), format!("text:{first}"), "paste:\n\nand the rest".into(), "key:enter".into()]
+    );
     assert_eq!(node.says.left("s1"), None);
 }
 
@@ -251,72 +254,66 @@ async fn a_stop_never_clears_a_queued_message_it_put_back() {
     }
 }
 
-/// Nathan's case (12 Dec 2026, sc-12604): a message with a screenshot stopped after its first line, so neither its
-/// `Picture:` line nor the picture went in. Send anyway used to press Enter on the words alone, and the session never
-/// heard of the picture. Now it takes the words out and types the whole message again, picture and all.
+/// Nathan, 17 Dec 2026 (sc-13270): "send anyway button is supposed to literally JUST press enter". Whatever went in
+/// goes as it stands, even only part of the message: its words without the picture, or Claude Code's pill for a long
+/// line with the rest typed after it.
 #[tokio::test]
-async fn send_anyway_never_sends_a_message_without_its_pictures() {
+async fn send_anyway_only_presses_enter_whatever_part_went_in() {
     crate::test_watchdog::watch();
     let paths = [std::path::PathBuf::from("/inbox/s1/a-1.jpg")];
     let words = "Did it not get my message?";
-    let text = format!("{words}\nPicture:");
-    let (node, fake, peer, s) = setup(
-        Status::Idle,
-        None,
-        &[
-            screen_with(&format!("❯ {words}"), ""),
-            screen_with("❯ ", ""),
-            screen_with("❯ ", ""),
-            screen_with(&format!("❯ {words}"), ""),
-            screen_with(&format!("❯ {words} Picture:"), ""),
-            screen_with(&format!("❯ {words} Picture:[Image #1]"), ""),
-        ],
-    )
-    .await;
-    node.says.set_left("s1", Some("p/m-1"), &text, 1, &[]);
+    let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with(&format!("❯ {words}"), "")]).await;
+    node.says.set_left("s1", Some("p/m-1"), &format!("{words}\nPicture:"), 1, &[]);
     node.says.set_paths("s1", &paths);
     node.says.set_shown("s1", Some(words), false);
     assert_eq!(send_left(&node, &peer, &s, "p/m-1").await.unwrap().0, "sent");
-    assert_eq!(
-        keys(&fake),
-        [
-            back(words.chars().count()),
-            format!("text:{words}"),
-            "paste:\nPicture:".into(),
-            "paste:/inbox/s1/a-1.jpg".into(),
-            "key:enter".into()
-        ]
-    );
+    assert_eq!(keys(&fake), ["key:enter"]);
     assert_eq!(node.says.left("s1"), None);
 
-    // A picture alone: only its `Picture:` line went in.
+    let text = format!("{} to a corner and then click the pile of leaves", "a long first part of it ".repeat(12));
+    let shown = "[Pasted text #10]to a corner and then click the pile of leaves";
+    let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with(&format!("❯ {shown}"), "")]).await;
+    node.says.set_left("s1", Some("p/m-2"), &text, 2, &[]);
+    assert_eq!(send_left(&node, &peer, &s, "p/m-2").await.unwrap().0, "sent");
+    assert_eq!(keys(&fake), ["key:enter"]);
+}
+
+/// The four buttons against Claude Code's folded paste: a long line shown as a pill with the rest of it typed after
+/// it (sc-13270, Nathan's message on 17 Dec 2026). The say itself presses Enter on it; a Retry of one left that way
+/// empties the box and types it again; Delete empties it; Clear is in `clear_input_empties_the_line_for_the_person`.
+#[tokio::test]
+async fn a_folded_paste_is_sent_retried_and_deleted() {
+    crate::test_watchdog::watch();
+    let text = format!("{} to a corner and then click the pile of leaves", "a long first part of it ".repeat(12));
+    let shown = "[Pasted text #10]to a corner and then click the pile of leaves";
+    let (node, fake, peer, s) =
+        setup(Status::Idle, None, &[screen_with("❯ ", ""), screen_with(&format!("❯ {shown}"), "")]).await;
+    say_into(&node, &peer, &s, &text, Some("p/m-1"), true, soon(), &[]).await.unwrap();
+    assert_eq!(keys(&fake), [format!("text:{text}"), "key:enter".into()]);
+
+    // Retry: left as the box read it, then taken out with ctrl+u and typed again.
     let (node, fake, peer, s) = setup(
         Status::Idle,
         None,
         &[
-            screen_with("❯ Picture:", ""),
+            screen_with(&format!("❯ {shown}"), ""),
             screen_with("❯ ", ""),
             screen_with("❯ ", ""),
-            screen_with("❯ Picture:", ""),
-            screen_with("❯ Picture:[Image #1]", ""),
+            screen_with("❯ [Pasted text #11]", ""),
         ],
     )
     .await;
-    node.says.set_left("s1", Some("p/m-2"), "Picture:", 1, &[]);
-    node.says.set_paths("s1", &paths);
-    node.says.set_shown("s1", Some("Picture:"), false);
-    assert_eq!(send_left(&node, &peer, &s, "p/m-2").await.unwrap().0, "sent");
-    assert_eq!(
-        keys(&fake),
-        [back(8), "text:Picture:".into(), "paste:/inbox/s1/a-1.jpg".into(), "key:enter".to_string()]
-    );
+    node.says.set_left("s1", Some("p/m-1"), &text, 0, &[]);
+    node.says.set_shown("s1", Some(shown), false);
+    say_into(&node, &peer, &s, &text, Some("p/m-1"), true, soon(), &[]).await.unwrap();
+    assert_eq!(keys(&fake), ["key:ctrl+u".to_string(), format!("text:{text}"), "key:enter".into()]);
 
-    // Kept from before the node noted the pictures' files: refused, nothing pressed.
-    let (node, fake, peer, s) = setup(Status::Idle, None, &[screen_with(&format!("❯ {words}"), "")]).await;
-    node.says.set_left("s1", Some("p/m-3"), &text, 1, &[]);
-    node.says.set_shown("s1", Some(words), false);
-    let e = send_left(&node, &peer, &s, "p/m-3").await.unwrap_err();
-    assert_eq!(data(&e, "reason"), "left_unchecked");
-    assert!(keys(&fake).is_empty());
-    assert!(node.says.left("s1").is_some(), "still held");
+    // Delete: the same leftover comes out with ctrl+u.
+    let (node, fake, peer, s) =
+        setup(Status::Idle, None, &[screen_with(&format!("❯ {shown}"), ""), screen_with("❯ ", "")]).await;
+    node.says.set_left("s1", Some("p/m-1"), &text, 0, &[]);
+    node.says.set_shown("s1", Some(shown), false);
+    assert_eq!(withdraw(&node, &peer, &s, "p/m-1").await.unwrap().0, "withdrawn");
+    assert_eq!(keys(&fake), ["key:ctrl+u"]);
+    assert!(node.says.left("s1").is_none() && node.says.is_gone("p/m-1"));
 }
