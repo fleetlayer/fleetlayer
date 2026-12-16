@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.NavigationEventTransitionState
@@ -142,10 +143,17 @@ fun <R : Any> NavigationStack(navigator: Navigator<R>, root: @Composable () -> U
                 // Kept, so each screen comes back as it was left, but not drawn.
                 else -> Modifier.graphicsLayer { alpha = 0f }
             }
-            Box(modifier.fillMaxSize()) {
+            // A pushed screen takes every touch on it, so a tap on a spot with nothing to press (the strip under the
+            // message box) can't reach the list underneath and open one of its rows.
+            Box(modifier.fillMaxSize().then(if (index > 0) Modifier.takesTouches() else Modifier)) {
                 TopTapScope(showing = depth == 0) { if (entry == null) root() else screen(entry) }
                 if (depth == 1) Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.1f * (1 - offset))))
             }
         }
     }
+}
+
+/** Joins every touch on it without consuming any, so the screen's own controls still get them and none goes past. */
+private fun Modifier.takesTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope { while (true) awaitPointerEvent() }
 }

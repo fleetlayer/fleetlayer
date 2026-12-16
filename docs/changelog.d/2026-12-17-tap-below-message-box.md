@@ -1,0 +1,1 @@
+- **A tap below the message box stays on the session.** It used to open whichever session lay under it on the sessions list.
