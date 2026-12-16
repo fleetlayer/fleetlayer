@@ -1,0 +1,1 @@
+- **A machine's shared view of the fleet is made again as soon as access changes.** A change to the policy, people, teams or who owns a machine now rebuilds the view straight away. Before, a machine could keep seeing a session it had just lost access to for up to a second.
