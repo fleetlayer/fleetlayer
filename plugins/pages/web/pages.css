@@ -430,11 +430,9 @@ a.crumb:hover { color: var(--color-ink); }
   display: block; max-width: 100%; max-height: 80vh; width: auto; height: auto; background: var(--color-surface-2);
   border: 1px solid var(--color-rule); border-radius: var(--radius-md); color-scheme: light dark;
 }
-/* Under each player, the same file as a download: a phone's own player has no way to keep it (sc-13250). */
-.prose .player a.save, .prose .video a.save {
-  display: inline-block; margin: var(--space-2xs) var(--space-sm) 0 0; font-size: var(--text-sm); color: var(--color-ink-2);
-}
-.prose .player a.save:hover, .prose .video a.save:hover { color: var(--color-ink); }
+/* Under each player, the same file as a download, a button in Review's row: a phone's own player has no way to keep
+   it (sc-13250). */
+.prose figure > .save { margin: var(--space-2xs) var(--space-sm) 0 0; }
 .prose p a.lb img { max-width: 100%; height: auto; vertical-align: middle; border-radius: 4px; }
 @media (hover: hover) {
   .prose a.lb { cursor: zoom-in; }

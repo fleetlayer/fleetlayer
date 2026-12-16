@@ -223,7 +223,7 @@ pub(crate) fn is_media(kind: &str) -> bool {
     kind.starts_with("video/") || kind.starts_with("audio/")
 }
 
-/// Whether a file's address asks for it as a download (`?save`): the Save link under a page's players, so an iPhone
+/// Whether a file's address asks for it as a download (`?save`): the Download button under a page's players, so an iPhone
 /// offers to keep it (Download, then Files or Photos), which its inline player never does (sc-13250).
 pub(crate) fn wants_save(query: Option<&str>) -> bool {
     query.is_some_and(|q| q.split('&').any(|p| p == "save" || p.starts_with("save=")))
@@ -2719,7 +2719,7 @@ pub(crate) mod tests {
     }
 
     /// A video or audio file opened on its own plays in the browser's own player, which a sandbox stops in Safari;
-    /// each player on a page has a Save link that sends the same file as a download (sc-13250).
+    /// each player on a page has a Download button that sends the same file as a download (sc-13250).
     #[tokio::test]
     async fn a_page_s_video_plays_on_its_own_and_saves() {
         let (app, d) = app();
@@ -2729,7 +2729,8 @@ pub(crate) mod tests {
         std::fs::write(page.join("launch-film.mp4"), b"0123456789").unwrap();
         let b = body(get(&app, "/personal/2026-11-27-qa/", Some(&sid)).await).await;
         assert!(
-            b.contains(r#"<a class="save" href="launch-film.mp4?v="#) && b.contains(r#"&amp;save" download>Save</a>"#),
+            b.contains(r#"<a class="btn btn-sm save" href="launch-film.mp4?v="#)
+                && b.contains(r#"&amp;save" download>Download</a>"#),
             "{b}"
         );
         let r = get(&app, "/personal/2026-11-27-qa/launch-film.mp4", Some(&sid)).await;
