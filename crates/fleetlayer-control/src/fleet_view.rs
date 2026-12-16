@@ -322,8 +322,12 @@ where
         match kept {
             Some(cell) => cell,
             None => {
-                // Values for keys nobody asks for now go once they're stale; one still being made stays.
-                m.retain(|_, (_, at, cell)| !cell.initialized() || at.elapsed() < SHARED_FOR);
+                // Values for keys nobody asks for now go once they're stale. One still being made stays, unless it's
+                // been empty for [`EMPTY_FOR`]: its make failed or its request went, under a key nobody may ask for
+                // again (an old access marker, a node that left), and it would stay for good (hosted audit, #650).
+                m.retain(|_, (_, at, cell)| {
+                    at.elapsed() < SHARED_FOR || (!cell.initialized() && at.elapsed() < EMPTY_FOR)
+                });
                 let cell = Arc::new(tokio::sync::OnceCell::new());
                 m.insert(key, (generation, tokio::time::Instant::now(), cell.clone()));
                 cell
@@ -335,6 +339,9 @@ where
 
 /// Tenant, node, `summaries`, `forms`, and who may see what when it was made ([`access_marker`]).
 type ViewKey = (String, String, bool, bool, String);
+/// How long a value nobody has made yet is kept for the requests waiting on it: far longer than any make takes.
+const EMPTY_FOR: Duration = Duration::from_secs(60);
+
 /// The `fleet_changed` count a view was asked for at, when, and the view, once it's made ([`once`]).
 type Shared<T> = (u64, tokio::time::Instant, Arc<tokio::sync::OnceCell<Arc<T>>>);
 /// Kept values by key.
@@ -744,6 +751,24 @@ mod tests {
         app.links.fleet_touched();
         whole(&app, "t", true, make).await.unwrap();
         assert_eq!(made.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    /// A slot whose make failed, under a key nobody asks for again, goes once it's been empty for EMPTY_FOR; a value
+    /// goes after SHARED_FOR as before (hosted audit, #650).
+    #[tokio::test(start_paused = true)]
+    async fn a_slot_left_empty_goes_in_time() {
+        let slots: Slots<&str, u8> = Default::default();
+        let failed: anyhow::Result<Arc<u8>> = once(&slots, "gone", 0, || async { anyhow::bail!("no") }).await;
+        assert!(failed.is_err());
+        let ok = || async { anyhow::Ok(Arc::new(1u8)) };
+        let kept = |slots: &Slots<&str, u8>| slots.lock().unwrap().contains_key("gone");
+        tokio::time::advance(SHARED_FOR * 2).await;
+        once(&slots, "other", 0, ok).await.unwrap();
+        assert!(kept(&slots), "an empty slot stays while a make could still fill it");
+        tokio::time::advance(EMPTY_FOR).await;
+        once(&slots, "another", 0, ok).await.unwrap();
+        assert!(!kept(&slots), "and goes once it's been empty for EMPTY_FOR");
+        assert!(!slots.lock().unwrap().contains_key("other"), "a value goes after SHARED_FOR");
     }
 
     /// A node's shared view is made again as soon as who may see what changes, with no `fleet_changed` (hosted
