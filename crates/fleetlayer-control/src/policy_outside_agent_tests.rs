@@ -47,6 +47,27 @@ fn an_outside_agent_is_outside_only_once_its_person_has_left() {
 }
 
 #[test]
+fn once_its_person_has_left_the_default_reaches_nothing_even_on_a_plane_of_one() {
+    // Masha and the second admin leave, so the plane has one person again: the default then gives an agent the
+    // tenant's machines and what nobody owns. Not an outside agent whose person has gone (hosted audit, #633).
+    let mut f = fleet();
+    f.set_node_owner("default", "hub", Some(Owner::Tenant("default".into())));
+    f.tenants.iter_mut().find(|t| t.slug == "home").unwrap().agents.push("*@hub".into());
+    assert!(allowed_in(&f, HEAD, "kiwi@muse", "message", "assistant@m-vm"), "before she leaves");
+    let home = f.tenants.iter_mut().find(|t| t.slug == "home").unwrap();
+    for (h, id) in [("m", "p_m"), ("b", "p_b")] {
+        home.people.remove(h);
+        home.handles.remove(id);
+    }
+    assert!(allowed_in(&f, HEAD, "recipes@laptop", "message", "desk@hub"), "the remaining person's agents do");
+    for target in ["desk@hub", "x@nowhere", "assistant@m-vm", "recipes@laptop"] {
+        assert!(!allowed_in(&f, HEAD, "kiwi@muse", "message", target), "{target}");
+        assert!(!allowed_in(&f, HEAD, "kiwi@muse", "start", target), "{target}");
+    }
+    assert!(!allowed_in(&f, HEAD, "recipes@laptop", "message", "kiwi@muse"), "and nothing reaches it");
+}
+
+#[test]
 fn the_default_lets_an_outside_agent_reach_what_its_person_reaches() {
     for policy in [HEAD.to_string(), format!("{HEAD}default_people: allow\n")] {
         // Masha's own agents, both ways, as her other agents may.

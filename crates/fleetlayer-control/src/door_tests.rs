@@ -298,3 +298,17 @@ fn a_wrong_key_always_differs() {
     assert_eq!(wrong("flk_out_abcx"), "flk_out_abcy");
     assert_eq!(wrong("flk_out_abcd"), "flk_out_abcx");
 }
+
+/// Its person leaves the plane: its key opens nothing at the door from then on (hosted audit, #633).
+#[tokio::test]
+async fn its_key_stops_working_when_its_person_leaves() {
+    let app = app().await;
+    let (url, key) = door(app.clone(), &["127.0.0.1"]).await;
+    assert_eq!(post(&url, Some(&key), rpc("ping", json!({})), &[]).await.0, 200);
+    let masha: String = sqlx::query_scalar("SELECT person FROM members WHERE handle = 'masha'")
+        .fetch_one(&app.db)
+        .await
+        .unwrap();
+    crate::people::person_remove(&app.db, &masha, "admin").await.unwrap();
+    assert_eq!(post(&url, Some(&key), rpc("ping", json!({})), &[]).await.0, 403);
+}

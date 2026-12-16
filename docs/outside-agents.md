@@ -152,7 +152,7 @@ allow:
 Two things stay different. An outside agent always counts as reading untrusted input, whatever `untrusted:` says, so
 it can never put a secret on a node, let a session spend extra usage, or make, pause or destroy a machine. And it
 isn't a member of the tenant in its own right: its label may be another tenant's machine. It counts as `outside` only
-once its person has left, and then the default reaches nothing for it.
+once its person has left. From then on the default reaches nothing for it, and the door refuses its key.
 
 ## Its messages
 

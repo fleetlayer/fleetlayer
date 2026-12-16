@@ -1597,8 +1597,9 @@ impl Compiled {
     ) -> bool {
         let Some(s) = scope else { return true };
         // Its node's owner doesn't belong here (a person outside the tenant, another tenant or its team), or it's
-        // another tenant's node: not nobody's, someone else's, and that reaches nothing here.
-        if s.tenant.foreign(s.fleet, who) {
+        // another tenant's node: not nobody's, someone else's, and that reaches nothing here. An outside agent has no
+        // node: its label may be another tenant's machine, and its record says whose it is.
+        if s.tenant.outside_agent(who).is_none() && s.tenant.foreign(s.fleet, who) {
             return false;
         }
         // A service sending as itself counts as the tenant's own, like the tenant's nodes, only when it's this
@@ -2101,10 +2102,18 @@ impl Compiled {
         // The default leaves out a sensitive tool given to someone else's agent (`default_leaves_out`): it takes a rule
         // with `confirm_sensitive: true`, or a strong approval (sc-9039). A plane of one person keeps it.
         let sensitive = scope.is_some_and(|s| s.sensitive && !Compiled::one_person_exempt(s, who));
-        // An outside agent reaches what its person reaches, as the person's other agents do (sc-8177).
+        // An outside agent reaches what its person reaches, as the person's other agents do (sc-8177). Once its person
+        // has left it reaches nothing, and nothing reaches it, by default: its label isn't a node, so `foreign` can't
+        // tell (hosted audit, #633).
+        let orphan = |n: &str| outside_agent(n) && Compiled::outside(scope, n);
         let reach = !person
+            && !orphan(who)
+            && !orphan(target)
             && Compiled::agent_reach(scope, (who, verb, target), &who_owner, &target_owner, self.names_owners(target));
-        let member_of_team = !person && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
+        let member_of_team = !person
+            && !orphan(who)
+            && !orphan(target)
+            && Compiled::team_agent_to_member(scope, &who_owner, &target_owner);
         let context = Context::from_pairs([
             // A reply to an outside agent is only ever one named by its message's ID (`outside_reply`, sc-12802): the
             // reply window between sessions never reaches one, nor exempts a message to one from an only list.
