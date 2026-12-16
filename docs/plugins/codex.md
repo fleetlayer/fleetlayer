@@ -30,7 +30,9 @@ It attaches to the app-server daemon of the same Unix user, over its socket
 (`$CODEX_HOME/app-server-control/app-server-control.sock`, WebSocket JSON-RPC), and never to a daemon of another
 user. Through it, the plugin:
 
-- **follows the loaded threads** (`thread/resume`): their status, model, turns and rollouts;
+- **follows the loaded threads** (`thread/resume`): their status, model, turns and rollouts. A thread that stops
+  working shows as idle only once it has stayed idle for 3 seconds. Codex carries on through a chain of turns, and the
+  moment between two of them isn't the end of its work, so a parent isn't told its child is done too early;
 - **reports prompts**: the daemon's server requests, answered only for the approvals and questions the person answers,
   never the others (such as a token refresh);
 - **follows the daemon's queue** (`thread/queue/list`, read again on `thread/queue/changed`). Send now takes each item

@@ -201,6 +201,10 @@ const QUIET_FOR: Duration = Duration::from_secs(12 * 3600);
 /// holds after `thread_unload_delay_secs` (60 by default); one still loaded after this has another holder (a TUI
 /// someone resumed by hand), so it's followed again.
 const RELEASED_FOR: Duration = Duration::from_secs(5 * 60);
+/// How long a thread that stopped working must stay idle before it's reported idle. From 0.178 Codex carries on
+/// through a chain of turns (`rootTurnId`): one ends and the next starts a moment later, so the thread went idle for
+/// an instant while still at work, and the session's parent was told it was done after its first line (sc-13257).
+const SETTLE: Duration = Duration::from_secs(3);
 
 /// The prefix of the message IDs this plugin gives the turns it starts, so their user message isn't taken for the
 /// person typing.
@@ -255,6 +259,8 @@ pub struct Thread {
     /// parent's session.
     pub parent: Option<String>,
     pub last: std::time::Instant,
+    /// When it went idle after working, until that's reported ([`SETTLE`]).
+    pub idle_since: Option<std::time::Instant>,
 }
 
 impl Thread {
@@ -476,7 +482,14 @@ impl Follower {
             .iter()
             .filter(|(_, t)| t.parent.is_none())
             .filter(|(_, t)| t.waiting.is_some() || t.status == Status::Working || t.last.elapsed() < QUIET_FOR)
-            .map(|(id, t)| (id.clone(), t.clone()))
+            .map(|(id, t)| {
+                let mut t = t.clone();
+                // Still working, as far as anyone is told, until it has stayed idle a moment.
+                if t.idle_since.is_some() {
+                    t.status = Status::Working;
+                }
+                (id.clone(), t)
+            })
             .collect();
         out.sort_by(|a, b| a.0.cmp(&b.0));
         out
@@ -717,7 +730,7 @@ impl Follower {
                     if client.is_closed() {
                         return Err("Codex's daemon closed the connection".into());
                     }
-                    if self.attach_new(&client).await {
+                    if self.attach_new(&client).await | self.settled() {
                         changed(Change::Sessions);
                     }
                     let readings = self.usage_due(&client).await;
@@ -756,6 +769,18 @@ impl Follower {
                 }
             }
         }
+    }
+
+    /// Whether a thread that went idle has stayed so for [`SETTLE`]: it's idle now as it's listed.
+    fn settled(&self) -> bool {
+        let mut any = false;
+        for t in self.threads.lock().expect("threads").values_mut() {
+            if t.idle_since.is_some_and(|at| at.elapsed() >= SETTLE) {
+                t.idle_since = None;
+                any = true;
+            }
+        }
+        any
     }
 
     /// The readings due now: the account's usage every [`USAGE_EVERY`] (read again from the daemon), and its token
@@ -857,6 +882,7 @@ impl Follower {
                 queued: vec![],
                 parent: thread["parentThreadId"].as_str().map(str::to_string),
                 last,
+                idle_since: None,
             };
             self.threads.lock().expect("threads").insert(id.clone(), t);
             self.queue_read(client, &id).await;
@@ -917,7 +943,17 @@ impl Follower {
                         if s == t.status {
                             return vec![];
                         }
-                        t.status = s;
+                        let was = std::mem::replace(&mut t.status, s);
+                        if s == Status::Idle && was == Status::Working {
+                            // Reported once it has stayed idle ([`Follower::settled`]).
+                            t.idle_since = Some(std::time::Instant::now());
+                            return vec![];
+                        }
+                        let settling = t.idle_since.take().is_some();
+                        // Working again before its idle was reported: nobody saw it stop.
+                        if settling && s == Status::Working {
+                            return vec![];
+                        }
                         vec![Change::Sessions]
                     }
                     "serverRequest/resolved" => {
@@ -1300,6 +1336,7 @@ mod tests {
             queued: vec![],
             parent: None,
             last: std::time::Instant::now(),
+            idle_since: None,
         };
         f.threads.lock().unwrap().insert("t".into(), t);
         (f, seen)
@@ -1520,6 +1557,7 @@ mod tests {
             queued: vec![],
             parent: parent.map(str::to_string),
             last: std::time::Instant::now(),
+            idle_since: None,
         };
         f.threads.lock().unwrap().insert("p".into(), thread(None));
         f.threads.lock().unwrap().insert("c".into(), thread(Some("p")));
@@ -1671,6 +1709,7 @@ mod tests {
             queued: vec![],
             parent: None,
             last: std::time::Instant::now(),
+            idle_since: None,
         };
         f.threads.lock().unwrap().insert("t".into(), t);
         let n = |method: &str, params: Value| Incoming::Notification { method: method.into(), params };
@@ -1713,5 +1752,46 @@ mod tests {
         assert!(f.threads.lock().unwrap()["t"].waiting.is_none());
         f.take(n("turn/completed", json!({"threadId": "t", "turn": {"id": "u1"}})));
         assert!(f.threads.lock().unwrap()["t"].turn_id.is_none());
+    }
+
+    /// A thread idle for a moment between two turns of one chain of work still reads as working; one that stays idle
+    /// reads idle once it has settled (sc-13257: its parent was told it was done after its first line).
+    #[test]
+    fn a_thread_is_idle_only_once_it_stays_idle() {
+        let f = Follower::default();
+        let t = Thread {
+            cwd: None,
+            name: None,
+            path: None,
+            model: None,
+            tokens: None,
+            status: Status::Working,
+            turn_id: None,
+            waiting: None,
+            turn: None,
+            queued: vec![],
+            parent: None,
+            last: std::time::Instant::now(),
+            idle_since: None,
+        };
+        f.threads.lock().unwrap().insert("t".into(), t);
+        let status = |kind: &str| Incoming::Notification {
+            method: "thread/status/changed".into(),
+            params: json!({"threadId": "t", "status": {"type": kind, "activeFlags": []}}),
+        };
+        let shown = || f.listed()[0].1.status;
+        assert!(f.take(status("idle")).is_empty(), "not reported yet");
+        assert_eq!(shown(), Status::Working);
+        assert!(f.take(status("active")).is_empty(), "the next turn of the chain: nothing changed for anyone");
+        assert_eq!(shown(), Status::Working);
+        assert!(!f.settled());
+        f.take(status("idle"));
+        assert!(!f.settled(), "not settled yet");
+        f.threads.lock().unwrap().get_mut("t").unwrap().idle_since =
+            std::time::Instant::now().checked_sub(SETTLE + Duration::from_millis(1));
+        assert!(f.settled(), "stayed idle: reported");
+        assert_eq!(shown(), Status::Idle);
+        assert!(!f.settled(), "once");
+        assert_eq!(f.take(status("active")), [Change::Sessions], "working again after a real idle");
     }
 }

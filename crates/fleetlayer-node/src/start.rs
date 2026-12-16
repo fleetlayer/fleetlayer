@@ -963,6 +963,7 @@ fn build_args(
     }
     let mut args = agent_args(harness, &own, tab, resume)?;
     let mut ours = model_args(harness, spec.model.as_deref(), spec.effort.as_deref())?;
+    ours.extend(start_args(harness));
     if node.mcp_server && with_mcp {
         match harness {
             "pi" => ours.extend(pi_mcp_args(&node.home, &cli_path())?),
@@ -1062,6 +1063,17 @@ async fn create(node: &Node, spec: &StartSpec, plan: &mut Plan) -> Result<Option
         plan.args.extend(attach_args(&plan.harness));
     }
     Ok(Some((created.session_id, name)))
+}
+
+/// What every start of the harness takes so that it never waits on a screen of its own before its first prompt. Codex:
+/// no check for a newer version as it starts (`check_for_update_on_startup`, for this start only). After Codex updated
+/// itself (0.177 to 0.178), a start stopped on its "Update available" prompt and its session never began (sc-13257).
+/// Codex still updates as it's set to (`codex update`, its daemon's own updates); only the prompt is skipped.
+fn start_args(harness: &str) -> Vec<String> {
+    match harness {
+        "codex" => vec!["-c".into(), "check_for_update_on_startup=false".into()],
+        _ => vec![],
+    }
 }
 
 /// How the tab's agent joins the session its plugin made, past the arguments that resume it. Codex: the TUI is pointed
@@ -2058,6 +2070,9 @@ mod tests {
         assert!(agent_args("codex", &[], "t", None).unwrap().is_empty());
         // A Codex TUI that joins its plugin's thread names the daemon: never an embedded server of its own.
         assert_eq!(attach_args("codex").join(" "), "--remote unix://");
+        // Codex never stops on its update prompt as it starts (sc-13257).
+        assert_eq!(start_args("codex").join(" "), "-c check_for_update_on_startup=false");
+        assert!(start_args("claude").is_empty());
         assert!(attach_args("claude").is_empty());
         assert!(agent_args("other", &[], "t", Some("s1")).is_err());
         assert_eq!(agent_args("pi", &[], "t", None).unwrap().join(" "), "--name t");

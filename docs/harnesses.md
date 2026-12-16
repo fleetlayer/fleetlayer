@@ -31,9 +31,10 @@ terminal, or from anywhere with `fleetlayer attach`.
 
 A start-up screen that waits for a person shows as blocked, with a `startup` prompt answered in the terminal: Claude
 Code's folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted), its folder access
-question and its sign-in, and
+question, its sign-in and its "Update available" prompt, and
 Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
-leaving the tab open for it. Codex 0.177.1 also opens its status panel when it starts, though nothing asked for it:
+leaving the tab open for it. A start passes Codex `-c check_for_update_on_startup=false`, so Codex's own update
+prompt doesn't stop it; Codex still updates as it's set to (`codex update`). Codex 0.177.1 also opens its status panel when it starts, though nothing asked for it:
 a start or resume closes it with Esc, once, before any prompt goes in. Both checks read the session's screen through
 its pane until the harness plugin lists it, which can take a while for a long Codex thread.
 
