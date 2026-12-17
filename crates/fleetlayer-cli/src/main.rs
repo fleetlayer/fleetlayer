@@ -14,7 +14,6 @@ mod admin;
 mod ask;
 mod ask_hook;
 mod ask_pending;
-mod inbox;
 mod browser_upload;
 mod caller;
 #[cfg(test)]
@@ -23,6 +22,7 @@ mod chat;
 mod drain;
 mod help;
 mod identity;
+mod inbox;
 mod join_pin;
 mod key_log_check;
 mod lease;
@@ -2092,6 +2092,22 @@ fn print_tiered(v: &Value, json: bool) {
     println!("{who}: {tier}{paused}.");
 }
 
+/// What `session unpause` did: carried the session on until usage next drops below its tier's threshold (sc-13287).
+fn print_unpaused(v: &Value, json: bool) {
+    if json || v["paused"].as_bool() == Some(true) {
+        return print_tiered(v, json);
+    }
+    let who = format!(
+        "{}@{}",
+        v["tab"].as_str().or(v["sessionId"].as_str()).unwrap_or("?"),
+        v["node"].as_str().unwrap_or("?")
+    );
+    match v["tier"].as_u64() {
+        Some(t) => println!("{who} carries on now. It pauses again if usage drops below tier {t}'s threshold."),
+        None => println!("{who} has no tier, so it never pauses."),
+    }
+}
+
 fn print_acted(v: &Value, json: bool) {
     if json {
         println!("{v}");
@@ -3751,7 +3767,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Command::Session { command: SessionCommand::Unpause { to, why } } => {
             let req = json!({"to": to, "unpause": true, "why": why, "caller": caller()});
             let v: Value = peer.request_within("node/session_tier", &req, NODE_WAIT).await?;
-            print_tiered(&v, cli.json);
+            print_unpaused(&v, cli.json);
         }
         Command::Session { command: SessionCommand::Interrupt { to, why } } => {
             let req = json!({"to": to, "why": why, "caller": caller()});

@@ -244,13 +244,8 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
     // Parked on the overflow account: carry on once it may go on (moved, chosen, reopened or reset).
     for x in paused.iter().filter(|x| x.reason.as_deref() == Some(PARKED)) {
         if !parks.contains_key(&(x.node.clone(), x.session_id.clone())) {
-            resume(
-                app,
-                tenant,
-                x,
-                Some("it may go on: another account has room, or the overflow account is open to it"),
-            )
-            .await;
+            let overflow = chosen.has(&x.node, &x.session_id);
+            resume(app, tenant, x, Back::Unparked { overflow }, None).await;
             touched.push(x.node.clone());
         }
     }
@@ -266,16 +261,19 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
     let tiers = tiered(app, tenant).await?;
     for x in paused.iter().filter(|x| x.reason.is_none()) {
         let still = tiers.iter().find(|t| t.node == x.node && t.session_id == x.session_id);
+        let left = pools.get(&x.harness).map(|pool| format!("{:.0}% of the week left", pool.left_pct));
+        // Why it carries on, as the session is told it: only a pool that's back is "usage is back" (sc-13287).
         let back = match (still, pools.get(&x.harness)) {
-            (None, _) => true,
-            (Some(t), _) if t.unpaused => true,
-            (Some(t), Some(pool)) => decide(p, &x.harness, t.tier, pool, chosen.has(&x.node, &x.session_id)).1,
+            (None, _) => Some(Back::NoTier),
+            (Some(t), _) if t.unpaused => Some(Back::ByHand),
+            (Some(t), Some(pool)) => {
+                decide(p, &x.harness, t.tier, pool, chosen.has(&x.node, &x.session_id)).1.then_some(Back::Recovered)
+            }
             // No figures for the pool any more: carry on rather than hold it blind.
-            (Some(_), None) => true,
+            (Some(_), None) => Some(Back::NoFigures),
         };
-        if back {
-            let why = pools.get(&x.harness).map(|pool| format!("{:.0}% of the week left", pool.left_pct));
-            resume(app, tenant, x, why.as_deref()).await;
+        if let Some(back) = back {
+            resume(app, tenant, x, back, left.as_deref()).await;
             touched.push(x.node.clone());
         }
     }
@@ -463,14 +461,47 @@ async fn park(
     Ok(())
 }
 
-async fn resume(app: &App, tenant: &str, x: &Paused, why: Option<&str>) {
+/// Why a paused session carries on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Back {
+    /// Its pool is back above its threshold.
+    Recovered,
+    /// Someone carried it on (`fleetlayer session unpause`) while usage is still low.
+    ByHand,
+    /// Its tier was taken away, so it never pauses.
+    NoTier,
+    /// Its pool's figures stopped coming in, so it isn't held blind.
+    NoFigures,
+    /// Parked on the overflow account, it may go on: chosen for the overflow account (`overflow`), or an account has
+    /// room again (another one, or its own after a reset).
+    Unparked { overflow: bool },
+}
+
+/// What a session carrying on is told first: why, then to carry on.
+fn carry_on_text(back: Back, left: Option<&str>) -> String {
+    let left = left.map(|l| format!(" ({l})")).unwrap_or_default();
+    let why = match back {
+        Back::Recovered => format!("Usage is back{left}"),
+        Back::ByHand => format!("Someone unpaused you by hand while usage is still low{left}"),
+        Back::NoTier => "Your usage tier was removed, so you won't be paused".to_string(),
+        Back::NoFigures => "Usage figures stopped arriving, so you're no longer paused".to_string(),
+        Back::Unparked { overflow: true } => "The overflow account is open to you".to_string(),
+        Back::Unparked { overflow: false } => "An account has room again".to_string(),
+    };
+    format!("{why}: carry on with your work. Anything sent to you while you were paused follows this.")
+}
+
+async fn resume(app: &App, tenant: &str, x: &Paused, back: Back, left: Option<&str>) {
     let s =
         crate::db::session_data(&app.db, tenant, &x.node, &x.session_id).await.ok().flatten().unwrap_or(Value::Null);
     let who = name_of(&s, &x.node, &x.session_id);
-    let why = why.map(|w| format!(" ({w})")).unwrap_or_default();
-    let text = format!(
-        "Usage is back{why}: carry on with your work. Anything sent to you while you were paused follows this."
-    );
+    let why = match back {
+        Back::ByHand => " (unpaused by hand)".to_string(),
+        Back::Unparked { overflow: true } => " (the overflow account is open to it)".to_string(),
+        Back::Unparked { overflow: false } => " (an account has room again)".to_string(),
+        _ => left.map(|w| format!(" ({w})")).unwrap_or_default(),
+    };
+    let text = carry_on_text(back, left);
     // Told while still paused, so it's the first thing it reads; then its node hands it what was held.
     if live(&s) {
         notify(app, tenant, &x.node, &x.session_id, "usage.resumed", text).await;
