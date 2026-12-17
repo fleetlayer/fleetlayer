@@ -317,7 +317,13 @@ async fn run(
                         close_new(&node, &new, &caller, ask.why.clone()).await;
                         settle_in_time(&node, &pending, &why, None).await
                     }
-                    None => true,
+                    None => {
+                        // It runs, but maybe not on the model asked for (Codex runs its default, sc-13300).
+                        if let Some(e) = &h.started.model_error {
+                            tell(&node, &new, &other_model_text(e)).await;
+                        }
+                        true
+                    }
                 },
                 None => true,
             }
@@ -459,6 +465,12 @@ fn refused_text(harness: &str, model: Option<&str>, code: &str) -> String {
         "The switch to {what} failed: {name} refused {which} on its first turn ({code}). That attempt was closed, and \
          you're back in this session. Carry on with your work."
     )
+}
+
+/// What the new session is told when it runs a different model from the one its switch named: the start's
+/// `model_error`, which names both.
+fn other_model_text(model_error: &str) -> String {
+    format!("The switch worked, but {model_error}. Carry on with your work.")
 }
 
 /// What the old session is told when the switch's new session didn't start, or may not have: `how`, then [`BACK`].
@@ -812,6 +824,17 @@ mod tests {
     }
 
     /// The old session is told why the switch failed, in the same words whichever way it did.
+    /// A switch to Codex with a model it doesn't know tells the new session which model it runs (sc-13300).
+    #[test]
+    fn a_switch_on_a_different_model_says_so() {
+        let e = "Codex doesn't know the model no-such-model-qa, so the session runs its default, gpt-6.3-astra";
+        assert_eq!(
+            other_model_text(e),
+            "The switch worked, but Codex doesn't know the model no-such-model-qa, so the session runs its default, \
+             gpt-6.3-astra. Carry on with your work."
+        );
+    }
+
     #[test]
     fn a_failed_switch_says_why_in_one_shape() {
         assert_eq!(
