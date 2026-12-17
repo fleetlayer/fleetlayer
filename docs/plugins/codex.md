@@ -134,6 +134,9 @@ daemon as above:
   as a permission prompt with the tool's arguments. The choices are Allow, Allow for this session and Always allow
   (each only where Codex offers it), and Deny.
 - **A question** (a form of one or more questions), with an answer of your own words where Codex takes one.
+- **A question the agent asks while it keeps working** (Codex's "? 1 question" line): it shows with its options and
+  a box for your own words. Your answer goes into the session as your message. A message you send the session
+  instead of answering also clears the question, but a message from another session doesn't.
 - **An MCP server's form:** each field is a question. A list of values gives its options, a yes-or-no field Yes and
   No, and a text or number field takes what you type. A form with no fields is Accept or Decline.
 - **An MCP server's link** (to sign in somewhere, say): the link, then Done or Decline.
