@@ -588,8 +588,8 @@ enum UsageCommand {
 enum SessionCommand {
     /// Start a session in a new tab, without taking focus from anyone: `fleetlayer session start --on server --tab
     /// review --cwd /srv/app --prompt "…"`. Answers once the agent takes input (and with a prompt, once its turn
-    /// starts). With --json: `{node, tab, address, sessionId, promptError, promptDelivered, tier, tierError}`, plus
-    /// `reply` and `replyStatus` with --wait.
+    /// starts). With --json: `{node, tab, address, sessionId, promptError, promptDelivered, tier, tierError,
+    /// modelError}`, plus `reply` and `replyStatus` with --wait.
     Start {
         /// The new tab's name; refused if a session is already running in a tab of that name.
         #[arg(long)]
@@ -3946,6 +3946,9 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 }
                 if let Some(e) = v["tierError"].as_str() {
                     println!("  Its tier wasn't set: {e}");
+                }
+                if let Some(e) = v["modelError"].as_str() {
+                    println!("  {e}.");
                 }
             }
         }

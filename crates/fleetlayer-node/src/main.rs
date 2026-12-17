@@ -84,6 +84,7 @@ mod sessions;
 mod skills;
 mod socket;
 mod start;
+mod start_model;
 mod start_screen;
 mod state_format;
 mod switch;

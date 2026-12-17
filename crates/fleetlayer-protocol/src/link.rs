@@ -1888,6 +1888,10 @@ pub struct SessionStarted {
     /// It started, but the tier its start asked for couldn't be set: why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier_error: Option<String>,
+    /// It started, but runs another model than its start asked for (Codex runs its default in place of a model it
+    /// doesn't know, sc-13300): which, in words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_error: Option<String>,
     /// A start by sealed tab ([`SessionStart::address`]): the tab sealed back to the caller's node, `tab` being empty
     /// and `address` `<session ID>@<node>` (or `@<node>` before the agent reports its ID) on the way. The caller's node
     /// opens it and puts the tab back.

@@ -550,6 +550,8 @@ pub async fn here(
     if prompt_error.is_some() && !unsure {
         prompt_delivered = Some(false);
     }
+    let model_error =
+        crate::start_model::check(node, &plan.harness, spec.model.as_deref(), &session_id, prompt_delivered).await;
     Ok(SessionStarted {
         node: node.name.clone(),
         tab: plan.tab,
@@ -559,6 +561,7 @@ pub async fn here(
         prompt_delivered,
         tier: None,
         tier_error: None,
+        model_error,
         sealed_tab: None,
     })
 }
@@ -629,6 +632,7 @@ async fn started_hosted(
         prompt_delivered,
         tier: None,
         tier_error: None,
+        model_error: None,
         sealed_tab: None,
     })
 }
