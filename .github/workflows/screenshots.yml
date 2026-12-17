@@ -54,6 +54,7 @@ jobs:
               - ".github/workflows/screenshots.yml"
               - "site/src/pages/index.astro"
               - "site/src/styles/front.css"
+              - "site/src/styles/tokens.css"
 
   unchanged:
     needs: changes

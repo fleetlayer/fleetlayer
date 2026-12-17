@@ -57,7 +57,8 @@ Use a token by name. A value that doesn't exist yet goes into the token block fi
   decoration on product screens.
 - **Text on the accent blue is always white, in light and dark.** A fill of the accent (the primary button) uses
   `--color-accent-fill` and `--color-on-accent`: in dark mode the fill is a step deeper than the accent links use, so
-  white on it reads.
+  white on it reads: at least 4.5:1, which `scripts/check-contrast` (in `scripts/lint`) checks on the site, the web
+  pages and the apps.
 - **The state colours mean state, never decoration.** They are ok (green), warn (amber, for "waiting on you"), bad
   (red, only for failures and destructive actions), off (grey) and rented (purple).
 - **Mix state tints in oklab, never oklch.** `color-mix(in oklch, …)` interpolates hue, and amber and the dark surface's
