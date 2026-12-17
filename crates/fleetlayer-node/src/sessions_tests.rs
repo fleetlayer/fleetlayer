@@ -849,6 +849,31 @@ async fn a_start_joins_its_pane_to_the_harnesss_session() {
     assert_both_halves(&r, Some("@w5:p70")).await;
 }
 
+/// A session that ended in its pane (closed by a switch) and is resumed in a new pane joins the new one, though its
+/// old record still names its old pane's manager (sc-13307: a switch back to Codex left it unreachable). A pane
+/// that isn't listed, or has ended itself, doesn't take it.
+#[tokio::test]
+async fn a_resumed_session_joins_its_new_pane_though_it_ended_in_its_old_one() {
+    crate::test_watchdog::watch();
+    let r = Registry::default();
+    r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
+    r.replace("herdr", Role::Manager, vec![pane()]).await;
+    assert!(r.join("herdr", "@w5:p70", "2a8e").await);
+    r.ended(&SessionEnded { session_id: "2a8e".into(), at: Timestamp::now(), how: How::TabClosed }).await;
+    assert!(r.get("2a8e").await.unwrap().ended.is_some());
+    // Its harness lists it again: the record keeps its old pane's manager, so the relist alone doesn't revive it.
+    r.replace("claude-code", Role::Harness, vec![claude_code()]).await;
+    assert!(!r.join("herdr", "@w5:p71", "2a8e").await, "the new pane isn't listed yet");
+    let new_pane = info("@w5:p71", "fltest", json!({"address": "w5:p71", "named": false, "order": 8}));
+    r.replace("herdr", Role::Manager, vec![new_pane]).await;
+    assert!(r.join("herdr", "@w5:p71", "2a8e").await);
+    let s = r.get("2a8e").await.unwrap();
+    assert!(s.ended.is_none() && s.running(), "{s:?}");
+    assert_eq!((s.manager.as_deref(), s.meta.address.as_deref()), (Some("herdr"), Some("w5:p71")));
+    assert_eq!(s.meta.deliverable, Some(true), "its channel comes back with it");
+    assert!(r.get("@w5:p71").await.is_none(), "one record");
+}
+
 #[tokio::test]
 async fn a_relist_says_which_merged_sessions_got_their_harness_back() {
     crate::test_watchdog::watch();

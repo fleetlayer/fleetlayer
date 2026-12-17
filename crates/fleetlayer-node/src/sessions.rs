@@ -1543,7 +1543,11 @@ impl Registry {
         }
         let mut sessions = self.sessions.write().await;
         let Some(target) = sessions.get(id) else { return false };
-        if target.manager.is_some() || target.ended.is_some() {
+        // An ended session a resume brings back in a new pane (a switch that went back to the session it had just
+        // closed, sc-13307): its old pane is gone, so the new one takes it once that pane is listed, which also gives
+        // it the pane's manager and running state. Without that, its old pane's manager kept it ended and unreachable.
+        let revived = target.ended.is_some() && sessions.get(unnamed).is_some_and(|from| from.ended.is_none());
+        if !revived && (target.manager.is_some() || target.ended.is_some()) {
             return false;
         }
         if sessions.get(unnamed).is_some_and(|from| other_agents(from, target)) {
