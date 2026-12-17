@@ -412,7 +412,7 @@ fn refused_text(harness: &str, model: Option<&str>, code: &str) -> String {
     format!(
         "The switch to {what} failed: {name} refused {} on its first turn ({code}). That attempt was closed, and \
          you're back in this session. Carry on with your work.",
-        if model.is_some() { "that model" } else { "its model" },
+        if model.is_some() { "that model" } else { "its default model" },
     )
 }
 
@@ -661,7 +661,11 @@ mod tests {
             "The switch to the model no-such-model failed: Claude Code refused that model on its first turn \
              (model_not_found). That attempt was closed, and you're back in this session. Carry on with your work."
         );
-        assert!(refused_text("claude", None, "model_not_found").starts_with("The switch to Claude Code failed"));
+        assert!(
+            refused_text("claude", None, "model_not_found").starts_with(
+                "The switch to Claude Code failed: Claude Code refused its default model on its first turn"
+            )
+        );
     }
 
     /// The watch on a first turn ends without a refusal once the new session is idle or gone, even when its
