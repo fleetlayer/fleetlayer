@@ -2820,7 +2820,7 @@ daemonised process. Where it lives: `plugins/tmux/src/tmux.rs` (`open`, `scope_c
   waits for nothing: it only takes the menu down) and counts the start as made once the agent takes input. The node
   reads the menu as a question with the limit as its warning, so a session that really is at its limit shows why and
   can be answered from anywhere. Moving sessions off a full account stays the account rotator's job.
-- **Where it lives now:** `plugins/herdr/src/herdr.rs` (`limit_menu`, `past_limit_menu`),
+- **Where it lives now:** `plugins/herdr/src/herdr.rs` (`limit_menu`, `past_resume_menu`),
   `crates/fleetlayer-node/src/act.rs` (`read_limit_menu`), `docs/harnesses.md`.
 
 ## A script's lease that was never held: `acquire --wait | tail -1 | jq .id`

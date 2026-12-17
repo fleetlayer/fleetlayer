@@ -751,14 +751,22 @@ pub fn why_not_ready(screen: &str, harness: &str) -> Option<String> {
     if harness != "claude" {
         return None;
     }
-    fleetlayer_plugin::claude::waits_for_person(screen).or_else(|| {
-        limit_menu(screen).map(|limit| {
-            format!(
-                "Claude Code stopped at its usage-limit menu ({limit}) and didn't get past it: the session's account \
-                 is full. The account rotator moves sessions to an account with room; answer the menu from the \
-                 session's page or in its tab (fleetlayer attach)"
-            )
-        })
+    if let Some(why) = fleetlayer_plugin::claude::waits_for_person(screen) {
+        return Some(why);
+    }
+    if let Some(limit) = limit_menu(screen) {
+        return Some(format!(
+            "Claude Code stopped at its usage-limit menu ({limit}) and didn't get past it: the session's account is \
+             full. The account rotator moves sessions to an account with room; answer the menu from the session's \
+             page or in its tab (fleetlayer attach)"
+        ));
+    }
+    // The menu a big old session reopens on (sc-13319), read loosely: a reworded one that `summary_menu` no longer
+    // takes down still says what stopped the start.
+    (screen.contains("Resume from summary") || screen.contains("Resume full session")).then(|| {
+        "Claude Code stopped at its menu for resuming a long session (from a summary, or in full) and didn't get past \
+         it: answer it in the tab (fleetlayer attach)"
+            .into()
     })
 }
 
@@ -772,12 +780,32 @@ pub fn limit_menu(screen: &str) -> Option<String> {
     lines[..menu].iter().rev().find(|l| l.starts_with("You've hit your") && l.contains("limit")).map(|l| l.to_string())
 }
 
-/// A resumed Claude Code session reopens on the usage-limit menu its last turn ended at (sc-9372), stale once the
-/// account rotator has moved it or the limit has reset. When a start stops there with its tab left open, pick "Stop and
-/// wait" (it waits for nothing: the session just takes input again) and count the start as made once herdr lists the
-/// agent ready. If the account is still full, the first prompt meets the limit again, and that menu shows as a prompt
-/// to answer from anywhere. None when the start stopped anywhere else, or didn't get past it.
-async fn past_limit_menu(herdr: &str, harness: &str, stderr: &[u8]) -> Option<(String, Option<String>)> {
+/// Whether the screen shows Claude Code's menu for resuming a big old session (sc-13319): "This session is 3d 12h old
+/// and 330k tokens", then `❯ 1. Resume from summary (instant, recommended)`, `2. Resume full session as-is` and
+/// `3. Don't ask again` (read off Claude Code 2.1.351).
+pub fn summary_menu(screen: &str) -> bool {
+    let options: Vec<&str> = screen.lines().map(|l| l.trim().trim_start_matches('❯').trim()).collect();
+    options.iter().any(|l| l.starts_with("1. Resume from summary"))
+        && options.iter().any(|l| l.starts_with("2. Resume full session"))
+}
+
+/// A menu a resumed Claude Code session can open on, which a start takes down by pressing 1, named for the log:
+/// - the usage-limit menu its last turn ended at (sc-9372), stale once the account rotator has moved it or the limit
+///   has reset. 1 is "Stop and wait": it waits for nothing, and the session just takes input again;
+/// - the menu for a big old session (sc-13319). 1 is "Resume from summary", the cheaper choice Claude Code recommends.
+pub fn resume_menu(screen: &str) -> Option<String> {
+    if summary_menu(screen) {
+        return Some("its menu for resuming a long session".into());
+    }
+    limit_menu(screen).map(|limit| format!("its usage-limit menu ({limit})"))
+}
+
+/// When a start stops at a [`resume_menu`] with its tab left open, press 1, and count the start as made once the menu
+/// has gone and herdr lists the agent ready, within 25 seconds (inside the node's wait for the start). A session that
+/// shows one menu after the other gets each pressed once. If the account is still full, the first prompt meets the
+/// limit again, and that menu shows as a prompt to answer from anywhere. None when the start stopped anywhere else, or
+/// didn't get past it.
+async fn past_resume_menu(herdr: &str, harness: &str, stderr: &[u8]) -> Option<(String, Option<String>)> {
     if harness != "claude" {
         return None;
     }
@@ -788,17 +816,26 @@ async fn past_limit_menu(herdr: &str, harness: &str, stderr: &[u8]) -> Option<(S
     }
     let pane = err.get("pane_id")?.as_str()?.to_string();
     let tab = err.get("tab_id").and_then(Value::as_str).map(str::to_string);
-    let limit = limit_menu(&screen(herdr, &pane, 60, false).await.ok()?)?;
-    tracing::info!(%pane, "a resumed session reopened on its usage-limit menu ({limit}): taking it down");
-    keys(herdr, &pane, &[ext::KeyStep::Key("1".into())]).await.ok()?;
-    for _ in 0..20 {
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let shown = screen(herdr, &pane, 60, false).await.ok()?;
-        if limit_menu(&shown).is_none()
-            && let Some(ready) = ready_anyway(herdr, harness, tab.as_deref(), Some(&pane)).await
-        {
-            return Some(ready);
+    let mut shown = screen(herdr, &pane, 60, false).await.ok()?;
+    resume_menu(&shown)?;
+    let mut pressed: Vec<String> = vec![];
+    for _ in 0..50 {
+        match resume_menu(&shown) {
+            // One not pressed yet: a second press of the same menu would answer whatever shows next.
+            Some(menu) if !pressed.contains(&menu) => {
+                tracing::info!(%pane, "a resumed session opened on {menu}: pressing 1");
+                keys(herdr, &pane, &[ext::KeyStep::Key("1".into())]).await.ok()?;
+                pressed.push(menu);
+            }
+            Some(_) => {}
+            None => {
+                if let Some(ready) = ready_anyway(herdr, harness, tab.as_deref(), Some(&pane)).await {
+                    return Some(ready);
+                }
+            }
         }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        shown = screen(herdr, &pane, 60, false).await.ok()?;
     }
     None
 }
@@ -890,7 +927,7 @@ pub async fn create_tab(herdr: &str, open: &OpenSession) -> Result<(String, Opti
         return Ok(ready);
     }
     if !out.status.success()
-        && let Some(ready) = past_limit_menu(herdr, &open.harness, &out.stderr).await
+        && let Some(ready) = past_resume_menu(herdr, &open.harness, &out.stderr).await
     {
         return Ok(ready);
     }
@@ -960,7 +997,7 @@ async fn create_tab_then_start(
         return Ok(ready);
     }
     if !out.status.success()
-        && let Some(ready) = past_limit_menu(herdr, &open.harness, &out.stderr).await
+        && let Some(ready) = past_resume_menu(herdr, &open.harness, &out.stderr).await
     {
         return Ok(ready);
     }
@@ -1459,6 +1496,31 @@ mod tests {
         assert_eq!(super::limit_menu("  ⎿  You've hit your weekly limit · resets Dec 9\n❯ "), None, "the line alone");
         assert_eq!(super::why_not_ready("nathan@host:~$ ", "claude"), None);
         assert_eq!(super::why_not_ready(theme, "codex"), None, "only Claude Code's screens are known");
+    }
+
+    /// Claude Code 2.1.351's menu for a big old session (sc-13319), as a resume found it: a start presses 1 there, and
+    /// a reworded one still says what stopped it.
+    #[test]
+    fn a_resume_of_a_long_session_takes_its_summary() {
+        let menu = "  This session is 3d 12h old and 330k tokens.\n\n  Resuming the full session uses a lot of your usage \
+                    limits. Resuming from a summary uses less.\n\n  ❯ 1. Resume from summary (instant, recommended)\n    \
+                    2. Resume full session as-is\n    3. Don't ask again\n\n  Enter to confirm · Esc to cancel";
+        assert!(super::summary_menu(menu));
+        assert_eq!(super::resume_menu(menu).as_deref(), Some("its menu for resuming a long session"));
+        let limit = "  ⎿  You've hit your weekly limit · resets Dec 9\n  ❯ 1. Stop and wait for limit to reset\n";
+        assert_eq!(
+            super::resume_menu(limit).as_deref(),
+            Some("its usage-limit menu (You've hit your weekly limit · resets Dec 9)")
+        );
+        // Its words in the transcript above an input box are no menu.
+        let quoted = "  ⏺ The menu reads 1. Resume from summary and 2. Resume full session as-is\n╭──╮\n│ > │\n╰──╯";
+        assert!(!super::summary_menu(quoted));
+        assert_eq!(super::resume_menu("nathan@host:~$ "), None);
+        // Reworded: not pressed, but named.
+        let reworded = "  ❯ 1. Resume from summary\n    2. Load the whole session\n";
+        assert!(!super::summary_menu(reworded));
+        let why = super::why_not_ready(reworded, "claude").unwrap();
+        assert!(why.contains("menu for resuming a long session"), "{why}");
     }
 
     #[test]
