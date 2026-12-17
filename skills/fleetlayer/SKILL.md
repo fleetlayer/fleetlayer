@@ -274,7 +274,7 @@ The folder must be absolute, or start with `~/` for the home folder of the machi
 itself); a tab name already running is refused (in herdr, so is a tab of that name left open with only a shell in
 it: close it with `herdr tab close <id>`, as the refusal says, and try again), and so is one on another node with `@`, `:`, line breaks or invisible
 characters (emoji made with zero-width joiners or variation selectors, like ✔️, count; ✅ is fine). `--model` and `--effort` (low, medium, high, xhigh, max) choose the
-agent's model and thinking effort, on start and resume; left out, the agent's own defaults. `--harness` takes
+agent's model and thinking effort, on start and resume; left out, the agent's own defaults. If Codex doesn't know the model you name, it runs its default model, and the start's answer says so in `modelError`. `--harness` takes
 `claude` (the default), `codex`, `pi`, `omp`, `opencode`, `cursor`, `agy` (the Antigravity CLI, which replaces Gemini CLI) or `gemini` (docs/harnesses.md says what works with
 each), or a name an ACP plugin's agents give; `fleetlayer me` lists each node's harnesses in brackets ("no terminal"
 for an ACP agent's), and a harness the target node doesn't offer is refused, with the list it does offer (with herdr, every agent kind herdr starts; under tmux or Rex, only what a harness plugin speaks for); OpenCode, Cursor and Gemini take `--model` but refuse `--effort`. `--preset <name>` starts it the way one of that
