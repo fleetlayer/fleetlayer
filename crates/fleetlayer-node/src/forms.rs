@@ -58,6 +58,7 @@ pub fn ended_for_questions(session_id: &str, tab: &str) -> Session {
         ended: Some(crate::sessions::Ended { at: jiff::Timestamp::now(), how: How::TabClosed }),
         merged: false,
         declared: None,
+        harness_status: None,
     }
 }
 

@@ -25,7 +25,8 @@ two layers:
 | **Aider** | not yet | not yet | not yet | not yet | not yet | see [below](#aider) |
 
 "Status" is working, idle, done or blocked, from the session manager (herdr reads it off the screen or from the
-agent's own integration). Answering a blocked prompt from elsewhere (`fleetlayer session answer`) works for Claude
+agent's own integration). For Codex the agent's own app-server says whether it works, and that wins over the screen,
+except for a prompt the screen shows. Answering a blocked prompt from elsewhere (`fleetlayer session answer`) works for Claude
 Code, pi and Codex, and for OpenCode's permission prompts; for the others you see what it waits on and answer in the
 terminal, or from anywhere with `fleetlayer attach`.
 
