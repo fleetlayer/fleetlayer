@@ -121,7 +121,32 @@ pub(crate) fn reads_as(input: &str, typed: &str) -> bool {
     let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     // Only text long enough to be collapsed counts: a short command never shows as a paste.
     let long = typed.len() >= 200 || typed.lines().count() > 2;
-    squash(input) == squash(typed) || (long && pill_counts(input.trim(), typed, Lines::BreaksOrLines))
+    squash(input) == squash(typed)
+        || (long && pill_counts(input.trim(), typed, Lines::BreaksOrLines))
+        || (!typed.contains('\n') && first_shown(&squash(input), typed))
+}
+
+/// Whether `shown` (the box squashed) is how Claude Code draws `first`, one line just typed into an empty box: letter
+/// for letter, or (a long line) its first part collapsed into bare pills and the rest of it typed out after them. A
+/// busy terminal hands a long line over in pieces, and Claude Code takes the first pieces as a paste
+/// (`[Pasted text #10]to a corner and then click the pile of leaves`, seen on 17 Dec 2026, sc-13270).
+fn first_shown(shown: &str, first: &str) -> bool {
+    let whole = squashed(first);
+    if shown == whole {
+        return true;
+    }
+    if !collapsible(first) {
+        return false;
+    }
+    let mut rest = shown;
+    let mut pills = 0;
+    while let Some(p) = rest.strip_prefix("[Pastedtext#") {
+        let digits = p.find(|c: char| !c.is_ascii_digit()).unwrap_or(p.len());
+        let Some(after) = p[digits..].strip_prefix(']').filter(|_| digits > 0) else { return false };
+        rest = after;
+        pills += 1;
+    }
+    pills > 0 && rest.len() < whole.len() && whole.ends_with(rest)
 }
 
 /// How a `+N lines` pill may count `pasted`: by its line breaks (a paste that starts with one, after a typed first
@@ -179,7 +204,7 @@ pub(crate) fn bare_pill(s: &str) -> bool {
 /// Whether the box shows `first` (one line, just typed into an empty box): letter for letter however it wrapped, or,
 /// a long line, the bare pill Claude Code collapsed it into.
 pub(crate) fn first_reads(line: &str, first: &str) -> bool {
-    squashed(line) == squashed(first) || (collapsible(first) && bare_pill(line.trim()))
+    first_shown(&squashed(line), first)
 }
 
 /// How many backspaces take `text` out again, one for each character, or None when a backspace may take more than
@@ -201,14 +226,9 @@ pub(crate) fn pasted_reads_as(input: &str, first: &str, rest: &str) -> bool {
     if rest.is_empty() {
         return false;
     }
-    // The first line letter for letter, or (a long one) the bare pill it was collapsed into.
-    let after = shown.strip_prefix(&squash(first)).or_else(|| {
-        let p = shown.strip_prefix("[Pastedtext#")?;
-        let digits = p.find(|c: char| !c.is_ascii_digit())?;
-        (collapsible(first) && digits > 0).then(|| p[digits..].strip_prefix(']')).flatten()
-    });
-    let Some(after) = after else { return false };
-    if after == squash(rest) {
+    // The first line as the box draws it (letter for letter, or a long one's pills and the rest of it), then the
+    // pasted lines in full.
+    if shown.strip_suffix(&squash(rest)).is_some_and(|head| first_shown(head, first)) {
         return true;
     }
     // The pill after the first line, read from the box as it shows (not squashed, so its number and count stay apart):
@@ -216,7 +236,8 @@ pub(crate) fn pasted_reads_as(input: &str, first: &str, rest: &str) -> bool {
     // 15 Dec 2026), which only the paste we made has.
     let Some(at) = input.replace('\n', " ").rfind("[Pasted text #") else { return false };
     let pill = input[at..].trim_end();
-    squash(pill) == after && pill_counts(pill, rest, Lines::Breaks)
+    shown.strip_suffix(&squash(pill)).is_some_and(|head| first_shown(head, first))
+        && pill_counts(pill, rest, Lines::Breaks)
 }
 
 /// The lengths the Antigravity CLI may give a paste of `rest` in its pill: characters, UTF-16 units or bytes.
@@ -240,20 +261,6 @@ pub(crate) fn pasted_placeholder(s: &str) -> bool {
         && (count.is_empty()
             || count.strip_prefix('+').and_then(|l| l.strip_suffix(" lines")).is_some_and(digits)
             || count.strip_suffix(" chars").is_some_and(digits))
-}
-
-/// How many backspaces take out what a say of `text` left in a box reading `line` when only its first line went in
-/// (typed out letter for letter, or the bare pill a long one was collapsed into), the rest never pasted; None for
-/// anything else.
-pub(crate) fn partial_backspaces(line: &str, text: &str) -> Option<usize> {
-    let (first, _) = text.split_once('\n')?;
-    if wrapped_eq(line, first) {
-        backspaces(first)
-    } else if collapsible(first) && bare_pill(line.trim()) {
-        Some(1)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]
@@ -372,15 +379,25 @@ mod tests {
         assert_eq!(backspaces_for("[Pasted text #2 +3 lines]", text, true, &[]), None, "the first line is gone");
     }
 
+    /// Nathan's message on 17 Dec 2026 (sc-13270): a long line handed over in pieces, the first pieces collapsed into
+    /// a pill and the rest typed out after it. All of it went in, so Enter is pressed.
     #[test]
-    fn only_the_first_line_of_a_message_is_taken_out_when_only_it_went_in() {
-        let first = long_paragraph();
-        let text = format!("{first}\n\nand the rest");
-        assert_eq!(partial_backspaces("[Pasted text #4]", &text), Some(1));
-        assert_eq!(partial_backspaces("two\nthings", "two things\n1. rebase"), Some(10));
-        assert_eq!(partial_backspaces("two things and more", "two things\n1. rebase"), None);
-        assert_eq!(partial_backspaces("[Pasted text #4]", "two things\n1. rebase"), None, "short line, not ours");
-        assert_eq!(partial_backspaces("two things", "two things"), None, "one line can't be part of itself");
+    fn a_long_line_shown_as_pills_and_the_rest_of_it_reads_as_whole() {
+        let text = format!("{} to a corner and then click the pile of leaves", long_paragraph());
+        assert!(reads_as("[Pasted text #10]to a corner and then click the pile of leaves", &text));
+        assert!(reads_as("[Pasted text #10][Pasted text #11]and then click the pile\nof leaves", &text), "two pills");
+        assert!(reads_as("[Pasted text #10]", &text), "all of it in the pill");
+        assert!(first_reads("[Pasted text #10]the pile of leaves", &text));
+        assert!(!reads_as("[Pasted text #10]to a corner and more", &text), "not the end of our text");
+        assert!(!reads_as("[Pasted text #10]to a corner and then click the pile of leaves!", &text));
+        assert!(!reads_as("[Pasted text #]the pile of leaves", &text));
+        assert!(!reads_as("[Pasted text #3]of leaves", "a short line of leaves"), "too short to collapse");
+        assert!(!reads_as("[Pasted text #3 +2 lines]of leaves", &text), "a counted pill is a paste");
+        // The first line drawn that way, then the rest pasted: in full or as its counted pill.
+        let (first, rest) = (text.as_str(), "\n\nand the rest");
+        assert!(pasted_reads_as("[Pasted text #10]the pile of leaves\n\nand the rest", first, rest));
+        assert!(pasted_reads_as("[Pasted text #10]the pile of leaves[Pasted text #11 +2 lines]", first, rest));
+        assert!(!pasted_reads_as("[Pasted text #10]the pile of beans[Pasted text #11 +2 lines]", first, rest));
     }
 
     /// factgraph codex's 1,540-character review request to an idle agy session (15 Dec 2026): the header typed, the

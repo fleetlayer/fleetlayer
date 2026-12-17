@@ -654,8 +654,8 @@ which takes Esc twice) where the harness draws it (Claude Code: in the footer be
 last few lines), no numbered menu, and for Claude Code an empty input box. Only Claude Code's input box is read, so
 for the other agents Fleetlayer can't tell whether someone is typing: Esc there never approves anything, but it can
 clear a draft. When a stop cuts a Claude Code turn short before it answered, Claude Code puts the message back in its
-input box to be edited; left there, it would hold up every message after it, so the node empties the box (Claude
-Code's clear-input key, `ctrl+l`) when what's there reads as the stopped turn's own message (the newest thing
+input box to be edited; left there, it would hold up every message after it, so the node empties the box (`ctrl+u`
+until it reads empty) when what's there reads as the stopped turn's own message (the newest thing
 Fleetlayer typed into that session for a person that wasn't queued behind the turn: Claude took it in, it's in the
 transcript, and the stop meant to drop it), and leaves anything else alone. Another message of the person's that comes
 back in the box (one queued behind the turn in `meta.queued`, an older one, or any when the harness doesn't say what
@@ -778,7 +778,9 @@ session, with the message's ID (the device's `messageId`, a page's own message I
 goes in, in its state folder (mode 0600, removed once resolved, never logged). A try of the same message within two
 minutes presses only Enter, after every check, and only when the box holds its text letter for letter; older, the
 text is taken back and the message refused as `left_gone`; gone from the box (sent or cleared in the terminal), it's
-refused as `left_gone` and never typed again; shown only as Claude Code's paste pill (which could be the person's own
+refused as `left_gone` and never typed again; exactly as the box read when it was left but only part of the
+message (its first line, without the rest or its pictures), the box is emptied (`ctrl+u`) and the message typed again
+in full; shown only as Claude Code's paste pill that the node never read back (which could be the person's own
 paste), it's left alone and refused as `left_unchecked`. While it sits there, another message is refused as
 `earlier_left` (messages go in order).
 
@@ -812,7 +814,10 @@ Code sessions only, and go in two steps: the first line is typed alone and must 
 then is the rest put in as one bracketed paste (the session manager's `paste` key step), so its newlines stay in
 the box. The one Enter that submits is pressed only after the box reads back as all of it, or as the first line
 followed by Claude Code's placeholder counting exactly the pasted newlines (`…[Pasted text #1 +3 lines]`), and
-nothing else. It arrives prefixed with where it was said, one of `the Work tab`, `the dashboard`, `the phone` or `a page` (`From the
+nothing else. A long line can read back folded: Claude Code takes the first pieces of a line a busy terminal hands
+over as a paste, so the box shows bare pills and then the rest of the line typed out (`[Pasted text #10]to a corner
+and then click the pile of leaves`). That counts as all of it when what follows the pills is the end of the line,
+letter for letter. It arrives prefixed with where it was said, one of `the Work tab`, `the dashboard`, `the phone` or `a page` (`From the
 Work tab: …`). A delegate token can speak as any member the header names who has `attach` on the session, without a
 fresh passkey: keep it in a service that runs under its own Unix user, with the token where agents can't read it.
 The pages service's `speak` token says something (`POST /v1/sessions/say`) or presses Stop (`POST
@@ -905,8 +910,10 @@ enrolled with its token) are removed with it, however it goes. With it:
     given. The plane passes it on unread (`sealed` on the link's `Say`, with `speaker` naming who it is) and audits
     only its size; at most 12 MB.
 - `POST /v1/sessions/withdraw` `{to, messageId}` gives up a message of theirs that a say typed and left in the box:
-  the node takes its text back out (only while the box holds exactly that text), and the ID is never sent again.
-  `{done}`: `withdrawn`, `gone` (not in the box any more: sent or cleared in the terminal) or `nothing`; 409
+  the node empties the box when it holds exactly what the say left there (`ctrl+u`), and the ID is never sent again.
+  With anything else there (other text beside it, a prompt or menu over the box), the message is given up all the
+  same and the box is left as it is (sc-13270). `{done}`: `withdrawn`, `gone` (not in the box any more: sent or
+  cleared in the terminal) or `nothing`; 409
   `delivered` or `in_flight`. For a message that was queued, it takes it back out of the queue to be edited:
   `{done: "unqueued", text, others?, left?, unknown?}` or 409 with a reason ("Editing a queued message", above).
   Checked as the person's `attach` and audited.
@@ -915,10 +922,8 @@ enrolled with its token) are removed with it, however it goes. With it:
   agreed `plugin-call`; arguments at most 16 KiB. From their device, or the dashboard's `delegate` token naming them,
   never a page's chat; rate-limited and audited ([section 3](#3-initialization-and-roles)).
 - `POST /v1/sessions/send-anyway` `{to, messageId}` sends a message of theirs that a say left in the box as it stands
-  there (Send anyway): the node presses Enter, so whatever the box holds goes, their message and anything typed beside
-  it. When only part of a message with pictures went in (its first line, without the rest or the pictures), the node
-  takes that part out and types the whole message again, pictures included, so a session never gets the words
-  without the pictures. If it can't, it answers 409 `left_unchecked` and presses nothing. `{done, with}`: `sent` (`with` names other messages of theirs that were in the box with it, sent too) or `gone`
+  there (Send anyway): the node presses Enter and nothing else, so whatever the box holds goes, their message (all of
+  it or the part that went in) and anything typed beside it. `{done, with}`: `sent` (`with` names other messages of theirs that were in the box with it, sent too) or `gone`
   (the box was empty: sent or cleared in the terminal); 409 with `data.reason` `prompt` or `menu` while one shows
   (Enter would answer it), 409 `nothing` when nothing of it is held there (the node restarted), `delivered` (it went
   in, and the node doesn't hold it: one Claude Code put back in the box after it went in is held, and goes) or
@@ -952,9 +957,11 @@ enrolled with its token) are removed with it, however it goes. With it:
   says nothing of a node the caller may not see); never from a page's speak token.
 - `POST /v1/sessions/clear-input` `{to}` empties a Claude Code session's input line, whatever is in it (the Clear
   beside "Unsent text in its input line is holding up your messages"): text Fleetlayer didn't type there holds up
-  every say, refused with `reason: "typing"`. Checked as the person's `attach`, rate-limited and audited as them. 200
-  with `done` `cleared` or `nothing` (it was empty); 409 while a prompt or menu shows, or when the line doesn't read
-  empty after; 403 for another harness. What a say left there goes with it: a retry or withdraw of it finds it gone.
+  every say, refused with `reason: "typing"`. The node presses `ctrl+u` until the line reads empty: each press takes
+  one line, a paste's `[Pasted text #N]` pill included, and never stops the agent (Claude Code's `ctrl+l` left the line
+  as it was, and `ctrl+c` stops a working agent). Checked as the person's `attach`, rate-limited and audited as them.
+  200 with `done` `cleared` or `nothing` (it was empty); 409 while a prompt or menu shows, or when the line doesn't
+  read empty after; 403 for another harness. What a say left there goes with it: a retry or withdraw of it finds it gone.
 - `POST /v1/sessions/rename` `{to, tab}` renames a running session's tab (the Rename menu item), so it becomes
   `<tab>@<node>`; messages, approvals and rules written for its old name no longer reach it. `tab`: up to 64
   characters, no `@`, backtick or control character, not starting with `-`, not a reserved name. Only a person,
