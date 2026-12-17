@@ -357,15 +357,17 @@ async fn a_tier_set_by_an_approved_start_clears_an_earlier_unpause() {
 #[test]
 fn a_session_carrying_on_is_told_why() {
     let text = |b| carry_on_text(b, Some("23% of the week left"));
+    let parked = |overflow| Back::Unparked { overflow };
     assert!(text(Back::Recovered).starts_with("Usage is back (23% of the week left): carry on"));
     assert!(
         text(Back::ByHand)
-            .starts_with("You've been carried on by hand while usage is still low (23% of the week left)")
+            .starts_with("Someone unpaused you by hand while usage is still low (23% of the week left): carry on")
     );
-    assert!(text(Back::NoTier).starts_with("You no longer have a usage tier"));
-    assert!(text(Back::NoFigures).starts_with("Usage figures stopped coming in"));
-    assert!(text(Back::Unparked).starts_with("Another account has room"));
-    for b in [Back::ByHand, Back::NoTier, Back::NoFigures, Back::Unparked] {
-        assert!(!text(b).contains("Usage is back"), "{b:?}");
+    assert!(text(Back::NoTier).starts_with("Your usage tier was removed, so you won't be paused: carry on"));
+    assert!(text(Back::NoFigures).starts_with("Usage figures stopped arriving, so you're no longer paused: carry on"));
+    assert!(text(parked(true)).starts_with("The overflow account is open to you: carry on"));
+    assert!(text(parked(false)).starts_with("An account has room again: carry on"));
+    for b in [Back::ByHand, Back::NoTier, Back::NoFigures, parked(true), parked(false)] {
+        assert!(!text(b).contains("Usage is back") && !text(b).contains("  "), "{b:?}");
     }
 }

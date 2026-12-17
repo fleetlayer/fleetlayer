@@ -496,10 +496,9 @@ async fn resume(app: &App, tenant: &str, x: &Paused, back: Back, left: Option<&s
         crate::db::session_data(&app.db, tenant, &x.node, &x.session_id).await.ok().flatten().unwrap_or(Value::Null);
     let who = name_of(&s, &x.node, &x.session_id);
     let why = match back {
-        Back::ByHand => " (carried on by hand)".to_string(),
-        Back::Unparked => {
-            " (it may go on: another account has room, or the overflow account is open to it)".to_string()
-        }
+        Back::ByHand => " (unpaused by hand)".to_string(),
+        Back::Unparked { overflow: true } => " (the overflow account is open to it)".to_string(),
+        Back::Unparked { overflow: false } => " (an account has room again)".to_string(),
         _ => left.map(|w| format!(" ({w})")).unwrap_or_default(),
     };
     let text = carry_on_text(back, left);
