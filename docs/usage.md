@@ -212,10 +212,11 @@ waits until it's idle, so a turn is never cut mid-change; a session switching it
 follows. Then its node closes it and starts the new agent in the same tab and folder, with the note and how to read
 the old transcript. The fleet links the two as a handoff, and the new session keeps the old one's usage tier and the
 session that started it (which still hears when the work is done). Watches and subscriptions name the tab, so they
-carry on. If the new agent doesn't start, the old session is resumed by its ID with a line saying why ("codex didn't
-start: …; carrying on here"), so the work is never left with no session. The same happens when it starts but its first
+carry on. If the new agent doesn't start, the old session is resumed by its ID with a line saying why ("The switch to Codex
+failed: it didn't start (…). You're back in this session. Carry on with your work."), so the work is never left with no session. The same happens when it starts but its first
 turn ends with its harness turning the model down (Claude Code takes any model name and refuses it only then): the new
-session is closed and the old one resumed with that reason. When the answer doesn't say (the start took
+session is closed and the old one resumed with that reason. Codex instead runs its default model when it doesn't know the one named. A switch
+to Codex with such a model still works, and Fleetlayer tells the new session which model is running. When the answer doesn't say (the start took
 longer than the fleet waits, or the link dropped), the node waits until no start of the tab can still come (about three
 minutes, longer while a start there runs), and resumes the old session only if no new one runs in the tab, so the tab
 doesn't end up with both. A switch survives its node restarting: the node finishes it once its session manager has
