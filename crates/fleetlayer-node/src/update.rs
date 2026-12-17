@@ -272,6 +272,56 @@ pub fn trial_at_start(home: &Path) {
     }
 }
 
+/// A start on trial whose node.yaml didn't load (sc-13294): noted for the rollback's reason, and rolled back at once
+/// when the build it replaced loads the same file (the new build dropped a setting it names). Exits when it rolled back.
+pub fn config_failed_at_start(home: &Path, config: &Path, error: &anyhow::Error) {
+    if !self_installed(home) {
+        return;
+    }
+    let error = format!("{error:#}");
+    let loads = |build: &Path| previous_loads(build, config);
+    if crate::update_trial::config_failed(&lib_dir(home), &home.join(".local/bin"), &error, loads) {
+        std::process::exit(0);
+    }
+}
+
+/// A start on trial that failed after its config loaded: noted for the rollback's reason (sc-13294).
+pub fn start_failed(home: &Path, error: &anyhow::Error) {
+    if self_installed(home) {
+        crate::update_trial::start_failed(&lib_dir(home), &format!("{error:#}"));
+    }
+}
+
+/// Whether the kept build in `build` loads `config` (`fleetlayer-node --config <config> config`), within 10 seconds.
+fn previous_loads(build: &Path, config: &Path) -> bool {
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new(build.join("fleetlayer-node"))
+        .arg("--config")
+        .arg(config)
+        .arg("config")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// The identity a release's signature must name: the release workflow, run for that tag; for a main build, the main
 /// build workflow on main.
 fn signer(tag: &str) -> String {

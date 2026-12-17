@@ -250,7 +250,10 @@ feature stays on its branch or behind a setting that's off. His fleet is Fleetla
 commit that has run there without trouble.
 A change that needs a config change on his machines (a renamed or removed setting, a new required grant) must reach
 homeserver pve before you queue its pull request: send it what changes and, once it has merged, the commit on main, so
-its templates switch with that commit (they gate on `git describe`); the deployer deploys commits, not config.
+its templates switch with that commit (they gate on `git describe`); the deployer deploys commits, not config. His
+fleet isn't the only one: ask the coordinator which other sessions own node.yaml templates (another company's fleet
+runs self-updating nodes from its own), and send each the same. A removed setting stops every self-updating node whose
+node.yaml still names it: node.yaml refuses settings it doesn't know (17 Dec 2026, sc-13294).
 
 ## Git
 

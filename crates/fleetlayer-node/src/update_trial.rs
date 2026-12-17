@@ -49,6 +49,10 @@ pub struct Trial {
     /// during the trial is the build's fault when the keys changed (sc-10329). Empty in a trial from an older node.
     #[serde(default)]
     pub keys: Vec<String>,
+    /// Why its last start failed, when it failed before it could run (its node.yaml didn't load, say): named in the
+    /// rollback's reason, since the node's log may be out of reach (sc-13294).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 /// A build rolled back, never to be installed again.
@@ -105,7 +109,7 @@ fn write(lib: &Path, t: &Trial) -> std::io::Result<()> {
 
 /// Put `tag` on trial, replacing `previous`: before the node restarts into it. `plugins`: the ones running now.
 pub fn begin(lib: &Path, tag: &str, previous: &str, plugins: Vec<String>, keys: Vec<String>) -> std::io::Result<()> {
-    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0, plugins, keys })
+    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0, plugins, keys, last_error: None })
 }
 
 /// The public keys `node` presents at its hello: its age key, its post-quantum key, and its sign key when it has one.
@@ -120,9 +124,8 @@ pub fn node_keys(node: &Node) -> Vec<String> {
 /// path, a key it couldn't read and made anew) broke them. A trial with no keys recorded (an older node began it)
 /// can't tell, so it waits.
 fn keys_changed(before: &[String], now: &[String]) -> Option<String> {
-    (!before.is_empty() && before != now).then(|| {
-        "it presents other keys than the build before it, and the control plane refuses them".to_string()
-    })
+    (!before.is_empty() && before != now)
+        .then(|| "it presents other keys than the build before it, and the control plane refuses them".to_string())
 }
 
 /// How often the trial looks at the link and the plugins.
@@ -169,8 +172,7 @@ fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool, plane_only: bool) {
 /// What the heartbeat says about a recent rollback, for a day.
 pub fn problem(lib: &Path, now: i64) -> Option<String> {
     let h = held(lib).into_iter().filter(|h| now - h.at < SAY_FOR).max_by_key(|h| h.at)?;
-    let again =
-        if h.for_good() { "won't be installed again" } else { "will be tried once more tomorrow" };
+    let again = if h.for_good() { "won't be installed again" } else { "will be tried once more tomorrow" };
     Some(if h.rolled_back {
         format!("the update to {} was rolled back ({}), and {again}", h.tag, h.why)
     } else {
@@ -240,6 +242,48 @@ pub fn on_trial(lib: &Path) -> bool {
     current(lib).is_some()
 }
 
+/// The first line of an error, cut to a length a heartbeat can carry.
+fn one_line(e: &str) -> String {
+    let line = e.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    match line.char_indices().nth(300) {
+        Some((at, _)) => format!("{}…", &line[..at]),
+        None => line.to_string(),
+    }
+}
+
+/// A start on trial failed before the node could run: note why, for the rollback's reason (sc-13294).
+pub fn start_failed(lib: &Path, error: &str) {
+    let Some(mut t) = current(lib) else { return };
+    t.last_error = Some(one_line(error));
+    if let Err(e) = write(lib, &t) {
+        tracing::warn!("noting why a start on trial failed: {e}");
+    }
+}
+
+/// A build on trial that can't load the node's config, when the build it replaced can (`previous_loads`): the new build
+/// is at fault (it dropped a setting the config still names), and restarting won't change that, so it's rolled back at
+/// once with the config error as the reason. When the previous build can't load it either, the config is at fault:
+/// the start is only noted, as any failed start. Answers whether it rolled back.
+pub fn config_failed(lib: &Path, bin: &Path, error: &str, previous_loads: impl FnOnce(&Path) -> bool) -> bool {
+    let Some(t) = current(lib) else { return false };
+    start_failed(lib, error);
+    if !previous_loads(&lib.join("versions").join(&t.previous)) {
+        return false;
+    }
+    let t = current(lib).unwrap_or(t);
+    let why = format!("its node.yaml doesn't load on it, and did on {}: {}", t.previous, one_line(error));
+    match roll_back(lib, bin, &t, &why, false) {
+        Ok(()) => {
+            tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
+            true
+        }
+        Err(e) => {
+            tracing::error!(version = %t.tag, "an update {why}, and it couldn't be rolled back: {e}");
+            false
+        }
+    }
+}
+
 /// At start, before anything else runs: count this start, and roll back a build that keeps crashing. Answers whether
 /// it rolled back (the caller exits so the service manager starts the old build).
 pub fn at_start(lib: &Path, bin: &Path) -> bool {
@@ -251,7 +295,10 @@ pub fn at_start(lib: &Path, bin: &Path) -> bool {
         }
         return false;
     }
-    let why = format!("it started {MAX_STARTS} times without becoming healthy");
+    let why = match &t.last_error {
+        Some(e) => format!("it started {MAX_STARTS} times without becoming healthy; the last start failed: {e}"),
+        None => format!("it started {MAX_STARTS} times without becoming healthy"),
+    };
     match roll_back(lib, bin, &t, &why, false) {
         Ok(()) => {
             tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
@@ -314,8 +361,7 @@ pub async fn watch(node: Arc<Node>, lib: PathBuf) {
     let minutes = TRIAL.as_secs() / 60;
     let failed = failed_plugins(&t.plugins, &seen, &broken);
     // Failed only by not linking, to a plane the node doesn't trust: that plane could do it to every build (sc-10787).
-    let plane_only =
-        outcome == Ok(false) && node.has_control && failed.is_empty() && crate::hosted::untrusted(&node);
+    let plane_only = outcome == Ok(false) && node.has_control && failed.is_empty() && crate::hosted::untrusted(&node);
     let why = if let Err(why) = &outcome {
         Some(why.clone())
     } else if node.has_control && outcome == Ok(false) {
@@ -408,6 +454,72 @@ mod tests {
         assert!(problem(&lib, jiff::Timestamp::now().as_second() + SAY_FOR + 1).is_none());
         // Nothing on trial: a start is just a start.
         assert!(!at_start(&lib, &bin));
+    }
+
+    /// A trial on `main-bbbbbbbbbbbb` that replaced `main-aaaaaaaaaaaa`, both kept.
+    fn b_on_trial(home: &Path) -> (PathBuf, PathBuf) {
+        let (lib, bin) = (home.join("lib"), home.join("bin"));
+        let old = release(&lib, "main-aaaaaaaaaaaa");
+        crate::update::activate(&lib, &old, "main-aaaaaaaaaaaa", &bin).unwrap();
+        let new = release(&lib, "main-bbbbbbbbbbbb");
+        crate::update::activate(&lib, &new, "main-bbbbbbbbbbbb", &bin).unwrap();
+        begin(&lib, "main-bbbbbbbbbbbb", "main-aaaaaaaaaaaa", vec![], vec![]).unwrap();
+        (lib, bin)
+    }
+
+    /// A build whose starts fail before it runs names the last failure when it's rolled back, so the heartbeat says
+    /// why without the node's log (sc-13294: a node.yaml naming a removed setting).
+    #[test]
+    fn a_rollback_names_why_the_last_start_failed() {
+        let home = tempfile::tempdir().unwrap();
+        let (lib, bin) = b_on_trial(home.path());
+        for _ in 0..MAX_STARTS {
+            assert!(!at_start(&lib, &bin));
+            start_failed(&lib, "binding the socket: address in use\n\nCaused by: os error 98");
+        }
+        assert!(at_start(&lib, &bin));
+        let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
+        assert!(
+            p.contains(
+                "started 3 times without becoming healthy; the last start failed: binding the socket: address in use"
+            ),
+            "{p}"
+        );
+        assert!(!p.contains("Caused by"), "one line: {p}");
+        // Nothing on trial: a failed start isn't noted anywhere.
+        start_failed(&lib, "anything");
+        assert!(read(&lib).is_none());
+    }
+
+    /// A config only the new build rejects rolls it back at the first start, saying why; one the build before rejects
+    /// too is the config's fault, so the trial only notes it (sc-13294).
+    #[test]
+    fn a_config_only_the_new_build_rejects_rolls_it_back_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let (lib, bin) = b_on_trial(home.path());
+        let error = "reading node.yaml: update: unknown field `cosign`, expected one of `mode`, `every_hours`";
+        assert!(!at_start(&lib, &bin));
+        assert!(!config_failed(&lib, &bin, error, |_| false), "the build before can't load it either");
+        assert_eq!(read(&lib).unwrap().last_error.as_deref(), Some(error));
+        assert!(!at_start(&lib, &bin));
+        let mut asked = None;
+        assert!(config_failed(&lib, &bin, error, |build| {
+            asked = Some(build.to_path_buf());
+            true
+        }));
+        assert_eq!(asked.unwrap(), lib.join("versions/main-aaaaaaaaaaaa"), "the kept build before is asked");
+        assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap().trim(), "main-aaaaaaaaaaaa");
+        let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
+        assert!(p.contains("its node.yaml doesn't load on it, and did on main-aaaaaaaaaaaa: reading node.yaml"), "{p}");
+        assert!(p.contains("unknown field `cosign`"), "{p}");
+    }
+
+    /// A long error is cut to one short line.
+    #[test]
+    fn a_noted_error_is_one_short_line() {
+        assert_eq!(one_line("\n  first line  \nsecond"), "first line");
+        let long = "x".repeat(400);
+        assert_eq!(one_line(&long).chars().count(), 301);
     }
 
     #[test]
