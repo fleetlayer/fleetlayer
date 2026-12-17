@@ -353,7 +353,8 @@ fn keep_changed_at(s: &mut Session, (status, at): (Option<Status>, Option<Timest
 /// start-up screen say), and its done stays done while the agent says idle.
 fn harness_over_screen(s: &mut Session) {
     let Some(h) = s.harness_status.filter(|h| *h != Status::Unknown) else { return };
-    if s.manager.is_none() {
+    // Only while a harness that talks to the agent still lists it: its last word never outlives it.
+    if s.manager.is_none() || s.harness_plugin.is_none() || s.meta.deliverable != Some(true) {
         return;
     }
     let keep =
@@ -879,6 +880,7 @@ impl Registry {
                     s.meta.deliverable = None;
                     s.meta.prompt = None;
                     s.meta.queued = None;
+                    s.harness_status = None;
                 }
                 _ => {}
             }

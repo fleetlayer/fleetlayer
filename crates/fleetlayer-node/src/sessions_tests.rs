@@ -1029,6 +1029,16 @@ async fn codex_says_whether_it_works_over_its_panes_reading() {
     // Codex working again, the pane still done: working.
     r.replace("codex", Role::Harness, vec![thread("working")]).await;
     assert_eq!(r.get("t1").await.unwrap().status(), Status::Working);
+    // The plugin stops listing the thread (it restarted, or the thread ended): its last word goes with it, and the
+    // pane's reading counts again (hosted audit, on #659).
+    r.replace("codex", Role::Harness, vec![]).await;
+    r.replace("herdr", Role::Manager, vec![pane("idle")]).await;
+    let t = match r.get("t1").await {
+        Some(t) => t,
+        None => r.get("@w1:p1").await.unwrap(),
+    };
+    assert_eq!((t.status(), t.harness_status), (Status::Idle, None));
+    r.replace("codex", Role::Harness, vec![thread("working")]).await;
     // A TUI read from its files (no channel to the agent): the pane's reading, as before.
     let local =
         at(info("t1", "", json!({"harness": "codex", "address": null, "deliverable": false, "status": "working"})));
