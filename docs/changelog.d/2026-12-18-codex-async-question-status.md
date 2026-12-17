@@ -1,0 +1,1 @@
+- **A Codex session that asks a question while it carries on now takes messages.** Its terminal shows the question, which made the session look blocked to its terminal manager, so messages to it were held back. It now reads as working, or idle once its turn ends. The question still shows on the phone and the dashboard until it's answered.

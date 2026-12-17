@@ -357,8 +357,12 @@ fn harness_over_screen(s: &mut Session) {
     if s.manager.is_none() || s.harness_plugin.is_none() || s.meta.deliverable != Some(true) {
         return;
     }
-    let keep =
-        matches!((h, s.meta.status), (_, Some(Status::Blocked)) | (Status::Idle, Some(Status::Idle | Status::Done)));
+    // A question the agent asked without stopping (Codex's request_user_input_async, sc-13310) shows on its screen,
+    // and the pane reads blocked. That blocked is the question, which the person answers with a message: the agent's
+    // own word stands, working or idle, so messages go in, and the question stays listed until it's answered.
+    let own_question = s.meta.blocked_prompt().is_some_and(|p| p.keeps_working);
+    let keep = !own_question
+        && matches!((h, s.meta.status), (_, Some(Status::Blocked)) | (Status::Idle, Some(Status::Idle | Status::Done)));
     if !keep {
         set_status(s, h);
     }
@@ -1658,6 +1662,12 @@ fn settle_refused(s: &mut Session) {
 fn over_screen_prompt(now: Option<&BlockedPrompt>, incoming: Option<BlockedPrompt>) -> Option<BlockedPrompt> {
     let Some(old) = now.filter(|p| p.id.starts_with(crate::act::SCREEN_ID)) else { return incoming };
     let Some(mut new) = incoming else { return (old.source == "screen").then(|| old.clone()) };
+    // A question the agent asked without stopping never covers a dialog that holds it (a permission, a start-up or trust
+    // screen, the usage-limit menu): the dialog is what the person must answer, and it keeps the session blocked. A
+    // plain question on screen gives way, since that's the same question as the pane draws it (hosted audit, #673).
+    if new.keeps_working && (old.kind != PromptKind::Question || old.is_usage_limit()) {
+        return Some(old.clone());
+    }
     // Only a permission dialog takes in a hook's permission prompt: one never inherits a question's or a start-up
     // screen's ID, such as the usage-limit menu's, which Needs you and push leave out (hosted audit, sc-12808).
     if new.kind != PromptKind::Permission || old.kind != PromptKind::Permission || !same_tool(old, &new) {
