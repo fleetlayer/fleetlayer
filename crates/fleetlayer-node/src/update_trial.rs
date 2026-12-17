@@ -125,7 +125,7 @@ pub fn node_keys(node: &Node) -> Vec<String> {
 /// can't tell, so it waits.
 fn keys_changed(before: &[String], now: &[String]) -> Option<String> {
     (!before.is_empty() && before != now)
-        .then(|| "it presents other keys than the build before it, and the control plane refuses them".to_string())
+        .then(|| "its keys differ from the previous build's, and the control plane refuses them".to_string())
 }
 
 /// How often the trial looks at the link and the plugins.
@@ -271,7 +271,11 @@ pub fn config_failed(lib: &Path, bin: &Path, error: &str, previous_loads: impl F
         return false;
     }
     let t = current(lib).unwrap_or(t);
-    let why = format!("its node.yaml doesn't load on it, and did on {}: {}", t.previous, one_line(error));
+    let why = format!(
+        "the new build can't read this node's node.yaml, though {} can. Error: {}",
+        t.previous,
+        one_line(error)
+    );
     match roll_back(lib, bin, &t, &why, false) {
         Ok(()) => {
             tracing::error!(version = %t.tag, previous = %t.previous, "rolled back an update: {why}");
@@ -296,7 +300,7 @@ pub fn at_start(lib: &Path, bin: &Path) -> bool {
         return false;
     }
     let why = match &t.last_error {
-        Some(e) => format!("it started {MAX_STARTS} times without becoming healthy; the last start failed: {e}"),
+        Some(e) => format!("it started {MAX_STARTS} times without becoming healthy. Last error: {e}"),
         None => format!("it started {MAX_STARTS} times without becoming healthy"),
     };
     match roll_back(lib, bin, &t, &why, false) {
@@ -398,7 +402,7 @@ mod tests {
         let before = vec!["age1a".to_string(), "age1pq1a".to_string(), "sign-a".to_string()];
         assert_eq!(keys_changed(&before, &before.clone()), None, "the same keys: can't judge, it waits");
         let fresh = vec!["age1a".to_string(), "age1pq1a".to_string(), "sign-b".to_string()];
-        assert!(keys_changed(&before, &fresh).unwrap().contains("other keys"), "a new sign key: rolled back");
+        assert!(keys_changed(&before, &fresh).unwrap().contains("keys differ"), "a new sign key: rolled back");
         let lost = vec!["age1a".to_string(), "age1pq1a".to_string()];
         assert!(keys_changed(&before, &lost).is_some(), "a sign key it couldn't load: rolled back");
         assert_eq!(keys_changed(&[], &fresh), None, "nothing recorded: it waits");
@@ -480,9 +484,7 @@ mod tests {
         assert!(at_start(&lib, &bin));
         let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
         assert!(
-            p.contains(
-                "started 3 times without becoming healthy; the last start failed: binding the socket: address in use"
-            ),
+            p.contains("started 3 times without becoming healthy. Last error: binding the socket: address in use"),
             "{p}"
         );
         assert!(!p.contains("Caused by"), "one line: {p}");
@@ -497,7 +499,7 @@ mod tests {
     fn a_config_only_the_new_build_rejects_rolls_it_back_at_once() {
         let home = tempfile::tempdir().unwrap();
         let (lib, bin) = b_on_trial(home.path());
-        let error = "reading node.yaml: update: unknown field `cosign`, expected one of `mode`, `every_hours`";
+        let error = "update: unknown field `cosign`, expected one of `mode`, `every_hours`";
         assert!(!at_start(&lib, &bin));
         assert!(!config_failed(&lib, &bin, error, |_| false), "the build before can't load it either");
         assert_eq!(read(&lib).unwrap().last_error.as_deref(), Some(error));
@@ -510,7 +512,10 @@ mod tests {
         assert_eq!(asked.unwrap(), lib.join("versions/main-aaaaaaaaaaaa"), "the kept build before is asked");
         assert_eq!(std::fs::read_to_string(lib.join("VERSION")).unwrap().trim(), "main-aaaaaaaaaaaa");
         let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
-        assert!(p.contains("its node.yaml doesn't load on it, and did on main-aaaaaaaaaaaa: reading node.yaml"), "{p}");
+        assert!(
+            p.contains("the new build can't read this node's node.yaml, though main-aaaaaaaaaaaa can. Error: update:"),
+            "{p}"
+        );
         assert!(p.contains("unknown field `cosign`"), "{p}");
     }
 
