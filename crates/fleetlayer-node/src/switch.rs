@@ -310,11 +310,7 @@ async fn run(
             match new {
                 Some(new) => match refused_at_first_turn(&node, &new).await {
                     Some(code) => {
-                        let why = format!(
-                            "{} turned down {} at its first turn ({code}), so it was closed",
-                            ask.harness,
-                            ask.model.as_deref().map_or("this session".to_string(), |m| format!("the model {m}")),
-                        );
+                        let why = refused_text(&ask.harness, ask.model.as_deref(), &code);
                         tracing::warn!(session = %who, to = %ask.harness, %code, "the switch's new session can't run");
                         close_new(&node, &new, &caller, ask.why.clone()).await;
                         settle_in_time(&node, &pending, &why, None).await
@@ -327,12 +323,24 @@ async fn run(
         // nothing started: carry on where it was
         Err(e) if e.certainly_not_started() => {
             tracing::warn!(session = %who, to = %ask.harness, "the switch's new session didn't start: {}", e.message);
-            settle_in_time(&node, &pending, &format!("{} didn't start: {}", ask.harness, e.message), None).await
+            settle_in_time(
+                &node,
+                &pending,
+                &format!("{} didn't start: {}; carrying on here.", ask.harness, e.message),
+                None,
+            )
+            .await
         }
         // it may have started, or may yet: look in the tab once no start of it can still come
         Err(e) => {
             tracing::warn!(session = %who, to = %ask.harness, "the switch's answer didn't say: {}", e.message);
-            settle_in_time(&node, &pending, &format!("{} didn't start ({})", ask.harness, e.message), Some(sent)).await
+            settle_in_time(
+                &node,
+                &pending,
+                &format!("{} didn't start ({}); carrying on here.", ask.harness, e.message),
+                Some(sent),
+            )
+            .await
         }
     };
     if settled {
@@ -391,6 +399,21 @@ fn first_turn_end(timeline: &str) -> Option<Result<(), String>> {
         }
     }
     None
+}
+
+/// What the old session is told when the new one refused its model at the first turn, as its first prompt.
+fn refused_text(harness: &str, model: Option<&str>, code: &str) -> String {
+    let name = match harness {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        h => h,
+    };
+    let what = model.map_or_else(|| name.to_string(), |m| format!("the model {m}"));
+    format!(
+        "The switch to {what} failed: {name} refused {} on its first turn ({code}). That attempt was closed, and \
+         you're back in this session. Carry on with your work.",
+        if model.is_some() { "that model" } else { "its model" },
+    )
 }
 
 /// The ID of the session running in the switch's tab other than the old one.
@@ -520,7 +543,7 @@ async fn resume(node: &Arc<Node>, p: &Pending, why: &str) -> Result<(), RpcError
         tab: Some(p.tab.clone()),
         cwd: Some(p.cwd.clone()),
         harness: Some(p.from.clone()),
-        prompt: Some(format!("{why}; carrying on here.")),
+        prompt: Some(why.to_string()),
         resume: Some(p.old.clone()),
         model: crate::kept_model::of(node, &p.old).await,
         effort: None,
@@ -562,7 +585,7 @@ async fn finish_one(node: Arc<Node>, p: Pending, since: tokio::time::Instant) {
         tracing::info!(tab = %p.tab, "a switch a restart cut short hadn't closed its session");
         true
     } else {
-        let why = format!("The switch to {} didn't finish: this node restarted during it", p.to);
+        let why = format!("The switch to {} didn't finish: this node restarted during it; carrying on here.", p.to);
         // the control plane may still be starting the new session, over the link this node has made since
         settle_in_time(&node, &p, &why, Some(since)).await
     };
@@ -628,6 +651,17 @@ mod tests {
         let overloaded = r#"{"id":"1.0","kind":"notice","text":"API Error: overloaded","code":"overloaded_error"}"#;
         assert_eq!(first_turn_end(overloaded), None);
         assert_eq!(first_turn_end(""), None);
+    }
+
+    /// The old session is told which switch failed, why, and that it's back (sc-13289).
+    #[test]
+    fn the_old_session_is_told_the_model_was_refused() {
+        assert_eq!(
+            refused_text("claude", Some("no-such-model"), "model_not_found"),
+            "The switch to the model no-such-model failed: Claude Code refused that model on its first turn \
+             (model_not_found). That attempt was closed, and you're back in this session. Carry on with your work."
+        );
+        assert!(refused_text("claude", None, "model_not_found").starts_with("The switch to Claude Code failed"));
     }
 
     /// The watch on a first turn ends without a refusal once the new session is idle or gone, even when its
