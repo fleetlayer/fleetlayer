@@ -1047,6 +1047,39 @@ async fn codex_says_whether_it_works_over_its_panes_reading() {
     // A prompt on its screen shows, whatever Codex says.
     r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
     assert_eq!(r.get("t1").await.unwrap().status(), Status::Blocked);
+    // A question Codex asked without stopping shows on its screen, so the pane reads blocked; Codex works on, and the
+    // session is working, its question still listed (sc-13310's live check, 17 Dec 2026: messages were refused).
+    let asked = json!({"id": "codex-ask-c1", "kind": "question", "at": "2026-12-17T10:57:15Z", "source": "hook",
+        "questions": [{"header": "", "question": "Which colour?", "multiSelect": false,
+            "options": [{"n": 1, "label": "Red"}, {"n": 2, "label": "Type something"}], "other": 2}],
+        "keepsWorking": true});
+    let asking = |status: &str, prompt: &serde_json::Value| {
+        at(info(
+            "t1",
+            "",
+            json!({"harness": "codex", "address": null, "deliverable": true, "status": status, "prompt": prompt}),
+        ))
+    };
+    r.replace("codex", Role::Harness, vec![asking("working", &asked)]).await;
+    let t = r.get("t1").await.unwrap();
+    assert_eq!(t.status(), Status::Working);
+    assert!(t.meta.blocked_prompt().is_some_and(|p| p.keeps_working));
+    assert!(t.meta.waiting_prompt().is_none());
+    // Its turn over, the question still open: idle, whichever reading came last, since a message is its answer.
+    r.replace("codex", Role::Harness, vec![asking("idle", &asked)]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Idle);
+    r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
+    let t = r.get("t1").await.unwrap();
+    assert_eq!(t.status(), Status::Idle);
+    assert!(t.meta.blocked_prompt().is_some_and(|p| p.keeps_working));
+    // A prompt that stops the agent (keepsWorking unset): blocked, whatever Codex says.
+    let mut stops = asked.clone();
+    stops.as_object_mut().unwrap().remove("keepsWorking");
+    r.replace("codex", Role::Harness, vec![asking("working", &stops)]).await;
+    r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Blocked);
+    r.replace("codex", Role::Harness, vec![thread("working")]).await;
+    r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
     // Codex idle: the pane's done stays done.
     r.replace("codex", Role::Harness, vec![thread("idle")]).await;
     r.replace("herdr", Role::Manager, vec![pane("done")]).await;

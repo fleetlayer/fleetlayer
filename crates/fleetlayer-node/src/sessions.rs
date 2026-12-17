@@ -357,8 +357,12 @@ fn harness_over_screen(s: &mut Session) {
     if s.manager.is_none() || s.harness_plugin.is_none() || s.meta.deliverable != Some(true) {
         return;
     }
-    let keep =
-        matches!((h, s.meta.status), (_, Some(Status::Blocked)) | (Status::Idle, Some(Status::Idle | Status::Done)));
+    // A question the agent asked without stopping (Codex's request_user_input_async, sc-13310) shows on its screen,
+    // and the pane reads blocked. That blocked is the question, which the person answers with a message: the agent's
+    // own word stands, working or idle, so messages go in, and the question stays listed until it's answered.
+    let own_question = s.meta.blocked_prompt().is_some_and(|p| p.keeps_working);
+    let keep = !own_question
+        && matches!((h, s.meta.status), (_, Some(Status::Blocked)) | (Status::Idle, Some(Status::Idle | Status::Done)));
     if !keep {
         set_status(s, h);
     }
