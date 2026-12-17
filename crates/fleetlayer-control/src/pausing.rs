@@ -244,7 +244,8 @@ pub async fn check_with(app: &App, tenant: &str, now: i64, p: &Pausing) -> anyho
     // Parked on the overflow account: carry on once it may go on (moved, chosen, reopened or reset).
     for x in paused.iter().filter(|x| x.reason.as_deref() == Some(PARKED)) {
         if !parks.contains_key(&(x.node.clone(), x.session_id.clone())) {
-            resume(app, tenant, x, Back::Unparked, None).await;
+            let overflow = chosen.has(&x.node, &x.session_id);
+            resume(app, tenant, x, Back::Unparked { overflow }, None).await;
             touched.push(x.node.clone());
         }
     }
@@ -471,8 +472,9 @@ enum Back {
     NoTier,
     /// Its pool's figures stopped coming in, so it isn't held blind.
     NoFigures,
-    /// Parked on the overflow account, it may go on: another account has room, or the overflow account is open to it.
-    Unparked,
+    /// Parked on the overflow account, it may go on: chosen for the overflow account (`overflow`), or an account has
+    /// room again (another one, or its own after a reset).
+    Unparked { overflow: bool },
 }
 
 /// What a session carrying on is told first: why, then to carry on.
@@ -480,10 +482,11 @@ fn carry_on_text(back: Back, left: Option<&str>) -> String {
     let left = left.map(|l| format!(" ({l})")).unwrap_or_default();
     let why = match back {
         Back::Recovered => format!("Usage is back{left}"),
-        Back::ByHand => format!("You've been carried on by hand while usage is still low{left}"),
-        Back::NoTier => "You no longer have a usage tier, so you don't pause".to_string(),
-        Back::NoFigures => "Usage figures stopped coming in, so you're no longer held".to_string(),
-        Back::Unparked => "Another account has room, or the overflow account is open to you".to_string(),
+        Back::ByHand => format!("Someone unpaused you by hand while usage is still low{left}"),
+        Back::NoTier => "Your usage tier was removed, so you won't be paused".to_string(),
+        Back::NoFigures => "Usage figures stopped arriving, so you're no longer paused".to_string(),
+        Back::Unparked { overflow: true } => "The overflow account is open to you".to_string(),
+        Back::Unparked { overflow: false } => "An account has room again".to_string(),
     };
     format!("{why}: carry on with your work. Anything sent to you while you were paused follows this.")
 }

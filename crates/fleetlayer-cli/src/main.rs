@@ -2103,7 +2103,7 @@ fn print_unpaused(v: &Value, json: bool) {
         v["node"].as_str().unwrap_or("?")
     );
     match v["tier"].as_u64() {
-        Some(t) => println!("{who} carries on now, until usage next drops below tier {t}'s threshold."),
+        Some(t) => println!("{who} carries on now. It pauses again if usage drops below tier {t}'s threshold."),
         None => println!("{who} has no tier, so it never pauses."),
     }
 }

@@ -840,12 +840,13 @@ pub fn held(
         _ => session.session_id.clone(),
     };
     let until = p.until.as_deref().map(|u| format!(" until about {u}")).unwrap_or_default();
+    let count = if n == 1 { "1 held message".to_string() } else { format!("{n} held messages") };
+    let replaced = if repeats { " A newer message of the same kind will replace this one." } else { "" };
     let message = format!(
-        "{who} is paused for usage{until} ({}). Your message is held ({n} held for it now) and is delivered when it \
-         carries on{}. If this can't wait, start a new session (fleetlayer session start, briefed, in its own worktree \
-         or on other files) and leave this one a note of what you handed off.",
+        "{who} is paused for usage{until} ({}). Your message is held and will be delivered when {who} carries on.\
+         {replaced} It has {count} now. If this can't wait, start a new session with fleetlayer session start. Brief \
+         it, and give it its own worktree or other files to work on. Then leave {who} a note of what you handed off.",
         p.why,
-        if repeats { "; a newer one of the same kind replaces it" } else { "" },
     );
     let data = serde_json::json!({"session": who, "until": p.until, "held": n});
     RpcError { code: code::HELD, message, data: Some(data) }
@@ -1502,7 +1503,7 @@ mod tests {
         );
         // One space between words, and the repeat key named only for a delivery that has one (sc-13286).
         assert!(
-            !e.message.contains("  ") && e.message.contains("a newer one of the same kind replaces it"),
+            !e.message.contains("  ") && e.message.contains("A newer message of the same kind will replace this one."),
             "{}",
             e.message
         );
@@ -1511,7 +1512,7 @@ mod tests {
         assert_eq!(node.holds.counts().await["s1"], 2, "the same repeat key replaced the older");
         let plain = Marks { queue: true, ..Default::default() };
         let e = send(&node, "s1", "from a session", from(), None, plain).await.unwrap_err();
-        assert!(!e.message.contains("  ") && !e.message.contains("replaces it"), "{}", e.message);
+        assert!(!e.message.contains("  ") && !e.message.contains("replace this one"), "{}", e.message);
         // Carrying on hands back what was held, newest of each key, oldest first.
         assert_eq!(node.holds.set(vec![]).await, ["s1"]);
         let held = node.holds.held_for("s1").await;
