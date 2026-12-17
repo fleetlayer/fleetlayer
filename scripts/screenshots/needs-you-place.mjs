@@ -514,7 +514,7 @@ await phone.close();
   check(await w.locator(".q-form.is-withdrawn").count() === 0, "it isn't called withdrawn");
   check(await card.locator(".q-withdrawn-note").innerText() === "You answered this from your phone.", "it says where he answered it");
   check(await card.locator(".q-withdrawn-note.is-ok").count() === 1, "as good news");
-  check(/Which region goes first\?/.test(await card.locator(".q-answered").innerText()), "with the answer as Done has it");
+  check(/roll out to first\?[\s\S]*eu-west[\s\S]*least traffic/.test(await card.locator(".q-answered").innerText()), "with the question, the choice and the words as Done has them");
   check(await card.locator("form, textarea").count() === 0, "and nothing left to send");
   check(await w.evaluate((f) => localStorage.getItem(`fleetlayer-draft:q:${f}`) === null, form), "its draft is cleared");
   await w.context().grantPermissions(["clipboard-read", "clipboard-write"]);
