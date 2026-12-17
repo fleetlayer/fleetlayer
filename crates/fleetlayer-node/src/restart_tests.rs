@@ -17,6 +17,7 @@ fn session(status: Status, input: Option<InputState>) -> Session {
         ended: None,
         merged: false,
         declared: None,
+        harness_status: None,
     }
 }
 
