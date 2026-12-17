@@ -352,3 +352,20 @@ async fn a_tier_set_by_an_approved_start_clears_an_earlier_unpause() {
         .unwrap();
     assert_eq!((t, unpaused), (1, 0));
 }
+
+/// A session is told the real reason it carries on: "usage is back" only when it is (sc-13287).
+#[test]
+fn a_session_carrying_on_is_told_why() {
+    let text = |b| carry_on_text(b, Some("23% of the week left"));
+    assert!(text(Back::Recovered).starts_with("Usage is back (23% of the week left): carry on"));
+    assert!(
+        text(Back::ByHand)
+            .starts_with("You've been carried on by hand while usage is still low (23% of the week left)")
+    );
+    assert!(text(Back::NoTier).starts_with("You no longer have a usage tier"));
+    assert!(text(Back::NoFigures).starts_with("Usage figures stopped coming in"));
+    assert!(text(Back::Unparked).starts_with("Another account has room"));
+    for b in [Back::ByHand, Back::NoTier, Back::NoFigures, Back::Unparked] {
+        assert!(!text(b).contains("Usage is back"), "{b:?}");
+    }
+}

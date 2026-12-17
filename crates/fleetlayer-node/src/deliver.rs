@@ -771,7 +771,7 @@ pub async fn deliver(
             node.holds.hold_if_waiting(&session.session_id, d.clone(), (hold.repeat_key.clone(), hold.sealed)).await
     {
         return Err(match why {
-            crate::hold::Waiting::Paused(p) => held(session, &node.name, &p, n),
+            crate::hold::Waiting::Paused(p) => held(session, &node.name, &p, n, hold.repeat_key.is_some()),
             crate::hold::Waiting::Draining => behind_held(n),
             crate::hold::Waiting::ForBox => held_for_box(session, &node.name, None, n),
         });
@@ -825,8 +825,15 @@ pub async fn deliver(
     }
 }
 
-/// What a sender hears when a session is paused for usage: that it's held, until when, and the way on.
-pub fn held(session: &Session, node: &str, p: &fleetlayer_protocol::link::PausedSession, n: usize) -> RpcError {
+/// What a sender hears when a session is paused for usage: that it's held, until when, and the way on. `repeats`: the
+/// delivery has a repeat key, so a newer one replaces it (messages from sessions have none, and are all kept).
+pub fn held(
+    session: &Session,
+    node: &str,
+    p: &fleetlayer_protocol::link::PausedSession,
+    n: usize,
+    repeats: bool,
+) -> RpcError {
     let who = match (session.tab(), &session.meta.address) {
         (Some(t), _) => format!("{t}@{node}"),
         (None, Some(a)) => a.clone(),
@@ -834,8 +841,11 @@ pub fn held(session: &Session, node: &str, p: &fleetlayer_protocol::link::Paused
     };
     let until = p.until.as_deref().map(|u| format!(" until about {u}")).unwrap_or_default();
     let message = format!(
-        "{who} is paused for usage{until} ({}). Your message is held ({n} held for it now) and is delivered when it          carries on; a newer one with the same repeat key replaces it. If this can't wait, start a new session          (fleetlayer session start, briefed, in its own worktree or on other files) and leave this one a note of what          you handed off.",
-        p.why
+        "{who} is paused for usage{until} ({}). Your message is held ({n} held for it now) and is delivered when it \
+         carries on{}. If this can't wait, start a new session (fleetlayer session start, briefed, in its own worktree \
+         or on other files) and leave this one a note of what you handed off.",
+        p.why,
+        if repeats { "; a newer one of the same kind replaces it" } else { "" },
     );
     let data = serde_json::json!({"session": who, "until": p.until, "held": n});
     RpcError { code: code::HELD, message, data: Some(data) }
@@ -1490,14 +1500,24 @@ mod tests {
             "{}",
             e.message
         );
+        // One space between words, and the repeat key named only for a delivery that has one (sc-13286).
+        assert!(
+            !e.message.contains("  ") && e.message.contains("a newer one of the same kind replaces it"),
+            "{}",
+            e.message
+        );
         send(&node, "s1", "carry on again", from(), None, marks("k")).await.unwrap_err();
         send(&node, "s1", "other", from(), None, marks("j")).await.unwrap_err();
         assert_eq!(node.holds.counts().await["s1"], 2, "the same repeat key replaced the older");
+        let plain = Marks { queue: true, ..Default::default() };
+        let e = send(&node, "s1", "from a session", from(), None, plain).await.unwrap_err();
+        assert!(!e.message.contains("  ") && !e.message.contains("replaces it"), "{}", e.message);
         // Carrying on hands back what was held, newest of each key, oldest first.
         assert_eq!(node.holds.set(vec![]).await, ["s1"]);
         let held = node.holds.held_for("s1").await;
         let texts: Vec<&str> = held.iter().map(|h| h.deliver.text.as_str()).collect();
         assert!(texts[0].ends_with("carry on again") && texts[1].ends_with("other"), "{texts:?}");
+        assert!(texts[2].ends_with("from a session"), "{texts:?}");
         assert!(node.holds.paused("s1").await.is_none());
     }
 

@@ -92,7 +92,9 @@ delivering them:
   go, and it's told how many.
 - What **you** type into it (the dashboard, the phone, its tab) goes straight in: you're choosing to spend.
 
-When the pool recovers, the session gets a notice to carry on, followed by what was held, oldest first. Each held
+When the pool recovers, the session gets a notice to carry on, followed by what was held, oldest first. The notice
+says why it carries on: usage is back, someone carried it on with `fleetlayer session unpause` while usage is still
+low, or its tier was taken away. Each held
 message stays on the node's disk until it's handed over, so a node that restarts mid-release picks up where it left
 off and delivers none twice, and a message sent meanwhile goes in after the held ones (its sender hears it's held, for
 a moment). A session that ended while paused stays ended, and its held messages go with it. Every pause and carry-on

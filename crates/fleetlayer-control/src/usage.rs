@@ -966,7 +966,8 @@ async fn overflow_events(app: &App, tenant: &str, harness: &str, pool: &Value, n
                 .map(|c| format!(", about ${c:.2} an hour at the last day's rate"))
                 .unwrap_or_default();
             let summary = format!(
-                "Every {harness} subscription account is spent: sessions now use {who}, the overflow account, which                  spends extra usage{rate}."
+                "Every {harness} subscription account is spent: sessions now use {who}, the overflow account, which \
+                 spends extra usage{rate}."
             );
             publish(app, tenant, "usage.overflow", harness, now, summary, pool).await;
         }
