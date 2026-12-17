@@ -57,7 +57,7 @@ fn turn_model(lines: &str) -> Option<String> {
 fn other_model(harness: &str, asked: &str, ran: &str) -> Option<String> {
     (!asked.eq_ignore_ascii_case(ran)).then(|| {
         let name = if harness == "codex" { "Codex" } else { harness };
-        format!("{name} doesn't know the model {asked}, so it runs {ran}")
+        format!("{name} doesn't know the model {asked}, so the session runs its default, {ran}")
     })
 }
 
@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(ran, "gpt-6.3-astra");
         assert_eq!(
             other_model("codex", "no-such-model-qa", &ran).as_deref(),
-            Some("Codex doesn't know the model no-such-model-qa, so it runs gpt-6.3-astra")
+            Some("Codex doesn't know the model no-such-model-qa, so the session runs its default, gpt-6.3-astra")
         );
         assert_eq!(other_model("codex", "GPT-6.3-astra", &ran), None);
         assert_eq!(turn_model(r#"{"type":"session_meta","payload":{"model":"x"}}"#), None, "only a turn's context");
