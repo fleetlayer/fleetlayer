@@ -1001,7 +1001,20 @@ fn a_hook_permission_never_takes_the_usage_limit_menus_id() {
     dialog.id = "screen-00000000000000aa".into();
     dialog.source = "screen".into();
     dialog.tool_use_id = None;
-    assert_eq!(over_screen_prompt(Some(&dialog), Some(hook)).unwrap().id, "screen-00000000000000aa");
+    assert_eq!(over_screen_prompt(Some(&dialog), Some(hook.clone())).unwrap().id, "screen-00000000000000aa");
+    // A question asked without stopping covers neither the dialog nor the menu (hosted audit, #673); a question on
+    // screen gives way to it.
+    let asked: BlockedPrompt = serde_json::from_value(json!({"id": "codex-ask-c1", "kind": "question",
+        "at": "2026-12-15T09:02:00Z", "source": "hook", "keepsWorking": true,
+        "questions": [{"header": "", "question": "Which colour?", "multiSelect": false, "options": [{"n": 1, "label": "Red"}]}]}))
+    .unwrap();
+    assert_eq!(over_screen_prompt(Some(&dialog), Some(asked.clone())).unwrap().id, "screen-00000000000000aa");
+    assert_eq!(over_screen_prompt(Some(&menu), Some(asked.clone())).unwrap().id, menu.id);
+    let mut on_screen = asked.clone();
+    on_screen.id = "screen-00000000000000cc".into();
+    on_screen.source = "screen".into();
+    on_screen.keeps_working = false;
+    assert_eq!(over_screen_prompt(Some(&on_screen), Some(asked)).unwrap().id, "codex-ask-c1");
     // A permission prompt is never the menu, whatever its ID.
     let mut forged = serde_json::to_value(&after).unwrap();
     forged["id"] = json!(menu.id);
@@ -1080,6 +1093,23 @@ async fn codex_says_whether_it_works_over_its_panes_reading() {
     assert_eq!(r.get("t1").await.unwrap().status(), Status::Blocked);
     r.replace("codex", Role::Harness, vec![thread("working")]).await;
     r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
+    // A dialog read off the screen that holds Codex (a permission prompt), then Codex's next report with a question asked
+    // without stopping: the dialog stays, and so does blocked (hosted audit, #673).
+    let dialog = json!({"id": "screen-00000000000000bb", "kind": "permission", "at": "2026-12-17T10:58:00Z",
+        "source": "screen", "tool": {"name": "Bash", "kind": "shell", "input": {"command": "rm -rf build"}}});
+    r.replace("codex", Role::Harness, vec![thread("working")]).await;
+    r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
+    r.set_startup_prompt("t1", None, serde_json::from_value(dialog).unwrap()).await;
+    assert_eq!(
+        r.get("t1").await.unwrap().meta.blocked_prompt().map(|p| p.id.as_str()),
+        Some("screen-00000000000000bb")
+    );
+    r.replace("codex", Role::Harness, vec![asking("working", &asked)]).await;
+    let t = r.get("t1").await.unwrap();
+    assert_eq!(t.meta.blocked_prompt().map(|p| p.id.as_str()), Some("screen-00000000000000bb"));
+    assert_eq!(t.status(), Status::Blocked);
+    r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
+    r.replace("codex", Role::Harness, vec![thread("working")]).await;
     // Codex idle: the pane's done stays done.
     r.replace("codex", Role::Harness, vec![thread("idle")]).await;
     r.replace("herdr", Role::Manager, vec![pane("done")]).await;
