@@ -101,7 +101,8 @@ a moment). A session that ended while paused stays ended, and its held messages 
 is an event on the `usage` channel (`usage.paused`, `usage.resumed`, subject `<tab>@<node>`), and so is every message
 that was held and then dropped, with how many and from whom (`usage.dropped`: the session ended, more came than it
 keeps, or one couldn't be handed over when it carried on), and `/v1/fleet` marks each session's
-`usageTier` and `pausedForUsage` (`{since, until, why}`).
+`usageTier` and `pausedForUsage` (`{since, until, why}`). `fleetlayer fleet`, `fleetlayer sessions` and the MCP `fleet`
+tool list a paused session as `paused`, with `usageTier` and `paused: {until, why}` (`--status paused` finds them).
 
 Change the thresholds in the control plane's `control.yaml`:
 

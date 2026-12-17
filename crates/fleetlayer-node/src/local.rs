@@ -251,6 +251,19 @@ impl Local {
 
 /// `node/inbox` and `node/session_report` for the session `c` the caller resolved to: only ever its own inbox, never
 /// one named in the arguments.
+/// This node's sessions, marked as the fleet view marks them: paused for usage, from this node's own holds
+/// (sc-13288).
+async fn sessions_here(node: &Node) -> Result<Value, RpcError> {
+    let mut sessions = serde_json::to_value(node.registry.all().await).map_err(RpcError::internal)?;
+    for s in sessions.as_array_mut().into_iter().flatten() {
+        let Some(id) = s["sessionId"].as_str().map(str::to_string) else { continue };
+        if let Some(p) = node.holds.paused(&id).await {
+            s["pausedForUsage"] = json!({"until": p.until, "why": p.why});
+        }
+    }
+    answer(&json!({"node": node.name, "sessions": sessions}))
+}
+
 async fn inbox(node: &Node, c: Option<crate::sessions::Session>, method: &str, p: Value) -> Result<Value, RpcError> {
     let s = c.ok_or_else(|| {
         RpcError::refused(
@@ -267,15 +280,15 @@ async fn inbox(node: &Node, c: Option<crate::sessions::Session>, method: &str, p
     if method == "node/inbox" {
         let wait = p["wait"].as_u64().unwrap_or(0).min(25);
         let req = ext::InboxRequest { session_id: s.session_id.clone(), after: p["after"].as_u64(), wait };
-        let page: ext::InboxPage = peer
-            .request_within(ext::method::HARNESS_INBOX, &req, std::time::Duration::from_secs(wait + 15))
-            .await?;
+        let page: ext::InboxPage =
+            peer.request_within(ext::method::HARNESS_INBOX, &req, std::time::Duration::from_secs(wait + 15)).await?;
         answer(&page)
     } else {
         let status: ext::Status = params(p["status"].clone())?;
         let note = p["note"].as_str().map(str::to_string);
         let req = ext::InboxReport { session_id: s.session_id.clone(), status, note };
-        let _: Value = peer.request_within(ext::method::HARNESS_REPORT, &req, std::time::Duration::from_secs(15)).await?;
+        let _: Value =
+            peer.request_within(ext::method::HARNESS_REPORT, &req, std::time::Duration::from_secs(15)).await?;
         Ok(json!({}))
     }
 }
@@ -1043,7 +1056,8 @@ impl Local {
             // resolves to, never one named in the arguments.
             // Boxed whole: kept out of this match's future, which is already large (see `one_request`).
             "node/inbox" | "node/session_report" => Box::pin(self.inbox(method, p)).await,
-            "node/sessions" => answer(&json!({"node": node.name, "sessions": node.registry.all().await})),
+            // Boxed: an await loop here would grow this match's future past the stack (sc-13288).
+            "node/sessions" => Box::pin(sessions_here(node)).await,
             ext::method::MESSAGE_SEND => {
                 let s: Send = params(p)?;
                 let caller = self.caller(s.caller.as_ref()).await;

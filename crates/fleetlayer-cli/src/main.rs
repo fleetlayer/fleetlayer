@@ -934,7 +934,7 @@ struct ListArgs {
     /// Only sessions on this node.
     #[arg(long)]
     node: Option<String>,
-    /// Only sessions in this state: idle, working, blocked, limited (stopped at its usage limit), or ended (which shows ended ones).
+    /// Only sessions in this state: idle, working, blocked, limited (stopped at its usage limit), paused (stopped by its usage tier until usage recovers), or ended (which shows ended ones).
     #[arg(long)]
     status: Option<String>,
     /// Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time.
@@ -2222,6 +2222,15 @@ fn address_width(addresses: impl Iterator<Item = String>) -> usize {
     addresses.map(|a| a.chars().count()).max().unwrap_or(0).max(24)
 }
 
+/// A session's status in the tables: `paused` while its usage tier stops it, `limited` at its usage limit,
+/// otherwise its own, as the `--json` records give it (sc-13288).
+fn listed_status(s: &Value) -> &str {
+    if s["pausedForUsage"].is_object() && s["ended"].is_null() {
+        return "paused";
+    }
+    fleetlayer_protocol::session_list::shown_status(&s["meta"])
+}
+
 fn started_by(s: &Value) -> String {
     match (s["parent"]["subject"].as_str(), s["parent"]["via"].as_str()) {
         (Some(p), Some("handoff")) => format!(" (handed off by {p})"),
@@ -2814,7 +2823,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     "{:<width$} {:<8} {:<8} {:<10} {}{}",
                     address(s),
                     m["harness"].as_str().unwrap_or("?"),
-                    m["status"].as_str().unwrap_or("unknown"),
+                    listed_status(s),
                     if !s["ended"].is_null() {
                         "ended"
                     } else if m["input"].as_str() == Some("draft") {
@@ -2877,7 +2886,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                         "  {:<width$} {:<8} {:<8} {}{}",
                         address(s),
                         m["harness"].as_str().unwrap_or("?"),
-                        fleetlayer_protocol::session_list::shown_status(m),
+                        listed_status(s),
                         s["summary"]["sentence"].as_str().unwrap_or(""),
                         started_by(s)
                     );
