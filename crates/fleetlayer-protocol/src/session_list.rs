@@ -4,7 +4,7 @@
 //! A record: `{sessionId, node, tab, cwd, status, input, lastActiveAt, running}`, plus `project` and `model` when known,
 //! `usageTier` for an optional session, `paused: {until, why}` while it's paused for usage (and `summary` from `find`).
 //! `status` is the session's own (`idle`, `working`, `blocked`...), `limited` for one stopped at its usage limit
-//! (sc-13011), `paused` for one its usage tier holds back (sc-13288), or `ended`. `--raw` keeps the node's or control
+//! (sc-13011), `paused` for one its usage tier stopped until usage recovers (sc-13288), or `ended`. `--raw` keeps the node's or control
 //! plane's own view.
 
 use serde_json::{Value, json};

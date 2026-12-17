@@ -934,7 +934,7 @@ struct ListArgs {
     /// Only sessions on this node.
     #[arg(long)]
     node: Option<String>,
-    /// Only sessions in this state: idle, working, blocked, limited (stopped at its usage limit), paused (held back by its usage tier), or ended (which shows ended ones).
+    /// Only sessions in this state: idle, working, blocked, limited (stopped at its usage limit), paused (stopped by its usage tier until usage recovers), or ended (which shows ended ones).
     #[arg(long)]
     status: Option<String>,
     /// Only sessions active since then: a duration back from now (30m, 2h, 3d) or a time.
@@ -2206,7 +2206,7 @@ fn address_width(addresses: impl Iterator<Item = String>) -> usize {
     addresses.map(|a| a.chars().count()).max().unwrap_or(0).max(24)
 }
 
-/// A session's status in the tables: `paused` while its usage tier holds it back, `limited` at its usage limit,
+/// A session's status in the tables: `paused` while its usage tier stops it, `limited` at its usage limit,
 /// otherwise its own, as the `--json` records give it (sc-13288).
 fn listed_status(s: &Value) -> &str {
     if s["pausedForUsage"].is_object() && s["ended"].is_null() {
