@@ -2157,6 +2157,7 @@ mod tests {
             ended: None,
             merged: false,
             declared: None,
+            harness_status: None,
         }
     }
 

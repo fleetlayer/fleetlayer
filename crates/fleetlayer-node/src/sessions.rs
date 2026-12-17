@@ -40,6 +40,10 @@ pub struct Session {
     /// `capabilities`, which it then replaces.
     #[serde(skip)]
     pub declared: Option<ext::SessionCapabilities>,
+    /// What its harness plugin says of its state when the agent itself tells it (Codex's app-server): it wins over
+    /// the session manager's reading of the pane ([`harness_over_screen`]).
+    #[serde(skip)]
+    pub harness_status: Option<Status>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -332,6 +336,31 @@ fn merge_unnamed(to: &mut Session, mut from: Session, manager_id: Option<String>
     to.meta.named = Some(true);
     to.ended = from.ended;
     to.merged = true;
+    harness_over_screen(to);
+}
+
+/// A status that ends where it began (the manager read done, the agent says it's still working) didn't change: its
+/// time stays.
+fn keep_changed_at(s: &mut Session, (status, at): (Option<Status>, Option<Timestamp>)) {
+    if s.meta.status == status && status.is_some() {
+        s.meta.status_changed_at = at.or(s.meta.status_changed_at);
+    }
+}
+
+/// The agent's own word on its state over the session manager's reading of the pane (sc-13257). herdr read a Codex
+/// turn as done right after its first message, while Codex's app-server still had that turn running, and the session's
+/// parent was told it was done. A prompt the manager sees on screen still shows (the agent may not know of it, a
+/// start-up screen say), and its done stays done while the agent says idle.
+fn harness_over_screen(s: &mut Session) {
+    let Some(h) = s.harness_status.filter(|h| *h != Status::Unknown) else { return };
+    if s.manager.is_none() {
+        return;
+    }
+    let keep =
+        matches!((h, s.meta.status), (_, Some(Status::Blocked)) | (Status::Idle, Some(Status::Idle | Status::Done)));
+    if !keep {
+        set_status(s, h);
+    }
 }
 
 /// Whether two records say they run different agents (each names its harness, and they differ).
@@ -728,7 +757,9 @@ impl Registry {
                 ended: None,
                 merged: false,
                 declared: None,
+                harness_status: None,
             });
+            let before = (entry.meta.status, entry.meta.status_changed_at);
             match role {
                 Role::Manager => {
                     entry.manager = Some(plugin.into());
@@ -790,6 +821,8 @@ impl Registry {
                     entry.harness_plugin = Some(plugin.to_string());
                     entry.declared = meta.capabilities.clone();
                     entry.meta.deliverable = meta.deliverable;
+                    // The agent's own word on its state, from a harness that talks to it (not a reading of files).
+                    entry.harness_status = meta.status.filter(|_| meta.deliverable == Some(true));
                     // The harness's list is the whole truth about its prompt: absent there means none now (but a
                     // prompt the screen backs stays, and one that ended here doesn't come back).
                     let listed = meta.prompt.clone().flatten().filter(|p| !self.prompt_ended(&info.session_id, p));
@@ -828,6 +861,8 @@ impl Registry {
                     }
                 }
             }
+            harness_over_screen(entry);
+            keep_changed_at(entry, before);
         }
         sessions.retain(|id, s| {
             if listed.contains(id) {
@@ -969,6 +1004,7 @@ impl Registry {
                     ended: None,
                     merged: false,
                     declared: None,
+                    harness_status: None,
                 })
             }
             None => return false,
@@ -999,7 +1035,15 @@ impl Registry {
                 meta.prompt = Some(over_screen_prompt(s.meta.blocked_prompt(), p));
             }
         }
+        let before = (s.meta.status, s.meta.status_changed_at);
+        let harness_says =
+            meta.status.filter(|_| s.harness_plugin.as_deref() == Some(plugin) && s.meta.deliverable == Some(true));
         s.meta.merge(&meta);
+        if harness_says.is_some() {
+            s.harness_status = harness_says;
+        }
+        harness_over_screen(s);
+        keep_changed_at(s, before);
         startup_blocks(s);
         settle_refused(s);
         take_turn(&mut s.meta.turn, incoming);

@@ -983,3 +983,56 @@ fn a_hook_permission_never_takes_the_usage_limit_menus_id() {
     forged["source"] = json!("screen");
     assert!(!ext::is_usage_limit_prompt(&forged));
 }
+
+/// sc-13257, 16 Dec 2026: herdr read a Codex turn as done right after its first message, while Codex's app-server
+/// still had the turn running, and the session's parent was told it was done. The agent's own word wins over the
+/// pane's reading, except for a prompt the pane shows.
+#[tokio::test]
+async fn codex_says_whether_it_works_over_its_panes_reading() {
+    crate::test_watchdog::watch();
+    let at = |mut i: SessionInfo| {
+        i.cwd = Some("/w".into());
+        i
+    };
+    let pane =
+        |status: &str| at(info("@w1:p1", "w1:p1", json!({"harness": "codex", "address": "w1:p1", "status": status})));
+    let thread = |status: &str| {
+        at(info("t1", "", json!({"harness": "codex", "address": null, "deliverable": true, "status": status})))
+    };
+    let r = Registry::default();
+    r.replace("herdr", Role::Manager, vec![pane("idle")]).await;
+    r.replace("codex", Role::Harness, vec![thread("working")]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Working, "joined: Codex says it works");
+    let since = r.get("t1").await.unwrap().meta.status_changed_at;
+    // herdr's list and its updates read done mid-turn: still working, and not a change.
+    r.replace("herdr", Role::Manager, vec![pane("done")]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Working);
+    let u = SessionInfoUpdate {
+        session_update: SessionInfoTag::SessionInfoUpdate,
+        title: None,
+        updated_at: None,
+        meta: Some(ext::meta_with(
+            meta_key::SESSION,
+            &SessionMeta { status: Some(Status::Done), ..Default::default() },
+        )),
+    };
+    r.update("herdr", "@w1:p1", &u).await;
+    let t = r.get("t1").await.unwrap();
+    assert_eq!((t.status(), t.meta.status_changed_at), (Status::Working, since));
+    // A prompt on its screen shows, whatever Codex says.
+    r.replace("herdr", Role::Manager, vec![pane("blocked")]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Blocked);
+    // Codex idle: the pane's done stays done.
+    r.replace("codex", Role::Harness, vec![thread("idle")]).await;
+    r.replace("herdr", Role::Manager, vec![pane("done")]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Done);
+    // Codex working again, the pane still done: working.
+    r.replace("codex", Role::Harness, vec![thread("working")]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Working);
+    // A TUI read from its files (no channel to the agent): the pane's reading, as before.
+    let local =
+        at(info("t1", "", json!({"harness": "codex", "address": null, "deliverable": false, "status": "working"})));
+    r.replace("codex", Role::Harness, vec![local]).await;
+    r.replace("herdr", Role::Manager, vec![pane("done")]).await;
+    assert_eq!(r.get("t1").await.unwrap().status(), Status::Done);
+}
