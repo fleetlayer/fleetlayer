@@ -88,7 +88,7 @@ Search the summaries before asking the person "who worked on X" or "what happene
 you don't have, `fleetlayer find` it, never the RAG or a guess.
 
 `--json` on `sessions`, `fleet` and `find` gives one flat record per session (`sessionId`, `node`, `tab`, `cwd`,
-`status` (`limited` for a session stopped at its usage limit: it carries on by itself, so nobody answers its menu; `paused` for one its usage tier stopped until usage recovers, with `paused: {until, why}`: a message to it is held until then), `usageTier` for an optional session, `lastActiveAt`, `running`, `project` on a node that groups its sessions by project, and `model`, the model
+`status` (`limited` for a session stopped at its usage limit: it carries on by itself, so nobody answers its menu; `paused` for a session its usage tier has stopped until usage recovers (it has `paused: {until, why}`, and a message sent to it is held until then)), `usageTier` for an optional session, `lastActiveAt`, `running`, `project` on a node that groups its sessions by project, and `model`, the model
 a running session is on); `--format '{tab}\t{status}'` one line each; `--raw` the node's or control plane's own view, with everything in `meta` (a blocked prompt, queued messages). The MCP `fleet` tool takes the same
 filters and `find`.
 
