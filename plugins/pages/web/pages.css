@@ -320,10 +320,15 @@ a.crumb:hover { color: var(--color-ink); }
 .problems ul { margin: 0; padding-left: 1.1rem; }
 .problems li { margin-top: var(--space-3xs); }
 
-.prose { font-size: var(--text-body); line-height: 1.65; }
+/* Nothing on a page is wider than the page: the body clips what is (overflow-x: clip, so the page never moves sideways
+   on a phone), so what can be wider scrolls sideways inside itself instead (tables and code, below), and a long word or
+   address in the text wraps (sc-13292). Tables and code keep their own max-width: a rule here that set it to none won
+   over theirs, so a wide table was as wide as its content, clipped, and couldn't be swiped on a phone. */
+.prose { font-size: var(--text-body); line-height: 1.65; overflow-wrap: break-word; }
 .prose > * { max-width: var(--measure); }
 .prose > * + * { margin-top: var(--space-sm); }
-.prose > :is(.gallery, .single, table, pre) { max-width: none; }
+.prose > :is(.gallery, .single) { max-width: none; }
+.prose :is(img, video, iframe, svg, canvas, embed, object) { max-width: 100%; }
 .prose h2 { font-size: var(--text-xl); line-height: 1.3; margin-top: var(--space-xl); padding-top: var(--space-sm); border-top: 1px solid var(--color-rule); }
 .prose > h2:first-child { margin-top: var(--space-sm); }
 .prose h3 { font-size: var(--text-lg); line-height: 1.35; margin-top: var(--space-lg); }
@@ -381,6 +386,9 @@ a.crumb:hover { color: var(--color-ink); }
 .prose th, .prose td { overflow-wrap: break-word; padding: var(--space-2xs) var(--space-xs); border-bottom: 1px solid var(--color-rule); text-align: left; vertical-align: top; }
 .prose th { font-weight: 600; font-size: var(--text-sm); color: var(--color-ink-2); border-bottom-color: var(--color-rule-2); white-space: nowrap; }
 .prose tr:last-child td { border-bottom: 0; }
+/* On a phone a table doesn't squeeze its columns to a word or two each: each keeps room for a short line, and the table
+   scrolls sideways to show the rest (sc-13292). */
+@media (max-width: 40rem) { .prose td { min-width: 8rem; } }
 
 /* Footnotes */
 .prose .footnote-definition { font-size: var(--text-sm); color: var(--color-ink-2); display: flex; gap: var(--space-2xs); }
