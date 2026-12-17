@@ -1050,13 +1050,14 @@ enrolled with its token) are removed with it, however it goes. With it:
   `Fleetlayer-Person` (the dashboard, for whoever is signed in); this and the session reads below are never answered
   with a token's own rights. The node that holds the transcript makes the items (after redacting its
   secrets) and the control plane passes them on and keeps none. An item is `{id, kind, at?, text?, cut?, from?,
-  tool?, error?, images?}`:
+  tool?, error?, images?, code?}`:
   - `user` (what a person typed, with `images`: how many came with it), `peer` (a message from another session,
     `from` names it), `assistant` (the agent's text), `thought` (its reasoning, when the harness keeps it), `tool` (a
     call: `tool: {id, name, summary, kind, command?, file?, url?, mcp?}`, the summary one line: a command, a path, a
     query; `kind` as below), `result` (what came back
     for the call with that `tool.id`: the start of its text, `error: true` when it failed) and `notice` (the session
-    was compacted, interrupted, continued by itself, told a background task finished).
+    was compacted, interrupted, continued by itself, told a background task finished, or its harness's API refused a
+    request: then `code` is the error code the harness wrote, such as Claude Code's `model_not_found`).
   - `id` is `<byte offset of the item's record in the transcript>.<its place in the record>`. A transcript only
     grows, so an ID is stable and items sort by it (by the two numbers).
   - Text longer than 24 KB (400 bytes for a result) is cut on a character, and `cut` is its whole length in bytes.

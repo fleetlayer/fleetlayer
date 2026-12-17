@@ -263,6 +263,10 @@ pub struct Item {
     /// How many images came with a `user` message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub images: Option<u32>,
+    /// A `notice` of a request the harness's API refused: its error code, as the harness wrote it (Claude Code's
+    /// `error`: `model_not_found`, `rate_limit`, `server_error`...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// What is being read, for the parts of an item that depend on it.
@@ -307,6 +311,7 @@ pub fn unreadable(at: u64, bytes: u64) -> Item {
         tool: None,
         error: None,
         images: None,
+        code: None,
     }
 }
 
@@ -337,6 +342,7 @@ impl Out {
             tool: None,
             error: None,
             images: None,
+            code: None,
         }
     }
 
@@ -530,7 +536,11 @@ fn claude(cx: Context<'_>, record: &Value, out: &mut Out) {
         }
         Some("assistant") => {
             if flag(record, "isApiErrorMessage") {
+                let before = out.items.len();
                 out.notice(&text_and_images(content).0);
+                if let (Some(code), Some(item)) = (str_of(record, "error"), out.items.get_mut(before)) {
+                    item.code = Some(code);
+                }
                 return;
             }
             let Some(Value::Array(blocks)) = content else { return };
@@ -959,6 +969,18 @@ mod tests {
         }
         let command = json!({"type": "user", "message": {"content": "<command-name>wrap-up</command-name><command-args>now</command-args>"}});
         assert_eq!(kinds(CLAUDE, command), vec![(Kind::User, "/wrap-up now".into())]);
+    }
+
+    #[test]
+    fn a_refused_requests_notice_keeps_its_error_code() {
+        let r = json!({"type": "assistant", "isApiErrorMessage": true, "error": "model_not_found", "message":
+            {"content": [{"type": "text", "text": "There's an issue with the selected model (x)."}]}});
+        let got = items(CLAUDE, &r, 0);
+        assert_eq!(got.len(), 1);
+        assert_eq!((got[0].kind, got[0].code.as_deref()), (Kind::Notice, Some("model_not_found")));
+        let r =
+            json!({"type": "assistant", "isApiErrorMessage": true, "message": {"content": "API Error: overloaded"}});
+        assert_eq!(items(CLAUDE, &r, 0)[0].code, None, "no code written, none made up");
     }
 
     #[test]

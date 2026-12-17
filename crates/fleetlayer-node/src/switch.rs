@@ -302,7 +302,27 @@ async fn run(
     {
         Ok(h) => {
             tracing::info!(session = %who, handoff = %h.handoff, to = %ask.harness, "switched");
-            true
+            // Started isn't working: a harness that turns its model down still starts, and fails at the first turn.
+            let new = match h.started.session_id.clone() {
+                Some(id) => Some(id),
+                None => id_in_tab(&node, &pending).await,
+            };
+            match new {
+                Some(new) => match refused_at_first_turn(&node, &new).await {
+                    Some(code) => {
+                        let why = format!(
+                            "{} turned down {} at its first turn ({code}), so it was closed",
+                            ask.harness,
+                            ask.model.as_deref().map_or("this session".to_string(), |m| format!("the model {m}")),
+                        );
+                        tracing::warn!(session = %who, to = %ask.harness, %code, "the switch's new session can't run");
+                        close_new(&node, &new, &caller, ask.why.clone()).await;
+                        settle_in_time(&node, &pending, &why, None).await
+                    }
+                    None => true,
+                },
+                None => true,
+            }
         }
         // nothing started: carry on where it was
         Err(e) if e.certainly_not_started() => {
@@ -317,6 +337,89 @@ async fn run(
     };
     if settled {
         node.switches.done(&id);
+    }
+}
+
+/// The request errors that mean a new session can't work at all: its harness turns its model down.
+const REFUSED: &[&str] = &["model_not_found"];
+/// How long the switch watches the new session's first turn for one of them.
+const FIRST_TURN_WITHIN: Duration = Duration::from_secs(120);
+
+/// The error code, from [`REFUSED`], that the new session's first turn ended with; none once it has answered, gone
+/// idle with no such error, ended, or kept working past [`FIRST_TURN_WITHIN`].
+async fn refused_at_first_turn(node: &Node, id: &str) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + FIRST_TURN_WITHIN;
+    let range = fleetlayer_protocol::link::TranscriptRange {
+        tail: Some(256 * 1024),
+        timeline: Some(true),
+        kinds: Some(vec!["assistant".into(), "notice".into()]),
+        ..Default::default()
+    };
+    // A start answers once the turn began: it's idle only once the turn has ended.
+    loop {
+        let s = node.registry.get(id).await;
+        let settled = match &s {
+            None => return None,
+            Some(s) if !s.running() => return None,
+            Some(s) => idle(s),
+        };
+        if let Ok(chunk) = crate::transcripts::read_here(node, id, &range).await {
+            use base64::Engine as _;
+            let data = base64::engine::general_purpose::STANDARD.decode(chunk.data).unwrap_or_default();
+            match first_turn_end(&String::from_utf8_lossy(&data)) {
+                Some(Ok(())) => return None,
+                Some(Err(code)) => return Some(code),
+                None => {}
+            }
+        }
+        if settled || tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+}
+
+/// How a timeline's first turn ended, when it has: `Ok` at the agent's first words, `Err` with the code of a
+/// [`REFUSED`] request before them.
+fn first_turn_end(timeline: &str) -> Option<Result<(), String>> {
+    for i in timeline.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()) {
+        if i["kind"] == "assistant" {
+            return Some(Ok(()));
+        }
+        if let Some(code) = i["code"].as_str().filter(|c| REFUSED.contains(c)) {
+            return Some(Err(code.to_string()));
+        }
+    }
+    None
+}
+
+/// The ID of the session running in the switch's tab other than the old one.
+async fn id_in_tab(node: &Node, p: &Pending) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + LISTED_WITHIN;
+    loop {
+        if let Some(s) = node.registry.all().await.into_iter().find(|s| {
+            s.session_id != p.old
+                && s.running()
+                && s.tab() == Some(p.tab.as_str())
+                && (p.manager.is_none() || s.manager == p.manager)
+        }) {
+            return Some(s.session_id);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+}
+
+/// Close the new session a switch started, which can't work, and wait for its tab to go.
+async fn close_new(node: &Arc<Node>, id: &str, caller: &str, why: Option<String>) {
+    let close = SessionAction::Close { discard_draft: true, force: true };
+    if let Err(e) = crate::act::act(node, id, close, why, caller.to_string(), None).await {
+        tracing::warn!(session = %id, "closing a switch's new session that can't run: {}", e.message);
+    }
+    if !closed_within(node, id).await {
+        tracing::warn!(session = %id, "a switch's new session that can't run didn't close within a minute");
     }
 }
 
@@ -510,6 +613,46 @@ mod tests {
             manager: Some("herdr".into()),
             why: None,
         }
+    }
+
+    /// A first turn that ends in a refused model is a switch that didn't work; a reply, or an error a retry gets past
+    /// (overloaded), isn't (sc-13289).
+    #[test]
+    fn a_first_turn_ended_by_a_refused_model_is_found() {
+        let refused = r#"{"id":"1.0","kind":"notice","text":"There's an issue with the selected model (x).","code":"model_not_found"}"#;
+        assert_eq!(first_turn_end(refused), Some(Err("model_not_found".to_string())));
+        let answered = r#"{"id":"1.0","kind":"assistant","text":"switched"}"#;
+        assert_eq!(first_turn_end(answered), Some(Ok(())));
+        // the agent's words first: a later refusal isn't the first turn's
+        assert_eq!(first_turn_end(&format!("{answered}\n{refused}")), Some(Ok(())));
+        let overloaded = r#"{"id":"1.0","kind":"notice","text":"API Error: overloaded","code":"overloaded_error"}"#;
+        assert_eq!(first_turn_end(overloaded), None);
+        assert_eq!(first_turn_end(""), None);
+    }
+
+    /// The watch on a first turn ends without a refusal once the new session is idle or gone, even when its
+    /// transcript can't be read.
+    #[tokio::test]
+    async fn the_first_turns_watch_ends_on_an_idle_or_gone_session() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let meta = ext::SessionMeta {
+            harness: Some("claude".into()),
+            tab: Some("worker".into()),
+            status: Some(Status::Idle),
+            ..Default::default()
+        };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: Some("/home/me/app".into()),
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        assert_eq!(refused_at_first_turn(&node, "s1").await, None, "idle, nothing to read");
+        assert_eq!(refused_at_first_turn(&node, "gone").await, None);
     }
 
     /// A switch is kept on disk until it's done, so a node that restarts finds it (sc-9944).
