@@ -355,32 +355,72 @@ const REFUSED: &[&str] = &["model_not_found"];
 /// How long the switch watches the new session's first turn for one of them.
 const FIRST_TURN_WITHIN: Duration = Duration::from_secs(120);
 
-/// The error code, from [`REFUSED`], that the new session's first turn ended with; none once it has answered, gone
-/// idle with no such error, ended, or kept working past [`FIRST_TURN_WITHIN`].
+/// The error code, from [`REFUSED`], that the new session's first turn ended with; none once it has answered, ended,
+/// gone idle after working with no such error, or kept going past [`FIRST_TURN_WITHIN`]. Says in the log which.
 async fn refused_at_first_turn(node: &Node, id: &str) -> Option<String> {
     let deadline = tokio::time::Instant::now() + FIRST_TURN_WITHIN;
     let range = first_turn_range();
-    // A start answers once the turn began: it's idle only once the turn has ended.
+    let mut seen = Seen::default();
     loop {
         let s = node.registry.get(id).await;
-        let settled = match &s {
-            None => return None,
-            Some(s) if !s.running() => return None,
-            Some(s) => idle(s),
-        };
+        let state = s.as_ref().map(|s| (s.running(), idle(s)));
+        let mut end = None;
         if let Ok(chunk) = crate::transcripts::read_here(node, id, &range).await {
             use base64::Engine as _;
             let data = base64::engine::general_purpose::STANDARD.decode(chunk.data).unwrap_or_default();
-            match first_turn_end(&String::from_utf8_lossy(&data)) {
-                Some(Ok(())) => return None,
-                Some(Err(code)) => return Some(code),
-                None => {}
+            end = first_turn_end(&String::from_utf8_lossy(&data));
+        }
+        let late = tokio::time::Instant::now() >= deadline;
+        match seen.step(state, end, late) {
+            Watch::Wait => tokio::time::sleep(Duration::from_secs(2)).await,
+            Watch::Refused(code) => return Some(code),
+            Watch::Stop(why) => {
+                tracing::info!(session = %id, "the switch stopped watching its new session's first turn: {why}");
+                return None;
             }
         }
-        if settled || tokio::time::Instant::now() >= deadline {
-            return None;
+    }
+}
+
+/// What the first-turn watch has seen of the new session so far.
+#[derive(Default)]
+struct Seen {
+    listed: bool,
+    working: bool,
+}
+
+/// What the first-turn watch does next.
+#[derive(Debug, PartialEq)]
+enum Watch {
+    Wait,
+    Refused(String),
+    Stop(&'static str),
+}
+
+impl Seen {
+    /// One look: the session's state (`(running, idle)`, none while it isn't listed), how its first turn ended (if
+    /// it has), and whether the watch is out of time. A fresh session isn't listed for a moment after it starts, and
+    /// may read as idle before its first prompt runs: neither ends the watch (sc-13289's live check, 17 Dec 2026),
+    /// only its going away once listed, or idle after working.
+    fn step(&mut self, state: Option<(bool, bool)>, end: Option<Result<(), String>>, late: bool) -> Watch {
+        match end {
+            Some(Err(code)) => return Watch::Refused(code),
+            Some(Ok(())) => return Watch::Stop("it answered"),
+            None => {}
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        match state {
+            Some((true, idle)) => {
+                self.listed = true;
+                if !idle {
+                    self.working = true;
+                } else if self.working {
+                    return Watch::Stop("its first turn ended with no refusal");
+                }
+            }
+            Some((false, _)) | None if self.listed => return Watch::Stop("it ended"),
+            _ => {}
+        }
+        if late { Watch::Stop("it hadn't finished its first turn within two minutes") } else { Watch::Wait }
     }
 }
 
@@ -728,6 +768,43 @@ mod tests {
     }
 
     /// The watch reads the first turn from the top of the transcript, never a tail a later refusal could end.
+    /// The live switch on 17 Dec 2026: the new session wasn't listed yet when the watch began, then read as idle
+    /// before its prompt ran, and refused its model 0.6 seconds in. The watch must wait through both and catch it.
+    #[test]
+    fn the_watch_waits_for_a_fresh_session_to_be_listed_and_to_run() {
+        let mut seen = Seen::default();
+        assert_eq!(seen.step(None, None, false), Watch::Wait, "not listed yet");
+        assert_eq!(seen.step(Some((true, true)), None, false), Watch::Wait, "listed, idle before its prompt");
+        assert_eq!(seen.step(Some((true, false)), None, false), Watch::Wait, "working");
+        let refused = Some(Err("model_not_found".to_string()));
+        assert_eq!(seen.step(Some((true, true)), refused, false), Watch::Refused("model_not_found".into()));
+        // A refusal that lands between two looks, while it still reads as idle from before its prompt.
+        let mut seen = Seen::default();
+        seen.step(Some((true, true)), None, false);
+        let refused = Some(Err("model_not_found".to_string()));
+        assert_eq!(seen.step(Some((true, true)), refused, false), Watch::Refused("model_not_found".into()));
+    }
+
+    /// The watch stops on an answer, on a session that went away once listed, on idle after working, and at its
+    /// deadline: never while a fresh session has yet to show.
+    #[test]
+    fn the_watch_stops_only_on_what_ends_a_first_turn() {
+        let mut seen = Seen::default();
+        assert_eq!(seen.step(Some((true, false)), Some(Ok(())), false), Watch::Stop("it answered"));
+        let mut seen = Seen::default();
+        assert_eq!(seen.step(Some((true, false)), None, false), Watch::Wait);
+        assert_eq!(seen.step(None, None, false), Watch::Stop("it ended"));
+        let mut seen = Seen::default();
+        assert_eq!(seen.step(Some((true, true)), None, false), Watch::Wait);
+        assert_eq!(seen.step(Some((false, true)), None, false), Watch::Stop("it ended"));
+        let mut seen = Seen::default();
+        seen.step(Some((true, false)), None, false);
+        assert_eq!(seen.step(Some((true, true)), None, false), Watch::Stop("its first turn ended with no refusal"));
+        let mut seen = Seen::default();
+        assert_eq!(seen.step(None, None, false), Watch::Wait);
+        assert!(matches!(seen.step(None, None, true), Watch::Stop(w) if w.contains("two minutes")));
+    }
+
     #[test]
     fn the_first_turn_is_read_from_the_start() {
         let r = first_turn_range();
@@ -745,10 +822,11 @@ mod tests {
         assert!(failed_text("codex", "the node restarted partway through").starts_with("The switch to Codex failed:"));
     }
 
-    /// The watch on a first turn ends without a refusal once the new session is idle or gone, even when its
-    /// transcript can't be read.
-    #[tokio::test]
-    async fn the_first_turns_watch_ends_on_an_idle_or_gone_session() {
+    /// A session idle from the start (its prompt hasn't run) or never listed doesn't end the watch at once: on a
+    /// real switch both happen in the first second, before the refusal (sc-13289's live check). The watch waits to
+    /// its deadline, then ends without a refusal, even when the transcript can't be read.
+    #[tokio::test(start_paused = true)]
+    async fn the_first_turns_watch_waits_out_an_idle_or_unlisted_session() {
         crate::test_watchdog::watch();
         let d = tempfile::tempdir().unwrap();
         let node = Node::for_test(d.path());
@@ -766,8 +844,11 @@ mod tests {
             meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
         };
         node.registry.replace("herdr", Role::Manager, vec![info]).await;
-        assert_eq!(refused_at_first_turn(&node, "s1").await, None, "idle, nothing to read");
-        assert_eq!(refused_at_first_turn(&node, "gone").await, None);
+        for id in ["s1", "not-listed"] {
+            let began = tokio::time::Instant::now();
+            assert_eq!(refused_at_first_turn(&node, id).await, None, "{id}");
+            assert!(began.elapsed() >= FIRST_TURN_WITHIN, "{id} waited to the deadline");
+        }
     }
 
     /// A switch is kept on disk until it's done, so a node that restarts finds it (sc-9944).
