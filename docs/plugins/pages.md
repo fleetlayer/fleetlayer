@@ -69,7 +69,8 @@ What this shows, from when and from where, in one paragraph: this paragraph is t
   the browser's own player.
 - **Callouts:** a block quote that starts with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`
   (GitHub's alerts). A plain block quote is a plain box.
-- **Tables, lists, task lists, code blocks, strikethrough and footnotes** are ordinary GitHub-flavoured Markdown.
+- **Tables, lists, task lists, code blocks, strikethrough and footnotes** are ordinary GitHub-flavoured Markdown. A
+  table or code block wider than the screen scrolls sideways inside itself, so on a phone you swipe it to see the rest.
 - **Links:** `https://`, `http://` and `mailto:` links, `#anchors`, and relative links to files in the page's folder or
   to other pages in the same space (`../2026-11-20-first-round/`). Any other scheme (`javascript:`, `data:`) becomes
   plain text. A bare `https://…`, `http://…` or `www.…` address becomes a link by itself, as on GitHub (without the

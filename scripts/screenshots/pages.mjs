@@ -1,7 +1,8 @@
 // Screenshots of the pages site for VisualCI: `fleetlayer-pages demo` serves a made-up space with fixed pages and
 // history, one made-up person signed in, so two runs of the same commit are identical and a changed pixel means
 // changed code. The editor is shown side by side on a wide screen and as Source and Preview on a phone, and with the
-// banner a change on disk brings while someone edits, in each theme and width.
+// banner a change on disk brings while someone edits, in each theme and width; and a page of things wider than a
+// phone, checked to scroll inside themselves (sc-13292).
 //
 //   node scripts/screenshots/pages.mjs [base URL] [out dir] [the demo's vault folder]
 //
@@ -299,6 +300,53 @@ try {
         } finally {
           writeFileSync(file, before);
         }
+        await context.close();
+      }
+    }
+  }
+  // What's wider than a phone (sc-13292): a six-column table, a long line of code and a long address. The page never
+  // moves sideways; the table and the code each scroll sideways inside themselves, and the address wraps. Written last,
+  // so no other shot shows the extra page.
+  if (vault) {
+    const dir = `${vault}/demo/2026-12-17-wide`;
+    mkdirSync(dir, { recursive: true });
+    const row = "| Turns a meeting's notes into tasks for each person there | Medium: calendar access and a summary | Teams of 5 to 50 who meet daily | $12 a seat | Strong: three asked this month | Two do part of it |";
+    writeFileSync(`${dir}/index.md`, [
+      "---", "session: qa@build-server", "---", "", "# Idea shortlist", "", "Four ideas, side by side.", "",
+      "| Idea | Effort | Who it's for | Price | Demand | Others |", "| --- | --- | --- | --- | --- | --- |", row, row, row, row, "",
+      "```", "const shortlist = ideas.filter((idea) => idea.demand >= threshold && idea.effort <= budget).map(score);", "```", "",
+      "Sources: https://example.com/research/2026/12/a-very-long-address-with-no-spaces-in-it-at-all-for-the-wrap", "",
+    ].join("\n"));
+    for (const theme of ["light", "dark"]) {
+      for (const [width, height] of widths) {
+        const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, deviceScaleFactor: 1 });
+        await context.addCookies([{ name: "pages_session", value: "demo-session", domain: host, path: "/" }]);
+        const p = await context.newPage();
+        p.setDefaultTimeout(20000);
+        await p.goto(`${base}/demo/2026-12-17-wide/`, { waitUntil: "load" });
+        await p.waitForSelector(".prose table");
+        const m = await p.evaluate(() => {
+          const box = (e) => ({ client: e.clientWidth, scroll: e.scrollWidth, right: Math.round(e.getBoundingClientRect().right) });
+          const wide = (e) => [...e.querySelectorAll("*")].some((c) => c.getBoundingClientRect().right > innerWidth + 1 && !c.closest("table, pre"));
+          return {
+            inner: innerWidth, page: document.documentElement.scrollWidth, body: document.body.scrollWidth,
+            table: box(document.querySelector(".prose table")), pre: box(document.querySelector(".prose pre")),
+            beyond: wide(document.querySelector(".prose")),
+          };
+        });
+        const at = `pages-wide-${theme}-${width}`;
+        if (m.page > m.inner || m.body > m.inner) throw new Error(`${at}: the page is wider than the window (${JSON.stringify(m)})`);
+        if (m.table.right > m.inner || m.pre.right > m.inner) throw new Error(`${at}: the table or code reaches past the window (${JSON.stringify(m)})`);
+        if (m.beyond) throw new Error(`${at}: something besides the table and code reaches past the window (${JSON.stringify(m)})`);
+        if (width < 600) {
+          if (!(m.table.scroll > m.table.client)) throw new Error(`${at}: the table doesn't scroll sideways (${JSON.stringify(m)})`);
+          if (!(m.pre.scroll > m.pre.client)) throw new Error(`${at}: the code doesn't scroll sideways (${JSON.stringify(m)})`);
+          // A swipe moves it: scrolled as a finger would, it shows its far side.
+          const moved = await p.evaluate(() => { const t = document.querySelector(".prose table"); t.scrollLeft = 120; return t.scrollLeft; });
+          if (moved < 100) throw new Error(`${at}: the table didn't move when scrolled (${moved})`);
+          await p.evaluate(() => { document.querySelector(".prose table").scrollLeft = 0; });
+        }
+        await shot(p, "wide", theme, width);
         await context.close();
       }
     }
