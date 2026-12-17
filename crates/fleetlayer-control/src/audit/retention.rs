@@ -138,12 +138,7 @@ pub async fn prune(audit: &Audit, db: &Db, r: &Retention, now: i64) -> anyhow::R
     let cutoff = now - i64::from(r.days) * 86_400_000;
     let hashed = crate::tlog::leaves_for(audit.log.hash_count(db).await?).unwrap_or(0);
     let limit = committed(audit, db).await?.unwrap_or(u64::MAX).min(hashed);
-    let s: Option<i64> =
-        sqlx::query_scalar("SELECT MAX(seq) FROM audit_log WHERE at < ? AND sig IS NOT NULL AND seq <= ?")
-            .bind(cutoff)
-            .bind(limit.min(i64::MAX as u64) as i64)
-            .fetch_one(db)
-            .await?;
+    let s = newest_before(db, cutoff, limit).await?;
     let mut set = None;
     if let Some(s) = s.map(|s| s as u64).filter(|&s| s > current.max(1)) {
         set_horizon(audit, db, r, s, now).await?;
@@ -151,6 +146,26 @@ pub async fn prune(audit: &Audit, db: &Db, r: &Retention, now: i64) -> anyhow::R
     }
     let removed = delete_below(db).await?;
     Ok(Pruned { horizon: set, removed })
+}
+
+/// The newest signed row, up to `limit`, below the first row that isn't older than `cutoff`: the furthest a prune may
+/// set its horizon. Found from the oldest row kept up to the first that isn't older than the cutoff, then the newest
+/// signed row below that, so a prune reads only the rows it may remove. `MAX(seq) WHERE at < ?` read every row the log
+/// keeps instead, 30 days of them and more: 4.2 s after a restart on a busy disk, and the plane prunes 5 minutes after
+/// every start (sc-13272). Rows are written in time order; if a clock ever went back, a row older than the cutoff after
+/// a newer one stays until a later prune, never the other way round.
+async fn newest_before(db: &Db, cutoff: i64, limit: u64) -> anyhow::Result<Option<i64>> {
+    let newer: Option<i64> = sqlx::query_scalar("SELECT seq FROM audit_log WHERE at >= ? ORDER BY seq LIMIT 1")
+        .bind(cutoff)
+        .fetch_optional(db)
+        .await?;
+    Ok(sqlx::query_scalar(
+        "SELECT seq FROM audit_log WHERE seq < ? AND seq <= ? AND sig IS NOT NULL ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(newer.unwrap_or(i64::MAX))
+    .bind(limit.min(i64::MAX as u64) as i64)
+    .fetch_optional(db)
+    .await?)
 }
 
 /// Archive rows below `s`, record the prune in the log, set the horizon, and copy it to the anchor folder.
@@ -417,6 +432,30 @@ mod tests {
         a.publish(&db, anchors.path()).await.unwrap();
         assert!(verified(&a, &db, anchors.path()).await.1);
         assert_eq!(prune(&a, &db, &r, now_ms()).await.unwrap(), Pruned { horizon: None, removed: 0 });
+    }
+
+    /// A cutoff in the middle of the log: the rows older than it are pruned up to the newest of them, and the rows from
+    /// the first one at the cutoff on stay (sc-13272's query, which reads only the rows it may remove).
+    #[tokio::test]
+    async fn a_prune_stops_at_the_first_row_inside_the_retention() {
+        let anchors = tempfile::tempdir().unwrap();
+        let db = crate::db::open_memory().await.unwrap();
+        let a = Audit::new(Some(b"a key of at least thirty-two characters".to_vec()))
+            .with_anchors(Some(anchors.path().to_path_buf()))
+            .with_retention(Some(Retention { days: 30, archive: None }));
+        for i in 0..10 {
+            a.record(&db, crate::db::DEFAULT_TENANT, e(&format!("t{i}@x"))).await.unwrap();
+            // A millisecond of its own for each row, so the cutoff falls between two of them.
+            tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+        }
+        a.publish(&db, anchors.path()).await.unwrap();
+        let at6: i64 = sqlx::query_scalar("SELECT at FROM audit_log WHERE seq = 6").fetch_one(&db).await.unwrap();
+        let r = a.retention().unwrap().clone();
+        let p = prune(&a, &db, &r, at6 + 30 * DAY).await.unwrap();
+        assert_eq!(p, Pruned { horizon: Some(5), removed: 4 });
+        let left: Vec<i64> = sqlx::query_scalar("SELECT seq FROM audit_log ORDER BY seq").fetch_all(&db).await.unwrap();
+        assert_eq!(left, [5, 6, 7, 8, 9, 10, 11], "row S, the rows inside the retention and the prune's own row");
+        assert!(verified(&a, &db, anchors.path()).await.1);
     }
 
     fn e_after() -> Entry {
