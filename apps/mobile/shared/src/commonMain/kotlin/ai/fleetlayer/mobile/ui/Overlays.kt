@@ -152,6 +152,7 @@ fun Menu(items: List<MenuItem>, dismiss: () -> Unit, place: MenuPlace? = null) {
 /** An alert with a title, a message and one button. */
 @Composable
 fun Alert(title: String, message: String, dismiss: () -> Unit) {
+    if (material) return MaterialAlert(title, message, dismiss)
     AlertCard(title, message, dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         AlertButton("OK", colours.fillTertiary, colours.label, dismiss)
     }
@@ -164,8 +165,10 @@ fun Alert(title: String, message: String, dismiss: () -> Unit) {
  */
 @Composable
 fun Ask(title: String, message: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit, shows: @Composable () -> Unit = {}) {
+    if (material) return MaterialAsk(title, message, yes, no, onYes, onNo, shows)
     AlertCard(title, message, onNo, DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false), shows) {
-        AlertButton(yes, colours.accent, Color.White, onYes)
+        // White on the accent fill, which reads in dark too (the accent itself is for links).
+        AlertButton(yes, colours.accentFill, Color.White, onYes)
         AlertButton(no, Color.Transparent, colours.accent, onNo)
     }
 }

@@ -303,7 +303,8 @@ fun BoxScope.Empty(title: String, detail: String? = null) {
         if (detail == null) {
             Txt(title, Type.body, colours.secondary, align = TextAlign.Center)
         } else {
-            Txt(title, Type.headline, align = TextAlign.Center)
+            // On Android the title takes Material's title role, which is Space Grotesk in our type.
+            Txt(title, if (material) Type.title else Type.headline, align = TextAlign.Center)
             Txt(detail, Type.subheadline, colours.secondary, align = TextAlign.Center)
         }
     }

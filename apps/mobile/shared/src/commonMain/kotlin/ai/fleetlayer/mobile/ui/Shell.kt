@@ -192,11 +192,13 @@ fun Shell(model: AppModel, lock: Lock = remember { Lock(OpenLock()) }, start: St
     ) {
         LaunchedEffect(Unit) { IconSet.load() }
         val enabled = model.current != null
-        Box(Modifier.fillMaxSize().hidesKeyboard()) {
-            if (model.current == null) ConnectScreen() else Tabs(model, start)
-            AddsALinkedFleet(model)
-            AsksForNotifications(model, shown = enabled && !lock.covers(enabled))
-            LockCover(lock, enabled)
+        FleetMaterialTheme {
+            Box(Modifier.fillMaxSize().hidesKeyboard()) {
+                if (model.current == null) ConnectScreen() else Tabs(model, start)
+                AddsALinkedFleet(model)
+                AsksForNotifications(model, shown = enabled && !lock.covers(enabled))
+                LockCover(lock, enabled)
+            }
         }
         LocksInBackground(lock, enabled)
     }
