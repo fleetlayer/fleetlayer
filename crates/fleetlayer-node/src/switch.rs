@@ -317,7 +317,13 @@ async fn run(
                         close_new(&node, &new, &caller, ask.why.clone()).await;
                         settle_in_time(&node, &pending, &why, None).await
                     }
-                    None => true,
+                    None => {
+                        // It runs, but maybe not on the model asked for (Codex runs its default, sc-13300).
+                        if let Some(e) = &h.started.model_error {
+                            tell(&node, &new, &other_model_text(e)).await;
+                        }
+                        true
+                    }
                 },
                 None => true,
             }
@@ -459,6 +465,13 @@ fn refused_text(harness: &str, model: Option<&str>, code: &str) -> String {
         "The switch to {what} failed: {name} refused {which} on its first turn ({code}). That attempt was closed, and \
          you're back in this session. Carry on with your work."
     )
+}
+
+/// What the new session is told when it runs a different model from the one its switch named: the start's
+/// `model_error`, which names both, spoken to the session.
+fn other_model_text(model_error: &str) -> String {
+    let said = model_error.replacen(", so the session runs its default,", ", so you're running its default,", 1);
+    format!("The switch worked. {said}. Carry on with your work.")
 }
 
 /// What the old session is told when the switch's new session didn't start, or may not have: `how`, then [`BACK`].
@@ -860,6 +873,18 @@ mod tests {
         let gone = tokio::spawn(tell_once_running(node.clone(), "s2".into(), "why".into()));
         tokio::time::sleep(TELL_WITHIN + Duration::from_secs(5)).await;
         assert!(gone.is_finished());
+    }
+
+    /// A switch to Codex with a model it doesn't know tells the new session which model it runs (sc-13300).
+    #[test]
+    fn a_switch_on_a_different_model_says_so() {
+        let e = "Codex doesn't know the model no-such-model-qa, so the session runs its default, gpt-6.3-astra";
+        assert_eq!(
+            other_model_text(e),
+            "The switch worked. Codex doesn't know the model no-such-model-qa, so you're running its default, \
+             gpt-6.3-astra. Carry on with your work."
+        );
+        assert_eq!(other_model_text("Pi runs x"), "The switch worked. Pi runs x. Carry on with your work.");
     }
 
     /// The old session is told why the switch failed, in the same words whichever way it did.
