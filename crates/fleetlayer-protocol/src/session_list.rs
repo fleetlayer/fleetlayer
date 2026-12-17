@@ -1,10 +1,11 @@
 //! Sessions as the CLI's `sessions`, `fleet` and `find` list them, and the MCP tools of the same names (sc-8854): one
 //! flat, documented record each, filtered the same way everywhere.
 //!
-//! A record: `{sessionId, node, tab, cwd, status, input, lastActiveAt, running}`, plus `project` and `model` when known
-//! (and `summary` from `find`). `status` is the
-//! session's own (`idle`, `working`, `blocked`...), `limited` for one stopped at its usage limit (sc-13011), or
-//! `ended`. `--raw` keeps the node's or control plane's own view.
+//! A record: `{sessionId, node, tab, cwd, status, input, lastActiveAt, running}`, plus `project` and `model` when known,
+//! `usageTier` for an optional session, `paused: {until, why}` while it's paused for usage (and `summary` from `find`).
+//! `status` is the session's own (`idle`, `working`, `blocked`...), `limited` for one stopped at its usage limit
+//! (sc-13011), `paused` for one its usage tier holds back (sc-13288), or `ended`. `--raw` keeps the node's or control
+//! plane's own view.
 
 use serde_json::{Value, json};
 
@@ -14,7 +15,7 @@ pub struct Filter {
     /// A tab name, `*` matching any run of characters.
     pub tab: Option<String>,
     pub node: Option<String>,
-    /// `idle`, `working`, `blocked`, `limited`, `ended`... (`ended` keeps ended sessions; any other only running ones).
+    /// `idle`, `working`, `blocked`, `limited`, `paused`, `ended`... (`ended` keeps ended sessions; any other only running ones).
     pub status: Option<String>,
     /// Only sessions active at or after this (milliseconds since 1970).
     pub since_ms: Option<i64>,
@@ -42,7 +43,12 @@ pub fn flat(s: &Value, node: &str) -> Value {
     }
     let m = &s["meta"];
     let running = s["ended"].is_null() && m["running"].as_bool() != Some(false);
-    let status = if running { shown_status(m) } else { "ended" };
+    let paused = s["pausedForUsage"].as_object().filter(|_| running);
+    let status = match (running, paused) {
+        (false, _) => "ended",
+        (true, Some(_)) => "paused",
+        (true, None) => shown_status(m),
+    };
     let last = m["statusChangedAt"].as_str().or(s["ended"]["at"].as_str()).or(s["updatedAt"].as_str());
     let mut r = json!({
         "sessionId": s["sessionId"], "node": s["node"].as_str().unwrap_or(node), "tab": m["tab"], "cwd": s["cwd"],
@@ -58,6 +64,13 @@ pub fn flat(s: &Value, node: &str) -> Value {
     // The model it's on (`Opus 5.5`), as its harness reported it (`meta.model`), while it runs.
     if let Some(model) = m["model"]["name"].as_str().filter(|_| running) {
         r["model"] = json!(model);
+    }
+    // An optional session's usage tier, and while it's paused for usage, until when and why (sc-13288).
+    if let Some(t) = s["usageTier"].as_u64() {
+        r["usageTier"] = json!(t);
+    }
+    if let Some(p) = paused {
+        r["paused"] = json!({"until": p.get("until"), "why": p.get("why")});
     }
     r
 }
@@ -209,6 +222,27 @@ mod tests {
         assert_eq!(format(&all[0], "{tab}\\t{status} {missing}"), "fleetlayer features\tworking ");
         assert!(since("2h").unwrap() < jiff::Timestamp::now().as_millisecond());
         assert!(since("soon").is_err());
+    }
+
+    /// A session paused for usage lists as `paused`, with its tier and until when, not as its idle or done status
+    /// (sc-13288); once it has ended it's `ended`, pause or not.
+    #[test]
+    fn a_session_paused_for_usage_lists_as_paused() {
+        let s = json!({"sessionId": "a", "node": "agents", "usageTier": 1,
+            "pausedForUsage": {"since": "2026-12-17T00:42:19Z", "until": "2026-12-18T00:00:00Z", "why": "Claude usage is low"},
+            "meta": {"tab": "worker", "status": "done"}});
+        let r = flat(&s, "agents");
+        assert_eq!((r["status"].as_str(), r["usageTier"].as_u64()), (Some("paused"), Some(1)));
+        assert_eq!(r["paused"], json!({"until": "2026-12-18T00:00:00Z", "why": "Claude usage is low"}));
+        assert!(keep(&r, &Filter { status: Some("paused".into()), ..Default::default() }));
+        let mut ended = s.clone();
+        ended["ended"] = json!({"at": "2026-12-17T01:00:00Z"});
+        let r = flat(&ended, "agents");
+        assert_eq!((r["status"].as_str(), r.get("paused")), (Some("ended"), None));
+        let mut carried_on = s;
+        carried_on.as_object_mut().unwrap().remove("pausedForUsage");
+        let r = flat(&carried_on, "agents");
+        assert_eq!((r["status"].as_str(), r["usageTier"].as_u64()), (Some("done"), Some(1)));
     }
 
     /// A session on its harness's usage-limit menu lists as `limited`, not `blocked` (sc-13011); a permission prompt
