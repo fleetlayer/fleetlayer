@@ -9,7 +9,7 @@
 //! tab once this node's start of it has ended, never by resuming the old one blindly
 //! (`crates/fleetlayer-models/src/handoff_switch.rs`, sc-9944).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -287,6 +287,8 @@ async fn run(
         manager: old.manager.clone(),
         ..Default::default()
     };
+    // What runs in the tab before the handoff: none of it is the new session, so none of it is closed (hosted audit).
+    let before = in_tab(&node, &pending).await;
     let sent = tokio::time::Instant::now();
     let settled = match crate::handoffs::send(
         &node,
@@ -305,7 +307,7 @@ async fn run(
             // Started isn't working: a harness that turns its model down still starts, and fails at the first turn.
             let new = match h.started.session_id.clone() {
                 Some(id) => Some(id),
-                None => id_in_tab(&node, &pending).await,
+                None => id_in_tab(&node, &pending, &before).await,
             };
             match new {
                 Some(new) => match refused_at_first_turn(&node, &new).await {
@@ -326,7 +328,7 @@ async fn run(
             settle_in_time(
                 &node,
                 &pending,
-                &format!("{} didn't start: {}; carrying on here.", ask.harness, e.message),
+                &failed_text(&ask.harness, &format!("it didn't start ({})", e.message)),
                 None,
             )
             .await
@@ -337,7 +339,7 @@ async fn run(
             settle_in_time(
                 &node,
                 &pending,
-                &format!("{} didn't start ({}); carrying on here.", ask.harness, e.message),
+                &failed_text(&ask.harness, &format!("it didn't start ({})", e.message)),
                 Some(sent),
             )
             .await
@@ -357,12 +359,7 @@ const FIRST_TURN_WITHIN: Duration = Duration::from_secs(120);
 /// idle with no such error, ended, or kept working past [`FIRST_TURN_WITHIN`].
 async fn refused_at_first_turn(node: &Node, id: &str) -> Option<String> {
     let deadline = tokio::time::Instant::now() + FIRST_TURN_WITHIN;
-    let range = fleetlayer_protocol::link::TranscriptRange {
-        tail: Some(256 * 1024),
-        timeline: Some(true),
-        kinds: Some(vec!["assistant".into(), "notice".into()]),
-        ..Default::default()
-    };
+    let range = first_turn_range();
     // A start answers once the turn began: it's idle only once the turn has ended.
     loop {
         let s = node.registry.get(id).await;
@@ -387,6 +384,18 @@ async fn refused_at_first_turn(node: &Node, id: &str) -> Option<String> {
     }
 }
 
+/// What the watch reads of the new session's transcript: from its start, where the first turn is however long the
+/// session has run since (a tail could end in a later refusal, hosted audit), as timeline items.
+fn first_turn_range() -> fleetlayer_protocol::link::TranscriptRange {
+    fleetlayer_protocol::link::TranscriptRange {
+        offset: Some(0),
+        max: Some(256 * 1024),
+        timeline: Some(true),
+        kinds: Some(vec!["assistant".into(), "notice".into()]),
+        ..Default::default()
+    }
+}
+
 /// How a timeline's first turn ended, when it has: `Ok` at the agent's first words, `Err` with the code of a
 /// [`REFUSED`] request before them.
 fn first_turn_end(timeline: &str) -> Option<Result<(), String>> {
@@ -403,36 +412,60 @@ fn first_turn_end(timeline: &str) -> Option<Result<(), String>> {
 
 /// What the old session is told when the new one refused its model at the first turn, as its first prompt.
 fn refused_text(harness: &str, model: Option<&str>, code: &str) -> String {
-    let name = match harness {
-        "claude" => "Claude Code",
-        "codex" => "Codex",
-        h => h,
-    };
+    let name = display_name(harness);
     let what = model.map_or_else(|| name.to_string(), |m| format!("the model {m}"));
+    let which = if model.is_some() { "that model" } else { "its default model" };
     format!(
-        "The switch to {what} failed: {name} refused {} on its first turn ({code}). That attempt was closed, and \
-         you're back in this session. Carry on with your work.",
-        if model.is_some() { "that model" } else { "its default model" },
+        "The switch to {what} failed: {name} refused {which} on its first turn ({code}). That attempt was closed, and \
+         you're back in this session. Carry on with your work."
     )
 }
 
+/// What the old session is told when the switch's new session didn't start, or may not have: `how`, then [`BACK`].
+fn failed_text(harness: &str, how: &str) -> String {
+    format!("The switch to {} failed: {how}. {BACK}", display_name(harness))
+}
+
+/// The end of a reason a switch that failed resumes its old session with.
+const BACK: &str = "You're back in this session. Carry on with your work.";
+
+/// A harness as people name it.
+fn display_name(harness: &str) -> &str {
+    match harness {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        h => h,
+    }
+}
+
 /// The ID of the session running in the switch's tab other than the old one.
-async fn id_in_tab(node: &Node, p: &Pending) -> Option<String> {
+async fn id_in_tab(node: &Node, p: &Pending, before: &BTreeSet<String>) -> Option<String> {
     let deadline = tokio::time::Instant::now() + LISTED_WITHIN;
     loop {
-        if let Some(s) = node.registry.all().await.into_iter().find(|s| {
-            s.session_id != p.old
-                && s.running()
-                && s.tab() == Some(p.tab.as_str())
-                && (p.manager.is_none() || s.manager == p.manager)
-        }) {
-            return Some(s.session_id);
+        if let Some(id) = in_tab(node, p).await.into_iter().find(|id| !before.contains(id)) {
+            return Some(id);
         }
         if tokio::time::Instant::now() >= deadline {
             return None;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
+}
+
+/// The sessions other than the old one running in the switch's tab, in its session manager.
+async fn in_tab(node: &Node, p: &Pending) -> BTreeSet<String> {
+    node.registry
+        .all()
+        .await
+        .into_iter()
+        .filter(|s| {
+            s.session_id != p.old
+                && s.running()
+                && s.tab() == Some(p.tab.as_str())
+                && (p.manager.is_none() || s.manager == p.manager)
+        })
+        .map(|s| s.session_id)
+        .collect()
 }
 
 /// Close the new session a switch started, which can't work, and wait for its tab to go.
@@ -585,7 +618,7 @@ async fn finish_one(node: Arc<Node>, p: Pending, since: tokio::time::Instant) {
         tracing::info!(tab = %p.tab, "a switch a restart cut short hadn't closed its session");
         true
     } else {
-        let why = format!("The switch to {} didn't finish: this node restarted during it; carrying on here.", p.to);
+        let why = failed_text(&p.to, "the node restarted partway through");
         // the control plane may still be starting the new session, over the link this node has made since
         settle_in_time(&node, &p, &why, Some(since)).await
     };
@@ -666,6 +699,50 @@ mod tests {
                 "The switch to Claude Code failed: Claude Code refused its default model on its first turn"
             )
         );
+    }
+
+    /// Only a session that wasn't running in the tab before the handoff is the switch's new one: another agent's
+    /// session in that tab (another pane) is never watched or closed, whatever its transcript ends with (hosted audit).
+    #[tokio::test(start_paused = true)]
+    async fn a_session_already_in_the_tab_is_never_taken_for_the_new_one() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let info = |id: &str| SessionInfo {
+            session_id: id.into(),
+            cwd: Some("/home/me/app".into()),
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(
+                ext::meta_key::SESSION,
+                &ext::SessionMeta { harness: Some("claude".into()), tab: Some("worker".into()), ..Default::default() },
+            )),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info("s1"), info("other")]).await;
+        let p = pending("s1");
+        let before = in_tab(&node, &p).await;
+        assert_eq!(before, BTreeSet::from(["other".to_string()]));
+        assert_eq!(id_in_tab(&node, &p, &before).await, None, "the session that was already there");
+        node.registry.replace("herdr", Role::Manager, vec![info("s1"), info("other"), info("new")]).await;
+        assert_eq!(id_in_tab(&node, &p, &before).await.as_deref(), Some("new"));
+    }
+
+    /// The watch reads the first turn from the top of the transcript, never a tail a later refusal could end.
+    #[test]
+    fn the_first_turn_is_read_from_the_start() {
+        let r = first_turn_range();
+        assert_eq!((r.offset, r.tail, r.timeline), (Some(0), None, Some(true)));
+    }
+
+    /// The old session is told why the switch failed, in the same words whichever way it did.
+    #[test]
+    fn a_failed_switch_says_why_in_one_shape() {
+        assert_eq!(
+            failed_text("claude", "it didn't start (no such tab)"),
+            "The switch to Claude Code failed: it didn't start (no such tab). You're back in this session. Carry on \
+             with your work."
+        );
+        assert!(failed_text("codex", "the node restarted partway through").starts_with("The switch to Codex failed:"));
     }
 
     /// The watch on a first turn ends without a refusal once the new session is idle or gone, even when its
