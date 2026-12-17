@@ -640,7 +640,33 @@ async fn resume(node: &Arc<Node>, p: &Pending, why: &str) -> Result<(), RpcError
         surface: None,
         speaker: None,
     };
-    crate::start::open(node, spec, None, p.why.clone(), None, None).await.map(|_| ())
+    let started = crate::start::open(node, spec, None, p.why.clone(), None, None).await?;
+    // Resumed, but not listed in time to take the line (a Codex thread resumed through its daemon, sc-13307): told
+    // once it joins its pane.
+    if started.prompt_delivered == Some(false) {
+        tracing::info!(tab = %p.tab, "the resumed session didn't take the switch's line in time; it's told once it's listed");
+        tokio::spawn(tell_once_running(node.clone(), p.old.clone(), why.to_string()));
+    }
+    Ok(())
+}
+
+/// How long a resumed session has to show up before the line its resume couldn't give it is dropped.
+const TELL_WITHIN: Duration = Duration::from_secs(5 * 60);
+
+/// Tell session `id` `text` once it runs (listed under its ID), within [`TELL_WITHIN`].
+async fn tell_once_running(node: Arc<Node>, id: String, text: String) {
+    let deadline = tokio::time::Instant::now() + TELL_WITHIN;
+    loop {
+        if node.registry.get(&id).await.is_some_and(|s| s.running()) {
+            tell(&node, &id, &text).await;
+            return;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            tracing::warn!(session = %id, "a resumed session never showed up to be told why its switch failed: {text}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
 }
 
 /// Finish the switches a restart cut short, each once its tab's session manager has listed its sessions: switched if a
@@ -822,6 +848,31 @@ mod tests {
     fn the_first_turn_is_read_from_the_start() {
         let r = first_turn_range();
         assert_eq!((r.offset, r.tail, r.timeline), (Some(0), None, Some(true)));
+    }
+
+    /// The line a resume couldn't give waits until the resumed session runs, then goes in (sc-13307).
+    #[tokio::test(start_paused = true)]
+    async fn a_resumed_session_is_told_once_it_runs() {
+        crate::test_watchdog::watch();
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let told = tokio::spawn(tell_once_running(node.clone(), "s1".into(), "why".into()));
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(!told.is_finished(), "waits while it isn't listed");
+        let meta = ext::SessionMeta { harness: Some("codex".into()), tab: Some("worker".into()), ..Default::default() };
+        let info = SessionInfo {
+            session_id: "s1".into(),
+            cwd: Some("/w".into()),
+            title: None,
+            updated_at: None,
+            meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+        };
+        node.registry.replace("herdr", Role::Manager, vec![info]).await;
+        tokio::time::timeout(Duration::from_secs(10), told).await.expect("told once it runs").unwrap();
+        // Never listed: it gives up at the deadline.
+        let gone = tokio::spawn(tell_once_running(node.clone(), "s2".into(), "why".into()));
+        tokio::time::sleep(TELL_WITHIN + Duration::from_secs(5)).await;
+        assert!(gone.is_finished());
     }
 
     /// A switch to Codex with a model it doesn't know tells the new session which model it runs (sc-13300).
