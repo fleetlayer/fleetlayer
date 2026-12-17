@@ -54,7 +54,7 @@ fn turn_model(lines: &str) -> Option<String> {
 }
 
 /// What a start's answer says when the session runs `ran` though `asked` was asked for; none when they're the same.
-fn other_model(harness: &str, asked: &str, ran: &str) -> Option<String> {
+pub(crate) fn other_model(harness: &str, asked: &str, ran: &str) -> Option<String> {
     (!asked.eq_ignore_ascii_case(ran)).then(|| {
         let name = if harness == "codex" { "Codex" } else { harness };
         format!("{name} doesn't know the model {asked}, so the session runs its default, {ran}")

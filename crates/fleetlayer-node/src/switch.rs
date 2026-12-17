@@ -834,6 +834,9 @@ mod tests {
              gpt-6.3-astra. Carry on with your work."
         );
         assert_eq!(other_model_text("Pi runs x"), "The switch worked. Pi runs x. Carry on with your work.");
+        // The start's own words, as start_model writes them: speaking to the session must still find its phrase.
+        let said = crate::start_model::other_model("codex", "no-such-model-qa", "gpt-6.3-astra").unwrap();
+        assert!(other_model_text(&said).contains("so you're running its default, gpt-6.3-astra"), "{said}");
     }
 
     /// The old session is told why the switch failed, in the same words whichever way it did.
