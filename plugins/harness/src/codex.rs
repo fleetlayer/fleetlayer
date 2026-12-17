@@ -209,6 +209,8 @@ const SETTLE: Duration = Duration::from_secs(3);
 /// The prefix of the message IDs this plugin gives the turns it starts, so their user message isn't taken for the
 /// person typing.
 const OURS: &str = "fleetlayer-";
+/// How a message ID from a person starts (their phone, the dashboard), after [`OURS`]; a session's never does.
+const PERSON: &str = "p_";
 
 /// How [`Client::call`] starts an error that leaves it unknown whether the daemon did it.
 pub const NO_ANSWER: &str = "Codex's daemon didn't answer";
@@ -251,6 +253,9 @@ pub struct Thread {
     pub turn_id: Option<String>,
     /// What it waits on: the daemon's request (its ID and method, to answer it) and the prompt it shows as.
     pub waiting: Option<Waiting>,
+    /// A question the agent asked its person without stopping (`request_user_input_async`: an agent message with
+    /// `delivery: "async"` and `questions`), until the person answers or writes to it (sc-13310).
+    pub asked: Option<BlockedPrompt>,
     pub turn: Option<Turn>,
     /// What waits in the daemon's queue for this thread (`thread/queue/list`): put there by a client (the Codex app,
     /// another tool), run in order once the turn ends. Never the TUI's Tab queue, which only the TUI holds.
@@ -264,6 +269,11 @@ pub struct Thread {
 }
 
 impl Thread {
+    /// The prompt it shows: what Codex waits on, else a question the agent asked while it carries on.
+    pub fn prompt(&self) -> Option<BlockedPrompt> {
+        self.waiting.as_ref().map(|w| w.prompt.clone()).or_else(|| self.asked.clone())
+    }
+
     /// Its queue as `meta.queued` has it.
     pub fn messages(&self) -> Vec<ext::QueuedMessage> {
         self.queued.iter().map(Queued::message).collect()
@@ -481,7 +491,7 @@ impl Follower {
         let mut out: Vec<(String, Thread)> = threads
             .iter()
             .filter(|(_, t)| t.parent.is_none())
-            .filter(|(_, t)| t.waiting.is_some() || t.status == Status::Working || t.last.elapsed() < QUIET_FOR)
+            .filter(|(_, t)| t.prompt().is_some() || t.status == Status::Working || t.last.elapsed() < QUIET_FOR)
             .map(|(id, t)| {
                 let mut t = t.clone();
                 // Still working, as far as anyone is told, until it has stayed idle a moment.
@@ -696,12 +706,29 @@ impl Follower {
     }
 
     /// Answer the prompt `prompt` showing in `thread`. `Err(None)`: that prompt isn't showing any more.
-    pub fn answer(&self, thread: &str, prompt: &str, answers: &[ext::PromptAnswer]) -> Result<(), Option<String>> {
+    pub async fn answer(
+        &self,
+        thread: &str,
+        prompt: &str,
+        answers: &[ext::PromptAnswer],
+    ) -> Result<(), Option<String>> {
         let client = self.client().map_err(Some)?;
-        let w = {
+        let (w, asked) = {
             let threads = self.threads.lock().expect("threads");
-            threads.get(thread).and_then(|t| t.waiting.clone()).filter(|w| w.prompt.id == prompt).ok_or(None)?
+            let t = threads.get(thread).ok_or(None)?;
+            (t.waiting.clone().filter(|w| w.prompt.id == prompt), t.asked.clone().filter(|a| a.id == prompt))
         };
+        // A question asked without stopping has no request to answer: the answer goes in as the person's message.
+        if let Some(a) = asked.filter(|_| w.is_none()) {
+            let text = async_answer(&a, answers).map_err(Some)?;
+            let id = format!("{PERSON}answer/{}", a.id);
+            self.say(thread, &text, &[], Some(&id)).await.map_err(|e| Some(e.to_string()))?;
+            if let Some(t) = self.threads.lock().expect("threads").get_mut(thread) {
+                t.asked.take_if(|x| x.id == prompt);
+            }
+            return Ok(());
+        }
+        let w = w.ok_or(None)?;
         let result = decision(&w, answers).map_err(Some)?;
         client.respond(&w.request, result).map_err(Some)?;
         if let Some(t) = self.threads.lock().expect("threads").get_mut(thread) {
@@ -878,6 +905,7 @@ impl Follower {
                 status: status_of(&thread["status"]),
                 turn_id: None,
                 waiting: None,
+                asked: None,
                 turn: None,
                 queued: vec![],
                 parent: thread["parentThreadId"].as_str().map(str::to_string),
@@ -968,15 +996,30 @@ impl Follower {
                         t.name = params["name"].as_str().or(params["threadName"].as_str()).map(str::to_string);
                         vec![Change::Sessions]
                     }
+                    // A question the agent asked its person while it carries on.
+                    "item/completed" if params["item"]["type"] == "agentMessage" => {
+                        let Some(asked) = asked_of(&params["item"]) else { return vec![] };
+                        t.asked = Some(asked);
+                        vec![Change::Prompt(thread)]
+                    }
                     // A user message the person typed (in the TUI or another client), not one of ours.
                     "item/started" if params["item"]["type"] == "userMessage" => {
-                        let ours = params["item"]["clientId"].as_str().is_some_and(|c| c.starts_with(OURS));
+                        let client = params["item"]["clientId"].as_str();
+                        let ours = client.is_some_and(|c| c.starts_with(OURS));
+                        // The person's own words (typed, or sent from their phone or dashboard) take the place of an
+                        // answer to a question asked meanwhile; another session's message doesn't.
+                        let person = !ours || client.is_some_and(|c| c[OURS.len()..].starts_with(PERSON));
+                        let mut out = vec![];
+                        if person && t.asked.take().is_some() {
+                            out.push(Change::Prompt(thread.clone()));
+                        }
                         if ours {
-                            return vec![];
+                            return out;
                         }
                         let at = jiff::Timestamp::now();
                         t.turn = Some(Turn { cause: TurnCause::Person, at, from: None, detail: Some("typed".into()) });
-                        vec![Change::Turn(thread)]
+                        out.push(Change::Turn(thread));
+                        out
                     }
                     _ => vec![],
                 }
@@ -1036,6 +1079,81 @@ fn status_of(v: &Value) -> Status {
 /// on the request, so they're left to the TUI).
 const APPROVE: [&str; 2] = ["Yes", "No"];
 
+/// An agent message that asks its person something without stopping (`request_user_input_async`) as a prompt:
+/// each question with its options, and room to type something else.
+fn asked_of(item: &Value) -> Option<BlockedPrompt> {
+    if item["delivery"] != "async" {
+        return None;
+    }
+    let questions: Vec<PromptQuestion> = item["questions"]
+        .as_array()?
+        .iter()
+        .filter_map(|q| {
+            let title = q["title"].as_str().filter(|t| !t.trim().is_empty())?;
+            let mut options: Vec<PromptOption> = q["options"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .enumerate()
+                .map(|(i, l)| PromptOption { n: i as u32 + 1, label: l.into(), description: None, preview: None })
+                .collect();
+            let n = options.len() as u32 + 1;
+            options.push(PromptOption { n, label: "Type something".into(), description: None, preview: None });
+            Some(PromptQuestion {
+                header: String::new(),
+                question: title.into(),
+                multi_select: false,
+                options,
+                other: Some(n),
+            })
+        })
+        .collect();
+    if questions.is_empty() {
+        return None;
+    }
+    Some(BlockedPrompt {
+        id: format!("codex-ask-{}", item["id"].as_str().unwrap_or("question")),
+        kind: PromptKind::Question,
+        at: jiff::Timestamp::now(),
+        source: "hook".into(),
+        questions,
+        tool: None,
+        plan: None,
+        options: vec![],
+        options_from: None,
+        asked_by: None,
+        warning: None,
+        tool_use_id: None,
+        keeps_working: true,
+    })
+}
+
+/// The person's answers to a question asked without stopping, as the message that answers it: the option picked or
+/// the words typed, and with several questions each under its own.
+fn async_answer(asked: &BlockedPrompt, answers: &[ext::PromptAnswer]) -> Result<String, String> {
+    let qs = &asked.questions;
+    if answers.len() != qs.len() {
+        return Err(format!("this takes {} answers, one per question", qs.len()));
+    }
+    let mut out = vec![];
+    for (q, a) in qs.iter().zip(answers) {
+        let pick = a.pick.or_else(|| a.picks.first().copied());
+        let said = match (pick, a.text.as_deref().map(str::trim)) {
+            (_, Some(text)) if !text.is_empty() => text.to_string(),
+            (Some(n), _) if Some(n) != q.other => q
+                .options
+                .iter()
+                .find(|o| o.n == n)
+                .map(|o| o.label.clone())
+                .ok_or_else(|| format!("that question has no option {n}"))?,
+            _ => return Err("pick one of its options or type an answer".into()),
+        };
+        out.push(if qs.len() == 1 { said } else { format!("{}\n{said}", q.question) });
+    }
+    Ok(out.join("\n\n"))
+}
+
 /// A request from the daemon as a prompt the person can answer, or `None` for one that isn't for the person.
 fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> {
     let pid = format!(
@@ -1065,6 +1183,7 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
         asked_by: None,
         warning: None,
         tool_use_id: None,
+        keeps_working: false,
     };
     let reason = params["reason"].as_str().unwrap_or("").to_string();
     match method {
@@ -1332,6 +1451,7 @@ mod tests {
             status: Status::Working,
             turn_id: Some("u1".into()),
             waiting: None,
+            asked: None,
             turn: None,
             queued: vec![],
             parent: None,
@@ -1417,6 +1537,79 @@ mod tests {
         // a message another session sent with --queue waits in Codex's own queue
         assert_eq!(f.deliver("t", "from ci", "d1").await.unwrap(), "queued");
         assert_eq!(calls(&mut seen), ["thread/queue/add from ci"]);
+    }
+
+    /// A question the agent asked without stopping, as Codex 0.178 sends it (the item from sc-13310's session, in the
+    /// app-server's shape).
+    fn async_question() -> Value {
+        json!({"type": "agentMessage", "id": "call_29a8", "phase": "final_answer", "delivery": "async",
+            "text": "Which motion do you mean for the charge itself?\n- Starts slowly\n- Grows faster at first",
+            "questions": [{"title": "I'll keep the dot moving continuously. Which motion do you mean for the charge itself?",
+                "options": ["Starts slowly, speeds up in the middle, then slows down but keeps growing until it bursts",
+                    "Grows faster at first, then keeps growing at a slower pace until it bursts",
+                    "The dot stays small and moves around while light gathers around it"]}]})
+    }
+
+    /// A question asked without stopping shows as the thread's prompt, with its options and room to type, until the
+    /// person answers or writes to the session; another session's message leaves it showing (sc-13310).
+    #[tokio::test]
+    async fn a_question_asked_without_stopping_shows_until_the_person_answers() {
+        let d = tempfile::tempdir().unwrap();
+        let q = Queue { items: vec![], steer: Some(true), start: true, taken: None };
+        let (f, mut seen) = queue_daemon(d.path(), q).await;
+        calls(&mut seen); // the client's own initialize
+        let n = |method: &str, params: Value| Incoming::Notification { method: method.into(), params };
+        let said = json!({"type": "agentMessage", "id": "m0", "text": "Working on it", "delivery": null});
+        assert!(f.take(n("item/completed", json!({"threadId": "t", "item": said}))).is_empty(), "not a question");
+        let asked = json!({"threadId": "t", "item": async_question()});
+        assert_eq!(f.take(n("item/completed", asked.clone())), [Change::Prompt("t".into())]);
+        let p = f.threads.lock().unwrap()["t"].prompt().unwrap();
+        assert_eq!((p.id.as_str(), p.kind), ("codex-ask-call_29a8", PromptKind::Question));
+        let q = &p.questions[0];
+        assert!(q.question.starts_with("I'll keep the dot moving"));
+        assert_eq!(q.options.iter().map(|o| o.n).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!((q.options[3].label.as_str(), q.other), ("Type something", Some(4)));
+        // Messages still go in while it shows: it doesn't stop the agent.
+        assert_eq!(f.say("t", "hello", &[], None).await.unwrap(), "steered");
+        calls(&mut seen);
+        let msg =
+            |c: Value| n("item/started", json!({"threadId": "t", "item": {"type": "userMessage", "clientId": c}}));
+        assert!(f.take(msg(json!("fleetlayer-d_ci/1"))).is_empty(), "another session's message");
+        assert!(f.threads.lock().unwrap()["t"].asked.is_some());
+        // Answered from the phone: the option picked goes in as the person's words, and the question goes.
+        assert_eq!(f.answer("t", "codex-ask-other", &[]).await, Err(None), "not the question showing");
+        let pick = ext::PromptAnswer { pick: Some(2), ..Default::default() };
+        f.answer("t", "codex-ask-call_29a8", &[pick]).await.unwrap();
+        assert_eq!(
+            calls(&mut seen),
+            ["turn/steer Grows faster at first, then keeps growing at a slower pace until it bursts"]
+        );
+        assert!(f.threads.lock().unwrap()["t"].prompt().is_none());
+        assert_eq!(f.answer("t", "codex-ask-call_29a8", &[]).await, Err(None), "answered");
+        // The person's own words in its place: typed in the TUI, or sent from their phone.
+        f.take(n("item/completed", asked.clone()));
+        assert_eq!(f.take(msg(Value::Null)), [Change::Prompt("t".into()), Change::Turn("t".into())]);
+        f.take(n("item/completed", asked));
+        assert_eq!(f.take(msg(json!("fleetlayer-p_nathan/9"))), [Change::Prompt("t".into())]);
+        assert!(f.threads.lock().unwrap()["t"].asked.is_none());
+    }
+
+    /// Typed words answer it, and several questions answer each under its own (sc-13310).
+    #[test]
+    fn an_answer_to_a_question_asked_without_stopping_is_the_option_or_the_words() {
+        let one = asked_of(&async_question()).unwrap();
+        let typed = ext::PromptAnswer { pick: Some(4), text: Some(" Something else ".into()), ..Default::default() };
+        assert_eq!(async_answer(&one, std::slice::from_ref(&typed)).unwrap(), "Something else");
+        let none = ext::PromptAnswer { pick: Some(4), ..Default::default() };
+        assert!(async_answer(&one, &[none]).is_err(), "Type something with nothing typed");
+        assert!(async_answer(&one, &[]).is_err());
+        let mut two = async_question();
+        two["questions"].as_array_mut().unwrap().push(json!({"title": "Which colour?", "options": null}));
+        let two = asked_of(&two).unwrap();
+        assert_eq!(two.questions[1].options.len(), 1, "only room to type");
+        let first = ext::PromptAnswer { pick: Some(1), ..Default::default() };
+        let said = async_answer(&two, &[first, typed]).unwrap();
+        assert!(said.ends_with("until it bursts\n\nWhich colour?\nSomething else"), "{said}");
     }
 
     #[tokio::test]
@@ -1553,6 +1746,7 @@ mod tests {
             status: Status::Working,
             turn_id: None,
             waiting: None,
+            asked: None,
             turn: None,
             queued: vec![],
             parent: parent.map(str::to_string),
@@ -1705,6 +1899,7 @@ mod tests {
             status: Status::Idle,
             turn_id: None,
             waiting: None,
+            asked: None,
             turn: None,
             queued: vec![],
             parent: None,
@@ -1768,6 +1963,7 @@ mod tests {
             status: Status::Working,
             turn_id: None,
             waiting: None,
+            asked: None,
             turn: None,
             queued: vec![],
             parent: None,

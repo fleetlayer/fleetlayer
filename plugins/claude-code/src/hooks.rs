@@ -103,9 +103,9 @@ pub fn uninstall(settings: &Path) -> Result<bool, String> {
 fn ours(entry: &Value) -> bool {
     entry["hooks"].as_array().is_some_and(|hs| {
         hs.iter().any(|h| {
-            h["command"].as_str().is_some_and(|c| {
-                c.contains(MARK) && c.contains(" hook") && !c.contains(crate::managed::MARK_PREFIX)
-            })
+            h["command"]
+                .as_str()
+                .is_some_and(|c| c.contains(MARK) && c.contains(" hook") && !c.contains(crate::managed::MARK_PREFIX))
         })
     })
 }
@@ -318,6 +318,7 @@ impl Tracker {
                     asked_by: None,
                     warning: None,
                     tool_use_id: None,
+                    keeps_working: false,
                 });
                 w.tool_use = tool_use.map(str::to_string);
             }
@@ -335,6 +336,7 @@ impl Tracker {
                     asked_by: None,
                     warning: None,
                     tool_use_id: None,
+                    keeps_working: false,
                 });
                 w.tool_use = tool_use.map(str::to_string);
             }
@@ -373,6 +375,7 @@ impl Tracker {
                         asked_by: None,
                         warning: None,
                         tool_use_id: one.as_ref().map(|c| c.id.clone()),
+                        keeps_working: false,
                     });
                     w.tool_use = one.as_ref().map(|c| c.id.clone());
                     agent = one.and_then(|c| c.agent);

@@ -1017,9 +1017,10 @@ async fn notice(node: &Node, session: &Session, text: String, pass: &Hold) {
     let _ = deliver(node, session, &d, true, pass.clone()).await;
 }
 
-/// Whether a session waits on its person: blocked, or showing a prompt.
+/// Whether a session waits on its person: blocked, or showing a prompt that holds it up (a question the agent asked
+/// while it carries on doesn't: sc-13310).
 fn blocked(session: &Session) -> bool {
-    session.meta.status == Some(ext::Status::Blocked) || session.meta.blocked_prompt().is_some()
+    session.meta.status == Some(ext::Status::Blocked) || session.meta.waiting_prompt().is_some()
 }
 
 /// What a sender hears when a session waits on its person: what it waits on and since when, and the ways on.
@@ -1029,7 +1030,7 @@ pub fn refusal(session: &Session, node: &str) -> RpcError {
         (None, Some(a)) => a.clone(),
         _ => session.session_id.clone(),
     };
-    let p = session.meta.blocked_prompt();
+    let p = session.meta.waiting_prompt();
     let since = p.map(|p| p.at).or(session.meta.status_changed_at);
     let what = match p {
         Some(p) if p.kind == ext::PromptKind::Question => {
@@ -1332,6 +1333,51 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(2), "no wait for an ID");
     }
 
+    /// A question the agent asked while it carries on (Codex's async question) doesn't hold its messages back; the
+    /// same question as one that holds it up does (sc-13310).
+    #[tokio::test]
+    async fn a_question_asked_while_working_doesnt_hold_messages_back() {
+        use crate::sessions::Role;
+        use fleetlayer_protocol::acp::SessionInfo;
+        let d = tempfile::tempdir().unwrap();
+        let node = Node::for_test(d.path());
+        let question = |keeps_working| ext::BlockedPrompt {
+            id: "codex-ask-c1".into(),
+            kind: ext::PromptKind::Question,
+            at: jiff::Timestamp::now(),
+            source: "hook".into(),
+            questions: vec![],
+            tool: None,
+            plan: None,
+            options: vec![],
+            options_from: None,
+            asked_by: None,
+            warning: None,
+            tool_use_id: None,
+            keeps_working,
+        };
+        for (keeps_working, held) in [(true, false), (false, true)] {
+            let meta = ext::SessionMeta {
+                harness: Some("codex".into()),
+                tab: Some("game".into()),
+                status: Some(ext::Status::Working),
+                prompt: Some(Some(question(keeps_working))),
+                ..Default::default()
+            };
+            let info = SessionInfo {
+                session_id: "s1".into(),
+                cwd: None,
+                title: None,
+                updated_at: None,
+                meta: Some(ext::meta_with(ext::meta_key::SESSION, &meta)),
+            };
+            node.registry.replace("codex", Role::Harness, vec![info]).await;
+            let s = node.registry.get("s1").await.unwrap();
+            assert!(s.meta.blocked_prompt().is_some(), "it shows either way");
+            assert_eq!(blocked(&s), held, "keeps_working: {keeps_working}");
+        }
+    }
+
     /// A message to a session waiting on its person is refused, saying what it waits on and the ways on, and counted
     /// on its meta; `--queue`, or a node set to queue, lets it through; the count goes when it's no longer blocked.
     #[tokio::test]
@@ -1357,6 +1403,7 @@ mod tests {
             asked_by: None,
             warning: None,
             tool_use_id: None,
+            keeps_working: false,
         };
         let meta = ext::SessionMeta {
             harness: Some("claude".into()),

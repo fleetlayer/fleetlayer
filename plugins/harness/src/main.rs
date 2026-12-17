@@ -262,7 +262,7 @@ impl Plugin {
                     deliverable: Some(true),
                     status: Some(t.status),
                     queued: Some(t.messages()),
-                    prompt: Some(t.waiting.map(|w| w.prompt)),
+                    prompt: Some(t.prompt()),
                     turn: t.turn,
                     model: t.model.as_deref().map(codex_model),
                     start_tab: self.codex_tab(&id),
@@ -430,7 +430,7 @@ impl Plugin {
 
     async fn answer(&self, r: &ext::HarnessAnswer) -> Result<(), RpcError> {
         if self.kind == Kind::Codex {
-            return self.codex.answer(&r.session_id, &r.prompt, &r.answers).map_err(|e| match e {
+            return self.codex.answer(&r.session_id, &r.prompt, &r.answers).await.map_err(|e| match e {
                 None => RpcError::new(code::PROMPT_GONE, "that prompt isn't showing any more (answered or gone)"),
                 Some(m) => RpcError::refused(m),
             });
@@ -1217,6 +1217,7 @@ fn to_prompt(v: &Value, at: jiff::Timestamp) -> Option<BlockedPrompt> {
         asked_by: None,
         warning: None,
         tool_use_id: None,
+        keeps_working: false,
     })
 }
 
@@ -1499,8 +1500,8 @@ async fn follow_codex(plugin: Arc<Plugin>, peer: Peer) {
                         pe.notify(ext::method::SESSIONS_CHANGED, &json!({}));
                     }
                     codex::Change::Prompt(t) => {
-                        let prompt = p.codex.threads.lock().expect("threads").get(&t).and_then(|x| x.waiting.clone());
-                        prompt_update(&pe, &t, prompt.map(|w| w.prompt));
+                        let prompt = p.codex.threads.lock().expect("threads").get(&t).and_then(codex::Thread::prompt);
+                        prompt_update(&pe, &t, prompt);
                     }
                     codex::Change::Readings(readings) => {
                         pe.notify(ext::method::READING_PUBLISH, &ext::Readings { readings });

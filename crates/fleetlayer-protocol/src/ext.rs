@@ -1168,6 +1168,11 @@ pub fn is_usage_limit_prompt(p: &Value) -> bool {
 }
 
 impl BlockedPrompt {
+    /// Whether it holds the session up: everything but a question the agent asked while it carries on.
+    pub fn waits(&self) -> bool {
+        !self.keeps_working
+    }
+
     /// Whether this is the usage-limit menu ([`is_usage_limit_prompt`]).
     pub fn is_usage_limit(&self) -> bool {
         self.source == "screen" && self.kind == PromptKind::Question && self.id.starts_with(USAGE_LIMIT_PROMPT)
@@ -1211,6 +1216,10 @@ pub struct BlockedPrompt {
     /// prompt is backed only by what its screen shows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_use_id: Option<String>,
+    /// The agent asked this while it carries on working (Codex's `request_user_input_async`): it takes messages as
+    /// usual meanwhile, so nothing holds them back for it. Its answer goes in as the person's message.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_working: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1350,9 +1359,14 @@ impl SessionMeta {
         }
     }
 
-    /// The prompt it's blocked on now, if any.
+    /// The prompt it shows now, if any (one it asked while working included: [`SessionMeta::waiting_prompt`]).
     pub fn blocked_prompt(&self) -> Option<&BlockedPrompt> {
         self.prompt.as_ref().and_then(Option::as_ref)
+    }
+
+    /// The prompt it waits on now, if any: one that holds it up, never a question it asked while it carries on.
+    pub fn waiting_prompt(&self) -> Option<&BlockedPrompt> {
+        self.blocked_prompt().filter(|p| p.waits())
     }
 }
 
@@ -1945,4 +1959,3 @@ pub struct MessageSend {
 #[cfg(test)]
 #[path = "ext_tests.rs"]
 mod tests;
-
