@@ -152,7 +152,9 @@ control plane runs, so the control plane always goes first. It always checks the
 so in its heartbeat: update the control plane, and its nodes follow. Each build the node updates itself to (on either channel)
 is on trial for ten minutes: if it hasn't linked to its control plane by then, a plugin that ran on the build before
 never ran on it (or is broken at the end), or it crashes three times (even before it reads node.yaml), the node goes back to the build
-before it and says so in its heartbeat. That build is held for a day and tried once more, then held
+before it and says so in its heartbeat, with the error its last failed start gave. A build that can't read node.yaml
+when the build before it can (it dropped a setting the file still names) goes back at its first start, and the
+heartbeat names the setting. That build is held for a day and tried once more, then held
 for good if it fails again. A node the control plane refuses for its keys (rebuilt or restored with new ones, until it
 joins again or is added again) can't link on any build, so its trial waits instead of going back, and starts again
 once it's let in; but a build that presents other keys than the one before it (a key it couldn't read and made anew)

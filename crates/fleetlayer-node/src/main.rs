@@ -377,7 +377,16 @@ async fn main() -> anyhow::Result<()> {
     // Room for every plugin, tool and session it serves; a leak shows in its health long before it runs out.
     fds::raise_limit();
     let path = cli.config.unwrap_or_else(config::default_path);
-    let cfg = NodeConfig::load(&path)?;
+    let cfg = match NodeConfig::load(&path) {
+        Ok(cfg) => cfg,
+        Err(e) => {
+            // A build on trial that can't read node.yaml says why when it's rolled back (sc-13294).
+            if matches!(command, Command::Run) {
+                update::config_failed_at_start(&config::home(), &path, &e);
+            }
+            return Err(e);
+        }
+    };
     match command {
         Command::BrowserBridge { .. } | Command::Keeper => unreachable!("handled above"),
         Command::Config => {
@@ -392,7 +401,13 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", yaml_serde::to_string(&serde_json::json!({"plugins": cfg.plugins}))?);
             Ok(())
         }
-        Command::Run => run(cfg, path).await,
+        Command::Run => {
+            let ran = run(cfg, path).await;
+            if let Err(e) = &ran {
+                update::start_failed(&config::home(), e);
+            }
+            ran
+        }
         Command::Install { no_start } => {
             service::install(&config::home(), &path, !no_start)?;
             if !no_start && let Err(e) = keeper::reconcile(&config::home(), &cfg) {

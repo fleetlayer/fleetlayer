@@ -272,6 +272,65 @@ pub fn trial_at_start(home: &Path) {
     }
 }
 
+/// A start on trial whose node.yaml didn't load (sc-13294): noted for the rollback's reason, and rolled back at once
+/// when the build it replaced loads the same file (the new build dropped a setting it names). Exits when it rolled back.
+pub fn config_failed_at_start(home: &Path, config: &Path, error: &anyhow::Error) {
+    if !self_installed(home) {
+        return;
+    }
+    let error = config_error(&format!("{error:#}"), config);
+    let loads = |build: &Path| previous_loads(build, config);
+    if crate::update_trial::config_failed(&lib_dir(home), &home.join(".local/bin"), &error, loads) {
+        std::process::exit(0);
+    }
+}
+
+/// A node.yaml error as the heartbeat gives it: without the file's path (the reason names node.yaml) and without the
+/// advice for a key from a newer Fleetlayer (here the key is one the new build dropped).
+fn config_error(error: &str, config: &Path) -> String {
+    let path = config.display().to_string();
+    let e = error.strip_prefix("reading ").unwrap_or(error);
+    let e = e.strip_prefix(path.as_str()).and_then(|e| e.strip_prefix(": ")).unwrap_or(error);
+    e.split(". This node is ").next().unwrap_or(e).to_string()
+}
+
+/// A start on trial that failed after its config loaded: noted for the rollback's reason (sc-13294).
+pub fn start_failed(home: &Path, error: &anyhow::Error) {
+    if self_installed(home) {
+        crate::update_trial::start_failed(&lib_dir(home), &format!("{error:#}"));
+    }
+}
+
+/// Whether the kept build in `build` loads `config` (`fleetlayer-node --config <config> config`), within 10 seconds.
+fn previous_loads(build: &Path, config: &Path) -> bool {
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new(build.join("fleetlayer-node"))
+        .arg("--config")
+        .arg(config)
+        .arg("config")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
+}
+
 /// The identity a release's signature must name: the release workflow, run for that tag; for a main build, the main
 /// build workflow on main.
 fn signer(tag: &str) -> String {
@@ -1183,6 +1242,18 @@ pub fn link_missing(dir: &Path, bin: &Path) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A node.yaml error in the heartbeat: no path, and no advice meant for a key from a newer build (sc-13294).
+    #[test]
+    fn a_config_error_is_told_without_its_path_or_upgrade_advice() {
+        let path = Path::new("/home/me/.config/fleetlayer/node.yaml");
+        let raw = "reading /home/me/.config/fleetlayer/node.yaml: update: unknown field `cosign` at line 12 column 3. \
+                   This node is 0.4.33: if that key is from a newer Fleetlayer, upgrade the node";
+        assert_eq!(config_error(raw, path), "update: unknown field `cosign` at line 12 column 3");
+        let typed = "/home/me/.config/fleetlayer/node.yaml: tool x: no command";
+        assert_eq!(config_error(typed, path), "tool x: no command");
+        assert_eq!(config_error("something else", path), "something else");
+    }
 
     fn rel(tag: &str, published: &str, draft: bool) -> Release {
         Release { tag_name: tag.into(), draft, published_at: Some(published.into()) }
