@@ -1,1 +1,1 @@
-- **A switch to Codex says when it runs a different model from the one you asked for.** The switch works, and the new session is told: "The switch worked, but Codex doesn't know the model no-such-model-qa, so the session runs its default, gpt-6.3-astra. Carry on with your work." (sc-13300)
+- **A switch to Codex says when it runs a different model from the one you asked for.** The switch works, and the new session is told: "The switch worked. Codex doesn't know the model no-such-model-qa, so you're running its default, gpt-6.3-astra. Carry on with your work." (sc-13300)
