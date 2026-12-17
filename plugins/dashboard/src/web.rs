@@ -673,6 +673,7 @@ const ASSETS: &[(&str, &str, &str)] = &[
         ),
     ),
     ("dashboard.js", "text/javascript; charset=utf-8", include_str!("../web/dashboard.js")),
+    ("question-cards.js", "text/javascript; charset=utf-8", include_str!("../web/question-cards.js")),
     ("browser-key.js", "text/javascript; charset=utf-8", include_str!("../web/browser-key.js")),
     ("icon.svg", "image/svg+xml", include_str!("../web/icon.svg")),
     ("mark.svg", "image/svg+xml", include_str!("../web/mark.svg")),
@@ -881,6 +882,7 @@ pub(crate) fn shell(page: Page, viewer: &Viewer, app: &App, refresh: &str, main:
 <link rel="icon" href="/_/assets/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/_/assets/dashboard.css">
 <link rel="preload" href="/_/fonts/jetbrains-mono.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/_/assets/question-cards.js" defer></script>
 <script src="/_/assets/dashboard.js" defer></script>
 {select}
 </head>
