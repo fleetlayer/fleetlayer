@@ -468,6 +468,9 @@ overseer agent speaking for them) can answer from anywhere:
   A `permission` prompt also carries `askedBy` when a subagent asks ("the general-purpose agent", "the fork agent")
   and `warning` when the dialog shows one ("Claude Code can't be sure it read this command the way the shell will…"),
   both read off the screen, and `toolUseId` when the harness could tell which tool call it's about.
+- `keepsWorking: true` marks a question the agent asked while it carries on working (Codex's async question). The
+  session still takes messages while it shows, from its person and from other sessions. It's answered like any
+  question, and the plugin sends the answer in as the person's message.
 - `kind` is `startup` for a screen the agent shows while it starts, before its session begins: Claude Code's folder
   trust ("Is this a project you created or one you trust?"), read off the screen by the node, with one question
   (`header` "Folder trust", the folder in its text) and the screen's `options`. Its `id` is

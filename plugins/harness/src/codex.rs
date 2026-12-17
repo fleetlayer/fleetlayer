@@ -1125,6 +1125,7 @@ fn asked_of(item: &Value) -> Option<BlockedPrompt> {
         asked_by: None,
         warning: None,
         tool_use_id: None,
+        keeps_working: true,
     })
 }
 
@@ -1182,6 +1183,7 @@ fn prompt_of(id: &Value, method: &str, params: &Value) -> Option<BlockedPrompt> 
         asked_by: None,
         warning: None,
         tool_use_id: None,
+        keeps_working: false,
     };
     let reason = params["reason"].as_str().unwrap_or("").to_string();
     match method {

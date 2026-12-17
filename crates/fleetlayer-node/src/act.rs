@@ -654,7 +654,8 @@ async fn through_harness(
             if !files.is_empty() && can.files.is_none() {
                 return Err(RpcError::refused(format!("{name} runs {harness}, which doesn't take files here")));
             }
-            if session.meta.status == Some(ext::Status::Blocked) || session.meta.blocked_prompt().is_some() {
+            // A question the agent asked while it carries on doesn't stop it taking the person's words (sc-13310).
+            if session.meta.status == Some(ext::Status::Blocked) || session.meta.waiting_prompt().is_some() {
                 return Err(why("prompt", busy(format!("{name} is waiting on a prompt: answer it first"))));
             }
             let text = with_file_lines(text, &kept_files(node, session, id.as_deref(), files.clone()).await?)?;
@@ -2617,6 +2618,7 @@ fn read_other_startup(screen: &str) -> Option<BlockedPrompt> {
         asked_by: None,
         warning: None,
         tool_use_id: None,
+        keeps_working: false,
     })
 }
 
@@ -2717,6 +2719,7 @@ pub(crate) fn read_question_form(screen: &str) -> Option<BlockedPrompt> {
         asked_by: None,
         warning: None,
         tool_use_id: None,
+        keeps_working: false,
     })
 }
 
@@ -2751,6 +2754,7 @@ fn read_limit_menu(screen: &str) -> Option<BlockedPrompt> {
             "{limit}. Fleetlayer moves the session to an account with room when there is one, and resumes it there."
         )),
         tool_use_id: None,
+        keeps_working: false,
     })
 }
 
@@ -2811,6 +2815,7 @@ fn read_claude_trust(screen: &str) -> Option<BlockedPrompt> {
         asked_by: None,
         warning: None,
         tool_use_id: None,
+        keeps_working: false,
     })
 }
 
@@ -2937,6 +2942,7 @@ impl Dialog {
             asked_by: self.asked_by.clone(),
             warning: self.warning.clone(),
             tool_use_id: None,
+            keeps_working: false,
         }
     }
 }
@@ -3523,6 +3529,7 @@ mod tests {
             asked_by: None,
             warning: None,
             tool_use_id: None,
+            keeps_working: false,
         }
     }
 
@@ -4281,6 +4288,7 @@ pub(crate) mod live_tests {
             asked_by: None,
             warning: None,
             tool_use_id: Some(id.into()),
+            keeps_working: false,
         };
         set(&node, SessionMeta { prompt: Some(Some(edit("toolu_1"))), ..Default::default() }).await;
         tick(&node, &peer, &mut w).await;
@@ -5195,6 +5203,7 @@ pub(crate) mod live_tests {
             asked_by: None,
             warning: None,
             tool_use_id: None,
+            keeps_working: false,
         };
         set(&node, SessionMeta { prompt: Some(Some(prompt)), ..Default::default() }).await;
         let s = node.registry.get("s1").await.unwrap();
@@ -5445,6 +5454,7 @@ pub(crate) mod live_tests {
             asked_by: None,
             warning: None,
             tool_use_id: None,
+            keeps_working: false,
         };
         let u = SessionInfoUpdate {
             session_update: SessionInfoTag::SessionInfoUpdate,
@@ -5482,6 +5492,7 @@ pub(crate) mod live_tests {
             asked_by: None,
             warning: None,
             tool_use_id: None,
+            keeps_working: false,
         };
         let u = SessionInfoUpdate {
             session_update: SessionInfoTag::SessionInfoUpdate,

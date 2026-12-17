@@ -279,6 +279,7 @@ pub fn blocked(p: &wire::Permission) -> BlockedPrompt {
         asked_by: None,
         warning: None,
         tool_use_id: t["toolCallId"].as_str().map(str::to_string),
+        keeps_working: false,
     }
 }
 

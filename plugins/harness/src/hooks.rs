@@ -424,6 +424,7 @@ impl Tracker {
                     asked_by: None,
                     warning: None,
                     tool_use_id: None,
+                    keeps_working: false,
                 }))
             }
             (
