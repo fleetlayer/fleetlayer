@@ -96,8 +96,8 @@
     --color-accent: oklch(72% 0.15 256);
     --color-accent-strong: oklch(80% 0.12 256);
     --color-accent-ink: oklch(99% 0 0);
-    --color-accent-fill: oklch(60% 0.19 256);
-    --color-accent-fill-strong: oklch(65% 0.19 256);
+    --color-accent-fill: oklch(53% 0.19 258);
+    --color-accent-fill-strong: oklch(57% 0.18 258);
     --color-accent-wash: oklch(27% 0.05 258);
     --color-ok: oklch(76% 0.13 150);
     --color-fail: oklch(70% 0.16 25);
@@ -119,8 +119,8 @@
   --color-accent: oklch(72% 0.15 256);
   --color-accent-strong: oklch(80% 0.12 256);
   --color-accent-ink: oklch(99% 0 0);
-  --color-accent-fill: oklch(60% 0.19 256);
-  --color-accent-fill-strong: oklch(65% 0.19 256);
+  --color-accent-fill: oklch(53% 0.19 258);
+  --color-accent-fill-strong: oklch(57% 0.18 258);
   --color-accent-wash: oklch(27% 0.05 258);
   --color-ok: oklch(76% 0.13 150);
   --color-fail: oklch(70% 0.16 25);

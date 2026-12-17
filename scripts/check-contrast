@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""White text on the accent fill reads on every surface, light and dark (DESIGN.md: "Text on the accent blue is always
+white"). The fill and its hover are defined three times: fleetlayer.ai's tokens (site/src/styles/tokens.css), the
+pages Fleetlayer serves (web/fleetlayer.css) and the apps (Design.kt's accentFill). The site's and the app's dark fill
+once measured 4.02:1 while the web's read 5.40:1 (sc-11022, 17 Dec 2026). This fails any of them under 4.5:1, so they
+can't drift apart again.
+"""
+import math
+import re
+import sys
+
+MIN = 4.5
+CSS = {
+    "site/src/styles/tokens.css": ("--color-accent-fill", "--color-accent-fill-strong"),
+    "web/fleetlayer.css": ("--color-accent-fill", "--color-accent-fill-hover"),
+}
+APP = "apps/mobile/shared/src/commonMain/kotlin/ai/fleetlayer/mobile/ui/Design.kt"
+
+
+def oklch(lightness: float, chroma: float, hue: float) -> tuple[float, float, float]:
+    a, b = chroma * math.cos(math.radians(hue)), chroma * math.sin(math.radians(hue))
+    l_ = lightness + 0.3963377774 * a + 0.2158037573 * b
+    m_ = lightness - 0.1055613458 * a - 0.0638541728 * b
+    s_ = lightness - 0.0894841775 * a - 1.2914855480 * b
+    l, m, s = l_**3, m_**3, s_**3
+    rgb = (
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    )
+    return tuple(min(1.0, max(0.0, c)) for c in rgb)  # linear sRGB
+
+
+def linear(hex6: str) -> tuple[float, float, float]:
+    c = [int(hex6[i : i + 2], 16) / 255 for i in (0, 2, 4)]
+    return tuple(x / 12.92 if x <= 0.04045 else ((x + 0.055) / 1.055) ** 2.4 for x in c)
+
+
+def contrast_with_white(rgb: tuple[float, float, float]) -> float:
+    lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
+    return 1.05 / (lum + 0.05)
+
+
+def colour(value: str, props: dict[str, str]):
+    value = value.strip()
+    if m := re.fullmatch(r"var\((--[\w-]+)\)", value):
+        return colour(props[m.group(1)], props) if m.group(1) in props else None
+    if m := re.fullmatch(r"oklch\(\s*([\d.]+)%\s+([\d.]+)\s+([\d.]+)\s*\)", value):
+        return oklch(float(m.group(1)) / 100, float(m.group(2)), float(m.group(3)))
+    if m := re.fullmatch(r"#([0-9a-fA-F]{6})", value):
+        return linear(m.group(1))
+    return None
+
+
+def main() -> int:
+    bad, seen = [], 0
+    for path, names in CSS.items():
+        text = open(path, encoding="utf-8").read()
+        # Each block's own custom properties, read over the first (light) block's, so var() resolves within a theme.
+        blocks = [dict(re.findall(r"(--[\w-]+)\s*:\s*([^;]+);", b)) for b in re.findall(r"\{([^{}]*)\}", text)]
+        base = next((b for b in blocks if names[0] in b), {})
+        for i, block in enumerate(blocks):
+            props = {**base, **block}
+            for name in names:
+                if name not in block:
+                    continue
+                rgb = colour(block[name], props)
+                if rgb is None:
+                    bad.append(f"{path}: block {i + 1}: {name}: {block[name].strip()} isn't a colour this check reads")
+                    continue
+                seen += 1
+                ratio = contrast_with_white(rgb)
+                if ratio < MIN:
+                    bad.append(f"{path}: block {i + 1}: white on {name} ({block[name].strip()}) is {ratio:.2f}:1")
+    app = open(APP, encoding="utf-8").read()
+    m = re.search(r"val accentFill: Color = if \(dark\) Color\(0xFF([0-9A-Fa-f]{6})\) else Color\(0xFF([0-9A-Fa-f]{6})\)", app)
+    if not m:
+        bad.append(f"{APP}: accentFill isn't written as `if (dark) Color(0xFF…) else Color(0xFF…)` any more")
+    else:
+        for theme, hex6 in (("dark", m.group(1)), ("light", m.group(2))):
+            seen += 1
+            ratio = contrast_with_white(linear(hex6))
+            if ratio < MIN:
+                bad.append(f"{APP}: white on the {theme} accentFill (#{hex6}) is {ratio:.2f}:1")
+    for line in bad:
+        print(f"contrast: {line}, under {MIN}:1 (DESIGN.md: text on the accent blue is white)", file=sys.stderr)
+    if not bad:
+        print(f"contrast: white reads on all {seen} accent fills (at least {MIN}:1)")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

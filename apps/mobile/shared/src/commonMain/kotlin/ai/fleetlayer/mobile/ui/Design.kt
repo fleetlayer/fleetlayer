@@ -77,7 +77,7 @@ data class Palette(
      * deeper blue, since text on our blue is always white (fleetlayer.ai's --color-accent-fill). The accent itself
      * stays for links and text.
      */
-    val accentFill: Color = if (dark) Color(0xFF1C7DEE) else Color(0xFF006CE2),
+    val accentFill: Color = if (dark) Color(0xFF0B66D6) else Color(0xFF006CE2),
     /** A pale wash of the accent: a selected tab's pill, a picked choice. */
     val accentWash: Color = if (dark) Color(0xFF132643) else Color(0xFFE0EEFF),
     /** Amber words (amber itself is for marks and bars), and amber's wash behind them. */
