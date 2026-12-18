@@ -930,6 +930,8 @@ internal fun OptionCard(
     Column(
         Modifier
             .fillMaxWidth()
+            // The whole card is the tap target: at least Material's 48 dp on Android.
+            .heightIn(min = if (material) 48.dp else 0.dp)
             .graphicsLayer { alpha = if (enabled) 1f else 0.5f }
             .background(if (picked) colours.accentWash else colours.card, shape)
             .border(if (picked) 2.dp else 1.dp, if (picked) colours.accent else colours.separator, shape)
@@ -939,7 +941,7 @@ internal fun OptionCard(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row {
-            Box(Modifier.padding(top = 1.dp)) { if (multi) TickBox(picked) else Radio(picked) }
+            Box(Modifier.padding(top = 1.dp)) { if (material) MaterialPick(picked, multi) else if (multi) TickBox(picked) else Radio(picked) }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Txt(option.label, Type.body.weight(FontWeight.SemiBold))
@@ -1054,6 +1056,9 @@ internal fun WordsField(
         // The keyboard comes up a beat after the focus.
         if (ready && !keyboard) repeat(3) { delay(400); keys?.hide() }
     }
+    // On Android an answer's field is Material's outlined one. A box that sends (Write to the agent, Follow up) is a
+    // chat composer, and keeps its own rounded box, as a messaging app's does (sc-11022).
+    if (material && send == null) return MaterialWordsField(placeholder, text, chosen, enabled, lines, focus, change)
     Row(
         Modifier
             .fillMaxWidth()
@@ -1104,6 +1109,8 @@ private fun SendButton(
 
 @Composable
 private fun DismissButton(enabled: Boolean, go: () -> Unit) {
+    // On Android a text button, as on the Needs you screen (sc-11022).
+    if (material) return MaterialTextLink("Dismiss", top = 0.dp, bottom = 0.dp, enabled = enabled, go = go)
     BigButton(enabled = enabled, prominent = false, modifier = Modifier.fillMaxWidth(), height = 36.dp, go = go) { ink ->
         Txt("Dismiss", Type.subheadline, ink)
     }

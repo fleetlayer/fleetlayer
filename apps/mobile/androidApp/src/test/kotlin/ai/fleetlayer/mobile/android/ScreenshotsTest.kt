@@ -124,6 +124,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // A step whose session has ended: the line says Done resumes it, and the box has no send of its own.
             "needs-you-ended" to Screen(listOf("-demoPage", "todo:form:server:support-1:t-4"), "answering resumes it"),
             "needs-you-question" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer"),
+            "needs-you-question-large" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer", fontScale = 1.3f),
             // One pick: its choices are buttons, sent on a tap, and no Send answer until there are words (sc-12398).
             "needs-you-choice" to Screen(listOf("-demoExtras", "-demoForm", "one", "-demoPage", "todo:form:server:docs-1:f-1"), "Wait for the screenshots"),
             "needs-you-yes-no" to Screen(listOf("-demoForm", "yes-no", "-demoPage", "todo:form:server:deploy-1:f-1"), "Run the migration on staging?"),
