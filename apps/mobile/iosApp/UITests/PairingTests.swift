@@ -69,7 +69,7 @@ final class PairingTests: XCTestCase {
     func test2RefusesAnotherAddress() {
         let app = launch()
         paste(app, code(origin: "dash.demo.invalid.example"))
-        XCTAssertTrue(element(app, containing: "isn't this plane's dashboard").waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, containing: "isn’t this plane’s dashboard").waitForExistence(timeout: 10))
         XCTAssertFalse(element(app, containing: fingerprint).exists)
         shot("2-refused")
     }

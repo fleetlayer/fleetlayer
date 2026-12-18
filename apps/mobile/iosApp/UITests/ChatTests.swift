@@ -164,7 +164,7 @@ final class ChatTests: XCTestCase {
     func test6LongPressSelectsInPlace() {
         UIPasteboard.general.string = ""
         let app = launch()
-        let message = element(app, containing: "I've drafted it in")
+        let message = element(app, containing: "I’ve drafted it in")
         XCTAssertTrue(message.waitForExistence(timeout: 10))
         let whole = message.label
         // On the first word, which a long press selects whole (a press past a line's end selects only its last character).
@@ -520,7 +520,7 @@ final class ChatTests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Secret'")).firstMatch.tap()
         app.typeText("made_up")
         app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch.tap()
-        XCTAssertTrue(element(app, containing: "Not sent: server's keys at the sign-in service aren't signed by its key.").waitForExistence(timeout: 10), "the refusal")
+        XCTAssertTrue(element(app, containing: "Not sent: server’s keys at the sign-in service aren’t signed by its key.").waitForExistence(timeout: 10), "the refusal")
         shot("20-refused")
         XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Send'")).firstMatch.isEnabled, "the form, to try again")
     }
@@ -572,7 +572,7 @@ final class ChatTests: XCTestCase {
         XCTAssertTrue(clear.waitForExistence(timeout: 5))
         clear.tap()
         // /clear throws the conversation away, so it asks first.
-        XCTAssertTrue(element(app, containing: "Clear onboarding's conversation?").waitForExistence(timeout: 5), "it asks before clearing")
+        XCTAssertTrue(element(app, containing: "Clear onboarding’s conversation?").waitForExistence(timeout: 5), "it asks before clearing")
         shot("22-confirm")
         app.buttons["Clear"].firstMatch.tap()
         XCTAssertTrue(element(app, containing: "waiting on a prompt").waitForExistence(timeout: 10), "a refusal says why")

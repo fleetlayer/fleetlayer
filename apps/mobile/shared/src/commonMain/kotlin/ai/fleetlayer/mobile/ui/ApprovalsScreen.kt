@@ -346,8 +346,9 @@ internal fun withCode(text: String): AnnotatedString {
         val pieces = text.split('`')
         pieces.forEachIndexed { n, piece ->
             when {
-                n % 2 == 0 -> append(piece)
-                n == pieces.lastIndex -> append("`$piece")
+                // Prose is typeset after the code before it (its last character); code is drawn as written.
+                n % 2 == 0 -> append(typeset(piece, pieces.getOrNull(n - 1)?.lastOrNull()))
+                n == pieces.lastIndex -> append("`${typeset(piece, '`')}")
                 else -> withStyle(code) { append(piece) }
             }
         }

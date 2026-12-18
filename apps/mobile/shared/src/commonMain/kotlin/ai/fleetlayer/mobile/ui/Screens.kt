@@ -165,7 +165,7 @@ private fun MachineCounts(marks: List<StatusMark>) {
     val text = buildAnnotatedString {
         parts.forEachIndexed { i, part ->
             if (i > 0) append(" · ")
-            if (i == 0) withStyle(SpanStyle(color = label, fontWeight = FontWeight.SemiBold)) { append(part) } else append(part)
+            if (i == 0) withStyle(SpanStyle(color = label, fontWeight = FontWeight.SemiBold)) { append(typeset(part)) } else append(typeset(part))
         }
     }
     BasicText(text, style = Type.subheadline.copy(color = colours.secondary, fontFeatureSettings = "tnum"), maxLines = 1)

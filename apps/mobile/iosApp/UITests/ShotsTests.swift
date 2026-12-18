@@ -187,11 +187,11 @@ final class ShotsTests: XCTestCase {
         // A QR code from `fleetlayer up` just scanned (sc-11018): the one question before the phone connects.
         Screen(name: "connect", arguments: ["-fresh", "-demoPage", "signin.pair"], shows: "Connect to laptop"),
         Screen(name: "connect-long", arguments: ["-fresh", "-demoPage", "signin.pair.long"], shows: "Connect to studio-workstation-2"),
-        Screen(name: "connect-relay", arguments: ["-fresh", "-demoPage", "signin.pair.relay"], shows: "Connect to a computer through Fleetlayer's relay?"),
+        Screen(name: "connect-relay", arguments: ["-fresh", "-demoPage", "signin.pair.relay"], shows: "Connect to a computer through Fleetlayer’s relay?"),
         // Joining the person's chain with a code from a device that's already theirs (sc-10755): the code typed, whose
         // chain it is, and the three numbers to type there.
         Screen(name: "join", arguments: ["-fresh", "-demoPage", "signin.join"], shows: "K7QMP-4XR2D"),
-        Screen(name: "join-asked", arguments: ["-fresh", "-demoPage", "signin.join.asked"], shows: "dana's devices?"),
+        Screen(name: "join-asked", arguments: ["-fresh", "-demoPage", "signin.join.asked"], shows: "dana’s devices?"),
         Screen(name: "join-numbers", arguments: ["-fresh", "-demoPage", "signin.join.numbers"], shows: "Type these on your other device"),
     ]
 
@@ -221,7 +221,10 @@ final class ShotsTests: XCTestCase {
             }
         }
         guard (try? VNImageRequestHandler(data: png).perform([request])) != nil else { return true }
-        let squash = { (s: String) in s.lowercased().filter { !$0.isWhitespace } }
+        // Vision reads a curly quote as straight as often as not: the app draws them curly (sc-13060), so both count.
+        let squash = { (s: String) in
+            String(s.lowercased().filter { !$0.isWhitespace }.map { "‘’".contains($0) ? "'" : "“”".contains($0) ? "\"" : $0 })
+        }
         let seen = squash((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " "))
         if seen.contains(squash(text)) { return true }
         // Missed in its part: the whole picture before refusing it. An element's frame can be its card's or a moment
