@@ -50,6 +50,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Stop an agent, see what's queued for it, and have it read your message now, from anywhere](harnesses.md#typing-ahead-stop-and-send-now)
 - [Sessions know who started them, and tell them when they're done](guides/day-to-day.md)
 - [A closed session resumed by its ID comes back under its old tab name, so messages to it still arrive](guides/day-to-day.md)
+- [A resumed or scheduled session gets past the menus Claude Code can open on (a stale usage-limit menu, "Resume from summary" for a big old session), and its prompt goes in](harnesses.md)
 - [A session can't be closed while its last message still waits on you, unless you say so](guides/day-to-day.md)
 - [Restart a session so it picks up a new MCP server or an upgrade, or roll a restart through a machine or the whole fleet, from the CLI, the dashboard or your phone, and stop a roll partway](usage.md#restarting-sessions); sessions that need one say so ("Restart needed", with why), and `fleetlayer session restart --needed` restarts just those
 - [Rename a session from your phone or the dashboard: its herdr tab and its name in the fleet change together](guides/phone-app.md#renaming-a-session)
