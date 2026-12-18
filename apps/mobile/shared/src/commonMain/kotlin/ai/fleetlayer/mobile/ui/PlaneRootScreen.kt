@@ -103,9 +103,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                 }
                 RootStanding.Waiting -> {
                     val unavailable = roots?.unavailable()
-                    FormSection(footer = unavailable ?: "Find the code on your account page. This phone then makes your fleet's recovery kit and keeps its admin key, unlocked with $presenceCheck.") {
-                        row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
-                    }
+                    FieldSection(null, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET, unavailable ?: "Find the code on your account page. This phone then makes your fleet's recovery kit and keeps its admin key, unlocked with $presenceCheck.")
                     // The code stays filled in: the next step takes the same one.
                     ActionButton("Set up", busy, enabled = unavailable == null && setupCode.isNotBlank()) {
                         run { standing = roots?.setUp(setupCode) }
@@ -116,9 +114,7 @@ fun PlaneRootSettings(back: () -> Unit, push: (Route) -> Unit = {}) {
                         row { ValueRow(it, "Control plane", s.plane, mono = true) }
                     }
                     val unavailable = roots?.unavailable()
-                    FormSection(footer = unavailable ?: "Ask whoever runs your fleet's control plane for the code. This phone then keeps your fleet's admin key, unlocked with $presenceCheck.") {
-                        row { FieldRow(it, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET) }
-                    }
+                    FieldSection(null, "Setup code", setupCode, { setupCode = it }, FieldKind.SECRET, unavailable ?: "Ask whoever runs your fleet's control plane for the code. This phone then keeps your fleet's admin key, unlocked with $presenceCheck.")
                     ActionButton("Make the recovery kit", busy, enabled = unavailable == null && setupCode.isNotBlank()) {
                         run {
                             model.rootKit = roots?.make(s.plane, setupCode)

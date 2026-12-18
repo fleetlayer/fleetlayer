@@ -130,9 +130,9 @@ internal fun MaterialBigButton(enabled: Boolean, prominent: Boolean, modifier: M
 
 /** A quiet action under a form (Join with a code, Use a device token): Material's text button, centred. */
 @Composable
-internal fun MaterialTextLink(title: String, top: Dp, bottom: Dp, go: () -> Unit) {
+internal fun MaterialTextLink(title: String, top: Dp, bottom: Dp, enabled: Boolean = true, go: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(top = top, bottom = bottom), contentAlignment = Alignment.Center) {
-        TextButton(go) { Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+        TextButton(go, enabled = enabled) { Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     }
 }
 

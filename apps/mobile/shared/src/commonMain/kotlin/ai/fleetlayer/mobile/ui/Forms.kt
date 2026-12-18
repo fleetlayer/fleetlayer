@@ -327,6 +327,21 @@ enum class FieldKind {
     MESSAGE,
 }
 
+/**
+ * A form's one field in a section of its own: under `header` with `footer` beneath it, as a grouped list draws it. On
+ * Android it's Material's outlined field, `header` (or else `placeholder`) as its label and `footer` as its help, the
+ * same field sign-in has: one field style on every screen (sc-11022).
+ */
+@Composable
+fun FieldSection(header: String?, placeholder: String, value: String, change: (String) -> Unit, kind: FieldKind, footer: String?) {
+    if (material) {
+        Spacer(Modifier.height(if (header != null) 16.dp else SECTION_GAP))
+        MaterialField(header ?: placeholder, if (header != null) placeholder else "", value, change, kind, Modifier.padding(horizontal = Measure.cardSide), help = footer)
+        return
+    }
+    FormSection(header = header, footer = footer) { row { FieldRow(it, placeholder, value, change, kind) } }
+}
+
 /** A row that's a text field, with grey words in it until something's typed. */
 @Composable
 fun FieldRow(

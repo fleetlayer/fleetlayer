@@ -418,7 +418,19 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                 Box {
                     // Snoozed already: the line under who asked says until when, and this takes it back.
                     val snoozed = item.snooze != null
-                    BigButton(enabled = !busy, prominent = false, modifier = Modifier.fillMaxWidth(), go = {
+                    // On Android a text button, as Dismiss is: with Send answer off, a tonal Snooze was the boldest
+                    // thing on the screen (sc-11022).
+                    if (material) {
+                        if (snoozeSpins) {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                Spinner(Modifier.semantics { contentDescription = if (snoozed) "Unsnoozing" else "Snoozing" }, size = 18.dp)
+                            }
+                        } else {
+                            TextLink(if (snoozed) "Unsnooze" else "Snooze", enabled = !busy) {
+                                if (snoozed) act(TodoAction.Unsnooze(id), leaves = false) else snoozing = true
+                            }
+                        }
+                    } else BigButton(enabled = !busy, prominent = false, modifier = Modifier.fillMaxWidth(), go = {
                         if (snoozed) act(TodoAction.Unsnooze(id), leaves = false) else snoozing = true
                     }) { ink ->
                         if (snoozeSpins) {
@@ -505,6 +517,7 @@ private fun FormBody(item: TodoItem, form: SessionForm, answers: PromptForm, ena
 /** Plain accent words that act, centred under the buttons. */
 @Composable
 internal fun TextLink(title: String, enabled: Boolean, go: () -> Unit) {
+    if (material) return MaterialTextLink(title, top = 0.dp, bottom = 0.dp, enabled = enabled, go = go)
     Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
         Txt(
             title,

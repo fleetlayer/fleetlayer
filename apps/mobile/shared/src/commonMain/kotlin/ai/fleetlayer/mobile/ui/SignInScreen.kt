@@ -164,7 +164,7 @@ fun ConnectScreen(adding: Boolean = false) {
 /** A quiet link under a form: accent words, centred. */
 @Composable
 private fun QuietLink(title: String, top: androidx.compose.ui.unit.Dp = 28.dp, bottom: androidx.compose.ui.unit.Dp = 16.dp, go: () -> Unit) {
-    if (material) return MaterialTextLink(title, top, bottom, go)
+    if (material) return MaterialTextLink(title, top, bottom, go = go)
     Box(Modifier.fillMaxWidth().padding(top = top, bottom = bottom), contentAlignment = Alignment.Center) {
         Txt(title, Type.footnote, colours.accent, Modifier.clickable(onClick = go).padding(8.dp), maxLines = 1)
     }
