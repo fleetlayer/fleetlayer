@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.io.File
@@ -124,6 +125,11 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // A step whose session has ended: the line says Done resumes it, and the box has no send of its own.
             "needs-you-ended" to Screen(listOf("-demoPage", "todo:form:server:support-1:t-4"), "answering resumes it"),
             "needs-you-question" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer"),
+            "needs-you-question-large" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer", fontScale = 1.3f) {
+                // Scrolled to the end: Snooze and Dismiss clear the floating bar at the larger font too.
+                repeat(3) { onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp() } }
+                waitForIdle()
+            },
             // One pick: its choices are buttons, sent on a tap, and no Send answer until there are words (sc-12398).
             "needs-you-choice" to Screen(listOf("-demoExtras", "-demoForm", "one", "-demoPage", "todo:form:server:docs-1:f-1"), "Wait for the screenshots"),
             "needs-you-yes-no" to Screen(listOf("-demoForm", "yes-no", "-demoPage", "todo:form:server:deploy-1:f-1"), "Run the migration on staging?"),
