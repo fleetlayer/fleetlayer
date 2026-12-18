@@ -132,7 +132,7 @@ internal fun MaterialBigButton(enabled: Boolean, prominent: Boolean, modifier: M
 @Composable
 internal fun MaterialTextLink(title: String, top: Dp, bottom: Dp, enabled: Boolean = true, go: () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(top = top, bottom = bottom), contentAlignment = Alignment.Center) {
-        TextButton(go, enabled = enabled) { Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+        TextButton(go, enabled = enabled) { Text(typeset(title), style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     }
 }
 
@@ -152,9 +152,9 @@ internal fun MaterialField(
         value,
         change,
         modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier),
-        label = { Text(label) },
-        placeholder = { Text(placeholder, color = colours.tertiary) },
-        supportingText = help?.let { { Text(it) } },
+        label = { Text(typeset(label)) },
+        placeholder = { Text(typeset(placeholder), color = colours.tertiary) },
+        supportingText = help?.let { { Text(typeset(it)) } },
         singleLine = true,
         visualTransformation = if (kind == FieldKind.SECRET) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = keyboardFor(kind, done = false),
@@ -172,9 +172,9 @@ private fun MaterialDialog(title: String, message: String, dismiss: () -> Unit, 
     Dialog(onDismissRequest = dismiss, properties = properties) {
         Surface(Modifier.padding(horizontal = 24.dp).widthIn(min = 280.dp, max = 560.dp), shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 6.dp) {
             Column(Modifier.padding(24.dp)) {
-                Text(title, style = MaterialTheme.typography.headlineSmall, color = colours.label)
+                Text(typeset(title), style = MaterialTheme.typography.headlineSmall, color = colours.label)
                 Spacer(Modifier.height(16.dp))
-                Text(message, style = MaterialTheme.typography.bodyMedium, color = colours.secondary)
+                Text(typeset(message), style = MaterialTheme.typography.bodyMedium, color = colours.secondary)
                 shows()
                 Spacer(Modifier.height(24.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically, content = buttons)
@@ -190,8 +190,8 @@ private fun MaterialDialog(title: String, message: String, dismiss: () -> Unit, 
 @Composable
 internal fun MaterialAsk(title: String, message: String, yes: String, no: String, onYes: () -> Unit, onNo: () -> Unit, shows: @Composable () -> Unit) {
     MaterialDialog(title, message, onNo, DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false), shows) {
-        TextButton(onNo) { Text(no) }
-        Button(onYes, colors = ButtonDefaults.buttonColors(containerColor = colours.accentFill, contentColor = Color.White)) { Text(yes) }
+        TextButton(onNo) { Text(typeset(no)) }
+        Button(onYes, colors = ButtonDefaults.buttonColors(containerColor = colours.accentFill, contentColor = Color.White)) { Text(typeset(yes)) }
     }
 }
 

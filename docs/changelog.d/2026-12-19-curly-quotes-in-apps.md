@@ -1,0 +1,1 @@
+- **Curly apostrophes and quotes in the phone apps.** The apps draw prose with typographic quotes and apostrophes, while code, commands and what you copy stay straight.

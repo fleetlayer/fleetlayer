@@ -45,6 +45,8 @@ Deeper pages (reference docs, Settings, admin screens, the CLI's admin commands)
 - Labels in the UI, sentences in the docs.
 - No marketing adjectives on product screens.
 - A system message says what happened and the one thing to do next.
+- The apps and web pages curl quotes and apostrophes when they draw prose. Sources stay straight, and so do code,
+  commands, the terminal view and the CLI.
 
 ## The system
 

@@ -252,7 +252,11 @@ object Markdown {
 /** The spans as text to draw: code in the system's monospaced face, links in the accent colour. */
 /** Spans as styled text, links in `accent`; `underlined` for links on a fill of the accent, where colour alone won't show them. */
 fun List<Span>.annotated(accent: Color, underlined: Boolean = false): AnnotatedString = buildAnnotatedString {
+    var last: Char? = null
     for (span in this@annotated) {
+        // Prose is typeset after what's drawn before it; code is drawn as written.
+        val text = if (span.code) span.text else typeset(span.text, last)
+        last = span.text.lastOrNull() ?: last
         val style = SpanStyle(
             fontWeight = if (span.bold) FontWeight.Bold else null,
             fontStyle = if (span.italic) FontStyle.Italic else null,
@@ -261,9 +265,9 @@ fun List<Span>.annotated(accent: Color, underlined: Boolean = false): AnnotatedS
         )
         val link = span.link
         if (link != null && (link.startsWith("https://") || link.startsWith("http://") || link.startsWith("mailto:"))) {
-            withLink(LinkAnnotation.Url(link, TextLinkStyles(SpanStyle(color = accent, textDecoration = if (underlined) TextDecoration.Underline else null)))) { withStyle(style) { append(span.text) } }
+            withLink(LinkAnnotation.Url(link, TextLinkStyles(SpanStyle(color = accent, textDecoration = if (underlined) TextDecoration.Underline else null)))) { withStyle(style) { append(text) } }
         } else {
-            withStyle(style) { append(span.text) }
+            withStyle(style) { append(text) }
         }
     }
 }

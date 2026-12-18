@@ -16,14 +16,17 @@ import androidx.compose.ui.text.withStyle
  * computers in the secondary colour, code in mono. The plain line when there are no parts (an older control plane).
  */
 fun lineString(parts: List<LinePart>?, line: String, secondary: Color): AnnotatedString {
-    if (parts.isNullOrEmpty()) return AnnotatedString(line)
+    if (parts.isNullOrEmpty()) return AnnotatedString(typeset(line))
     return buildAnnotatedString {
+        var before: Char? = null
         for (part in parts) {
+            // Each part is typeset after what's drawn before it; code is drawn as written.
             when (part.kind) {
-                LinePart.Kind.TEXT, LinePart.Kind.NAME -> append(part.text)
-                LinePart.Kind.MACHINE -> withStyle(SpanStyle(color = secondary)) { append(part.text) }
+                LinePart.Kind.TEXT, LinePart.Kind.NAME -> append(typeset(part.text, before))
+                LinePart.Kind.MACHINE -> withStyle(SpanStyle(color = secondary)) { append(typeset(part.text, before)) }
                 LinePart.Kind.CODE -> withStyle(SpanStyle(fontFamily = monospaced)) { append(part.text) }
             }
+            before = part.text.lastOrNull() ?: before
         }
     }
 }

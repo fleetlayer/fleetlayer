@@ -242,12 +242,13 @@ private fun WaitsAt(waits: Waits) {
     var copied by remember(waits) { mutableStateOf(false) }
     val at = waits.words.indexOf(waits.command)
     val text = buildAnnotatedString {
+        // The words are typeset; the command is drawn as written.
         if (at < 0) {
-            append(waits.words)
+            append(typeset(waits.words))
         } else {
-            append(waits.words, 0, at)
+            append(typeset(waits.words.substring(0, at)))
             withStyle(SpanStyle(fontFamily = monospaced, color = colours.label)) { append(waits.shown) }
-            append(waits.words, at + waits.command.length, waits.words.length)
+            append(typeset(waits.words.substring(at + waits.command.length), waits.command.lastOrNull()))
         }
     }
     val copy = {

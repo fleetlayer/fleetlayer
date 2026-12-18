@@ -80,10 +80,12 @@ fun Txt(
     align: TextAlign? = null,
 ) {
     val styled = style.copy(color = color, textAlign = align ?: TextAlign.Unspecified)
+    // Prose is typeset; text in the mono face is code, drawn as written.
+    val shown = if (style.fontFamily == monospaced) text else typeset(text)
     if (maxLines == Int.MAX_VALUE) {
-        BasicText(text, modifier = modifier, style = styled)
+        BasicText(shown, modifier = modifier, style = styled)
     } else {
-        WordText(AnnotatedString(text), styled, maxLines, modifier)
+        WordText(AnnotatedString(shown), styled, maxLines, modifier)
     }
 }
 
