@@ -64,7 +64,9 @@ reset times was drawn for another account, so the session's account isn't counte
 account with the most room. A menu already up when the node starts has no known first-shown time: the node doesn't
 take it for one that just appeared. A resumed session
 can also reopen on the menu its last turn ended at, often stale by then: the start picks "Stop and wait", which only
-takes the menu down, and the session takes its first prompt.
+takes the menu down, and the session takes its first prompt. A big old session can also open on Claude Code's question
+of how to resume it ("Resume from summary" or "Resume full session as-is"): the start picks the summary, the cheaper
+choice Claude Code recommends, and the first prompt goes in once the session takes input.
 
 Each session says what Fleetlayer can do with it in its `capabilities` ([protocol](protocol.md#what-a-session-can-do-capabilities)):
 whether a person's message can be typed in (with several lines, with pictures, and what happens while it works), its

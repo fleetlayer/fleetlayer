@@ -231,6 +231,12 @@ On a node without the questions plugin, or when the hook can't reach the node, t
 per node, so a role whose agents should keep the tool (or a person who prefers it) leaves it off there. Like the basics
 hook, one taken out of `~/.claude/settings.json` by hand stays out; `ask: false` and then `true` puts it back.
 
+## Codex's questions
+
+Codex can ask a multiple-choice question while its agent keeps working (its terminal shows "? 1 question"). Fleetlayer
+shows it like any other question, with its options and a box for your own words, and your answer goes into the session
+as your message ([Codex](codex.md#answering-its-prompts)).
+
 ## Setup
 
 On each node whose agents may ask, in `node.yaml`:

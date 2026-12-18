@@ -118,9 +118,9 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Each account's burn rate, when it runs out, and a warning before they all run dry](usage.md)
 - [Optional agents that pause themselves when usage runs low, and carry on after the reset](usage.md#pausing-optional-sessions)
 - [When every account is spent, sessions wait quietly: one line on the dashboard and the phone says when usage is back and how many sessions wait for it, and none of them fills Needs you](usage.md#when-every-account-is-spent)
-- [An overflow account with Claude's extra usage: an ordinary account while it has room, and once every account is spent, the sessions you choose carry on on it](usage.md#an-overflow-account)
+- [An overflow account with Claude's extra usage: an ordinary account while it has room, and once every account is spent, the sessions you choose carry on on it. Needs you lists the waiting sessions it could pay for, each with a tick](usage.md#an-overflow-account)
 - [A daily cap on what the overflow account spends, which only you can raise](usage.md#a-daily-cap)
-- [An agent handed to Codex (or back) in its own tab when one plan runs low](usage.md#switching-a-session-to-another-agent)
+- [An agent handed to Codex (or back) in its own tab when one plan runs low](usage.md#switching-a-session-to-another-agent). If the new session's harness turns its model down, the old session comes back
 - [Your signed-in browser, for agents on any machine](guides/browser.md)
 - [Fleetlayer for Chrome, in the Chrome Web Store: each agent's tabs go in a group with the agent's name, and the agent's chat opens in Chrome's side panel. You can also give an agent one of your own tabs.](chrome.md#give-an-agent-one-of-your-tabs)
 - [Your Mac's screenshots and downloads, for agents anywhere](guides/shared-folders.md)
@@ -194,7 +194,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
 - [Claude Code, Codex, pi, OpenCode, the Antigravity CLI, Gemini CLI and Cursor's CLI as agents](harnesses.md)
 - [Google's Antigravity CLI in the fleet: its status, transcripts and usage, and messages handed over when a turn ends, with nothing typed into its terminal](plugins/agy.md)
-- [Codex's approvals answered from your phone and Needs You, MCP tools and servers' forms included, and its bypass flag honoured on sessions Fleetlayer starts](plugins/codex.md#answering-its-prompts)
+- [Codex's approvals answered from your phone and Needs You, MCP tools and servers' forms included, and its bypass flag honoured on sessions Fleetlayer starts](plugins/codex.md#answering-its-prompts). A question Codex asks while it keeps working shows there too
 - [Codex sessions started, resumed and closed like Claude Code's, kept through a restart of the node, and listed even when you started Codex by hand in a terminal](plugins/codex.md#starting-and-resuming-sessions)
 - [A machine that runs an agent's sessions without that agent's plugin says so on the Machines page, with the command that adds it](harnesses.md#setting-them-up)
 - [Everything on one laptop with fleetlayer up](guides/laptop.md)
