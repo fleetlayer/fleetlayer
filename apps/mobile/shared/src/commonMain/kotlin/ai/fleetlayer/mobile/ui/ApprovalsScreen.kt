@@ -188,7 +188,7 @@ private fun DecisionBar(detail: ApprovalDetail, pressed: Boolean?, modifier: Mod
 
 /**
  * A large capsule button: the accent filled for the one that matters (grey while it can't be pressed), a grey one
- * beside it. `content` is told the colour its words take.
+ * beside it. `content` is told the colour its words take. On Android, Material's filled and tonal buttons.
  */
 @Composable
 fun BigButton(
@@ -199,6 +199,7 @@ fun BigButton(
     go: () -> Unit,
     content: @Composable (Color) -> Unit,
 ) {
+    if (material) return MaterialBigButton(enabled, prominent, modifier, height, go, content)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val fill = when {

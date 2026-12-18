@@ -327,6 +327,21 @@ enum class FieldKind {
     MESSAGE,
 }
 
+/**
+ * A form's one field in a section of its own: under `header` with `footer` beneath it, as a grouped list draws it. On
+ * Android it's Material's outlined field, `header` (or else `placeholder`) as its label and `footer` as its help, the
+ * same field sign-in has: one field style on every screen (sc-11022).
+ */
+@Composable
+fun FieldSection(header: String?, placeholder: String, value: String, change: (String) -> Unit, kind: FieldKind, footer: String?) {
+    if (material) {
+        Spacer(Modifier.height(if (header != null) 16.dp else SECTION_GAP))
+        MaterialField(header ?: placeholder, if (header != null) placeholder else "", value, change, kind, Modifier.padding(horizontal = Measure.cardSide), help = footer)
+        return
+    }
+    FormSection(header = header, footer = footer) { row { FieldRow(it, placeholder, value, change, kind) } }
+}
+
 /** A row that's a text field, with grey words in it until something's typed. */
 @Composable
 fun FieldRow(
@@ -379,22 +394,25 @@ fun Field(
             minLines = 1,
             maxLines = maxOf(1, lines),
             visualTransformation = if (kind == FieldKind.SECRET) PasswordVisualTransformation() else VisualTransformation.None,
-            keyboardOptions = KeyboardOptions(
-                capitalization = if (kind == FieldKind.MESSAGE) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
-                autoCorrectEnabled = kind == FieldKind.MESSAGE,
-                keyboardType = when (kind) {
-                    FieldKind.ADDRESS -> KeyboardType.Uri
-                    FieldKind.SECRET -> KeyboardType.Password
-                    FieldKind.TEXT, FieldKind.MESSAGE -> KeyboardType.Text
-                },
-                imeAction = if (done != null) ImeAction.Done else ImeAction.Default,
-                // A secret keeps Compose's own editing, which draws it as dots.
-                platformImeOptions = if (kind == FieldKind.SECRET) null else nativeTextInput,
-            ),
+            keyboardOptions = keyboardFor(kind, done != null),
             keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { done?.invoke() }),
         )
     }
 }
+
+/** The keyboard a field of this kind brings up, with Done as its action key when `done`. */
+internal fun keyboardFor(kind: FieldKind, done: Boolean) = KeyboardOptions(
+    capitalization = if (kind == FieldKind.MESSAGE) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
+    autoCorrectEnabled = kind == FieldKind.MESSAGE,
+    keyboardType = when (kind) {
+        FieldKind.ADDRESS -> KeyboardType.Uri
+        FieldKind.SECRET -> KeyboardType.Password
+        FieldKind.TEXT, FieldKind.MESSAGE -> KeyboardType.Text
+    },
+    imeAction = if (done) ImeAction.Done else ImeAction.Default,
+    // A secret keeps Compose's own editing, which draws it as dots.
+    platformImeOptions = if (kind == FieldKind.SECRET) null else nativeTextInput,
+)
 
 /** A row holding a segmented control across it. */
 @Composable

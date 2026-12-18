@@ -1,0 +1,1 @@
+- **The Android app looks like an Android app.** Sign-in has Material's outlined fields and buttons, the buttons across the app are Material's filled and tonal ones, and the notification question is a Material dialog. The words, the fonts and the colours are the same as on the iPhone, which keeps its own look.

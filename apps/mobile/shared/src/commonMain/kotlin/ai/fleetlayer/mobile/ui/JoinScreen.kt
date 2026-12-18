@@ -82,9 +82,7 @@ fun JoinSteps(form: JoinForm) {
                 modifier = Modifier.padding(horizontal = Measure.cardSide).fillMaxWidth(),
                 go = { form.answer(true) },
             ) { ink -> Txt("Join", Type.headline, ink, maxLines = 1) }
-            FormSection(gap = 16.dp) {
-                row { ButtonRow(it, "Cancel", centred = true) { form.answer(false) } }
-            }
+            CancelLink { form.answer(false) }
         }
         is JoinStage.Numbers -> {
             Column(
@@ -95,9 +93,7 @@ fun JoinSteps(form: JoinForm) {
                 Txt("Type these on your other device", Type.subheadline, colours.secondary, align = TextAlign.Center)
                 Txt(stage.shown, Type.largeTitle.mono(), align = TextAlign.Center, maxLines = 1)
             }
-            FormSection(header = "Confirmation", footer = "Your other device shows it once the numbers match.") {
-                row { FieldRow(it, "6 digits", form.typed, { text -> form.typed = groupedConfirmation(text) }, FieldKind.TEXT) }
-            }
+            FieldSection("Confirmation", "6 digits", form.typed, { text -> form.typed = groupedConfirmation(text) }, FieldKind.TEXT, "Your other device shows it once the numbers match.")
             Spacer(Modifier.height(SECTION_GAP + 1.dp))
             BigButton(
                 enabled = form.canConfirm,
@@ -105,9 +101,7 @@ fun JoinSteps(form: JoinForm) {
                 modifier = Modifier.padding(horizontal = Measure.cardSide).fillMaxWidth(),
                 go = { form.confirm() },
             ) { ink -> Txt("Confirm", Type.headline, ink, maxLines = 1) }
-            FormSection(gap = 16.dp) {
-                row { ButtonRow(it, "Cancel", centred = true) { form.stop() } }
-            }
+            CancelLink { form.stop() }
         }
         is JoinStage.Working -> {
             Box(Modifier.fillMaxWidth().padding(vertical = 40.dp), contentAlignment = Alignment.Center) {
@@ -152,3 +146,13 @@ internal fun groupedConfirmation(typed: String): String {
 }
 
 private const val ADD_DEVICE = "fleetlayer plane chain add-device"
+
+/** Cancel under a join's buttons: a centred row on the iPhone, Material's text button on Android. */
+@Composable
+private fun CancelLink(go: () -> Unit) {
+    if (material) {
+        MaterialTextLink("Cancel", top = 8.dp, bottom = 0.dp, go = go)
+    } else {
+        FormSection(gap = 16.dp) { row { ButtonRow(it, "Cancel", centred = true, go = go) } }
+    }
+}

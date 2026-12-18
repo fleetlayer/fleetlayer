@@ -59,6 +59,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
         private val SCREENS = linkedMapOf(
             // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
             "signin" to Screen(listOf("-fresh"), "Use a device token"),
+            "signin-large" to Screen(listOf("-fresh"), "Use a device token", fontScale = 1.3f),
             "first-sessions" to Screen(listOf("-demoFleet", "one"), "Your sessions show up here"),
             "first-machines" to Screen(listOf("-demoFleet", "one", "-place.tab", "2"), "laptop"),
             "sessions" to Screen(listOf(), "Saving usage until"),

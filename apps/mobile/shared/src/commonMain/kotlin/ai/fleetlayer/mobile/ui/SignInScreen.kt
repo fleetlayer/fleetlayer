@@ -107,6 +107,8 @@ fun ConnectScreen(adding: Boolean = false) {
             if (joining) {
                 JoinSteps(join)
                 if (join.stage == JoinStage.Code && !join.working) QuietLink("Sign in instead") { joining = false }
+            } else if (material) {
+                MaterialSignIn(form, onService, showsToken, adding)
             } else {
                 FormSection(header = "Fleet", gap = if (adding) 13.dp else 21.dp) {
                     row { FieldRow(it, "fleet.example.com", form.address, { text -> form.address = text }, FieldKind.ADDRESS) }
@@ -143,6 +145,8 @@ fun ConnectScreen(adding: Boolean = false) {
                         }
                     }
                 }
+            }
+            if (!joining) {
                 // A device that's already the person's gives this phone a code: joining their chain signs it in too.
                 if (model.joinUnavailable == null) {
                     QuietLink("Join with a code", top = if (showsToken) 20.dp else 28.dp, bottom = if (showsToken) 16.dp else 0.dp) {
@@ -160,6 +164,7 @@ fun ConnectScreen(adding: Boolean = false) {
 /** A quiet link under a form: accent words, centred. */
 @Composable
 private fun QuietLink(title: String, top: androidx.compose.ui.unit.Dp = 28.dp, bottom: androidx.compose.ui.unit.Dp = 16.dp, go: () -> Unit) {
+    if (material) return MaterialTextLink(title, top, bottom, go = go)
     Box(Modifier.fillMaxWidth().padding(top = top, bottom = bottom), contentAlignment = Alignment.Center) {
         Txt(title, Type.footnote, colours.accent, Modifier.clickable(onClick = go).padding(8.dp), maxLines = 1)
     }
@@ -169,6 +174,42 @@ private const val SIGN_IN_TITLE = "Answer your agents from anywhere"
 private const val SIGN_IN_LINE = "Sign in to your fleet, or look around a demo fleet first."
 private const val JOIN_LINE = "Join with a code from your other device."
 private const val USE_TOKEN = "Use a device token"
+
+/**
+ * The sign-in form in Material, on Android: outlined fields with their labels on the border, Sign in filled, the demo
+ * tonal, the device token's field and Connect when asked for. The same words and states as the iPhone's form.
+ */
+@Composable
+private fun MaterialSignIn(form: ConnectForm, onService: FocusRequester, showsToken: Boolean, adding: Boolean) {
+    val scope = rememberCoroutineScope()
+    Column(Modifier.padding(horizontal = Measure.side, vertical = if (adding) 16.dp else 8.dp)) {
+        MaterialField("Fleet", "fleet.example.com", form.address, { form.address = it }, FieldKind.ADDRESS)
+        if (form.asksForService) {
+            Spacer(Modifier.height(8.dp))
+            MaterialField("Sign-in service", "signin.example.com", form.service, { form.service = it }, FieldKind.ADDRESS, help = "Where you sign in to this fleet.", focus = onService)
+        }
+        Spacer(Modifier.height(16.dp))
+        BigButton(enabled = form.canSignIn, prominent = true, modifier = Modifier.fillMaxWidth(), height = 48.dp, go = { scope.launch { form.signIn() } }) { ink ->
+            if (form.working) Spinner(colour = ink) else Txt("Sign in", Type.body.weight(FontWeight.SemiBold), ink, maxLines = 1)
+        }
+        form.problem?.let { problem -> Txt(problem, Type.footnote, colours.red, Modifier.padding(top = 8.dp)) }
+        if (form.offersDemo) {
+            Spacer(Modifier.height(24.dp))
+            BigButton(enabled = !form.working, prominent = false, modifier = Modifier.fillMaxWidth(), height = 48.dp, go = { scope.launch { form.demo() } }) { ink ->
+                Txt("Look around a demo fleet", Type.body.weight(FontWeight.Medium), ink, maxLines = 1)
+            }
+            Txt("Made-up sessions that stay on this phone.", Type.footnote, colours.secondary, Modifier.fillMaxWidth().padding(top = 8.dp), align = TextAlign.Center)
+        }
+        if (showsToken) {
+            Spacer(Modifier.height(24.dp))
+            MaterialField("Device token", "fld_…", form.token, { form.token = it }, FieldKind.SECRET)
+            Spacer(Modifier.height(8.dp))
+            BigButton(enabled = form.canConnect, prominent = false, modifier = Modifier.fillMaxWidth(), height = 48.dp, go = { scope.launch { form.connect() } }) { ink ->
+                Txt("Connect", Type.body.weight(FontWeight.Medium), ink, maxLines = 1)
+            }
+        }
+    }
+}
 
 /**
  * "Connect to laptop.tail1234.ts.net?": what a QR code from `fleetlayer up` asks (sc-11018). The host is the headline,
