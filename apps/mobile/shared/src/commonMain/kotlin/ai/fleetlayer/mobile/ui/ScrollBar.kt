@@ -87,8 +87,8 @@ private fun BoxScope.ScrollBar(
             .width(TOUCH_WIDTH),
     ) {
         val track = with(density) { maxHeight.toPx() }
-        val thumb = (track * now.shown).coerceIn(with(density) { MIN_THUMB.toPx() }, track)
-        val thumbTop = (track - thumb) * now.at
+        // A track too short for the bar's shortest has none (sc-13335): the screen is mostly keyboard or header then.
+        val (thumb, thumbTop) = thumbOn(track, with(density) { MIN_THUMB.toPx() }, now) ?: return@BoxWithConstraints
         // The gesture reads them as they are now: restarting it as the page moves would drop the drag.
         val sizes by rememberUpdatedState(Triple(track, thumb, thumbTop))
         Box(
@@ -111,7 +111,7 @@ private fun BoxScope.ScrollBar(
                                     start = offset.y
                                     // A press beside the bar takes it there, as the system's does.
                                     val current = place()?.at ?: 0f
-                                    from = if (offset.y in thumbTop..(thumbTop + thumb)) current else ((offset.y - thumb / 2) / (track - thumb)).coerceIn(0f, 1f)
+                                    from = if (offset.y in thumbTop..(thumbTop + thumb)) current else ((offset.y - thumb / 2) / (track - thumb).coerceAtLeast(1f)).coerceIn(0f, 1f)
                                     scope.launch { go(from) }
                                 },
                                 onDragEnd = { grabbed = false },
@@ -162,6 +162,17 @@ fun BoxScope.ScrollBar(scroll: ScrollState, top: Dp = 0.dp, bottom: Dp = 0.dp) {
         top = top,
         bottom = bottom,
     ) { to -> scroll.scrollTo((to * scroll.maxValue).toInt()) }
+}
+
+/**
+ * The bar's length and top on a track `track` px tall: its share of the track, never shorter than `min` px. Null when
+ * the track is shorter than that: no bar fits (sc-13335, where `coerceIn(min, track)` threw mid-layout and closed the
+ * app).
+ */
+internal fun thumbOn(track: Float, min: Float, place: ScrollPlace): Pair<Float, Float>? {
+    if (track < min || track <= 0f) return null
+    val thumb = (track * place.shown).coerceIn(min, track)
+    return thumb to (track - thumb) * place.at
 }
 
 /** A page's place from how far it's scrolled, how far it can, and how tall its window is. Null when it all fits. */
