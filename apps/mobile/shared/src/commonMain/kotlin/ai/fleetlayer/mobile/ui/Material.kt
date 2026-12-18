@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.widthIn
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 
 /**
@@ -88,14 +90,16 @@ internal fun FleetMaterialTheme(content: @Composable () -> Unit) {
         error = p.red,
         onError = Color.White,
     )
-    MaterialTheme(colorScheme = scheme, typography = materialType(), content = content)
+    // Fields round to the cards' 14 dp: Material's 4 dp field looked like another app's under our cards (sc-11022).
+    MaterialTheme(colorScheme = scheme, typography = materialType(), shapes = Shapes(extraSmall = RoundedCornerShape(14.dp)), content = content)
 }
 
 /** Material's type roles in our faces. */
 private fun materialType(): Typography {
     val t = Typography()
     fun TextStyle.display() = copy(fontFamily = Faces.display)
-    fun TextStyle.text() = copy(fontFamily = Faces.text)
+    // Material's tracking was set for Roboto: on Inter it spreads the words out next to our untracked text.
+    fun TextStyle.text() = copy(fontFamily = Faces.text, letterSpacing = 0.sp)
     return t.copy(
         displayLarge = t.displayLarge.display(),
         displayMedium = t.displayMedium.display(),
