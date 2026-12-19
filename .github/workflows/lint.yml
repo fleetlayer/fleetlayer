@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       # cargo-deny and cargo-shear read the dependency graph with `cargo metadata`.
       - uses: ./.github/actions/rust
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           cache: false
       # All but the advisories, which have the job below.
@@ -61,7 +61,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
         with:
           cache: false
       - run: scripts/lint advisories
