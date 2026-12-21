@@ -2,6 +2,7 @@ package ai.fleetlayer.mobile.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.widthIn
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LocalContentColor
@@ -30,6 +33,8 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -39,6 +44,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 
 /**
@@ -84,14 +90,16 @@ internal fun FleetMaterialTheme(content: @Composable () -> Unit) {
         error = p.red,
         onError = Color.White,
     )
-    MaterialTheme(colorScheme = scheme, typography = materialType(), content = content)
+    // Fields round to the cards' 14 dp: Material's 4 dp field looked like another app's under our cards (sc-11022).
+    MaterialTheme(colorScheme = scheme, typography = materialType(), shapes = Shapes(extraSmall = RoundedCornerShape(14.dp)), content = content)
 }
 
 /** Material's type roles in our faces. */
 private fun materialType(): Typography {
     val t = Typography()
     fun TextStyle.display() = copy(fontFamily = Faces.display)
-    fun TextStyle.text() = copy(fontFamily = Faces.text)
+    // Material's tracking was set for Roboto: on Inter it spreads the words out next to our untracked text.
+    fun TextStyle.text() = copy(fontFamily = Faces.text, letterSpacing = 0.sp)
     return t.copy(
         displayLarge = t.displayLarge.display(),
         displayMedium = t.displayMedium.display(),
@@ -134,6 +142,61 @@ internal fun MaterialTextLink(title: String, top: Dp, bottom: Dp, enabled: Boole
     Box(Modifier.fillMaxWidth().padding(top = top, bottom = bottom), contentAlignment = Alignment.Center) {
         TextButton(go, enabled = enabled) { Text(typeset(title), style = MaterialTheme.typography.labelLarge, maxLines = 1) }
     }
+}
+
+/**
+ * Material's text button for a quiet action in a row of them (Snooze, Dismiss): its words, or a spinner in their place
+ * while what it did is on its way (`said` names it for a screen reader).
+ */
+@Composable
+internal fun MaterialTextButton(title: String, enabled: Boolean, spinning: Boolean = false, said: String = title, go: () -> Unit) {
+    TextButton(go, enabled = enabled && !spinning) {
+        if (spinning) {
+            Spinner(Modifier.semantics { contentDescription = said }, size = 18.dp)
+        } else {
+            Text(title, style = MaterialTheme.typography.labelLarge, maxLines = 1)
+        }
+    }
+}
+
+/**
+ * An answer's own words in Material ([WordsField] on Android): the outlined field, with the grey words in it until
+ * something's typed and no label (the question above says what it's for). It grows to `lines` and then scrolls; chosen
+ * with words, its outline takes the accent, as a picked card's does.
+ */
+@Composable
+internal fun MaterialWordsField(
+    placeholder: String,
+    text: String,
+    chosen: Boolean,
+    enabled: Boolean,
+    lines: Int,
+    focus: FocusRequester,
+    change: (String) -> Unit,
+) {
+    val picked = chosen && text.isNotBlank()
+    OutlinedTextField(
+        text,
+        { if (enabled) change(it) },
+        Modifier.fillMaxWidth().focusRequester(focus),
+        placeholder = { Text(placeholder, color = colours.tertiary) },
+        singleLine = lines == 1,
+        maxLines = lines,
+        keyboardOptions = keyboardFor(FieldKind.MESSAGE, done = false),
+        textStyle = MaterialTheme.typography.bodyLarge,
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = colours.card,
+            focusedContainerColor = colours.card,
+            unfocusedBorderColor = if (picked) colours.accent else colours.separator,
+        ),
+    )
+}
+
+/** A choice's mark in Material, inside its card: the radio for one of several, the checkbox for any of them. */
+@Composable
+internal fun MaterialPick(picked: Boolean, multi: Boolean) {
+    // The card takes the tap: the mark only shows it.
+    if (multi) Checkbox(picked, onCheckedChange = null) else RadioButton(picked, onClick = null)
 }
 
 /** A form's field in Material: an outlined field with its label on the border and, maybe, a line of help under it. */

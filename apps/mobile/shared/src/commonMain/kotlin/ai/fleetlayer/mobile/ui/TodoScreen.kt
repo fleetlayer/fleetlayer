@@ -415,59 +415,62 @@ fun TodoItemScreen(id: String, back: () -> Unit, next: () -> Unit = back, ready:
                         act(TodoAction.Done(id, note), leaves = true)
                     }) { ink -> ButtonLabel("Done", ink, doneSpins, "Sending") }
                 }
-                Box {
-                    // Snoozed already: the line under who asked says until when, and this takes it back.
-                    val snoozed = item.snooze != null
-                    // On Android a text button, as Dismiss is: with Send answer off, a tonal Snooze was the boldest
-                    // thing on the screen (sc-11022).
-                    if (material) {
-                        if (snoozeSpins) {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                                Spinner(Modifier.semantics { contentDescription = if (snoozed) "Unsnoozing" else "Snoozing" }, size = 18.dp)
-                            }
-                        } else {
-                            TextLink(if (snoozed) "Unsnooze" else "Snooze", enabled = !busy) {
-                                if (snoozed) act(TodoAction.Unsnooze(id), leaves = false) else snoozing = true
-                            }
-                        }
-                    } else BigButton(enabled = !busy, prominent = false, modifier = Modifier.fillMaxWidth(), go = {
-                        if (snoozed) act(TodoAction.Unsnooze(id), leaves = false) else snoozing = true
-                    }) { ink ->
-                        if (snoozeSpins) {
-                            Spinner(Modifier.semantics { contentDescription = if (snoozed) "Unsnoozing" else "Snoozing" }, size = 18.dp, colour = ink)
-                        } else {
-                            Txt(if (snoozed) "Unsnooze" else "Snooze", Type.body, ink, maxLines = 1)
-                        }
+                // Snoozed already: the line under who asked says until when, and this takes it back.
+                val snoozed = item.snooze != null
+                val snooze: () -> Unit = { if (snoozed) act(TodoAction.Unsnooze(id), leaves = false) else snoozing = true }
+                // Ends it without an answer, and its asker is told; it stays, with a spinner, until that's taken.
+                val dismiss: () -> Unit = dismiss@{
+                    val f = form ?: return@dismiss
+                    val session = asker()
+                    val chats = model.chats
+                    if (session == null || chats == null) {
+                        problem = "Its session isn't in your fleet now."
+                        return@dismiss
                     }
-                    if (snoozing) {
-                        Menu(snoozeChoices(id, DisplayClock.now) { act(it, leaves = true) }, dismiss = { snoozing = false }, place = MenuPlace.ABOVE)
+                    dismissing = true
+                    problem = null
+                    scope.launch {
+                        problem = chats.dismissForm(session, f)
+                        dismissing = false
+                        if (problem == null) {
+                            chats.dropAnswerDraft(id)
+                            todos.finish(id)
+                            leave()
+                        }
                     }
                 }
-                if (isQuestion && form != null) {
-                    // Ends it without an answer, and its asker is told; it stays, with a spinner, until that's taken.
-                    if (dismissing) {
-                        Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
-                            Spinner(Modifier.semantics { contentDescription = "Dismissing" }, size = 18.dp)
+                val dismissable = isQuestion && form != null
+                if (material) {
+                    // Android: Snooze and Dismiss are text buttons side by side under the one filled button (sc-11022).
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+                        Box {
+                            MaterialTextButton(if (snoozed) "Unsnooze" else "Snooze", enabled = !busy, spinning = snoozeSpins, said = if (snoozed) "Unsnoozing" else "Snoozing", go = snooze)
+                            if (snoozing) {
+                                Menu(snoozeChoices(id, DisplayClock.now) { act(it, leaves = true) }, dismiss = { snoozing = false }, place = MenuPlace.ABOVE)
+                            }
                         }
-                    } else {
-                        TextLink("Dismiss", enabled = !busy) {
-                            val session = asker()
-                            val chats = model.chats
-                            if (session == null || chats == null) {
-                                problem = "Its session isn't in your fleet now."
-                                return@TextLink
+                        if (dismissable) MaterialTextButton("Dismiss", enabled = !busy, spinning = dismissing, said = "Dismissing", go = dismiss)
+                    }
+                } else {
+                    Box {
+                        BigButton(enabled = !busy, prominent = false, modifier = Modifier.fillMaxWidth(), go = snooze) { ink ->
+                            if (snoozeSpins) {
+                                Spinner(Modifier.semantics { contentDescription = if (snoozed) "Unsnoozing" else "Snoozing" }, size = 18.dp, colour = ink)
+                            } else {
+                                Txt(if (snoozed) "Unsnooze" else "Snooze", Type.body, ink, maxLines = 1)
                             }
-                            dismissing = true
-                            problem = null
-                            scope.launch {
-                                problem = chats.dismissForm(session, form)
-                                dismissing = false
-                                if (problem == null) {
-                                    chats.dropAnswerDraft(id)
-                                    todos.finish(id)
-                                    leave()
-                                }
+                        }
+                        if (snoozing) {
+                            Menu(snoozeChoices(id, DisplayClock.now) { act(it, leaves = true) }, dismiss = { snoozing = false }, place = MenuPlace.ABOVE)
+                        }
+                    }
+                    if (dismissable) {
+                        if (dismissing) {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+                                Spinner(Modifier.semantics { contentDescription = "Dismissing" }, size = 18.dp)
                             }
+                        } else {
+                            TextLink("Dismiss", enabled = !busy, go = dismiss)
                         }
                     }
                 }
