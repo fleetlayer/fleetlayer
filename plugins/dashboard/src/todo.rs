@@ -472,10 +472,13 @@ pub fn page(
         );
     }
     for (i, d) in done.iter().enumerate() {
+        // A form's answer names its card, so a card that leaves while it's open says it was answered (sc-12965).
+        let of = d.form().map(|f| format!(r#" data-done-of="{}" data-done-note="{}""#, esc(&f), esc(&d.elsewhere())));
         let _ = write!(
             o,
-            r#"<div class="todo-item" data-item="{}"{}>{}</div>"#,
+            r#"<div class="todo-item" data-item="{}"{}{}>{}</div>"#,
             esc(&d.key()),
+            of.unwrap_or_default(),
             if Some(i) == done_sel { "" } else { " hidden" },
             d.card(can, c)
         );

@@ -1240,6 +1240,8 @@ button.link:focus-visible { outline: 2px solid var(--color-focus); outline-offse
    they can do with them below. */
 .q-form.is-withdrawn { border-left-color: var(--color-rule-2); }
 .q-form.is-withdrawn .prompt-option { opacity: 0.7; }
+.q-form.is-answered { border-left-color: var(--color-rule-2); }
+.q-answered { display: grid; gap: var(--space-sm); }
 .q-withdrawn { display: grid; gap: var(--space-xs); margin-top: var(--space-sm); }
 .q-form .q-withdrawn-note { margin: var(--space-2xs) 0 var(--space-sm); }
 .q-form .q-withdrawn-note[hidden] { display: none; }
