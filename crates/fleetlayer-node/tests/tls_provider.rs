@@ -5,6 +5,10 @@
 //! unlinked. This fails while both are on (`scripts/on-dev test` builds the whole workspace, like the release).
 
 #[test]
+#[allow(
+    deprecated,
+    reason = "builder() is the path under test: rustls choosing its own default provider, as the node's link does (deprecated in rustls 0.23.49)"
+)]
 fn rustls_finds_its_default_provider() {
     let config = std::panic::catch_unwind(|| {
         rustls::ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth()
@@ -20,6 +24,10 @@ fn rustls_finds_its_default_provider() {
 /// (sc-9054). rustls with aws-lc-rs offers X25519MLKEM768 by default; this fails if a dependency or a setting changes
 /// that.
 #[test]
+#[allow(
+    deprecated,
+    reason = "builder() is the path under test: the default provider's key exchange order (deprecated in rustls 0.23.49)"
+)]
 fn tls_offers_the_post_quantum_key_exchange_first() {
     let config =
         rustls::ClientConfig::builder().with_root_certificates(rustls::RootCertStore::empty()).with_no_client_auth();
