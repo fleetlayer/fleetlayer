@@ -193,16 +193,14 @@ fun Pushed(
     val inSheet = LocalInSheet.current
     // Android: Material's top app bar, back as an arrow and the title at the start (sc-11022).
     if (material) {
-        Column(Modifier.fillMaxSize().background(background)) {
-            MaterialTopBar(
-                back,
-                background,
-                insets = !inSheet,
-                title = { if (titleContent != null) titleContent() else if (title.isNotEmpty()) MaterialBarTitle(title) },
-                actions = { trailing?.invoke() },
-            )
-            content()
-        }
+        MaterialPushed(
+            back,
+            background,
+            insets = !inSheet,
+            title = { if (titleContent != null) titleContent() else if (title.isNotEmpty()) MaterialBarTitle(title) },
+            actions = { trailing?.invoke() },
+            content = content,
+        )
         return
     }
     Column(Modifier.fillMaxSize().background(background).then(if (inSheet) Modifier else Modifier.statusBarsPadding())) {

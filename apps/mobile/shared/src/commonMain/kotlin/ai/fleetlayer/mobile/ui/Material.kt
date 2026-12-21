@@ -17,6 +17,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalDensity
@@ -299,11 +308,21 @@ internal fun MaterialTopBar(
     background: Color,
     scrolled: Boolean = false,
     insets: Boolean = true,
+    /** A pushed screen's: tinted once anything has scrolled under the bar. */
+    scroll: TopAppBarScrollBehavior? = null,
     title: @Composable () -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    val container by animateColorAsState(if (scrolled) MaterialTheme.colorScheme.surfaceContainer else background)
+    // How far what's inside has scrolled under it (overlappedFraction needs the bar to have measured its own height).
+    val tinted = scrolled || (scroll?.state?.contentOffset ?: 0f) < -1f
+    val container by animateColorAsState(if (tinted) MaterialTheme.colorScheme.surfaceContainer else background)
+    // Tinted, a hairline along its foot: in light the tint is white on the off-white page and the two barely part.
+    val line = colours.separator
     TopAppBar(
+        modifier = Modifier.drawWithContent {
+            drawContent()
+            if (tinted) drawRect(line, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
+        },
         title = title,
         navigationIcon = {
             IconButton(back, Modifier.semantics { contentDescription = "Back" }) { Symbol(Symbols.arrowBack, colours.label, 24.dp) }
@@ -312,6 +331,27 @@ internal fun MaterialTopBar(
         windowInsets = if (insets) TopAppBarDefaults.windowInsets else WindowInsets(0, 0, 0, 0),
         colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
     )
+}
+
+/**
+ * [Pushed] on Android: Material's top bar over the screen, flat at the top and tinted once its content has scrolled
+ * under it (Material's pinned scroll behaviour, heard from whatever scrolls inside).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MaterialPushed(
+    back: () -> Unit,
+    background: Color,
+    insets: Boolean,
+    title: @Composable () -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val scroll = TopAppBarDefaults.pinnedScrollBehavior()
+    Column(Modifier.fillMaxSize().background(background).nestedScroll(scroll.nestedScrollConnection)) {
+        MaterialTopBar(back, background, insets = insets, scroll = scroll, title = title, actions = actions)
+        CompositionLocalProvider(LocalUnderBar provides true) { content() }
+    }
 }
 
 /** An icon button in Material's top bar: `label` is what TalkBack and the UI tests call it. */

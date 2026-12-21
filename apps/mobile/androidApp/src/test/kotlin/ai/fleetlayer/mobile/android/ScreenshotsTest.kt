@@ -2,6 +2,8 @@ package ai.fleetlayer.mobile.android
 
 import ai.fleetlayer.mobile.App
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.hasText
@@ -137,8 +139,13 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "needs-you-question" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer"),
             "needs-you-question-large" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer", fontScale = 1.3f) {
                 // Scrolled to the end: Snooze and Dismiss clear the floating bar at the larger font too.
-                // By the list's scroll action, not a swipe: one that starts on a field focuses it.
-                onNode(hasScrollAction() and hasAnyDescendant(hasText("Dismiss"))).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) }
+                // A finger's swipe, as Material's bar hears it, in the margin beside the cards: one that starts on a field focuses
+                // it, and one from the bottom edge starts on the tab bar.
+                repeat(4) {
+                    onNode(hasScrollAction() and hasAnyDescendant(hasText("Dismiss"))).performTouchInput {
+                        swipe(Offset(left + 4f, centerY), Offset(left + 4f, top + 4f))
+                    }
+                }
                 waitForIdle()
             },
             // One pick: its choices are buttons, sent on a tap, and no Send answer until there are words (sc-12398).

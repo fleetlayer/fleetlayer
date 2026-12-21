@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -109,7 +110,14 @@ fun FormScroll(modifier: Modifier = Modifier, top: Dp = 0.dp, content: @Composab
  * over the first stretch of scrolling. `scrolled` is how far it's scrolled, in pixels; put it before the scroll.
  */
 @Composable
-fun Modifier.headerFade(colour: Color = colours.background, scrolled: () -> Float): Modifier = drawWithContent {
+fun Modifier.headerFade(colour: Color = colours.background, scrolled: () -> Float): Modifier =
+    // Under Android's top bar the bar tints instead: a fade under it would only dim the words beneath its edge.
+    if (LocalUnderBar.current) this else headerFadeDrawn(colour, scrolled)
+
+/** Set under Android's Material top bar, which marks what has scrolled under it by tinting itself. */
+val LocalUnderBar = staticCompositionLocalOf { false }
+
+private fun Modifier.headerFadeDrawn(colour: Color, scrolled: () -> Float): Modifier = drawWithContent {
     drawContent()
     val shown = (scrolled() / FADE.toPx()).coerceIn(0f, 1f)
     if (shown > 0f) {
