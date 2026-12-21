@@ -17,6 +17,24 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Badge
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.ButtonDefaults
@@ -73,7 +91,8 @@ internal fun FleetMaterialTheme(content: @Composable () -> Unit) {
         primaryContainer = p.accentWash,
         onPrimaryContainer = p.label,
         secondaryContainer = p.accentWash,
-        onSecondaryContainer = p.label,
+        // The navigation bar's chosen tab, and any Material part on the wash: the accent reads on it in both modes.
+        onSecondaryContainer = p.accent,
         background = p.background,
         onBackground = p.label,
         surface = p.background,
@@ -85,6 +104,8 @@ internal fun FleetMaterialTheme(content: @Composable () -> Unit) {
         surfaceContainer = p.card,
         surfaceContainerHigh = p.card,
         surfaceContainerHighest = p.card,
+        // Material's own tint is purple: nothing takes it.
+        surfaceTint = Color.Transparent,
         outline = p.secondary,
         outlineVariant = p.separator,
         error = p.red,
@@ -265,3 +286,99 @@ internal fun MaterialAlert(title: String, message: String, dismiss: () -> Unit) 
         TextButton(dismiss) { Text("OK") }
     }
 }
+
+/**
+ * Android's top bar on a pushed screen and a conversation (sc-11022): Material's top app bar, back as an arrow with no
+ * circle and the title at the start. `scrolled`: something has gone under it, and it takes the surface container's
+ * tint, as Material's bars do. `background` is the screen's own, so the bar at rest reads as part of it.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MaterialTopBar(
+    back: () -> Unit,
+    background: Color,
+    scrolled: Boolean = false,
+    insets: Boolean = true,
+    title: @Composable () -> Unit = {},
+    actions: @Composable RowScope.() -> Unit = {},
+) {
+    val container by animateColorAsState(if (scrolled) MaterialTheme.colorScheme.surfaceContainer else background)
+    TopAppBar(
+        title = title,
+        navigationIcon = {
+            IconButton(back, Modifier.semantics { contentDescription = "Back" }) { Symbol(Symbols.arrowBack, colours.label, 24.dp) }
+        },
+        actions = actions,
+        windowInsets = if (insets) TopAppBarDefaults.windowInsets else WindowInsets(0, 0, 0, 0),
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = container, scrolledContainerColor = container),
+    )
+}
+
+/** An icon button in Material's top bar: `label` is what TalkBack and the UI tests call it. */
+@Composable
+internal fun MaterialBarButton(symbol: ImageVector, label: String, go: () -> Unit) {
+    IconButton(go, Modifier.semantics { contentDescription = label }) { Symbol(symbol, colours.label, 24.dp) }
+}
+
+/** The height of Material's navigation bar, above the system's gesture area. */
+internal val MATERIAL_BAR_HEIGHT = 80.dp
+
+/**
+ * Android's tabs (sc-11022): Material's navigation bar, full width along the bottom and over the gesture area. The
+ * chosen tab's icon sits on the accent wash; Needs you's count is amber, as everything waiting on the person is.
+ */
+@Composable
+internal fun MaterialTabBar(tabs: List<Tab>, chosen: Tab, badge: (Tab) -> Int, choose: (Tab) -> Unit, modifier: Modifier = Modifier) {
+    // At large text the labels shrink together, all to one size, until the longest fits its tab.
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelMedium
+    val density = LocalDensity.current
+    BoxWithConstraints(modifier) {
+    val room = with(density) { (maxWidth / tabs.size.coerceAtLeast(1) - 12.dp).toPx() }
+    val widest = tabs.maxOfOrNull { measurer.measure(it.title, style, maxLines = 1).size.width } ?: 0
+    val label = if (widest > room) style.copy(fontSize = style.fontSize * (room / widest)) else style
+    NavigationBar {
+        tabs.forEach { tab ->
+            val selected = tab == chosen
+            val ink = if (selected) MaterialTheme.colorScheme.onSecondaryContainer else colours.secondary
+            NavigationBarItem(
+                selected = selected,
+                onClick = { choose(tab) },
+                icon = {
+                    BadgedBox(badge = {
+                        val count = badge(tab)
+                        if (count > 0) {
+                            // Dark ink reads on the amber in both modes.
+                            Badge(containerColor = colours.orange, contentColor = Color(0xFF3A2600)) { Text("$count") }
+                        }
+                    }) {
+                        // One box for every icon, whatever its own size, so the labels under them line up.
+                        Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { Symbol(tab.symbol, ink, tab.size) }
+                    }
+                },
+                label = { Text(tab.title, style = label, maxLines = 1, softWrap = false, overflow = TextOverflow.Clip) },
+                colors = NavigationBarItemDefaults.colors(
+                    selectedTextColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    unselectedTextColor = colours.secondary,
+                    indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                ),
+            )
+        }
+    }
+    }
+}
+
+/** A top bar's title in Material: the display face's title role (`small`: over a line of its own), on one line. */
+@Composable
+internal fun MaterialBarTitle(text: String, small: Boolean = false) {
+    Text(text, style = if (small) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge, color = colours.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** A line under a top bar's title (where a session runs, and what it's doing): Inter, quieter. */
+@Composable
+internal fun MaterialBarSubtitle(text: String) {
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = colours.secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+}
+
+/** The height of Material's top app bar, under the status bar. */
+internal val MATERIAL_TOP_BAR = 64.dp

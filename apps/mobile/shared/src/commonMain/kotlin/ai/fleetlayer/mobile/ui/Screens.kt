@@ -191,6 +191,20 @@ fun Pushed(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit = {},
 ) {
     val inSheet = LocalInSheet.current
+    // Android: Material's top app bar, back as an arrow and the title at the start (sc-11022).
+    if (material) {
+        Column(Modifier.fillMaxSize().background(background)) {
+            MaterialTopBar(
+                back,
+                background,
+                insets = !inSheet,
+                title = { if (titleContent != null) titleContent() else if (title.isNotEmpty()) MaterialBarTitle(title) },
+                actions = { trailing?.invoke() },
+            )
+            content()
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().background(background).then(if (inSheet) Modifier else Modifier.statusBarsPadding())) {
         // The bar's buttons sit a little above its middle, as the system's do under the status bar.
         Box(Modifier.fillMaxWidth().tapsToTop().height(if (inSheet) SHEET_BAR else 54.dp).padding(horizontal = 16.dp).padding(bottom = if (inSheet) 0.dp else 10.dp)) {
