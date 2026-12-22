@@ -27,7 +27,8 @@ instead:
 3. Click **Load unpacked** and pick the folder.
 4. Tell your browser tool which copy you use: set `FLEETLAYER_CHROME_EXTENSION` to `mmlmfjhmonkocbjadbfplnigmagldckm`
    in the tool's `env:` ([Share your browser](guides/browser.md#1-playwright-mcp-on-the-laptop)). Without it, agents
-   connect to the store's copy.
+   connect to the store's copy. If the [cookies plugin](plugins/cookies.md) reads this Chrome, set the same ID as
+   `extension:` under its `playwright:` settings too.
 
 Then click the extension's icon in the toolbar. You can pin it from the puzzle-piece menu. Chrome's side panel opens
 on **Set up Fleetlayer for Chrome**, which has two steps:
@@ -90,7 +91,8 @@ from the key in the extension's manifest. The build you load from a folder keeps
 Playwright MCP connects to it without any patches. That shared ID is also why you can't install both extensions at
 once. The Chrome Web Store's copy can't have that ID, because it belongs to Microsoft's listing there. So the store's
 copy has an ID of its own. The browser tool sends its connect page to the store's copy, unless
-`FLEETLAYER_CHROME_EXTENSION` names the build you loaded from a folder.
+`FLEETLAYER_CHROME_EXTENSION` names the build you loaded from a folder. The cookies plugin does the same, unless its
+`extension:` setting names that build.
 
 Chrome only turns off an unpacked extension if you remove it yourself. Now and then Chrome warns you about Developer
 mode. It's safe to close that warning.
