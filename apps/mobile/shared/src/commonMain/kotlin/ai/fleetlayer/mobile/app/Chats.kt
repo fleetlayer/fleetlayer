@@ -129,6 +129,9 @@ data class ChatEntry(val id: String, val kind: Kind) {
 /** Where a fleet's question drafts are kept ([Chats.answerDrafts]). */
 internal const val ANSWER_DRAFTS_FILE = "answer-drafts"
 
+/** How far back a session's newest page looks, in bytes of its transcript: small, so it draws fast on any link. */
+internal const val NEWEST_TAIL = 96L * 1024
+
 const val ANSWER_UNREACHED = "Not sent: your fleet couldn't be reached. Trying again."
 
 /**
@@ -404,18 +407,26 @@ class Chats(
         client.timeline(
             session.address, request,
             tail = when (request) {
-                Timeline.Request.Newest -> 96L * 1024
+                Timeline.Request.Newest -> NEWEST_TAIL
                 is Timeline.Request.Before -> 384L * 1024
                 is Timeline.Request.After -> null
             },
             agentId = agent,
         )
 
-    /** Asks for what's new in a session's conversation (or its newest page, the first time) and keeps it. */
-    suspend fun refresh(session: Session, agent: String? = null) {
+    /**
+     * Asks for what's new in a session's conversation (or its newest page, the first time) and keeps it. `newest`
+     * asks for the newest page even when something is held, as on opening a session: a reader coming back after
+     * hours elsewhere lands on the latest messages at once, not after every page in between (Nathan, 22 Dec 2026,
+     * sc-13389). The held messages stay when the newest page joins them; otherwise they're dropped, and load again on
+     * scrolling up. `jump` (on unless the reader has scrolled up) does the same when an answer shows the phone has
+     * fallen further behind than the newest page covers.
+     */
+    suspend fun refresh(session: Session, agent: String? = null, newest: Boolean = false, jump: Boolean = true) {
         val conversation = conversation(session, agent)
+        var fromNewest = newest
         for (attempt in 0 until 2) {
-            val request = conversation.timeline.next?.let { Timeline.Request.After(it) } ?: Timeline.Request.Newest
+            val request = conversation.timeline.next?.takeUnless { fromNewest }?.let { Timeline.Request.After(it) } ?: Timeline.Request.Newest
             val began = TimeSource.Monotonic.markNow()
             val page = timeline(session, request, agent)
             val timeline = conversation.timeline.copy()
@@ -427,6 +438,11 @@ class Chats(
             conversation.took = began.elapsedNow()
             // The transcript was replaced: what was held is gone, so ask for its newest page.
             if (change == Timeline.Change.Reset && request != Timeline.Request.Newest) continue
+            // More is waiting after this page than the newest page holds: skip to the newest rather than read on.
+            if (jump && request is Timeline.Request.After && page.size - page.next > NEWEST_TAIL) {
+                fromNewest = true
+                continue
+            }
             if (change != Timeline.Change.Unchanged && change != Timeline.Change.Stale) keep(session, agent, conversation)
             return
         }
@@ -474,7 +490,8 @@ class Chats(
             if (round % 5 == 0) scope.launch { loadSubagents(session) }
             round += 1
             try {
-                refresh(session, agent)
+                // On opening, straight to the newest; after that, what's new since.
+                refresh(session, agent, newest = round == 1 && !away(), jump = !away())
                 // Reading the newest: what's far above isn't held on to. Scrolled up, everything stays.
                 if (!away()) {
                     val trimmed = conversation.timeline.copy()
