@@ -354,14 +354,15 @@ case $cmd in
     for f in apps/mobile/core/Sources/FleetlayerCore/Copy.swift apps/mobile/shared/src/commonMain/kotlin/ai/fleetlayer/mobile/core/Copy.kt; do
       rsync -a --no-owner --no-group "$host:$remote/$f" "$dir/$f"
     done ;;
-  lock) sync; run cargo update -q "$@"; rsync -a "$host:$remote/Cargo.lock" "$dir/Cargo.lock"
-    # The workspaces of their own (plugins/matrix, the attestation fuzz targets): their lockfiles too.
-    for m in plugins/matrix crates/fleetlayer-plane/fuzz; do
-      # The same arguments: `-p <crate>` touches only that crate here too (and does nothing where it isn't one).
-      if run cargo update -q --manifest-path "$m/Cargo.toml" "$@" 2> /dev/null || [ $# -eq 0 ]; then
-        rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"
-      fi
-    done ;;
+  lock) sync; updated=0
+    # Every workspace: the main one, then those of their own (plugins/matrix, the attestation fuzz targets). With
+    # `-p <crate>`, each touches only that crate and skips a workspace without it; it fails only when none has it.
+    for m in . plugins/matrix crates/fleetlayer-plane/fuzz; do
+      if [ $# -eq 0 ]; then run cargo update -q --manifest-path "$m/Cargo.toml"
+      elif ! run cargo update -q --manifest-path "$m/Cargo.toml" "$@" 2> /dev/null; then continue; fi
+      rsync -a "$host:$remote/$m/Cargo.lock" "$dir/$m/Cargo.lock"; updated=1
+    done
+    [ "$updated" = 1 ] || { echo "on-dev lock: no workspace has $*" >&2; exit 1; } ;;
   # The image is pinned by digest; its toolchain and cargo-fuzz live in a volume named after it, so cargo-fuzz installs once.
   fuzz) sync; target=${1:?fuzz needs a target: key_description, apple_object or android_chain}; secs=${2:-300}
     image=rustlang/rust:nightly-bookworm@sha256:8f236dabecfee4713da58860e0a99243bfbfa4ace0c1013b2ad78de411c777aa
