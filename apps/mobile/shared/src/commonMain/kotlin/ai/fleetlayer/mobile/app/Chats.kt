@@ -1143,7 +1143,7 @@ class Chats(
 
     /** Messages that came out of a session's input line with another one are said again, as they were. */
     private fun sayAgain(ids: List<String>, address: String) {
-        val session = fleet().sessions.firstOrNull { it.address == address } ?: return
+        val session = fleet().session(address) ?: return
         for (id in ids) {
             val waiting = outbox.messages.firstOrNull { it.id == id }
             val was = sent.firstOrNull { it.id == id }

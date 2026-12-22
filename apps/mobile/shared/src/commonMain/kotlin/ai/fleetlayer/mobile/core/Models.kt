@@ -888,6 +888,15 @@ data class Fleet(
     val view: FleetView? = null,
     val viewRev: Int? = null,
 ) {
+    /**
+     * The session a message to `to` (`<tab or ID>@<node>`) reaches, as its node picks it: the one with that ID, or else
+     * the running one with that tab. An ended session keeps its tab in the list while a question waits on it, and the
+     * node never sends a tab's messages there: a message sealed to it was refused (sc-13390).
+     */
+    fun session(to: String): Session? =
+        sessions.firstOrNull { "${it.sessionId}@${it.node}" == to }
+            ?: sessions.filter { it.address == to }.let { named -> named.firstOrNull { it.running && !it.ended } ?: named.firstOrNull() }
+
     companion object {
         fun fromJson(json: JsonElement): Fleet {
             val o = json.asObject()
