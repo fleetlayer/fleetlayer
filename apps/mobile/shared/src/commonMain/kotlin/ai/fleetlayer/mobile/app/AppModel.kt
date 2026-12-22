@@ -562,7 +562,7 @@ class AppModel(
 
     /** Where a message to `to` (`<tab or ID>@<node>`, a follow-up's always the ID) goes, as the fleet lists it now; null when it isn't listed. */
     private fun sealTarget(to: String): SealTarget? {
-        val session = fleet.sessions.firstOrNull { it.address == to || "${it.sessionId}@${it.node}" == to } ?: return null
+        val session = fleet.session(to) ?: return null
         val node = fleet.nodes.firstOrNull { it.name == session.node }
         return SealTarget(session.node, session.sessionId, node?.linkCapabilities?.contains(SealedSays.CAPABILITY) == true)
     }
