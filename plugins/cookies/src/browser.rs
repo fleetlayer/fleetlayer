@@ -1,11 +1,15 @@
-//! Reading cookies from the person's running, signed-in Chrome through Playwright MCP's extension connection (the
-//! Playwright MCP Bridge extension), the way Fleetlayer's shared browser tool reaches it: no cookie file, no Keychain,
-//! no privacy grant. Its `browser_cookie_list` tool (behind `--caps=storage`) returns HttpOnly cookies too.
+//! Reading cookies from the person's running, signed-in Chrome through Fleetlayer for Chrome, the extension the shared
+//! browser tool uses: no cookie file, no Keychain, no privacy grant. Playwright MCP's `browser_cookie_list` tool
+//! (behind `--caps=storage`) returns HttpOnly cookies too.
 //!
 //! The Playwright MCP process here is this plugin's own: started for one read, with `--caps=storage`, and stopped right
 //! after, its one blank tab closed. It's never shared or offered as a tool. The agent-facing browser tool must never
 //! have storage capabilities, or every agent allowed the browser could read every cookie (the node refuses to share a
 //! tool configured with them).
+//!
+//! Playwright MCP's connect page names its own extension's ID. Like the shared browser tool, the read goes through the
+//! node's browser bridge (`fleetlayer-node browser-bridge`, run by Fleetlayer's Chrome opener), which sends the page to
+//! Fleetlayer for Chrome's ID instead: the Chrome Web Store's copy unless `extension:` names another (sc-13382).
 //!
 //! `browser_cookie_list` answers `name=value (domain: d, path: p)` lines: no expiry or flags, so a cookie read this
 //! way has `expires: None`. Every cookie of the share's domains reaches this plugin's process on this machine (it asks
@@ -43,6 +47,24 @@ pub struct Playwright {
     /// used. Name Chrome's own binary here to open a set profile, at the price of that question each time.
     #[serde(default)]
     pub chrome: Option<PathBuf>,
+    /// Fleetlayer for Chrome's extension ID: the Chrome Web Store's copy by default. Name the ID on the extension's card
+    /// in `chrome://extensions` for a copy loaded from a folder, as the browser tool's `FLEETLAYER_CHROME_EXTENSION`.
+    #[serde(default)]
+    pub extension: Option<String>,
+    /// The node's binary, whose browser bridge opens the connect page (default: the `fleetlayer-node` next to this
+    /// plugin).
+    #[serde(default)]
+    pub bridge: Option<PathBuf>,
+    /// Fleetlayer's Chrome opener and the bridge's log, filled in by [`Playwright::resolved`].
+    #[serde(skip)]
+    opener: Option<PathBuf>,
+    #[serde(skip)]
+    log: Option<PathBuf>,
+}
+
+/// Whether `id` is a Chrome extension's ID: 32 letters from a to p.
+fn extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b))
 }
 
 impl Playwright {
@@ -60,18 +82,31 @@ impl Playwright {
                     .map(exp)
                     .unwrap_or_else(|| home.join(".local/share/browser-mcp/node_modules/@playwright/mcp/cli.js")),
             ),
-            token_file: Some(
-                self.token_file.as_deref().map(exp).unwrap_or_else(|| {
-                    let new = home.join(".config/fleetlayer/browser-token");
-                    let old = home.join(".config/browser-mcp/extension-token");
-                    if !new.exists() && old.exists() { old } else { new }
-                }),
-            ),
+            token_file: Some(self.token_file.as_deref().map(exp).unwrap_or_else(|| {
+                let new = home.join(".config/fleetlayer/browser-token");
+                let old = home.join(".config/browser-mcp/extension-token");
+                if !new.exists() && old.exists() { old } else { new }
+            })),
             chrome: self
                 .chrome
                 .as_deref()
                 .map(exp)
                 .or_else(|| cfg!(target_os = "macos").then(|| fleetlayer_protocol::local::open_chrome_path(home))),
+            extension: Some(
+                self.extension
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|id| extension_id(id))
+                    .unwrap_or(fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID)
+                    .to_string(),
+            ),
+            bridge: self
+                .bridge
+                .as_deref()
+                .map(exp)
+                .or_else(|| std::env::current_exe().ok().and_then(|e| Some(e.parent()?.join("fleetlayer-node")))),
+            opener: Some(fleetlayer_protocol::local::open_chrome_path(home)),
+            log: Some(home.join(".local/state/fleetlayer/cookies/bridge.log")),
         }
     }
 }
@@ -128,7 +163,7 @@ impl Mcp {
                 .next_line()
                 .await
                 .map_err(|e| format!("reading Playwright MCP: {e}"))?
-                .ok_or("Playwright MCP stopped (is the Playwright MCP Bridge extension installed in Chrome?)")?;
+                .ok_or("Playwright MCP stopped (is Fleetlayer for Chrome installed and on in Chrome?)")?;
             let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
             if m["id"] != json!(self.next) {
                 continue;
@@ -161,8 +196,9 @@ impl Mcp {
 /// process started for this read and stopped after it.
 pub async fn read(pw: &Playwright, profile: &str, domains: &[String]) -> Result<Vec<Cookie>, String> {
     let token_file = pw.token_file.clone().unwrap_or_default();
-    let token = std::fs::read_to_string(&token_file)
-        .map_err(|e| format!("reading the browser tool token {}: {e} (docs/guides/browser.md)", token_file.display()))?;
+    let token = std::fs::read_to_string(&token_file).map_err(|e| {
+        format!("reading the browser tool token {}: {e} (docs/guides/browser.md)", token_file.display())
+    })?;
     // A file pasted from the extension's old Copy button holds `PLAYWRIGHT_MCP_EXTENSION_TOKEN=<token>`.
     let token = token.trim();
     let token = token.strip_prefix("PLAYWRIGHT_MCP_EXTENSION_TOKEN=").unwrap_or(token);
@@ -182,20 +218,17 @@ pub async fn read(pw: &Playwright, profile: &str, domains: &[String]) -> Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    if let Some(chrome) = &pw.chrome {
-        if chrome.ends_with(".local/state/fleetlayer/open-chrome") {
-            fleetlayer_protocol::local::ensure_open_chrome(chrome)
-                .map_err(|e| format!("writing Fleetlayer's Chrome opener {}: {e}", chrome.display()))?;
-        }
-        cmd.env("PLAYWRIGHT_MCP_EXECUTABLE_PATH", chrome);
-    }
+    launch(pw, &mut cmd)?;
     let mut child = cmd.spawn().map_err(|e| format!("starting Playwright MCP: {e}"))?;
     let stdin = child.stdin.take().ok_or("no stdin")?;
     let stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?).lines();
     let mut mcp = Mcp { child, stdin, stdout, next: 0 };
-    let result = tokio::time::timeout(Duration::from_secs(90), list(&mut mcp, domains))
-        .await
-        .unwrap_or_else(|_| Err("Chrome didn't answer within 90 seconds (is it running, with the extension?)".into()));
+    let result = tokio::time::timeout(Duration::from_secs(90), list(&mut mcp, domains)).await.unwrap_or_else(|_| {
+        Err(format!(
+            "Chrome didn't answer within 90 seconds (is it running, with Fleetlayer for Chrome ({}) on?)",
+            pw.extension.as_deref().unwrap_or(fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID)
+        ))
+    });
     // Close the one blank tab this connection opened, then stop the process.
     let _ =
         tokio::time::timeout(Duration::from_secs(10), mcp.call("browser_tabs", json!({"action": "close", "index": 0})))
@@ -205,6 +238,66 @@ pub async fn read(pw: &Playwright, profile: &str, domains: &[String]) -> Result<
         let _ = mcp.child.kill().await;
     }
     result
+}
+
+/// The bridge's settings it mustn't take from the node's environment: they belong to the shared browser tool's own
+/// connections (its focus key, its files, its refused pages).
+const NOT_OURS: [&str; 7] = [
+    "FLEETLAYER_BROWSER_FOCUS_KEY",
+    "FLEETLAYER_BROWSER_BRIDGE_READY",
+    "FLEETLAYER_BROWSER_BRIDGE_EVENTS",
+    "FLEETLAYER_BROWSER_BRIDGE_VIEW",
+    "FLEETLAYER_BROWSER_SESSION",
+    "FLEETLAYER_BROWSER_REFUSED_ORIGINS",
+    "FLEETLAYER_BROWSER_CLOSE_IDLE",
+];
+
+/// How Playwright MCP opens its connect page. With the node's bridge, through Fleetlayer's Chrome opener, which runs
+/// the bridge, which sends the page to Fleetlayer for Chrome's ID. Without it, only when the extension is the one
+/// Playwright's page names already; otherwise nothing is opened, since Chrome would only show a blocked page.
+fn launch(pw: &Playwright, cmd: &mut tokio::process::Command) -> Result<(), String> {
+    let extension = pw.extension.as_deref().unwrap_or(fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID);
+    let opener = pw.opener.as_deref();
+    let is_opener = |p: &Path| opener.is_some_and(|o| o == p);
+    match (pw.bridge.as_deref().filter(|b| b.is_file()), opener) {
+        (Some(bridge), Some(opener)) => {
+            fleetlayer_protocol::local::ensure_open_chrome(opener)
+                .map_err(|e| format!("writing Fleetlayer's Chrome opener {}: {e}", opener.display()))?;
+            cmd.env("PLAYWRIGHT_MCP_EXECUTABLE_PATH", opener)
+                .env("FLEETLAYER_BROWSER_BRIDGE", bridge)
+                .env("FLEETLAYER_CHROME_EXTENSION", extension);
+            for k in NOT_OURS {
+                cmd.env_remove(k);
+            }
+            if let Some(log) = &pw.log {
+                if let Some(dir) = log.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                cmd.env("FLEETLAYER_BROWSER_BRIDGE_LOG", log);
+            }
+            // The browser the bridge opens the page in: a Chrome named here, otherwise the bridge's default.
+            match pw.chrome.as_deref().filter(|c| !is_opener(c)) {
+                Some(chrome) => cmd.env("FLEETLAYER_CHROME", chrome),
+                None => cmd.env_remove("FLEETLAYER_CHROME"),
+            };
+            Ok(())
+        }
+        _ if extension == fleetlayer_protocol::local::CHROME_EXTENSION_ID => {
+            if let Some(chrome) = &pw.chrome {
+                if is_opener(chrome) {
+                    fleetlayer_protocol::local::ensure_open_chrome(chrome)
+                        .map_err(|e| format!("writing Fleetlayer's Chrome opener {}: {e}", chrome.display()))?;
+                }
+                cmd.env("PLAYWRIGHT_MCP_EXECUTABLE_PATH", chrome);
+            }
+            Ok(())
+        }
+        _ => Err(format!(
+            "Fleetlayer's browser bridge isn't at {}, and without it Chrome can't reach Fleetlayer for Chrome \
+             ({extension}); name the node's binary in the share's playwright bridge:",
+            pw.bridge.as_deref().unwrap_or(Path::new("fleetlayer-node")).display()
+        )),
+    }
 }
 
 async fn list(mcp: &mut Mcp, domains: &[String]) -> Result<Vec<Cookie>, String> {
@@ -265,17 +358,31 @@ mod tests {
         assert_eq!(pw.token_file.unwrap(), Path::new("/home/a/.config/fleetlayer/browser-token"));
     }
 
-    /// A stand-in for Playwright MCP that checks how it's started and answers like it.
+    /// A stand-in for Playwright MCP that logs how it's started and answers like it, in a folder of its own.
+    fn fake(d: &Path) -> (Playwright, PathBuf) {
+        let log = d.join("log");
+        let fake = d.join("cli.js");
+        let script = include_str!("../tests/fake-playwright-mcp.sh").replace("LOG", &log.display().to_string());
+        std::fs::write(&fake, script).unwrap();
+        let token = d.join("token");
+        std::fs::write(&token, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok\n").unwrap();
+        let pw = Playwright {
+            node: Some("/bin/sh".into()),
+            cli: Some(fake),
+            token_file: Some(token),
+            opener: Some(d.join("state/open-chrome")),
+            log: Some(d.join("state/bridge.log")),
+            ..Default::default()
+        };
+        (pw, log)
+    }
+
     #[tokio::test]
     async fn a_read_starts_its_own_playwright_with_storage_lists_the_domains_and_closes_its_tab() {
         let d = tempfile::tempdir().unwrap();
-        let log = d.path().join("log");
-        let fake = d.path().join("cli.js");
-        let script = include_str!("../tests/fake-playwright-mcp.sh").replace("LOG", &log.display().to_string());
-        std::fs::write(&fake, script).unwrap();
-        let token = d.path().join("token");
-        std::fs::write(&token, "PLAYWRIGHT_MCP_EXTENSION_TOKEN=tok\n").unwrap();
-        let pw = Playwright { node: Some("/bin/sh".into()), cli: Some(fake), token_file: Some(token), chrome: None };
+        let (mut pw, log) = fake(d.path());
+        // Without the bridge, only the extension Playwright's page names already.
+        pw.extension = Some(fleetlayer_protocol::local::CHROME_EXTENSION_ID.into());
         let got = read(&pw, "Default", &["x.com".into()]).await.unwrap();
         assert_eq!(
             got.iter().map(|c| (c.name.as_str(), c.value.as_str())).collect::<Vec<_>>(),
@@ -286,5 +393,54 @@ mod tests {
         assert!(log.contains("token: tok\n"), "{log}");
         assert!(log.contains(r#""arguments":{"domain":"x.com"}"#), "{log}");
         assert!(log.contains(r#""arguments":{"action":"close","index":0}"#), "its tab is closed: {log}");
+    }
+
+    /// sc-13382: the connect page goes to Fleetlayer for Chrome from the store, through the node's bridge, as the shared
+    /// browser tool's does, never to Playwright's own extension ID.
+    #[tokio::test]
+    async fn a_read_goes_through_the_bridge_to_the_store_extension() {
+        let d = tempfile::tempdir().unwrap();
+        let (pw, log) = fake(d.path());
+        let bridge = d.path().join("fleetlayer-node");
+        std::fs::write(&bridge, "").unwrap();
+        let pw = Playwright { bridge: Some(bridge.clone()), ..pw }.resolved(d.path());
+        let pw = Playwright { opener: Some(d.path().join("state/open-chrome")), ..pw };
+        read(&pw, "Default", &["x.com".into()]).await.unwrap();
+        let log = std::fs::read_to_string(&log).unwrap();
+        let opener = d.path().join("state/open-chrome");
+        assert!(
+            log.contains(&format!(
+                "browser: {} bridge: {} extension: {} key: \n",
+                opener.display(),
+                bridge.display(),
+                fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID
+            )),
+            "{log}"
+        );
+        assert_eq!(std::fs::read_to_string(&opener).unwrap(), fleetlayer_protocol::local::OPEN_CHROME_SCRIPT);
+    }
+
+    /// Without the bridge, a read for the store's extension opens nothing: Chrome would only show a blocked page.
+    #[tokio::test]
+    async fn without_the_bridge_a_read_for_the_store_extension_opens_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let (pw, log) = fake(d.path());
+        let pw = Playwright { bridge: Some(d.path().join("missing")), ..pw };
+        let e = read(&pw, "Default", &["x.com".into()]).await.unwrap_err();
+        assert!(e.contains("browser bridge isn't at") && e.contains("lamdjhdobhfnkjjnodkjlibipgeeafig"), "{e}");
+        assert!(!log.exists(), "Playwright MCP wasn't started");
+    }
+
+    #[test]
+    fn the_extension_setting_defaults_to_the_store_copy() {
+        let id = |set: Option<&str>| {
+            Playwright { extension: set.map(Into::into), ..Default::default() }
+                .resolved(Path::new("/h"))
+                .extension
+                .unwrap()
+        };
+        assert_eq!(id(None), fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID);
+        assert_eq!(id(Some(" mmlmfjhmonkocbjadbfplnigmagldckm\n")), fleetlayer_protocol::local::CHROME_EXTENSION_ID);
+        assert_eq!(id(Some("not an id")), fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID);
     }
 }
