@@ -241,16 +241,31 @@ pub async fn read(pw: &Playwright, profile: &str, domains: &[String]) -> Result<
 }
 
 /// The bridge's settings it mustn't take from the node's environment: they belong to the shared browser tool's own
-/// connections (its focus key, its files, its refused pages).
-const NOT_OURS: [&str; 7] = [
+/// connections (its focus key, its files, its refused pages, how it treats tabs and password managers).
+const NOT_OURS: [&str; 9] = [
     "FLEETLAYER_BROWSER_FOCUS_KEY",
     "FLEETLAYER_BROWSER_BRIDGE_READY",
     "FLEETLAYER_BROWSER_BRIDGE_EVENTS",
     "FLEETLAYER_BROWSER_BRIDGE_VIEW",
     "FLEETLAYER_BROWSER_SESSION",
     "FLEETLAYER_BROWSER_REFUSED_ORIGINS",
-    "FLEETLAYER_BROWSER_CLOSE_IDLE",
+    "FLEETLAYER_BROWSER_CLOSE_IDLE_TABS",
+    "FLEETLAYER_BROWSER_HIDE_PASSWORD_MANAGERS",
+    "FLEETLAYER_BROWSER_FILL",
 ];
+
+/// Whether `path` is a program this user may run: the opener runs the bridge only then.
+fn runnable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
+}
 
 /// How Playwright MCP opens its connect page. With the node's bridge, through Fleetlayer's Chrome opener, which runs
 /// the bridge, which sends the page to Fleetlayer for Chrome's ID. Without it, only when the extension is the one
@@ -259,7 +274,7 @@ fn launch(pw: &Playwright, cmd: &mut tokio::process::Command) -> Result<(), Stri
     let extension = pw.extension.as_deref().unwrap_or(fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID);
     let opener = pw.opener.as_deref();
     let is_opener = |p: &Path| opener.is_some_and(|o| o == p);
-    match (pw.bridge.as_deref().filter(|b| b.is_file()), opener) {
+    match (pw.bridge.as_deref().filter(|b| runnable(b)), opener) {
         (Some(bridge), Some(opener)) => {
             fleetlayer_protocol::local::ensure_open_chrome(opener)
                 .map_err(|e| format!("writing Fleetlayer's Chrome opener {}: {e}", opener.display()))?;
@@ -403,6 +418,10 @@ mod tests {
         let (pw, log) = fake(d.path());
         let bridge = d.path().join("fleetlayer-node");
         std::fs::write(&bridge, "").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bridge, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let pw = Playwright { bridge: Some(bridge.clone()), ..pw }.resolved(d.path());
         let pw = Playwright { opener: Some(d.path().join("state/open-chrome")), ..pw };
         read(&pw, "Default", &["x.com".into()]).await.unwrap();
@@ -425,7 +444,10 @@ mod tests {
     async fn without_the_bridge_a_read_for_the_store_extension_opens_nothing() {
         let d = tempfile::tempdir().unwrap();
         let (pw, log) = fake(d.path());
-        let pw = Playwright { bridge: Some(d.path().join("missing")), ..pw };
+        // A file the opener can't run counts as no bridge.
+        let plain = d.path().join("fleetlayer-node");
+        std::fs::write(&plain, "").unwrap();
+        let pw = Playwright { bridge: Some(plain), ..pw };
         let e = read(&pw, "Default", &["x.com".into()]).await.unwrap_err();
         assert!(e.contains("browser bridge isn't at") && e.contains("lamdjhdobhfnkjjnodkjlibipgeeafig"), "{e}");
         assert!(!log.exists(), "Playwright MCP wasn't started");
