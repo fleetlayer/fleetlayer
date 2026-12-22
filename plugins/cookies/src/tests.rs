@@ -265,3 +265,27 @@ fn cookies_that_reach_the_fleets_own_services_are_never_sent() {
     assert!(fleet_filter(cookies, None, false).is_err(), "unknown hosts: nothing sent");
     assert!(covers(".example.com", "a.b.example.com") && !covers("example.com", "badexample.com"));
 }
+
+/// sc-13382: a read that always fails (Chrome never connects) is tried at most once per backoff step, each of which can
+/// open a tab in the person's Chrome; a new request from the target tries again at once.
+#[test]
+fn a_failing_browser_read_backs_off() {
+    let start: Timestamp = "2026-12-22T05:00:00Z".parse().unwrap();
+    let mut retry: Option<Retry> = None;
+    let mut reads = vec![];
+    // The share's loop comes round every minute, for six hours.
+    for minute in 0..360 {
+        let now = start + jiff::SignedDuration::from_mins(minute);
+        if retry.as_ref().is_some_and(|r| r.holds(now, None)) {
+            continue;
+        }
+        reads.push(minute);
+        retry = Some(Retry::after(retry.as_ref(), now, None, "timed out".into()));
+    }
+    assert_eq!(reads, [0, 5, 20, 80, 140, 200, 260, 320]);
+    // A newer request reads now; the same one waits.
+    let r = retry.unwrap();
+    let now = start + jiff::SignedDuration::from_mins(321);
+    assert!(r.holds(now, None));
+    assert!(!r.holds(now, Some(now)));
+}

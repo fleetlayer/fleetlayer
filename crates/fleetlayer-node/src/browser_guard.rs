@@ -107,10 +107,10 @@ const REFUSED_OFF_WEB: &[&str] = &[
 
 /// Fleetlayer for Chrome's extension ID, fixed by the `key` in `apps/chrome/manifest.json`: the extension whose own
 /// pages hold the debugger (sc-12017).
-pub const EXTENSION_ID: &str = "mmlmfjhmonkocbjadbfplnigmagldckm";
+pub const EXTENSION_ID: &str = fleetlayer_protocol::local::CHROME_EXTENSION_ID;
 /// The Chrome Web Store's build of Fleetlayer for Chrome, which has an ID of its own (sc-12065): its pages hold the
 /// debugger too.
-pub const STORE_EXTENSION_ID: &str = "lamdjhdobhfnkjjnodkjlibipgeeafig";
+pub const STORE_EXTENSION_ID: &str = fleetlayer_protocol::local::CHROME_STORE_EXTENSION_ID;
 
 /// A URL as Chrome reads it: tabs and line breaks anywhere dropped, control characters and spaces at either end trimmed.
 fn as_chrome_reads(url: &str) -> String {

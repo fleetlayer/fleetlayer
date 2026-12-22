@@ -19,8 +19,8 @@ looks: a `cookies.txt`, a JSON file, or an env file such as `AUTH_TOKEN=…` and
 
 A share's `source:` says how the plugin gets them:
 
-- **`browser`, the default on macOS:** it asks your running, signed-in Chrome itself, through the Playwright MCP
-  extension that [your shared browser](../guides/browser.md) already uses. It needs no Keychain item and no privacy
+- **`browser`, the default on macOS:** it asks your running, signed-in Chrome itself, through
+  [Fleetlayer for Chrome](../chrome.md), the extension [your shared browser](../guides/browser.md) already uses. It needs no Keychain item and no privacy
   grant. It reads only when a target needs fresh cookies: its first delivery, when a target asks
   (`fleetlayer-cookies request`), or every `refresh_days`. **Each read waits for your approval**, which says which
   cookies, which sites, which target and why. It returns only the cookies you name.
@@ -43,9 +43,12 @@ You can still choose `source: file` on a Mac if you want it, and give those two 
    nothing if you refuse.
 3. Once you approve, it starts its own Playwright MCP with the `storage` capability and calls `browser_cookie_list`
    for each domain. That opens one blank tab in a tab group named "fleetlayer cookies", which it closes, then it stops
-   the process. Every cookie of the listed domains reaches the plugin's process on your machine, which keeps only the
+   the process. Like the shared browser's, its connect page goes through the node's browser bridge to Fleetlayer for
+   Chrome. Every cookie of the listed domains reaches the plugin's process on your machine, which keeps only the
    named ones. Only those leave the machine, encrypted end to end to the target.
-4. The delivery is an ordinary sync of `cookies/<set>`: approved once per target, then checked and audited each time.
+4. A read that fails (Chrome closed, the extension off) can leave a tab in Chrome, so the next try waits: 5 minutes,
+   then 15, then an hour, and hourly after that. A new request from the target tries again at once.
+5. The delivery is an ordinary sync of `cookies/<set>`: approved once per target, then checked and audited each time.
 
 **Keep that ask in your own policy.** A fleet that turns approvals off (`ask: []`, or asks only for some things) drops
 Fleetlayer's default rule too. If you still want to approve each browser read, list it:
@@ -109,7 +112,7 @@ plugins:
 | `to` | | The nodes to send to |
 | `source` | `browser` on macOS, `file` elsewhere | Where the cookies come from (above) |
 | `refresh_days` | 14 | `browser`: read again after this long unasked (each read approved) |
-| `playwright` | the [browser guide](../guides/browser.md)'s install | `browser`: `{node, cli, token_file, chrome}`, how to start Playwright MCP (0.0.86 or later). Defaults: `/opt/homebrew/bin/node` if it exists, else `node` on the `PATH`; `~/.local/share/browser-mcp/node_modules/@playwright/mcp/cli.js`; `~/.config/fleetlayer/browser-token` (or `~/.config/browser-mcp/extension-token` when only that one is there); on macOS Fleetlayer's Chrome opener (`~/.local/state/fleetlayer/open-chrome`, written when missing: it hands the connect page to the Chrome that's running, so macOS doesn't ask about access to other apps' data at every read; it opens in Chrome's last-used profile, so name Chrome's own binary as `chrome` to read another profile, with that question each time), none elsewhere |
+| `playwright` | the [browser guide](../guides/browser.md)'s install | `browser`: `{node, cli, token_file, chrome, extension, bridge}`, how to start Playwright MCP (0.0.86 or later). Defaults: `/opt/homebrew/bin/node` if it exists, else `node` on the `PATH`; `~/.local/share/browser-mcp/node_modules/@playwright/mcp/cli.js`; `~/.config/fleetlayer/browser-token` (or `~/.config/browser-mcp/extension-token` when only that one is there); on macOS Fleetlayer's Chrome opener (`~/.local/state/fleetlayer/open-chrome`, written when missing: it hands the connect page to the Chrome that's running, so macOS doesn't ask about access to other apps' data at every read; it opens in Chrome's last-used profile, so name Chrome's own binary as `chrome` to read another profile, with that question each time), none elsewhere; `extension`, Fleetlayer for Chrome's ID (the Chrome Web Store's copy by default; for a copy loaded from a folder, the ID on its card in `chrome://extensions`); `bridge`, the node's binary (the `fleetlayer-node` next to the plugin) |
 | `browser` | `chrome` | `file`: `chrome`, `chromium`, `brave` or `edge` (`browser` reads Chrome) |
 | `profile` | `Default` | The browser profile's folder name (`Profile 1`, …), as `chrome://version` shows it |
 | `user_data_dir` | the browser's usual one | The browser's user data folder |
@@ -202,7 +205,7 @@ was offline gets the latest version when it's back, while the source is online.
 
 The plugin reports whether it does its job (`fleetlayer status`, the `plugin.status` reading, the node's heartbeat):
 
-- **Source:** it can't read the browser (Chrome not running or the extension missing for `browser`; the Keychain
+- **Source:** it can't read the browser (Chrome not running or Fleetlayer for Chrome missing for `browser`, with the time of the next try; the Keychain
   refused, macOS blocking the cookie file or no cookie database for `file`), or a required cookie is missing or
   expired, which usually means you've signed out of the site. The message says what to do. A browser read waiting for
   your approval isn't a problem: the reading shows it (`waitingFor`).
