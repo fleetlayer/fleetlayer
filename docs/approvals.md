@@ -138,7 +138,13 @@ your passkey, Touch ID and Face ID:
    to: "channel:access"}]`.
 
 The plugin hears each new request and starts the app with only its ID. When you answer somewhere else, it closes the
-window. `fleetlayer status` shows a problem when the app isn't installed or the plugin can't hear requests.
+window. If the window doesn't open, the plugin tries again after 3 seconds, then after 10 and 30 seconds, 2 minutes and
+every 5 minutes. This happens just after an install or a restart, when macOS isn't ready to start the app. A restart
+of the node shows again every request still waiting, including the ones that arrived while the node was down. A
+request whose window you close keeps waiting on your other devices and isn't shown again.
+
+`fleetlayer status` shows a problem when the app isn't installed, the plugin can't hear requests, or a request's
+window has failed to open three times. Such a request is still on Needs you and the phone.
 
 ### Setting it up on a phone
 
