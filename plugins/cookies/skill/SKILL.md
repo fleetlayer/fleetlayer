@@ -41,8 +41,8 @@ machine, and your reason. Tell them you asked and why; the files are rewritten o
 `fleetlayer readings cookies.receive`: `appliedAt` moves on). Ask once, not in a loop. If they refuse, don't ask again
 for the same reason.
 
-On the machine with the browser, the `cookies.share` reading's problem may say Chrome isn't running or its Playwright
-extension is missing, or with the file source that macOS blocked the Keychain or the cookie file. Only the person can
+On the machine with the browser, the `cookies.share` reading's problem may say Chrome isn't running or Fleetlayer for
+Chrome is missing (it says when it tries again), or with the file source that macOS blocked the Keychain or the cookie file. Only the person can
 fix those. Never suggest Full Disk Access for the node or a terminal: the browser source needs no such grant.
 
 ## Asking for a site's cookies

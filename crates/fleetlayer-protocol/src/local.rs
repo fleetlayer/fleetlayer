@@ -90,6 +90,13 @@ pub fn write_atomic(path: &Path, text: &str, default_mode: u32) -> std::io::Resu
     std::fs::rename(&tmp, path)
 }
 
+/// Fleetlayer for Chrome's ID when loaded from a folder, fixed by the `key` in `apps/chrome/manifest.json`. It's also
+/// the ID Playwright MCP's own connect page names.
+pub const CHROME_EXTENSION_ID: &str = "mmlmfjhmonkocbjadbfplnigmagldckm";
+/// Fleetlayer for Chrome from the Chrome Web Store (sc-12065): the copy people install, and the one Fleetlayer connects
+/// to unless `FLEETLAYER_CHROME_EXTENSION` names another.
+pub const CHROME_STORE_EXTENSION_ID: &str = "lamdjhdobhfnkjjnodkjlibipgeeafig";
+
 /// Where Fleetlayer's Chrome opener lives: `~/.local/state/fleetlayer/open-chrome`.
 pub fn open_chrome_path(home: &Path) -> PathBuf {
     home.join(".local/state/fleetlayer/open-chrome")

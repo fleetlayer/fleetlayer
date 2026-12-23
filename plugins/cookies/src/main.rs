@@ -850,6 +850,42 @@ struct Delivered {
     answered: Option<Timestamp>,
 }
 
+/// A target's reads from Chrome that failed in a row: each failed read can leave a tab in the person's Chrome, so the
+/// next waits longer (sc-13382).
+#[derive(Debug, Clone)]
+struct Retry {
+    failures: u32,
+    /// No read before this.
+    at: Timestamp,
+    /// The target's request the failed read was for: a newer one reads at once.
+    asked: Option<Timestamp>,
+    /// What went wrong, kept in the share's problem while it waits.
+    error: String,
+}
+
+/// How long after `failures` failed reads in a row to try again: 5 minutes, 15, an hour, then hourly.
+fn retry_after(failures: u32) -> Duration {
+    Duration::from_secs(match failures {
+        0 => 0,
+        1 => 5 * 60,
+        2 => 15 * 60,
+        _ => 60 * 60,
+    })
+}
+
+impl Retry {
+    fn after(prev: Option<&Retry>, now: Timestamp, asked: Option<Timestamp>, error: String) -> Retry {
+        let failures = prev.map_or(0, |r| r.failures) + 1;
+        let wait = jiff::SignedDuration::try_from(retry_after(failures)).unwrap_or_default();
+        Retry { failures, at: now + wait, asked, error }
+    }
+
+    /// Whether to wait instead of reading now.
+    fn holds(&self, now: Timestamp, asked: Option<Timestamp>) -> bool {
+        now < self.at && asked == self.asked
+    }
+}
+
 /// Why a `browser` share should read for `target` now, if it should.
 fn due(d: &Delivered, wanted: Option<&(Timestamp, String)>, refresh_days: u64, now: Timestamp) -> Option<String> {
     if let Some((at, why)) = wanted
@@ -912,6 +948,8 @@ async fn browser_loop(plugin: Arc<Plugin>, s: Share, peer: Peer) {
         std::fs::read(&state_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let required: BTreeSet<String> = s.require.clone().unwrap_or_else(|| s.names.clone()).into_iter().collect();
     let mut waiting: BTreeMap<String, String> = BTreeMap::new();
+    let mut retries: BTreeMap<String, Retry> = BTreeMap::new();
+    let mut said: Option<String> = None;
     tokio::time::sleep(Duration::from_secs(5)).await;
     while !peer.is_closed() {
         let now = Timestamp::now();
@@ -921,8 +959,15 @@ async fn browser_loop(plugin: Arc<Plugin>, s: Share, peer: Peer) {
             let wanted = plugin.wanted.lock().await.get(&(target.clone(), s.set.clone())).cloned();
             let Some(reason) = due(&d, wanted.as_ref(), s.refresh_days, now) else {
                 waiting.remove(target);
+                retries.remove(target);
                 continue;
             };
+            let asked = wanted.as_ref().map(|w| w.0);
+            if let Some(r) = retries.get(target).filter(|r| r.holds(now, asked)) {
+                waiting.insert(target.clone(), format!("another read from Chrome at {}", r.at));
+                problem = Some(r.error.clone());
+                continue;
+            }
             let why = plain_line(&format!(
                 "read {} for {} from Chrome on {} and send them to {target}, for {reason}",
                 s.names.join(", "),
@@ -954,9 +999,19 @@ async fn browser_loop(plugin: Arc<Plugin>, s: Share, peer: Peer) {
             waiting.remove(target);
             let read = browser::read(&s.playwright, &s.profile, &s.domains).await;
             let mut cookies = match read {
-                Ok(c) => c,
+                Ok(c) => {
+                    retries.remove(target);
+                    c
+                }
                 Err(e) => {
-                    problem = Some(format!("cookies {}: reading Chrome: {e}", s.set));
+                    let r = Retry::after(retries.get(target), Timestamp::now(), asked, String::new());
+                    let error = format!(
+                        "cookies {}: reading Chrome through Fleetlayer for Chrome: {e}; trying again at {}",
+                        s.set, r.at
+                    );
+                    waiting.insert(target.clone(), format!("another read from Chrome at {}", r.at));
+                    problem = Some(error.clone());
+                    retries.insert(target.clone(), Retry { error, ..r });
                     continue;
                 }
             };
@@ -1020,9 +1075,11 @@ async fn browser_loop(plugin: Arc<Plugin>, s: Share, peer: Peer) {
         if let Err(e) = write::atomic(&state_path, &serde_json::to_string_pretty(&state).unwrap_or_default()) {
             tracing::warn!("saving {}: {e}", state_path.display());
         }
-        if let Some(p) = &problem {
+        // Logged once, not every round it lasts.
+        if let Some(p) = problem.as_ref().filter(|p| said.as_ref() != Some(*p)) {
             tracing::warn!("{p}");
         }
+        said.clone_from(&problem);
         let targets: BTreeMap<&String, Value> =
             s.to.iter()
                 .map(|t| {

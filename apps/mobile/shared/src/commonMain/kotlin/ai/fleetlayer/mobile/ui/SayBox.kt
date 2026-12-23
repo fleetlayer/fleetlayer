@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.dp
 internal fun SayBox(address: String, modifier: Modifier = Modifier) {
     val model = LocalModel.current
     val chats = model.chats ?: return
-    val session = model.fleet.sessions.firstOrNull { it.address == address } ?: return
+    val session = model.fleet.session(address) ?: return
     var text by rememberSaveable(address) { mutableStateOf("") }
     var sending by remember(address) { mutableStateOf<String?>(null) }
     var went by remember(address) { mutableStateOf(false) }
