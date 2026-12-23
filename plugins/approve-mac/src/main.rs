@@ -239,6 +239,16 @@ impl Wants {
 struct Window {
     child: tokio::process::Child,
     started: Instant,
+    /// Started through `open`, whose own errors come on its stderr.
+    bundle: bool,
+}
+
+/// Whether a window that ended never opened: `open` itself failed (it says why on its stderr, as with
+/// `GetProcessPID() returned -600`), soon after it started. Every other end is the app's own: the person closed the
+/// window (1), the request was answered or isn't pending (3) or wasn't found (5), and none of them is tried again. The
+/// app's own output never reaches `open`'s stderr, and a bare executable's exits are always its own.
+fn launch_failed(bundle: bool, status: std::process::ExitStatus, stderr: &str, lived: Duration) -> bool {
+    bundle && !status.success() && !stderr.trim().is_empty() && lived < LAUNCH_GRACE
 }
 
 struct Inner {
@@ -252,16 +262,27 @@ struct State {
     file: Option<PathBuf>,
     inner: Mutex<Inner>,
     problem: Mutex<Option<String>>,
+    /// Launch Services' `open` (another program in tests).
+    opener: PathBuf,
+    /// The Unix user whose windows count when checking for one still up after a restart.
+    user: Option<String>,
 }
 
 impl State {
-    fn new(cfg: Config, file: Option<PathBuf>) -> State {
+    fn new(cfg: Config, file: Option<PathBuf>, user: Option<String>) -> State {
         let saved = file.as_deref().and_then(read_saved).unwrap_or(Value::Null);
         let wants = Wants::load(&saved, unix_now(), Instant::now());
         if !wants.0.is_empty() {
             tracing::info!(count = wants.0.len(), "showing again the requests still wanted before the restart");
         }
-        State { cfg, file, inner: Mutex::new(Inner { open: HashMap::new(), wants }), problem: Mutex::new(None) }
+        State {
+            cfg,
+            file,
+            inner: Mutex::new(Inner { open: HashMap::new(), wants }),
+            problem: Mutex::new(None),
+            opener: PathBuf::from("/usr/bin/open"),
+            user,
+        }
     }
 
     async fn show(&self, id: String) {
@@ -292,40 +313,53 @@ impl State {
         let now = Instant::now();
         let mut inner = self.inner.lock().await;
         let mut changed = inner.wants.expire(unix_now());
-        let ended: Vec<(String, Option<std::process::ExitStatus>, Instant)> = inner
+        let ended: Vec<String> = inner
             .open
             .iter_mut()
-            .filter_map(|(id, w)| match w.child.try_wait() {
-                Ok(None) => None,
-                Ok(Some(status)) => Some((id.clone(), Some(status), w.started)),
-                Err(_) => Some((id.clone(), None, w.started)),
-            })
+            .filter_map(|(id, w)| (!matches!(w.child.try_wait(), Ok(None))).then(|| id.clone()))
             .collect();
-        for (id, status, started) in ended {
-            inner.open.remove(&id);
+        for id in ended {
+            let Some(mut w) = inner.open.remove(&id) else { continue };
+            let status = w.child.try_wait().ok().flatten();
+            let mut stderr = String::new();
+            if let Some(pipe) = w.child.stderr.take() {
+                use tokio::io::AsyncReadExt;
+                let _ = pipe.take(4096).read_to_string(&mut stderr).await;
+            }
+            let stderr = stderr.trim();
             match status {
-                Some(s) if !s.success() && now.duration_since(started) < LAUNCH_GRACE => {
-                    let error = format!("the window didn't open: {} {s}", self.launcher());
+                Some(s) if launch_failed(w.bundle, s, stderr, now.duration_since(w.started)) => {
+                    let error = format!("the window didn't open: open {s}: {stderr}");
                     tracing::warn!(id, "{error}; trying again");
                     inner.wants.failed(&id, now, error);
                 }
                 // Answered, closed by the person, or no longer pending: done with it.
-                _ => changed |= inner.wants.remove(&id),
+                _ => {
+                    if !stderr.is_empty() {
+                        tracing::info!(id, "open: {stderr}");
+                    }
+                    changed |= inner.wants.remove(&id);
+                }
             }
         }
         let room = MAX_OPEN.saturating_sub(inner.open.len());
         let due = inner.wants.due(now, |id| inner.open.contains_key(id), room);
         for id in due {
             let restored = inner.wants.0.get_mut(&id).is_some_and(|w| std::mem::take(&mut w.restored));
-            if restored && showing(&id).await {
+            if restored && showing(&id, self.user.as_deref()).await {
                 tracing::info!(id, "already showing from before the restart");
                 changed |= inner.wants.remove(&id);
                 continue;
             }
-            match launch(&self.cfg.app, &id).kill_on_drop(true).spawn() {
+            let bundle = bundle(&self.cfg.app).is_some();
+            let mut cmd = launch(&self.cfg.app, &id, &self.opener);
+            if bundle {
+                cmd.stderr(std::process::Stdio::piped());
+            }
+            match cmd.kill_on_drop(true).spawn() {
                 Ok(child) => {
                     tracing::info!(id, "showing a request");
-                    inner.open.insert(id, Window { child, started: now });
+                    inner.open.insert(id, Window { child, started: now, bundle });
                     *self.problem.lock().await = None;
                 }
                 Err(e) => {
@@ -344,10 +378,6 @@ impl State {
         }
     }
 
-    fn launcher(&self) -> &'static str {
-        if self.cfg.app.ancestors().any(|a| a.extension().is_some_and(|e| e == "app")) { "open" } else { "the app" }
-    }
-
     fn save(&self, wants: &Wants) {
         let Some(file) = &self.file else { return };
         let write = || -> std::io::Result<()> {
@@ -364,15 +394,24 @@ impl State {
     }
 }
 
-/// Whether a window for `id` is up already: a copy of the app started with `--approval <id>`.
-async fn showing(id: &str) -> bool {
-    let found = tokio::process::Command::new("pgrep")
+/// Whether a window for `id` is up already: a copy of the app, run by `user`, started with `--approval <id>`.
+async fn showing(id: &str, user: Option<&str>) -> bool {
+    let mut pgrep = tokio::process::Command::new("pgrep");
+    if let Some(user) = user.filter(|u| !u.is_empty()) {
+        pgrep.args(["-U", user]);
+    }
+    let found = pgrep
         .args(["-f", "--", &format!("--approval {id}$")])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status()
         .await;
     found.is_ok_and(|s| s.success())
+}
+
+/// The `.app` bundle the app is in, if it's in one.
+fn bundle(app: &Path) -> Option<&Path> {
+    app.ancestors().find(|a| a.extension().is_some_and(|e| e == "app"))
 }
 
 fn read_saved(file: &Path) -> Option<Value> {
@@ -385,10 +424,10 @@ fn read_saved(file: &Path) -> Option<Value> {
 /// request its own copy and `-W` keeps `open` running until that copy quits, so the open windows can still be counted.
 /// Killing `open` doesn't quit the app; it closes its own window within two seconds of the request being answered
 /// elsewhere. A bare executable (a development build) is started directly.
-fn launch(app: &std::path::Path, id: &str) -> tokio::process::Command {
-    match app.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")) {
+fn launch(app: &Path, id: &str, opener: &Path) -> tokio::process::Command {
+    match bundle(app) {
         Some(bundle) => {
-            let mut c = tokio::process::Command::new("/usr/bin/open");
+            let mut c = tokio::process::Command::new(opener);
             c.arg("-n").arg("-W").arg("-a").arg(bundle).args(["--args", "--approval", id]);
             c
         }
@@ -418,7 +457,7 @@ impl Handler for Plugin {
                         .map_err(|e| RpcError::refused(format!("fleetlayer-approve-mac config: {e}")))?
                 };
                 let file = Some(PathBuf::from(&node.home).join(".local/state/fleetlayer/approve-mac/requests.json"));
-                let state = Arc::new(State::new(cfg, file));
+                let state = Arc::new(State::new(cfg, file, Some(node.user.clone())));
                 if self.0.lock().await.replace(state.clone()).is_none() {
                     tokio::spawn(subscribe(state.clone(), peer.clone()));
                     tokio::spawn(status(state.clone(), peer.clone()));
@@ -574,11 +613,11 @@ mod tests {
             v
         };
         assert_eq!(
-            args(&launch(&default_app(), "ap_1")),
+            args(&launch(&default_app(), "ap_1", Path::new("/usr/bin/open"))),
             ["/usr/bin/open", "-n", "-W", "-a", "/Applications/Fleetlayer Approve.app", "--args", "--approval", "ap_1"]
         );
         assert_eq!(
-            args(&launch(std::path::Path::new("/tmp/build/fleetlayer-approve"), "ap_2")),
+            args(&launch(Path::new("/tmp/build/fleetlayer-approve"), "ap_2", Path::new("/usr/bin/open"))),
             ["/tmp/build/fleetlayer-approve", "--approval", "ap_2"]
         );
     }
@@ -658,72 +697,133 @@ mod tests {
         dir
     }
 
-    /// The first window fails at once (as `open` does with -600 just after an install), the next one opens; a restart
-    /// shows a request that was still wanted, and an answer anywhere forgets it.
+    #[test]
+    fn only_a_failure_of_open_itself_is_tried_again() {
+        use std::os::unix::process::ExitStatusExt;
+        let exit = |code: i32| std::process::ExitStatus::from_raw(code << 8);
+        let soon = Duration::from_secs(1);
+        let e600 = "Unable to block on application (GetProcessPID() returned -600)";
+        assert!(launch_failed(true, exit(1), e600, soon));
+        assert!(!launch_failed(true, exit(1), "", soon), "a window the person closed at once");
+        assert!(!launch_failed(true, exit(3), "", soon), "answered elsewhere, if open passes the app's code on");
+        assert!(!launch_failed(true, exit(1), e600, LAUNCH_GRACE), "ended long after it opened");
+        assert!(!launch_failed(true, exit(0), "", soon));
+        for code in [1, 3, 5] {
+            assert!(!launch_failed(false, exit(code), "", soon), "the app's own exit {code}");
+        }
+    }
+
+    fn script(path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// Waits (in real time: the clock is paused) until `tries` has `n` lines.
+    fn ran(tries: &Path, n: usize) {
+        for _ in 0..250 {
+            if std::fs::read_to_string(tries).map(|t| t.lines().count()).unwrap_or(0) >= n {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("it didn't run {n} times");
+    }
+
+    /// The first `open` fails at once with -600 (as just after an install), the next one opens; a restart with the
+    /// window still up doesn't open a second, one without (a reboot) shows the request again, and an answer forgets it.
     #[tokio::test(start_paused = true)]
     async fn a_request_whose_first_window_fails_is_still_shown() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = scratch("retry");
-        let app = dir.join("fleetlayer-approve");
         let tries = dir.join("tries");
-        std::fs::write(
-            &app,
-            format!(
-                "#!/bin/sh\necho \"$2\" >> '{}'\n[ \"$(wc -l < '{}')\" -gt 1 ] || exit 1\nsleep 30\n",
-                tries.display(),
-                tries.display()
+        let opener = dir.join("open");
+        script(
+            &opener,
+            &format!(
+                "echo \"$*\" >> '{t}'\nif [ \"$(wc -l < '{t}')\" -lt 2 ]; then\n  echo 'Unable to block on application \
+                 (GetProcessPID() returned -600)' >&2\n  exit 1\nfi\nsleep 30 </dev/null >/dev/null 2>&1",
+                t = tries.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&app, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let file = dir.join("requests.json");
-        let cfg = Config { patterns: every(), app: app.clone() };
-        let state = State::new(cfg.clone(), Some(file.clone()));
-        let ran = |n: usize| {
-            for _ in 0..200 {
-                if std::fs::read_to_string(&tries).map(|t| t.lines().count()).unwrap_or(0) >= n {
-                    return;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            panic!("the app didn't run {n} times");
+        let cfg = Config { patterns: every(), app: dir.join("Fake.app/Contents/MacOS/fleetlayer-approve") };
+        let start = |cfg: Config| {
+            let mut s = State::new(cfg, Some(file.clone()), None);
+            s.opener = opener.clone();
+            s
         };
-        state.show("ap_1".into()).await;
-        ran(1);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        let state = start(cfg.clone());
+        state.show("ap_retry1".into()).await;
+        ran(&tries, 1);
         state.tick().await;
         {
             let inner = state.inner.lock().await;
             assert!(inner.open.is_empty(), "the failed window is noticed");
-            assert_eq!(inner.wants.0["ap_1"].failures, 1, "and kept for another try");
+            let w = &inner.wants.0["ap_retry1"];
+            assert_eq!(w.failures, 1, "and kept for another try");
+            assert!(w.error.as_deref().is_some_and(|e| e.contains("-600")), "{:?}", w.error);
         }
-        assert_eq!(read_saved(&file), Some(json!({"ap_1": state.inner.lock().await.wants.0["ap_1"].since})));
+        let since = state.inner.lock().await.wants.0["ap_retry1"].since;
+        assert_eq!(read_saved(&file), Some(json!({"ap_retry1": since})));
         tokio::time::advance(Duration::from_secs(3)).await;
         state.tick().await;
-        ran(2);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        ran(&tries, 2);
         state.tick().await;
-        assert!(state.inner.lock().await.open.contains_key("ap_1"), "the second try opens");
+        assert!(state.inner.lock().await.open.contains_key("ap_retry1"), "the second try opens");
+        let line = std::fs::read_to_string(&tries).unwrap();
+        assert!(line.lines().last().unwrap().ends_with("Fake.app --args --approval ap_retry1"), "{line}");
 
         // A restart while the window is still up doesn't open a second one.
-        let restarted = State::new(cfg.clone(), Some(file.clone()));
+        let restarted = start(cfg.clone());
         restarted.tick().await;
         assert!(restarted.inner.lock().await.open.is_empty(), "the window from before is still up");
         assert_eq!(read_saved(&file), Some(json!({})));
-        state.inner.lock().await.wants.add("ap_1", 5, Instant::now());
-        state.save(&state.inner.lock().await.wants);
+        drop(restarted);
 
         // A restart with the window gone (a reboot) shows the request again.
+        state.inner.lock().await.wants.add("ap_retry1", since, Instant::now());
+        state.save(&state.inner.lock().await.wants);
         drop(state);
-        drop(restarted);
         std::thread::sleep(std::time::Duration::from_millis(200));
-        let again = State::new(cfg, Some(file.clone()));
+        let again = start(cfg);
         again.tick().await;
-        ran(3);
-        assert!(again.inner.lock().await.open.contains_key("ap_1"));
-        again.close("ap_1").await;
+        ran(&tries, 3);
+        assert!(again.inner.lock().await.open.contains_key("ap_retry1"));
+        again.close("ap_retry1").await;
         assert!(again.inner.lock().await.open.is_empty());
         assert_eq!(read_saved(&file), Some(json!({})), "an answered request isn't shown again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A window closed at once, and an app that finds the request answered, are done with: never opened again.
+    #[tokio::test(start_paused = true)]
+    async fn the_apps_own_quick_exits_arent_tried_again() {
+        let dir = scratch("own-exits");
+        let tries = dir.join("tries");
+        // Through `open`, closed by the person straight away: `open` says nothing.
+        let opener = dir.join("open");
+        script(&opener, &format!("echo \"$*\" >> '{}'\nexit 1", tries.display()));
+        let bundled = Config { patterns: every(), app: dir.join("Fake.app/Contents/MacOS/fleetlayer-approve") };
+        let mut state = State::new(bundled, None, None);
+        state.opener = opener;
+        state.show("ap_closed".into()).await;
+        ran(&tries, 1);
+        state.tick().await;
+        assert!(state.inner.lock().await.wants.0.is_empty(), "closed: done with it");
+
+        // A development build started directly, which finds the request answered elsewhere (exit 3).
+        let app = dir.join("fleetlayer-approve");
+        script(&app, &format!("echo \"$*\" >> '{}'\nexit 3", tries.display()));
+        let state = State::new(Config { patterns: every(), app }, None, None);
+        state.show("ap_answered".into()).await;
+        ran(&tries, 2);
+        state.tick().await;
+        assert!(state.inner.lock().await.wants.0.is_empty(), "answered: done with it");
+        tokio::time::advance(Duration::from_secs(600)).await;
+        state.tick().await;
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(std::fs::read_to_string(&tries).unwrap().lines().count(), 2, "neither opened again");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
