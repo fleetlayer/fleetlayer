@@ -259,6 +259,23 @@ object Symbols {
         }
     }
 
+    /** Android's back arrow, in Material's top app bar. */
+    val arrowBack = symbol("arrow.back") {
+        stroke(2.2f) {
+            moveTo(19.5f, 12f); lineTo(4.8f, 12f)
+            moveTo(11f, 5.8f); lineTo(4.8f, 12f); lineTo(11f, 18.2f)
+        }
+    }
+
+    /** Android's overflow menu: three dots, one above another. */
+    val moreVertical = symbol("more.vertical") {
+        fill {
+            circle(12f, 5.5f, 1.9f)
+            circle(12f, 12f, 1.9f)
+            circle(12f, 18.5f, 1.9f)
+        }
+    }
+
     /** arrow.up, drawn on the send button's circle. */
     val arrowUp = symbol("arrow.up") {
         stroke(2.3f) {

@@ -46,6 +46,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -353,6 +354,8 @@ private fun Tabs(model: AppModel, start: Start) {
     val insets = WindowInsets.systemBars.asPaddingValues()
     // The bar floats a little lower than the safe area's edge, as the system's does.
     val barBottom = maxOf(insets.calculateBottomPadding() - 13.dp, 12.dp)
+    // What scrolls clears the bar: Android's runs full width over the gesture area, the iPhone's floats above it.
+    val clearance = if (material) MATERIAL_BAR_HEIGHT + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else BAR_HEIGHT + barBottom + 12.dp
     // A conversation takes the whole screen, its message box where the bar would be.
     val showsBar = when (tab) {
         Tab.SESSIONS -> sessions.entries.isEmpty()
@@ -368,7 +371,7 @@ private fun Tabs(model: AppModel, start: Start) {
                 drawLayer(backdrop)
             },
         ) {
-            CompositionLocalProvider(LocalBottomClearance provides BAR_HEIGHT + barBottom + 12.dp) {
+            CompositionLocalProvider(LocalBottomClearance provides clearance) {
                 saved.SaveableStateProvider(tab.number) {
                     when (tab) {
                         Tab.SESSIONS -> NavigationStack(
@@ -423,7 +426,15 @@ private fun Tabs(model: AppModel, start: Start) {
                 }
             }
         }
-        if (showsBar) {
+        if (showsBar && material) {
+            MaterialTabBar(
+                tabs = tabs,
+                chosen = tab,
+                badge = { if (it == Tab.TODO) model.todos?.count ?: 0 else 0 },
+                choose = { chosen = it.number },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        } else if (showsBar) {
             // The system's soft edge: what scrolls under the bar fades into the background around it, so the bar stands
             // clear of it. Drawn over the screen but not into what the bar blurs, so its glass still shows what's under.
             // Solid from the bar's middle down: a row's text never shows beside or below the capsule.

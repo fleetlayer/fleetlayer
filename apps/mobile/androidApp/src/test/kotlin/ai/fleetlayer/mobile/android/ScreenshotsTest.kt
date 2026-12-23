@@ -2,6 +2,12 @@ package ai.fleetlayer.mobile.android
 
 import ai.fleetlayer.mobile.App
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.ComposeContentTestRule
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -64,9 +70,15 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "first-sessions" to Screen(listOf("-demoFleet", "one"), "Your sessions show up here"),
             "first-machines" to Screen(listOf("-demoFleet", "one", "-place.tab", "2"), "laptop"),
             "sessions" to Screen(listOf(), "Saving usage until"),
+            "sessions-large" to Screen(listOf(), "Saving usage until", fontScale = 1.3f),
             // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
             "sessions-icons" to Screen(listOf("-demoIcons"), "Writing the invoice export"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
+            // Older messages under the bar: Android's takes its tint.
+            "conversation-scrolled" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
+                onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeDown() }
+                waitForIdle()
+            },
             // At work: the last run of tool steps opened into its panel, and the working line with its clock.
             "conversation-working" to Screen(listOf("-demoWorking", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
                 onAllNodesWithText("Ran 1 shell command").onLast().performClick()
@@ -127,7 +139,13 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "needs-you-question" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer"),
             "needs-you-question-large" to Screen(listOf("-demoExtras", "-demoPage", "todo:form:server:docs-1:f-1"), "Send answer", fontScale = 1.3f) {
                 // Scrolled to the end: Snooze and Dismiss clear the floating bar at the larger font too.
-                repeat(3) { onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp() } }
+                // A finger's swipe, as Material's bar hears it, in the margin beside the cards: one that starts on a field focuses
+                // it, and one from the bottom edge starts on the tab bar.
+                repeat(4) {
+                    onNode(hasScrollAction() and hasAnyDescendant(hasText("Dismiss"))).performTouchInput {
+                        swipe(Offset(left + 4f, centerY), Offset(left + 4f, top + 4f))
+                    }
+                }
                 waitForIdle()
             },
             // One pick: its choices are buttons, sent on a tap, and no Send answer until there are words (sc-12398).
