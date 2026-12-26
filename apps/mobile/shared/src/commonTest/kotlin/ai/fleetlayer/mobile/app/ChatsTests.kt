@@ -1,6 +1,7 @@
 package ai.fleetlayer.mobile.app
 
 import ai.fleetlayer.mobile.core.APIRequest
+import ai.fleetlayer.mobile.core.QueryItem
 import ai.fleetlayer.mobile.core.AnswerDraft
 import ai.fleetlayer.mobile.core.DisplayClock
 import ai.fleetlayer.mobile.core.SessionForm
@@ -40,6 +41,9 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlin.time.Duration.Companion.minutes
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** The made-up fleet, except that answers to questions don't get there while [cut]. */
 private class CutAnswers(private val inner: Transport) : Transport {
@@ -87,6 +91,47 @@ private class NoSaying(private val inner: Transport) : Transport {
     override suspend fun send(request: APIRequest): TransportResponse {
         if (request.path.endsWith("sessions/say")) throw IllegalStateException("no connection")
         return inner.send(request)
+    }
+}
+
+/**
+ * The made-up fleet, except that `to`'s transcript is [count] messages of 1,000 bytes each, as long as the test makes
+ * it. Like a node, a forward read (`after`) sends at most [forward] messages, and a tail the messages that begin in it.
+ * Every page asked for is kept in [asked].
+ */
+private class LongTranscript(private val inner: Transport, private val to: String) : Transport {
+    var count = 0
+    val forward = 20
+    val asked = mutableListOf<List<QueryItem>>()
+
+    override suspend fun send(request: APIRequest): TransportResponse {
+        val query = request.query.associate { it.name to it.value }
+        if (!request.path.endsWith("sessions/timeline") || query["to"] != to || query["agentId"] != null) return inner.send(request)
+        asked += request.query
+        val size = count * STEP
+        val after = query["after"]?.toLong()
+        val from = after ?: ((size - (query["tail"]?.toLong() ?: (2L shl 20))).coerceAtLeast(0) + STEP - 1) / STEP * STEP
+        val to = if (after != null) minOf(size, after + forward * STEP) else size
+        val items = (from / STEP until to / STEP).map { n ->
+            buildJsonObject {
+                put("id", "${n * STEP}.0")
+                put("kind", "assistant")
+                put("text", "Message $n")
+            }
+        }
+        val page = buildJsonObject {
+            put("sessionId", "long-1")
+            put("epoch", "a")
+            put("size", size)
+            put("offset", from)
+            put("next", to)
+            put("items", JsonArray(items))
+        }
+        return TransportResponse(200, page.toString().encodeToByteArray())
+    }
+
+    companion object {
+        const val STEP = 1000L
     }
 }
 
@@ -255,6 +300,69 @@ class ChatsTests {
         assertSame(first, chats.entries(planning))
         chats.conversation(planning).open = setOf("anything")
         assertTrue(first !== chats.entries(planning))
+    }
+
+    /** The messages held for `session`, by number, oldest first. */
+    private fun Chats.held(session: Session): List<Long> =
+        conversation(session).timeline.items.map { it.id.offset / LongTranscript.STEP }
+
+    @Test
+    fun openingASessionLongAfterLandsOnItsNewestMessagesInOneAsk() = runTest {
+        // Nathan, 22 Dec 2026 (sc-13389): back on the phone after hours on the computer, the conversation crept
+        // forward page after page instead of showing the latest at once.
+        lateinit var long: LongTranscript
+        val model = model(transport = { inner -> LongTranscript(inner, "planning@server").also { long = it } })
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        long.count = 50
+        chats.refresh(planning, newest = true)
+        assertEquals((0L until 50).toList(), chats.held(planning))
+        // Hours of work elsewhere: 5,000 messages, 5 MB.
+        long.count = 5000
+        long.asked.clear()
+        chats.refresh(planning, newest = true)
+        assertEquals(1, long.asked.size, "one ask: ${long.asked}")
+        assertNull(long.asked.single().firstOrNull { it.name == "after" })
+        assertEquals(4999L, chats.held(planning).last())
+        assertTrue(chats.conversation(planning).timeline.hasOlder, "what came between loads on scrolling up")
+        chats.older(planning)
+        assertEquals(4999L, chats.held(planning).last())
+        assertTrue(chats.held(planning).first() < 4904L)
+    }
+
+    @Test
+    fun aFewNewMessagesJoinWhatsHeldOnOpening() = runTest {
+        lateinit var long: LongTranscript
+        val model = model(transport = { inner -> LongTranscript(inner, "planning@server").also { long = it } })
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        long.count = 50
+        chats.refresh(planning, newest = true)
+        long.count = 53
+        chats.refresh(planning, newest = true)
+        assertEquals((0L until 53).toList(), chats.held(planning), "nothing held is dropped when the newest page joins it")
+    }
+
+    @Test
+    fun fallingFarBehindWhileReadingTheNewestSkipsToItButNotWhenScrolledUp() = runTest {
+        lateinit var long: LongTranscript
+        val model = model(transport = { inner -> LongTranscript(inner, "planning@server").also { long = it } })
+        val chats = model.chats()
+        val planning = model.tab("planning")
+        long.count = 50
+        chats.refresh(planning, newest = true)
+        long.count = 5000
+        // Scrolled up: reading on from where it was, a page at a time, keeps what's being read.
+        long.asked.clear()
+        chats.refresh(planning, jump = false)
+        assertEquals(listOf("after"), long.asked.map { q -> q.first { it.name != "to" }.name })
+        assertEquals(0L, chats.held(planning).first())
+        assertEquals(69L, chats.held(planning).last())
+        // At the newest: one page shows how far behind it is, and the next ask is the newest page.
+        long.asked.clear()
+        chats.refresh(planning)
+        assertEquals(2, long.asked.size, "${long.asked}")
+        assertEquals(4999L, chats.held(planning).last())
     }
 
     @Test
