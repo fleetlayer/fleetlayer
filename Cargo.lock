@@ -68,7 +68,7 @@ dependencies = [
  "cookie-factory",
  "hkdf",
  "hmac 0.13.0",
- "hpke 0.15.2",
+ "hpke",
  "i18n-embed",
  "i18n-embed-fl",
  "ml-kem",
@@ -97,7 +97,7 @@ dependencies = [
  "chacha20poly1305",
  "cookie-factory",
  "hkdf",
- "hpke 0.15.2",
+ "hpke",
  "io_tee",
  "nom 8.0.0",
  "rand 0.10.5",
@@ -112,7 +112,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3019c0b8d883a8a17df3129e417ef463c087807d245e8881a31d583dee1c0519"
 dependencies = [
  "cfg-if",
- "getrandom 0.3.4",
  "getrandom 0.4.4",
  "once_cell",
  "serde",
@@ -261,9 +260,9 @@ checksum = "23b62fc65de8e4e7f52534fb52b0f3ed04746ae267519eef2a83941e8085068b"
 
 [[package]]
 name = "arrayvec"
-version = "0.7.8"
+version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 dependencies = [
  "serde",
 ]
@@ -3626,7 +3625,7 @@ version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db3fef046dca3ca91ee1408a8c1b80ab777e80a4d308d1bf4e7adb3fcb047e08"
 dependencies = [
- "arrayvec 0.7.8",
+ "arrayvec 0.7.9",
 ]
 
 [[package]]
@@ -3681,24 +3680,6 @@ dependencies = [
 
 [[package]]
 name = "hpke"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5324110b02044183df000f0bd7d2d7e61f1000631508627e77f63983b6fdffb"
-dependencies = [
- "aead",
- "chacha20poly1305",
- "getrandom 0.4.4",
- "hkdf",
- "hybrid-array",
- "rand_core 0.10.1",
- "sha2 0.11.3",
- "subtle",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "hpke"
 version = "0.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "34d620bb85b79e01a3447fa82ac496a7b8e1c4e63d961c18593f0a80f2f4741b"
@@ -3706,6 +3687,7 @@ dependencies = [
  "aead",
  "chacha20poly1305",
  "curve25519-dalek",
+ "getrandom 0.4.4",
  "hkdf",
  "hybrid-array",
  "ml-kem",
@@ -7612,7 +7594,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",
@@ -8309,12 +8291,12 @@ checksum = "051eb1abcf10076295e815102942cc58f9d5e3b4560e46e53c21e8ff6f3af7b1"
 
 [[package]]
 name = "vodozemac"
-version = "0.11.2"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cafdb6875115a436251b280d741286a9cec7fc4daab0588ea26481dd8e2bab2f"
+checksum = "141746cd3ef502533da3937f1cab5290e88f3c7331d195da8f222ccf5e2dc6ce"
 dependencies = [
  "aes",
- "arrayvec 0.7.8",
+ "arrayvec 0.7.9",
  "base64 0.23.1",
  "base64ct",
  "cbc",
@@ -8325,7 +8307,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hkdf",
  "hmac 0.13.0",
- "hpke 0.14.1",
+ "hpke",
  "matrix-pickle",
  "prost",
  "rand 0.10.5",
@@ -8362,7 +8344,7 @@ version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a5924018406ce0063cd67f8e008104968b74b563ee1b85dde3ed1f7cb87d3dbd"
 dependencies = [
- "arrayvec 0.7.8",
+ "arrayvec 0.7.9",
  "memchr",
 ]
 
