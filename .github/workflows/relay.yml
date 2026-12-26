@@ -90,7 +90,7 @@ jobs:
         env:
           STEPS_BUILD_OUTPUTS_DIGEST: ${{ steps.build.outputs.digest }}
       # Trivy, at mise.toml's version, for scripts/scan-image. No cache: this job publishes.
-      - uses: jdx/mise-action@3277a0f272901982804abc53abd93520db809be4 # v5.4.0
+      - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
         with:
           install_args: aqua:aquasecurity/trivy
           cache: false
