@@ -331,10 +331,14 @@ pub struct State {
     /// Kinds marked down, with who did it and why.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub down: BTreeMap<String, Down>,
-    /// Kinds marked down with `up_when_node_back` whose node has been offline since the mark: the box is off, so
-    /// its node coming online again means someone started it.
+    /// Kinds marked down with `up_when_node_back` whose node has been offline for [`NODE_OFF_FOR`] since the mark:
+    /// the box is off, so its node coming online again means someone started it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub down_quiet: std::collections::BTreeSet<String>,
+    /// Per kind marked down with `up_when_node_back`: since when its node has been offline, until it's been off for
+    /// [`NODE_OFF_FOR`] and the kind joins `down_quiet`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub down_offline_since: BTreeMap<String, Timestamp>,
     /// The last fencing number given ([`Lease::fence`]).
     #[serde(default)]
     pub last_fence: u64,
@@ -446,6 +450,12 @@ pub struct Engine {
 /// lowest member that's down is woken without waiting `overflow_after`. A minute: two or more capacity readings agree,
 /// so a machine flickering between strained and fine doesn't wake a box, yet a waiter pays a minute, not five.
 pub const ROOM_HOLD: SignedDuration = SignedDuration::from_secs(60);
+
+/// How long a down kind's node must stay offline before its coming back marks the kind up (`up_when_node_back`).
+/// A node that drops for a moment while its box is being paused, or a fleet view that misses it for a round, isn't
+/// a box someone started again: on 16 Dec 2026 a pause's brief reconnect marked a build box's kinds up while its
+/// server was being deleted.
+pub const NODE_OFF_FOR: SignedDuration = SignedDuration::from_mins(10);
 
 impl Engine {
     pub fn new(mut state: State, now: Timestamp) -> Engine {
@@ -662,22 +672,30 @@ impl Engine {
         Some((after, !lower_down && up_full))
     }
 
-    /// Kinds marked down with `up_when_node_back` whose node is online again after being offline since the mark:
-    /// marked up here, and returned with their node so the runner can say so. Online is the control plane's word,
-    /// from the node's own connection, so nothing else can claim it. A mark made while the node is online (a
-    /// running box taken out by hand) stays until the node has been offline.
-    pub fn nodes_back(&mut self, settings: &Settings, fleet: &FleetView) -> Vec<(String, String)> {
+    /// Kinds marked down with `up_when_node_back` whose node is online again after being offline for
+    /// [`NODE_OFF_FOR`] since the mark: marked up here, and returned with their node so the runner can say so. Online
+    /// is the control plane's word, from the node's own connection, so nothing else can claim it. A mark made while
+    /// the node is online (a running box taken out by hand) stays until the node has been offline that long; a node
+    /// back sooner starts the wait again.
+    pub fn nodes_back(&mut self, settings: &Settings, fleet: &FleetView, now: Timestamp) -> Vec<(String, String)> {
         let mut back = vec![];
         for k in settings.kinds.values() {
             let (Some(node), true) = (&k.up_when_node_back, self.state.down.contains_key(&k.name)) else {
                 self.state.down_quiet.remove(&k.name);
+                self.state.down_offline_since.remove(&k.name);
                 continue;
             };
             if !fleet.online.contains(node) {
-                self.state.down_quiet.insert(k.name.clone());
-            } else if self.state.down_quiet.remove(&k.name) {
-                self.state.down.remove(&k.name);
-                back.push((k.name.clone(), node.clone()));
+                let since = *self.state.down_offline_since.entry(k.name.clone()).or_insert(now);
+                if now.duration_since(since) >= NODE_OFF_FOR {
+                    self.state.down_quiet.insert(k.name.clone());
+                }
+            } else {
+                self.state.down_offline_since.remove(&k.name);
+                if self.state.down_quiet.remove(&k.name) {
+                    self.state.down.remove(&k.name);
+                    back.push((k.name.clone(), node.clone()));
+                }
             }
         }
         back

@@ -570,9 +570,11 @@ allow:
 
 A box someone starts again without `lease kind up` (another agent resumed it by hand) would stay down, idle, while
 builds queue. When the box runs a Fleetlayer node, name it in `up_when_node_back: <node>` on the kind: once that node
-has been offline since the mark, its coming online again marks the kind up, published as `lease.kind_up` by `leases
-(up_when_node_back)`. Online is the control plane's word, from the node's own connection. A kind marked down while
-its node stays online (a running box taken out by hand) stays down until the node has been offline.
+has been offline for 10 minutes since the mark, its coming online again marks the kind up, published as
+`lease.kind_up` by `leases (up_when_node_back)`. Online is the control plane's word, from the node's own connection.
+A kind marked down while its node stays online (a running box taken out by hand) stays down until the node has been
+offline that long. A node that drops and comes back sooner, as one can while its box is being paused, leaves the kind
+down and starts the 10 minutes again.
 
 There's no automatic down from probing the box's address: a deleted box's address can come back as someone else's
 machine, so a successful connection proves nothing.

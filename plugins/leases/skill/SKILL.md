@@ -158,7 +158,7 @@ fleetlayer lease kind up rented-build
 ```
 
 Starting a paused box someone else owns (to use it yourself) still means marking it up, or builds keep queueing for
-it: a kind with `up_when_node_back` in leases.yaml is marked up for you once the box's node is back online.
+it: a kind with `up_when_node_back` in leases.yaml is marked up for you once the box's node is back online after 10 minutes or more offline.
 
 The access policy decides (write on `service:leases/kind/<kind>`); a refusal names the rule, and waiting for the
 person's approval says so: run it again once they've approved. From a node other than the authority's it needs an
