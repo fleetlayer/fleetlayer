@@ -338,9 +338,12 @@ async function promptAnswered(page, theme, width) {
   await page.unrouteAll({ behavior: "ignoreErrors" });
 }
 
-// A question withdrawn while he types (sc-12196): its card stays with his words, says so, and offers them to the session
-// as a message. The demo can't withdraw, so the next live update leaves the question out, as a withdrawn one would be.
-async function withdrawn(page, theme, width) {
+// A question card that leaves while he types in it, three ways (sc-12196, sc-12965). Withdrawn: it stays with his
+// words, says so, and offers them to the session as a message. Answered elsewhere (on his phone): it says where and
+// shows the answer instead. Replaced by a new version: the new card starts with his words. The demo can do none of
+// these, so the next live update does it to the page: the question left out, an answer in Done naming its card (the
+// answer to this question, in Done's own markup), or the question at its next version.
+async function gone(page, theme, width, how, dir = out) {
   await page.goto(base + "/needs-you?kind=questions&where=anywhere", { waitUntil: "networkidle" });
   const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].map((a) => a.getAttribute("href")));
   let found = false;
@@ -348,31 +351,57 @@ async function withdrawn(page, theme, width) {
     await page.goto(base + href, { waitUntil: "networkidle" });
     if (await page.locator(".todo-item:not([hidden]) .q-form textarea").count()) { found = true; break; }
   }
-  if (!found) throw new Error(`withdrawn, ${theme} ${width}px: no question with a box on /needs-you`);
+  if (!found) throw new Error(`${how}, ${theme} ${width}px: no question with a box on /needs-you`);
   await page.evaluate(() => document.fonts.ready);
+  const words = "Both should say sign-up, with the hyphen: it's the verb on the button and the noun in the docs.";
   const box = page.locator(".todo-item:not([hidden]) .q-form textarea").first();
-  await box.fill("Both should say sign-up, with the hyphen: it's the verb on the button and the noun in the docs.");
-  const form = await page.evaluate(() => document.querySelector(".todo-item:not([hidden]) .q-form").dataset.form.replaceAll("&", "&amp;"));
+  await box.fill(words);
+  const { form, keep, asked, option } = await page.evaluate(() => {
+    const card = document.querySelector(".todo-item:not([hidden]) .q-form");
+    return {
+      form: card.dataset.form.replaceAll("&", "&amp;"),
+      keep: card.dataset.keep.replaceAll("&", "&amp;"),
+      asked: card.querySelector(".prompt-q")?.textContent.trim() || "",
+      option: card.querySelector("input:checked")?.closest("label")?.querySelector(".prompt-label")?.textContent.trim() || "",
+    };
+  });
+  const html = (t) => t.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
   await page.route("**/needs-you?fragment=1*", async (route) => {
     const res = await route.fetch();
     let body = await res.text();
     const at = body.indexOf(`data-form="${form}"`);
-    if (at >= 0) body = body.slice(0, body.lastIndexOf("<section", at)) + body.slice(body.indexOf("</section>", at) + 10);
+    if (how === "replaced") {
+      const v = keep.lastIndexOf("/");
+      body = body.replace(`data-keep="${keep}"`, `data-keep="${keep.slice(0, v)}/${Number(keep.slice(v + 1)) + 1}"`);
+    } else if (at >= 0) {
+      body = body.slice(0, body.lastIndexOf("<section", at)) + body.slice(body.indexOf("</section>", at) + 10);
+    }
+    if (how === "answered") {
+      body += `<div class="todo-item" data-item="done/d_shot" data-done-of="${form}" data-done-note="You answered this from your phone." hidden>`
+        + `<section class="todo-done"><h2>${html(asked)}</h2><div class="todo-done-q"><p>${html(asked)}</p>`
+        + `${option ? `<p class="todo-done-a">${html(option)}</p>` : ""}`
+        + `<blockquote class="todo-done-words">Sign-up everywhere. The docs follow the button.</blockquote></div></section></div>`;
+    }
     await route.fulfill({ response: res, body });
   });
   await box.blur();
   const refreshed = page.waitForResponse((r) => r.url().includes("/needs-you?fragment=1"));
   await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
   await refreshed;
-  const card = page.locator(".q-form.is-withdrawn");
+  const card = page.locator(how === "replaced" ? ".todo-item:not([hidden]) .q-form" : `.q-form.is-${how}`);
   await card.waitFor();
+  if (how === "replaced") {
+    await page.waitForFunction((w) => document.querySelector(".todo-item:not([hidden]) .q-form textarea")?.value === w, words);
+  }
   await quiet(page);
   await page.unroute("**/needs-you?fragment=1*");
   // The three buttons on one row at a phone's width, or Send on a line of its own above the other two.
-  const tops = await card.locator(".q-withdrawn-actions button").evaluateAll((bs) => bs.map((b) => Math.round(b.getBoundingClientRect().top)));
-  if (!(tops.length === 3 && (new Set(tops).size === 1 || (tops[1] === tops[2] && tops[0] < tops[1])))) throw new Error(`withdrawn, ${theme} ${width}px: the buttons break oddly (${tops})`);
+  if (how === "withdrawn") {
+    const tops = await card.locator(".q-withdrawn-actions button").evaluateAll((bs) => bs.map((b) => Math.round(b.getBoundingClientRect().top)));
+    if (!(tops.length === 3 && (new Set(tops).size === 1 || (tops[1] === tops[2] && tops[0] < tops[1])))) throw new Error(`withdrawn, ${theme} ${width}px: the buttons break oddly (${tops})`);
+  }
   await stillBox(page, card);
-  await steadyShot(card, `${out}/needs-you-withdrawn-${theme}-${width}.png`);
+  await steadyShot(card, `${dir}/needs-you-${how}-${theme}-${width}.png`);
   await page.evaluate(() => localStorage.clear());
 }
 
@@ -546,6 +575,10 @@ async function midWidths(browser, theme) {
         caret: "hide",
       });
     }
+    // A question card that left while he typed in it, each way (sc-12965), at this width and in the panel.
+    if (!choosing && mode !== "fleet-capped") {
+      for (const how of ["withdrawn", "answered", "replaced"]) await gone(page, theme, panel ? `${width}-panel` : width, how, `${out}/mid`);
+    }
     await context.close();
   }
 }
@@ -616,7 +649,7 @@ try {
       }
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
       if (!browserKeys && !firstRun) await promptAnswered(page, theme, width);
-      if (!browserKeys && !firstRun) await withdrawn(page, theme, width);
+      if (!browserKeys && !firstRun) for (const how of ["withdrawn", "answered", "replaced"]) await gone(page, theme, width, how);
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);

@@ -238,6 +238,31 @@ fn done_shows_what_was_asked_and_answered() {
     assert!(!o.contains("data-view"), "{o}");
 }
 
+/// A form's answer names the card it answered (sc-12965), so a card that leaves while it's open on this page says it
+/// was answered, and where, rather than withdrawn. An approval's has no card to name.
+#[test]
+fn a_forms_answer_names_its_card() {
+    let row = |item: &str, kind: &str, answer: serde_json::Value, via: &str| {
+        done::parse(&json!([{"id": "d_1", "item": item, "kind": kind, "answer": answer, "askedAt": 1, "doneAt": 2,
+            "via": via, "session": {"node": "w", "sessionId": "a1", "name": "api"}}]))
+        .remove(0)
+    };
+    let q = row("form:w:a1:q_1", "question", json!([{"chosen": [0]}]), "phone");
+    assert_eq!(q.form().as_deref(), Some("w/a1/q_1"));
+    assert_eq!(q.elsewhere(), "You answered this from your phone.");
+    assert_eq!(row("form:w:a1:q_2", "question", json!({"dismissed": true}), "terminal").elsewhere(), "You dismissed this in a terminal.");
+    assert_eq!(row("form:w:a1:q_3", "task", json!([]), "dashboard").elsewhere(), "You marked this done on the dashboard.");
+    assert_eq!(row("ap_1", "approval", json!({"approved": true}), "phone").form(), None);
+    assert_eq!(row("prompt:w:a1", "prompt", json!({}), "phone").form(), None);
+    let none = |_: &str| None;
+    let c = Ctx { can_act: true, csrf: "tok", now: 62_000, stepup: &none, here: "/needs-you" };
+    let o = page(&[], &[], Some(&[q]), None, Filter::default(), Ok(()), &c);
+    assert!(
+        o.contains(r#"<div class="todo-item" data-item="done/d_1" data-done-of="w/a1/q_1" data-done-note="You answered this from your phone." hidden>"#),
+        "{o}"
+    );
+}
+
 /// A linked machine whose questions can't be read gets a quiet line on Needs you, even with nothing waiting; an
 /// offline one doesn't (it's offline, said elsewhere) (sc-12174).
 #[test]

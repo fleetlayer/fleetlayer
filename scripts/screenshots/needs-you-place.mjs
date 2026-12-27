@@ -30,6 +30,8 @@
 // 13. An answer being typed outlives its question (sc-12196: a long answer vanished when its question was withdrawn):
 //     it's kept as a draft and comes back after a reload; withdrawn under him (gone from a live update), the card
 //     stays with his words, says so, comes back after a reload, and sends them to the session as a message.
+// 14. Answered elsewhere, not withdrawn (sc-12965): a card that leaves while he types in it, whose answer is in the Done
+//     list, says where he answered it and shows the answer; what he typed here can be copied, and Close clears it.
 //
 // Exits non-zero on the first thing that isn't so.
 const base = process.argv[2] ?? "http://127.0.0.1:7690";
@@ -477,6 +479,55 @@ await phone.close();
   await w.waitForFunction(() => (document.querySelector(".q-form.is-withdrawn .q-withdrawn-note")?.textContent || "").startsWith("Sent to "));
   check((sent || "").includes(words), `his words went to the session as a message: ${sent}`);
   check(await w.evaluate((f) => localStorage.getItem(`fleetlayer-draft:q:${f}`) === null, form), "and the draft is cleared");
+  await w.close();
+}
+
+// 14. Answered elsewhere while he types here.
+{
+  const w = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: "dark", reducedMotion: "reduce" });
+  w.on("pageerror", (e) => fail(`a script error on the answered page: ${e.message}`));
+  await w.goto(`${base}/needs-you?kind=questions`, { waitUntil: "networkidle" });
+  const href = await w.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].find((r) =>
+    document.querySelector(`.todo-item[data-item="${CSS.escape(new URL(r.href).searchParams.get("item"))}"] .q-form textarea`))?.getAttribute("href"));
+  check(Boolean(href), "a question with a box for his own words");
+  await w.goto(new URL(href, base).href, { waitUntil: "networkidle" });
+  const words = "Typed here before the phone's answer arrived.";
+  await w.locator(".todo-item:not([hidden]) .q-form textarea").first().fill(words);
+  const form = await w.evaluate(() => document.querySelector(".todo-item:not([hidden]) .q-form").dataset.form);
+  const esc = form.replaceAll("&", "&amp;");
+  // The demo's phone answer (Done's "Which region goes first?") stands in for this question's: the next view hasn't
+  // the question, and its Done list names this card.
+  check(await w.locator('.todo-item[data-done-of="workers/a1/q_7k2m"]').count() === 1, "the demo's phone answer names its card");
+  await w.route("**/needs-you?fragment=1*", async (route) => {
+    const res = await route.fetch();
+    let body = await res.text();
+    const at = body.indexOf(`data-form="${esc}"`);
+    if (at >= 0) body = body.slice(0, body.lastIndexOf("<section", at)) + body.slice(body.indexOf("</section>", at) + 10);
+    await route.fulfill({ response: res, body: body.replace('data-done-of="workers/a1/q_7k2m"', `data-done-of="${esc}"`) });
+  });
+  await w.locator(".todo-item:not([hidden]) .q-form textarea").first().blur();
+  const refreshed = w.waitForResponse((r) => r.url().includes("/needs-you?fragment=1"));
+  await w.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await refreshed;
+  const card = w.locator(".q-form.is-answered");
+  await card.waitFor({ timeout: 5000 }).catch(() => fail("the card that left didn't say it was answered"));
+  check(await w.locator(".q-form.is-withdrawn").count() === 0, "it isn't called withdrawn");
+  check(await card.locator(".q-withdrawn-note").innerText() === "You answered this from your phone.", "it says where he answered it");
+  check(await card.locator(".q-withdrawn-note.is-ok").count() === 1, "as good news");
+  check(/roll out to first\?[\s\S]*eu-west[\s\S]*least traffic/.test(await card.locator(".q-answered").innerText()), "with the question, the choice and the words as Done has them");
+  check(await card.locator("form, textarea").count() === 0, "and nothing left to send");
+  check(await w.evaluate((f) => localStorage.getItem(`fleetlayer-draft:q:${f}`) === null, form), "its draft is cleared");
+  await w.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await card.locator("[data-w-copy]").click();
+  check((await w.evaluate(() => navigator.clipboard.readText())).includes(words), "what he typed here can be copied");
+  // It stays through the next view, then Close takes it away.
+  const again = w.waitForResponse((r) => r.url().includes("/needs-you?fragment=1"));
+  await w.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await again;
+  await w.waitForTimeout(300);
+  check(await card.count() === 1, "the answered card stays through the next view");
+  await card.locator("[data-w-discard]").click();
+  check(await card.count() === 0, "Close takes it away");
   await w.close();
 }
 

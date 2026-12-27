@@ -23,6 +23,8 @@ pub struct Done {
     pub id: String,
     /// `question`, `task`, `page`, `approval` or `prompt`.
     pub kind: String,
+    /// The Needs you item it was (`form:<node>:<session>:<form>`, `prompt:<node>:<session>`, `ap_…`).
+    pub item: String,
     pub title: Option<String>,
     /// A form as it was asked, `{from, verb, to, line}` for an approval, or the prompt as shown.
     pub asked: Value,
@@ -52,6 +54,7 @@ pub fn parse(v: &Value) -> Vec<Done> {
             .map(|r| Done {
                 id: s(&r["id"]),
                 kind: s(&r["kind"]),
+                item: s(&r["item"]),
                 title: r["title"].as_str().map(str::to_string),
                 asked: r["asked"].clone(),
                 answer: r["answer"].clone(),
@@ -77,6 +80,32 @@ impl Done {
     /// Its key in the page's address (`?item=done/<id>`).
     pub fn key(&self) -> String {
         format!("done/{}", self.id)
+    }
+
+    /// The question card it answered, as the card names it (`data-form`: `<node>/<session>/<form>`), for a form's row.
+    /// A card that leaves the page while it's open finds its answer by it, to say it was answered rather than
+    /// withdrawn (sc-12965).
+    pub fn form(&self) -> Option<String> {
+        let form = self.item.strip_prefix("form:")?.rsplit(':').next().filter(|f| !f.is_empty())?;
+        Some(format!("{}/{}/{form}", self.node, self.session_id))
+    }
+
+    /// What that card says in place of "withdrew this question": "You answered this from your phone."
+    pub fn elsewhere(&self) -> String {
+        let what = if self.answer["dismissed"] == true {
+            "dismissed this"
+        } else if matches!(self.kind.as_str(), "task" | "page") {
+            "marked this done"
+        } else {
+            "answered this"
+        };
+        let place = match self.via.as_str() {
+            "phone" => " from your phone",
+            "terminal" => " in a terminal",
+            "dashboard" => " on the dashboard",
+            _ => "",
+        };
+        format!("You {what}{place}.")
     }
 
     /// Which of the filter bar's kinds it was.

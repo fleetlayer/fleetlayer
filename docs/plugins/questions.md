@@ -86,7 +86,8 @@ the node's plugin named `questions`, about a session that node has, named as the
   is refused, and the device shows the new one.
 - **Withdrawn.** The agent can withdraw a question it no longer needs (`fleetlayer ask cancel q_3`); it leaves the
   person's screens. One withdrawn while they're typing an answer stays, with their words, and offers to send them to
-  the session as a message, copy them or discard them.
+  the session as a message, copy them or discard them. When they answered it on another device while typing, the
+  dashboard's card says where ("You answered this from your phone.") and shows that answer.
 - **Never a stray word.** `fleetlayer ask` refuses a question that's one word with no question mark, which is
   almost always a mistyped subcommand (`fleetlayer ask ls`), and names the real ones instead of asking it. `fleetlayer
   ask list` is the same as `fleetlayer ask status`.
