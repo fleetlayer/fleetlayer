@@ -70,8 +70,7 @@ fun MachinesScreen() {
             now = DisplayClock.now
         }
     }
-    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
-        TopTitle("Machines")
+    RootScreen("Machines") {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val list = rememberLazyListState()
             ScrollsToTop(list)
@@ -174,7 +173,7 @@ private fun MachineCounts(marks: List<StatusMark>) {
 /** A tab that comes with part 3 of the port: its title, at the top as on every tab. */
 @Composable
 fun TabPlaceholder(title: String) {
-    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) { TopTitle(title) }
+    RootScreen(title) {}
 }
 
 /**

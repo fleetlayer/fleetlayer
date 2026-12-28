@@ -81,8 +81,7 @@ fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, open
     // Questions withdrawn under the person after they'd typed into them, kept with their words until they send, copy or
     // discard them (sc-12201): at the top, even after the app was closed.
     val withdrawn = if (todos?.loaded == true) model.chats?.answerDrafts?.values?.filter { it.hasWords && !groups.has(it.id) }?.sortedBy { it.at }.orEmpty() else emptyList()
-    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
-        TopTitle("Needs you")
+    RootScreen("Needs you") {
         if (done != null) {
             Segmented(
                 listOf("Waiting" to false, "Done" to true),
@@ -101,7 +100,7 @@ fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, open
                 ScrollBar(list, bottom = LocalBottomClearance.current)
                 if (done.isEmpty()) Empty("Nothing answered yet")
             }
-            return@Column
+            return@RootScreen
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val list = rememberLazyListState()

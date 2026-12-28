@@ -38,6 +38,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -198,7 +199,11 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
     val sections = remember(model.sections, search) { searched(model.sections, search) }
     val compact = model.settings.size == RowSize.COMPACT
 
-    Column(Modifier.fillMaxSize().background(colours.background)) {
+    // Android: the title is Material's large top app bar's (sc-13385), and the search row goes under it.
+    val page: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { inner ->
+        if (material) MaterialRoot("Sessions", inner) else Column(Modifier.fillMaxSize().background(colours.background)) { inner() }
+    }
+    page {
         Top(
             search = search,
             change = { search = it },
@@ -317,8 +322,8 @@ private fun Top(
 ) {
     val model = LocalModel.current
     val requester = remember { FocusRequester() }
-    Column(Modifier.fillMaxWidth().background(colours.background).tapsToTop().statusBarsPadding()) {
-        if (!searchOn && search.isEmpty()) {
+    Column(Modifier.fillMaxWidth().background(colours.background).then(if (material) Modifier else Modifier.tapsToTop().statusBarsPadding())) {
+        if (!material && !searchOn && search.isEmpty()) {
             Txt(
                 "Sessions",
                 Type.largeTitle,

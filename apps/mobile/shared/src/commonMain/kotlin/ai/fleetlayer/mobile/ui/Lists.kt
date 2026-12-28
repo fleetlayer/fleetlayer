@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -225,6 +227,22 @@ fun SectionFooter(content: @Composable () -> Unit) {
 @Composable
 fun Chevron(colour: Color = colours.tertiary, height: Dp = 13.dp) {
     Symbol(Symbols.chevron, colour, height)
+}
+
+/**
+ * A tab's first screen: its name over `content`. On Android, Material's large top app bar ([MaterialRoot]); on the
+ * iPhone, [TopTitle] under the status bar.
+ */
+@Composable
+fun RootScreen(title: String, content: @Composable ColumnScope.() -> Unit) {
+    if (material) {
+        MaterialRoot(title, content)
+        return
+    }
+    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
+        TopTitle(title)
+        content()
+    }
 }
 
 /** A tab's name at the top of its first screen, a large title at a fixed height from the top, as on every tab. */

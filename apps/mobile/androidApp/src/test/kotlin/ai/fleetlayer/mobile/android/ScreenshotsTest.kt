@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.io.File
@@ -63,6 +64,21 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
     )
 
     companion object {
+        /**
+         * The screen's list moved up by a swipe across the middle of the screen: whatever list shows there takes it (the
+         * first scrollable node can be another tab's, kept composed).
+         */
+        private val scrolledUp: ComposeContentTestRule.() -> Unit = {
+            onRoot().performTouchInput { swipeUp(startY = height * 0.7f, endY = height * 0.3f) }
+            waitForIdle()
+        }
+
+        /** Machines' list, short enough to fit, moved up through its own node: a swipe beside its rows reaches nothing. */
+        private val listScrolledUp: ComposeContentTestRule.() -> Unit = {
+            onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp() }
+            waitForIdle()
+        }
+
         private val SCREENS = linkedMapOf(
             // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
             "signin" to Screen(listOf("-fresh"), "Use a device token"),
@@ -70,7 +86,8 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "first-sessions" to Screen(listOf("-demoFleet", "one"), "Your sessions show up here"),
             "first-machines" to Screen(listOf("-demoFleet", "one", "-place.tab", "2"), "laptop"),
             "sessions" to Screen(listOf(), "Saving usage until"),
-            "sessions-large" to Screen(listOf(), "Saving usage until", fontScale = 1.3f),
+            // The large title takes more room at the top: the first row is what shows the list has loaded.
+            "sessions-large" to Screen(listOf(), "Deploying the site", fontScale = 1.3f),
             // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
             "sessions-icons" to Screen(listOf("-demoIcons"), "Writing the invoice export"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
@@ -96,6 +113,13 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "machines" to Screen(listOf("-place.tab", "2"), "Machines"),
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
+            // Each tab's list scrolled up (sc-13385): the large title collapsed into the small bar, tinted, with its
+            // hairline.
+            "sessions-scrolled" to Screen(listOf(), "Saving usage until", then = scrolledUp),
+            "needs-you-scrolled" to Screen(listOf("-demoApprover", "-demoExtras", "-demoPresence", "away", "-place.tab", "5"), "for your desk", then = scrolledUp),
+            "machines-scrolled" to Screen(listOf("-place.tab", "2"), "Machines", then = listScrolledUp),
+            "usage-scrolled" to Screen(listOf("-place.tab", "4"), "Usage", then = scrolledUp),
+            "settings-scrolled" to Screen(listOf("-place.tab", "3"), "Settings", then = scrolledUp),
             // The share sheet (the iPhone draws its own in SwiftUI, sc-12579): a screenshot shared with words typed, then
             // words past the limit, then no fleet signed in. "studio" is a machine under a session, once listed.
             "sharein" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "The build fails at the migration step."), "studio", picture = "Picture"),

@@ -33,6 +33,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -350,6 +351,33 @@ internal fun MaterialPushed(
     val scroll = TopAppBarDefaults.pinnedScrollBehavior()
     Column(Modifier.fillMaxSize().background(background).nestedScroll(scroll.nestedScrollConnection)) {
         MaterialTopBar(back, background, insets = insets, scroll = scroll, title = title, actions = actions)
+        CompositionLocalProvider(LocalUnderBar provides true) { content() }
+    }
+}
+
+/**
+ * A tab's first screen on Android (sc-13385): Material's large top app bar, its big title collapsing into the small bar
+ * as the list scrolls (exit until collapsed, heard from whatever scrolls inside). Flat on the screen's own background
+ * while the title is out; once it has collapsed, tinted with a hairline along its foot, as [MaterialTopBar] is.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun MaterialRoot(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val background = colours.background
+    val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val tinted = scroll.state.collapsedFraction > 0.99f
+    val container by animateColorAsState(if (tinted) MaterialTheme.colorScheme.surfaceContainer else background)
+    val line = colours.separator
+    Column(Modifier.fillMaxSize().background(background).nestedScroll(scroll.nestedScrollConnection)) {
+        LargeTopAppBar(
+            title = { Text(title, color = colours.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            modifier = Modifier.tapsToTop().drawWithContent {
+                drawContent()
+                if (tinted) drawRect(line, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
+            },
+            scrollBehavior = scroll,
+            colors = TopAppBarDefaults.topAppBarColors(containerColor = background, scrolledContainerColor = container),
+        )
         CompositionLocalProvider(LocalUnderBar provides true) { content() }
     }
 }

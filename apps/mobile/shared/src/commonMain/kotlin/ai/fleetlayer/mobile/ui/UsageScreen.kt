@@ -64,8 +64,7 @@ fun UsageScreen() {
         forecast.await()?.let { trend = it }
     }
     LaunchedEffect(model.current?.id) { load() }
-    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
-        TopTitle("Usage")
+    RootScreen("Usage") {
         FormScroll {
             trend?.let { t ->
                 val pools = t.pools.filter { it.pool.percentLeft != null }
