@@ -154,7 +154,7 @@ private fun DecisionBar(detail: ApprovalDetail, pressed: Boolean?, modifier: Mod
         modifier
             .fillMaxWidth()
             .background(colours.chatBar)
-            .padding(start = DETAIL_SIDE, end = DETAIL_SIDE, top = 10.dp, bottom = LocalBottomClearance.current - 2.dp),
+            .padding(start = DETAIL_SIDE, end = DETAIL_SIDE, top = 10.dp, bottom = LocalBottomClearance.current + if (material) 10.dp else (-2).dp), // Android's clearance has no room to spare
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
