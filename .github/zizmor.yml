@@ -8,5 +8,6 @@ rules:
   adhoc-packages:
     ignore:
       - screenshots.yml     # one pinned Playwright, installed to take screenshots; nothing it installs ships
+      - store-posters.yml   # the same pinned Playwright, to draw the store posters; nothing it installs ships
   self-repository:
     disable: true           # `./` for a reusable workflow in the same repository is GitHub's documented form
