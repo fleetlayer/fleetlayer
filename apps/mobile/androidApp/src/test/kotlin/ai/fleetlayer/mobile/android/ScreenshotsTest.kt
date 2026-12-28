@@ -73,6 +73,15 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             waitForIdle()
         }
 
+        /**
+         * A conversation's older messages pulled down under its bar: the swipe goes to the conversation's own list, the
+         * last scrollable node (the first can be the tab's list behind it, kept composed).
+         */
+        private val olderUnderBar: ComposeContentTestRule.() -> Unit = {
+            onAllNodes(hasScrollAction()).onLast().performTouchInput { swipeDown() }
+            waitForIdle()
+        }
+
         /** Machines' list, short enough to fit, moved up through its own node: a swipe beside its rows reaches nothing. */
         private val listScrolledUp: ComposeContentTestRule.() -> Unit = {
             onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp() }
@@ -93,8 +102,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
             // Older messages under the bar: Android's takes its tint.
             "conversation-scrolled" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
-                onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeDown() }
-                waitForIdle()
+                olderUnderBar()
             },
             // At work: the last run of tool steps opened into its panel, and the working line with its clock.
             "conversation-working" to Screen(listOf("-demoWorking", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
@@ -104,8 +112,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
             // latest message sits above the box, never over it.
             "composer-long" to Screen(listOf("-demoWorking", "-demoDraft", "long", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
-                onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeDown() }
-                waitForIdle()
+                olderUnderBar()
             },
             // A file sent with a message: named under it, never opened.
             "conversation-file" to Screen(listOf("-demoExtras", "-place.sessions", "release-1@studio"), "error-rates.csv", picture = "Build time by step"),
