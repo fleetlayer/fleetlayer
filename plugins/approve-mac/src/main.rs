@@ -723,12 +723,24 @@ mod tests {
     fn ran(tries: &Path, n: usize) {
         for _ in 0..250 {
             if std::fs::read_to_string(tries).map(|t| t.lines().count()).unwrap_or(0) >= n {
-                std::thread::sleep(std::time::Duration::from_millis(150));
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("it didn't run {n} times");
+    }
+
+    /// Waits (in real time, up to 20 seconds: a coverage build is slow) until every window's process has ended, then
+    /// lets `tick` notice them. A fixed wait failed under coverage, with the failing `open` still running.
+    async fn settle(state: &State) {
+        for _ in 0..1000 {
+            let ended = state.inner.lock().await.open.values_mut().all(|w| !matches!(w.child.try_wait(), Ok(None)));
+            if ended {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        state.tick().await;
     }
 
     /// The first `open` fails at once with -600 (as just after an install), the next one opens; a restart with the
@@ -756,7 +768,7 @@ mod tests {
         let state = start(cfg.clone());
         state.show("ap_retry1".into()).await;
         ran(&tries, 1);
-        state.tick().await;
+        settle(&state).await;
         {
             let inner = state.inner.lock().await;
             assert!(inner.open.is_empty(), "the failed window is noticed");
@@ -785,7 +797,12 @@ mod tests {
         state.inner.lock().await.wants.add("ap_retry1", since, Instant::now());
         state.save(&state.inner.lock().await.wants);
         drop(state);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        for _ in 0..1000 {
+            if !showing("ap_retry1", None).await {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let again = start(cfg);
         again.tick().await;
         ran(&tries, 3);
@@ -809,7 +826,7 @@ mod tests {
         state.opener = opener;
         state.show("ap_closed".into()).await;
         ran(&tries, 1);
-        state.tick().await;
+        settle(&state).await;
         assert!(state.inner.lock().await.wants.0.is_empty(), "closed: done with it");
 
         // A development build started directly, which finds the request answered elsewhere (exit 3).
@@ -818,7 +835,7 @@ mod tests {
         let state = State::new(Config { patterns: every(), app }, None, None);
         state.show("ap_answered".into()).await;
         ran(&tries, 2);
-        state.tick().await;
+        settle(&state).await;
         assert!(state.inner.lock().await.wants.0.is_empty(), "answered: done with it");
         tokio::time::advance(Duration::from_secs(600)).await;
         state.tick().await;
