@@ -22,12 +22,19 @@ pub struct Local {
     pub address: Option<String>,
 }
 
-/// The in-process sessions under `codex_home`: the rollouts a Codex process other than the app-server holds open,
-/// without the threads in `served` (the daemon's own).
-pub fn sessions(codex_home: &Path, served: &HashSet<String>) -> Vec<Local> {
-    let root = codex_home.join("sessions");
+/// The in-process sessions under `codex_home` (the rollouts a Codex process other than the app-server holds open,
+/// without the threads in `served`, the daemon's own), and the command lines of every Codex TUI running now (not the
+/// app-server): a TUI the daemon serves, opened with `codex resume <id>`, names its thread there
+/// ([`crate::codex::Follower::set_tuis`]).
+pub fn scan(codex_home: &Path, served: &HashSet<String>) -> (Vec<Local>, Vec<String>) {
+    let procs: Vec<Proc> = open_files().into_iter().filter(|p| !p.args.contains("app-server")).collect();
+    let tuis = procs.iter().map(|p| p.args.clone()).collect();
+    (local(&codex_home.join("sessions"), procs, served), tuis)
+}
+
+fn local(root: &Path, procs: Vec<Proc>, served: &HashSet<String>) -> Vec<Local> {
     let mut out: BTreeMap<String, Local> = BTreeMap::new();
-    for (path, address) in held(&root) {
+    for (path, address) in held(root, procs) {
         let Some(mut l) = read(&path) else { continue };
         l.address = address;
         if !served.contains(&l.id) {
@@ -69,9 +76,9 @@ pub fn keep_missed(
 
 /// The rollouts under `root` that a running Codex TUI holds open (never the daemon's: `codex app-server`), each with
 /// the TUI's pane.
-fn held(root: &Path) -> Vec<(PathBuf, Option<String>)> {
+fn held(root: &Path, procs: Vec<Proc>) -> Vec<(PathBuf, Option<String>)> {
     let mut out = BTreeMap::new();
-    for p in open_files().into_iter().filter(|p| !p.args.contains("app-server")) {
+    for p in procs {
         for f in p.files.into_iter().filter(|f| is_rollout(root, f)) {
             out.insert(f, p.pane.clone());
         }
@@ -311,6 +318,6 @@ mod tests {
     fn a_thread_the_daemon_serves_isnt_listed_twice() {
         // This test's own process is no Codex: nothing is held open, so nothing is listed.
         let d = tempfile::tempdir().unwrap();
-        assert!(sessions(d.path(), &HashSet::from(["t1".to_string()])).is_empty());
+        assert!(scan(d.path(), &HashSet::from(["t1".to_string()])).0.is_empty());
     }
 }

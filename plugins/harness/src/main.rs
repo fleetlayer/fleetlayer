@@ -1542,15 +1542,19 @@ async fn follow_codex_local(plugin: Arc<Plugin>, peer: Peer) {
         let served: HashSet<String> = plugin.codex.listed().into_iter().map(|(id, _)| id).collect();
         let d = dir.clone();
         let served2 = served.clone();
-        let found = tokio::task::spawn_blocking(move || codex_local::sessions(&d, &served2)).await.unwrap_or_default();
-        let changed = {
+        let (found, tuis) =
+            tokio::task::spawn_blocking(move || codex_local::scan(&d, &served2)).await.unwrap_or_default();
+        // A quiet thread a TUI still shows stays listed (sc-13363); one whose TUI quit drops off once it's quiet.
+        plugin.codex.set_tuis(tuis);
+        let listed: HashSet<String> = plugin.codex.listed().into_iter().map(|(id, _)| id).collect();
+        let local_changed = {
             let mut held = plugin.codex_local.lock().expect("codex_local");
             let found = codex_local::keep_missed(&held, found, &served, &mut missed);
             let changed = *held != found;
             *held = found;
             changed
         };
-        if changed {
+        if local_changed || listed != served {
             peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1819,6 +1823,8 @@ impl Handler for Shared {
                     }
                     plugin.codex.give_mcp(id, r.mcp.as_ref(), &r.args).await.map_err(RpcError::refused)?;
                     plugin.record_codex_tab(id, r.name.as_deref());
+                    // The node reads the list again now: the resumed session has its channel before its TUI opens.
+                    peer.notify(ext::method::SESSIONS_CHANGED, &json!({}));
                     tracing::info!(thread = %id, mcp = r.mcp.is_some(), "gave a resumed Codex thread Fleetlayer's tools");
                     return answer(&ext::HarnessCreated { session_id: id.clone() });
                 }

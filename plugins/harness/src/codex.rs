@@ -195,7 +195,9 @@ use fleetlayer_protocol::ext::{
     self, BlockedPrompt, PromptKind, PromptOption, PromptQuestion, PromptTool, Status, Turn, TurnCause,
 };
 
-/// How long a thread with nothing happening stays listed: the daemon keeps threads loaded after their TUI closes.
+/// How long a thread with nothing happening stays listed: the daemon keeps threads loaded after their TUI closes. One a
+/// running TUI shows stays listed however quiet it is: a session messaged once a day (a scheduler entry's daily review)
+/// dropped off the list 12 hours after each turn, lost its channel, and the next day's message failed (sc-13363).
 const QUIET_FOR: Duration = Duration::from_secs(12 * 3600);
 /// How long a thread closed in Fleetlayer isn't followed again while it stays loaded. Codex unloads a thread nothing
 /// holds after `thread_unload_delay_secs` (60 by default); one still loaded after this has another holder (a TUI
@@ -473,6 +475,9 @@ pub struct Follower {
     released: Mutex<HashMap<String, std::time::Instant>>,
     client: Mutex<Option<Client>>,
     usage: Mutex<Usage>,
+    /// The command lines of the Codex TUIs running now, from the last scan: a thread one of them names (`codex resume
+    /// <id>`, as every start and resume through Fleetlayer opens it) is on someone's screen.
+    tuis: Mutex<Vec<String>>,
 }
 
 impl Follower {
@@ -485,13 +490,22 @@ impl Follower {
             .ok_or_else(|| "Fleetlayer isn't attached to Codex's daemon now".to_string())
     }
 
-    /// The threads worth listing: something happened lately, or one waits on the person.
+    /// The Codex TUIs running now (their command lines), from a scan of this user's processes.
+    pub fn set_tuis(&self, tuis: Vec<String>) {
+        *self.tuis.lock().expect("tuis") = tuis;
+    }
+
+    /// The threads worth listing: something happened lately, one waits on the person, or a running TUI shows it.
     pub fn listed(&self) -> Vec<(String, Thread)> {
+        let tuis = self.tuis.lock().expect("tuis").clone();
+        let shown = |id: &str| tuis.iter().any(|args| args.split_whitespace().any(|a| a == id));
         let threads = self.threads.lock().expect("threads");
         let mut out: Vec<(String, Thread)> = threads
             .iter()
             .filter(|(_, t)| t.parent.is_none())
-            .filter(|(_, t)| t.prompt().is_some() || t.status == Status::Working || t.last.elapsed() < QUIET_FOR)
+            .filter(|(id, t)| {
+                t.prompt().is_some() || t.status == Status::Working || t.last.elapsed() < QUIET_FOR || shown(id)
+            })
             .map(|(id, t)| {
                 let mut t = t.clone();
                 // Still working, as far as anyone is told, until it has stayed idle a moment.
@@ -608,6 +622,11 @@ impl Follower {
         }
         client.call("thread/resume", params).await?;
         self.attach_new(&client).await;
+        // Resumed now: listed at once, however long it had been quiet (it waited for the next turn or the next scan,
+        // and messages to the resumed session failed meanwhile, sc-13363).
+        if let Some(t) = self.threads.lock().expect("threads").get_mut(thread) {
+            t.last = std::time::Instant::now();
+        }
         Ok(())
     }
 
@@ -1460,6 +1479,37 @@ mod tests {
         };
         f.threads.lock().unwrap().insert("t".into(), t);
         (f, seen)
+    }
+
+    /// A thread left quiet past [`QUIET_FOR`] drops off the list, unless a running TUI shows it: a session messaged once
+    /// a day kept losing its channel 12 hours after each turn, and the next day's scheduled message failed (sc-13363).
+    #[test]
+    fn a_quiet_thread_a_tui_shows_stays_listed() {
+        let f = Follower::default();
+        let id = "019b0c2e-1111-7000-8000-000000000001";
+        let quiet = std::time::Instant::now().checked_sub(QUIET_FOR + Duration::from_secs(60)).unwrap();
+        let t = Thread {
+            cwd: None,
+            name: None,
+            path: None,
+            model: None,
+            tokens: None,
+            status: Status::Idle,
+            turn_id: None,
+            waiting: None,
+            asked: None,
+            turn: None,
+            queued: vec![],
+            parent: None,
+            last: quiet,
+            idle_since: None,
+        };
+        f.threads.lock().unwrap().insert(id.into(), t);
+        assert!(f.listed().is_empty(), "quiet, and no TUI shows it");
+        f.set_tuis(vec![format!("/opt/homebrew/bin/codex --remote unix:///x.sock resume {id}")]);
+        assert_eq!(f.listed().len(), 1, "a TUI shows it: still listed");
+        f.set_tuis(vec![format!("codex resume {id}-other"), "codex".into()]);
+        assert!(f.listed().is_empty(), "only a TUI naming the whole ID counts");
     }
 
     /// A closed Codex session's thread is let go of: unsubscribed, no longer listed, and not followed again while the
