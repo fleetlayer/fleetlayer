@@ -182,7 +182,9 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
     val agents = chats.subagents[session.id].orEmpty()
     val user = model.user(session)
     val insets = WindowInsets.statusBars.asPaddingValues()
-    val top = insets.calculateTopPadding() + BAR
+    val top = insets.calculateTopPadding() + if (material) MATERIAL_TOP_BAR else BAR
+    // Older messages under the bar: Android's takes its tint.
+    var scrolled by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -193,6 +195,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                 val follow = rememberFollowing(state, entries, jump, reveal, still = model.settings.still)
                 ScrollsToOldest(state) { follow.pinned = false }
                 val lit = rememberGlow(reveal)
+                LaunchedEffect(state) { snapshotFlow { state.canScrollForward }.collect { scrolled = it } }
                 ChatList(entries, state, top, lit, Modifier.fillMaxSize()) { entry ->
                     EntryView(entry, session, agent, user, conversation) { looking = it }
                 }
@@ -236,7 +239,7 @@ private fun Conversation(session: Session, standing: Standing, back: () -> Unit,
                 }
                 JumpButton(follow.away && !follow.pinned, Modifier.align(Alignment.BottomCenter)) { jump += 1 }
             }
-            Header(session, back, menu = { menu = true })
+            Header(session, back, menu = { menu = true }, scrolled = scrolled)
             (standing as? Standing.Reconnecting)?.let { r ->
                 ReconnectingBadge(
                     if (r.why == Standing.Why.MACHINE) "${session.node} is offline" else "Reconnecting…",
@@ -602,8 +605,9 @@ private fun JumpButton(shown: Boolean, modifier: Modifier, jump: () -> Unit) {
  * the screen's background, as the iPhone's bars let it.
  */
 @Composable
-private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
+private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?, scrolled: Boolean = false) {
     val screen = colours.screen
+    if (material) return MaterialHeader(session, back, menu, scrolled)
     Box(
         Modifier
             .fillMaxWidth()
@@ -621,22 +625,54 @@ private fun Header(session: Session?, back: () -> Unit, menu: (() -> Unit)?) {
                         Spacer(Modifier.width(7.dp))
                         Txt(session.name, Type.headline, maxLines = 1)
                     }
-                    // Where it runs, and in words what the square says only in colour (working has no glyph).
-                    val nodes = LocalModel.current.fleet.nodes
-                    val where = session.sharedBy?.let { "shared by $it" }
-                        ?: nodes.firstOrNull { it.name == session.node }?.let { it.machine ?: it.name } ?: session.node
-                    val doing = when (mark) {
-                        StatusMark.NEEDS_YOU -> "needs you"
-                        StatusMark.WORKING -> "working"
-                        StatusMark.OUT_OF_USAGE -> Copy.Status.outOfUsage.lowercase()
-                        else -> null
-                    }
-                    Txt(listOfNotNull(where, doing).joinToString(" · "), Type.caption, colours.secondary, maxLines = 1)
+                    Txt(whereAndDoing(session, mark), Type.caption, colours.secondary, maxLines = 1)
                 }
             }
             if (menu != null) RoundButton(Modifier.align(Alignment.CenterEnd), "More", menu) { Symbol(Symbols.ellipsisCircle, colours.label, 25.dp) }
         }
     }
+}
+
+/** Where a session runs, and in words what its square says only in colour (working has no glyph). */
+@Composable
+private fun whereAndDoing(session: Session, mark: StatusMark): String {
+    val nodes = LocalModel.current.fleet.nodes
+    val where = session.sharedBy?.let { "shared by $it" }
+        ?: nodes.firstOrNull { it.name == session.node }?.let { it.machine ?: it.name } ?: session.node
+    val doing = when (mark) {
+        StatusMark.NEEDS_YOU -> "needs you"
+        StatusMark.WORKING -> "working"
+        StatusMark.OUT_OF_USAGE -> Copy.Status.outOfUsage.lowercase()
+        else -> null
+    }
+    return listOfNotNull(where, doing).joinToString(" · ")
+}
+
+/**
+ * The conversation's bar on Android (sc-11022): Material's top app bar, with the session's mark and name at the start,
+ * where it runs under them, and the overflow menu. It takes the surface tint once older messages are under it.
+ */
+@Composable
+private fun MaterialHeader(session: Session?, back: () -> Unit, menu: (() -> Unit)?, scrolled: Boolean) {
+    MaterialTopBar(
+        back,
+        colours.screen,
+        scrolled = scrolled,
+        title = {
+            if (session != null) {
+                val mark = statusMark(session, DisplayClock.now, justFinished = null)
+                Column {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MarkView(mark, 10.dp)
+                        Spacer(Modifier.width(8.dp))
+                        MaterialBarTitle(session.name, small = true)
+                    }
+                    MaterialBarSubtitle(whereAndDoing(session, mark))
+                }
+            }
+        },
+        actions = { if (menu != null) MaterialBarButton(Symbols.moreVertical, "More", menu) },
+    )
 }
 
 /** The glass buttons' shadow: on white it rings them softly, on black it's not seen. */
