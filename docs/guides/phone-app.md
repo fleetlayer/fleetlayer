@@ -868,6 +868,19 @@ What stops the first upload:
 
 App Store Connect asks for iPhone screenshots at 1206 × 2622 (6.3"), not the 6.9" size; take them on that simulator.
 
+### Store listings
+
+The listings' pictures are posters made from the app's approved screens. `scripts/screenshots/store-posters.mjs` puts
+each light screen from VisualCI's gallery in the site's phone frame, under the headline and line the screenshots page
+gives it (visualci.yml's gallery entries). So the listing, fleetlayer.ai and the screenshots page use the same words.
+It makes iPhone posters at 1206 × 2622, Android posters at 1080 × 1920 and Google Play's 1024 × 500 feature graphic.
+Android's screenshots have no status bar, so the poster draws one. An approval poster shows the whole phone, so its
+Deny and Approve buttons show too.
+
+The Store posters workflow (`.github/workflows/store-posters.yml`) draws them on main every day, and when the script or
+the gallery's words change. It sends them to VisualCI as the `store` suite. Upload the approved ones with each listing
+change. To change a headline, change the gallery entry: the screenshots page and the posters follow it.
+
 Each new version's Version Release is set to "Automatically release this version", so it reaches the App Store as soon
 as Apple approves it, as Google Play does with managed publishing off. Releasing a version held for a manual release
 needs the Admin or App Manager role: an API key with the Developer role can't.

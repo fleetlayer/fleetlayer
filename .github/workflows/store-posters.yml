@@ -1,0 +1,76 @@
+name: Store posters
+
+# The App Store's and Google Play's pictures of the phone app (scripts/screenshots/store-posters.mjs): each approved
+# phone screen from VisualCI's gallery in the site's phone frame, under the gallery's own headline and line, sent to
+# VisualCI as a suite of their own (`--name store`, check "VisualCI: store") for review. Approved posters are what go
+# in the listings (docs/guides/phone-app.md, "Store listings").
+#
+# They're drawn from what's approved on main, so they run on main: when the script, the gallery's words (visualci.yml)
+# or this workflow change, every day (a phone screen approved since), and on demand
+# (`gh workflow run store-posters.yml`).
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/screenshots/store-posters.mjs"
+      - "visualci.yml"
+      - "web/fonts/**"
+      - ".github/workflows/store-posters.yml"
+  schedule:
+    - cron: "40 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: store-posters
+  cancel-in-progress: false
+
+jobs:
+  posters:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      VISUALCI_TOKEN: ${{ secrets.VISUALCI_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Playwright's Chromium
+        timeout-minutes: 10
+        run: |
+          npm install --no-save --prefix "$RUNNER_TEMP/pw" playwright@1.61.0
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+      # A shot the gallery just gained (this push's visualci.yml) appears once its suite's build on main has run: the
+      # script waits up to 30 minutes for it.
+      - name: Draw the posters
+        id: draw
+        timeout-minutes: 35
+        env:
+          STORE_POSTERS_WAIT: "1800"
+        run: PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright/index.mjs" node scripts/screenshots/store-posters.mjs - screenshots
+      - name: Install VisualCI
+        if: env.VISUALCI_TOKEN != ''
+        timeout-minutes: 3
+        run: |
+          curl -fsSL https://visualci.com/install.sh | VISUALCI_VERSION=0.2.76 VISUALCI_INSTALL_DIR="$RUNNER_TEMP" sh
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Send them to VisualCI
+        if: ${{ !cancelled() && env.VISUALCI_TOKEN != '' && steps.draw.outcome == 'success' }}
+        timeout-minutes: 5
+        run: |
+          VISUALCI_BUILD_ID=$(visualci build create --name store)
+          export VISUALCI_BUILD_ID
+          visualci upload --platform chromium --prefix store/ screenshots/store
+          visualci build finalize
+      - name: Keep them with the run
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: store-posters
+          path: screenshots/store
+          if-no-files-found: ignore
