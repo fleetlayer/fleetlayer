@@ -34,6 +34,9 @@ const SCREENS = {
 };
 // Shown whole, smaller, so the row of buttons at the bottom shows: the request is the point, and so is answering it.
 const WHOLE = new Set(["approval"]);
+// Where the poster's bottom edge may cut a phone that runs off it, at the latest, as a share of the screenshot's
+// height: above the tab bar (it starts at about 90% on both phones), never across it.
+const CUT = 0.87;
 const SIZE = { ios: { width: 1206, height: 2622 }, android: { width: 1080, height: 1920 } };
 const FEATURE = { width: 1024, height: 500 };
 // The phone page's promise (site/src/pages/phone.astro), for the feature graphic.
@@ -142,7 +145,7 @@ function poster(platform, screenName, words, png) {
   </style></head><body>
     <div class="glow"></div>
     <div class="words"><h1>${words.title}</h1><p>${words.description}</p></div>
-    <figure class="handset ${platform}"${whole ? ` data-fit="${h * 0.035}"` : ""}>${screen(platform, png, w * phone)}</figure>
+    <figure class="handset ${platform}"${whole ? ` data-fit="${h * 0.035}"` : ` data-cut="${CUT}"`}>${screen(platform, png, w * phone)}</figure>
   </body></html>`;
 }
 
@@ -207,6 +210,12 @@ async function picture(name, html, size, fonts = Object.values(FONTS)) {
       g.drawImage(shot, shot.naturalWidth / 2, 2, 1, 1, 0, 0, 1, 1);
       const [r, gr, b] = g.getImageData(0, 0, 1, 1).data;
       bar.style.background = `rgb(${r} ${gr} ${b})`;
+    }
+    // A phone that runs off the bottom edge: moved down until the edge cuts its screenshot no lower than data-cut.
+    for (const phone of document.querySelectorAll(".handset[data-cut]")) {
+      const shot = phone.querySelector(".screen img").getBoundingClientRect();
+      const over = innerHeight - shot.top - Number(phone.dataset.cut) * shot.height;
+      if (over > 0) phone.style.marginTop = `${parseFloat(getComputedStyle(phone).marginTop) + over}px`;
     }
     // A phone shown whole: as wide as lets its bottom edge stop data-fit pixels above the poster's.
     for (const phone of document.querySelectorAll(".handset[data-fit]")) {
