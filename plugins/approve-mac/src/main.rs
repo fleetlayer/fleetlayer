@@ -713,22 +713,47 @@ mod tests {
         }
     }
 
+    /// Writes an executable script, and waits until it can run. Another test's process started just as the file was
+    /// open for writing holds a copy of it until that process execs, and running the script meanwhile fails with "Text
+    /// file busy" (ETXTBSY): `open` or the app then never ran, and the test waited in vain (CI, #698). `--probe` runs
+    /// nothing.
     fn script(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}\n")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..500 {
+            match std::process::Command::new(path).arg("--probe").status() {
+                Ok(_) => return,
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(e) => panic!("can't run {}: {e}", path.display()),
+            }
+        }
+        panic!("{} stayed busy", path.display());
     }
 
-    /// Waits (in real time: the clock is paused) until `tries` has `n` lines.
+    /// Waits (in real time: the clock is paused, and a coverage build is slow), up to 20 seconds, until `tries` has `n`
+    /// lines.
     fn ran(tries: &Path, n: usize) {
-        for _ in 0..250 {
+        for _ in 0..1000 {
             if std::fs::read_to_string(tries).map(|t| t.lines().count()).unwrap_or(0) >= n {
-                std::thread::sleep(std::time::Duration::from_millis(150));
                 return;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("it didn't run {n} times");
+    }
+
+    /// Waits (in real time, up to 20 seconds: a coverage build is slow) until every window's process has ended, then
+    /// lets `tick` notice them. A fixed wait failed under coverage, with the failing `open` still running.
+    async fn settle(state: &State) {
+        for _ in 0..1000 {
+            let ended = state.inner.lock().await.open.values_mut().all(|w| !matches!(w.child.try_wait(), Ok(None)));
+            if ended {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        state.tick().await;
     }
 
     /// The first `open` fails at once with -600 (as just after an install), the next one opens; a restart with the
@@ -756,7 +781,7 @@ mod tests {
         let state = start(cfg.clone());
         state.show("ap_retry1".into()).await;
         ran(&tries, 1);
-        state.tick().await;
+        settle(&state).await;
         {
             let inner = state.inner.lock().await;
             assert!(inner.open.is_empty(), "the failed window is noticed");
@@ -785,7 +810,12 @@ mod tests {
         state.inner.lock().await.wants.add("ap_retry1", since, Instant::now());
         state.save(&state.inner.lock().await.wants);
         drop(state);
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        for _ in 0..1000 {
+            if !showing("ap_retry1", None).await {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
         let again = start(cfg);
         again.tick().await;
         ran(&tries, 3);
@@ -809,7 +839,7 @@ mod tests {
         state.opener = opener;
         state.show("ap_closed".into()).await;
         ran(&tries, 1);
-        state.tick().await;
+        settle(&state).await;
         assert!(state.inner.lock().await.wants.0.is_empty(), "closed: done with it");
 
         // A development build started directly, which finds the request answered elsewhere (exit 3).
@@ -818,7 +848,7 @@ mod tests {
         let state = State::new(Config { patterns: every(), app }, None, None);
         state.show("ap_answered".into()).await;
         ran(&tries, 2);
-        state.tick().await;
+        settle(&state).await;
         assert!(state.inner.lock().await.wants.0.is_empty(), "answered: done with it");
         tokio::time::advance(Duration::from_secs(600)).await;
         state.tick().await;
