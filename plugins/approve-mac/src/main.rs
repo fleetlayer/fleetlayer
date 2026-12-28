@@ -713,15 +713,28 @@ mod tests {
         }
     }
 
+    /// Writes an executable script, and waits until it can run. Another test's process started just as the file was
+    /// open for writing holds a copy of it until that process execs, and running the script meanwhile fails with "Text
+    /// file busy" (ETXTBSY): `open` or the app then never ran, and the test waited in vain (CI, #698). `--probe` runs
+    /// nothing.
     fn script(path: &Path, body: &str) {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::write(path, format!("#!/bin/sh\n[ \"$1\" = --probe ] && exit 0\n{body}\n")).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for _ in 0..500 {
+            match std::process::Command::new(path).arg("--probe").status() {
+                Ok(_) => return,
+                Err(e) if e.raw_os_error() == Some(26) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(e) => panic!("can't run {}: {e}", path.display()),
+            }
+        }
+        panic!("{} stayed busy", path.display());
     }
 
-    /// Waits (in real time: the clock is paused) until `tries` has `n` lines.
+    /// Waits (in real time: the clock is paused, and a coverage build is slow), up to 20 seconds, until `tries` has `n`
+    /// lines.
     fn ran(tries: &Path, n: usize) {
-        for _ in 0..250 {
+        for _ in 0..1000 {
             if std::fs::read_to_string(tries).map(|t| t.lines().count()).unwrap_or(0) >= n {
                 return;
             }
