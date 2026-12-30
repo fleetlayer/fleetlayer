@@ -6,6 +6,14 @@ vulnerabilities:
     purls:
       - pkg:deb/debian/libc6
     statement: >-
+      distroless/cc-debian12 still ships libc6 2.36-9+deb12u14 (Debian has deb12u15); the flaw lets a local user
+      escalate through a setuid (AT_SECURE) program, and these images run as nonroot with no setuid binaries and no
+      shell. Drop this when distroless rebuilds and the base image's digest is bumped
+    expired_at: 2027-01-31
+  - id: CVE-2026-136270
+    purls:
+      - pkg:deb/debian/libc6
+    statement: >-
       distroless/cc-debian12 still ships libc6 2.36-9+deb12u14 (Debian has deb12u15, published 9 Dec 2026); the flaw
       needs an attacker to set OUTPUT_CHARSET in a process's environment, and these images' programs run with the
       environment their own service sets. The fix arrives when distroless rebuilds and the base image's digest is
