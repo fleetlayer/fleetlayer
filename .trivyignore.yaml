@@ -8,29 +8,23 @@ vulnerabilities:
     statement: >-
       distroless/cc-debian12 still ships libc6 2.36-9+deb12u14 (Debian has deb12u15); the flaw lets a local user
       escalate through a setuid (AT_SECURE) program, and these images run as nonroot with no setuid binaries and no
-      shell. Drop this when distroless rebuilds and the base image's digest is bumped
-    expired_at: 2027-01-31
-  - id: CVE-2026-136270
-    purls:
-      - pkg:deb/debian/libc6
-    statement: >-
-      distroless/cc-debian12 still ships libc6 2.36-9+deb12u14 (Debian has deb12u15, published 9 Dec 2026); the flaw
-      needs an attacker to set OUTPUT_CHARSET in a process's environment, and these images' programs run with the
-      environment their own service sets. The fix arrives when distroless rebuilds and the base image's digest is
-      bumped; this expires soon so that's checked within days. Still the same digest on 16 and 22 Dec 2026: extended a week each time
-    expired_at: 2026-12-30
+      shell. Drop this when distroless rebuilds and the base image's digest is bumped. Still the same digest on 16, 22
+      and 30 Dec 2026 and 1 Jan 2027: extended a week each time
+    expired_at: 2027-01-12
   - id: CVE-2026-84782
     purls:
       - pkg:deb/debian/libssl3
     statement: >-
       distroless/cc-debian12 still ships libssl3 3.0.20 (Debian has 3.0.22); none of these images' programs link
-      OpenSSL (they use rustls), and the fix arrives when distroless rebuilds and the base image's digest is bumped
-    expired_at: 2027-01-05
+      OpenSSL (they use rustls), and the fix arrives when distroless rebuilds and the base image's digest is bumped.
+      Still the same digest on 1 Jan 2027: extended a week
+    expired_at: 2027-01-12
   - id: CVE-2026-116587
     purls:
       - pkg:golang/github.com/go-jose/go-jose/v4
     statement: >-
       only in the cells image's litestream binary (v0.5.21 still pins go-jose v4.1.4 as an indirect
-      dependency of its cloud storage clients); a denial of service when parsing a hostile JWT, and litestream only
-      talks to the one bucket endpoint its cell is configured with. Drop this when a litestream release takes 4.1.6
-    expired_at: 2027-01-05
+      dependency of its cloud storage clients; litestream's main has 4.1.9, but no release has it on 1 Jan 2027); a
+      denial of service when parsing a hostile JWT, and litestream only talks to the one bucket endpoint its cell is
+      configured with. Drop this when a litestream release takes 4.1.6
+    expired_at: 2027-01-12
