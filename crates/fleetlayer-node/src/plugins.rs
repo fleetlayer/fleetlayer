@@ -90,6 +90,8 @@ struct Inner {
 pub struct PluginStatus {
     pub name: String,
     pub command: String,
+    /// `enabled: false` in node.yaml: switched off on purpose, not a fault (its state is `broken`).
+    pub enabled: bool,
     #[serde(flatten)]
     pub state: State,
     pub version: Option<String>,
@@ -180,6 +182,7 @@ impl PluginHandle {
         PluginStatus {
             name: self.config.name.clone(),
             command: self.config.command.clone(),
+            enabled: self.config.enabled,
             state: i.state.clone(),
             version: i.info.as_ref().map(|v| v.version.clone()),
             roles,
