@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
 import java.io.File
@@ -63,6 +64,32 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
     )
 
     companion object {
+        /**
+         * The screen's list moved up by a swipe across the middle of the screen: whatever list shows there takes it (the
+         * first scrollable node can be another tab's, kept composed).
+         */
+        private val scrolledUp: ComposeContentTestRule.() -> Unit = {
+            onRoot().performTouchInput { swipeUp(startY = height * 0.7f, endY = height * 0.3f) }
+            waitForIdle()
+        }
+
+        /**
+         * A conversation's older messages pulled down under its bar. The swipe goes to the conversation's own list, found
+         * by one of its messages: the tab's list behind it stays composed and scrolls too. It starts below the bar, since
+         * the list runs under the bar and a touch on the bar scrolls nothing.
+         */
+        private val olderUnderBar: ComposeContentTestRule.() -> Unit = {
+            onAllNodes(hasScrollAction() and hasAnyDescendant(hasText("Try again with the cache off"))).onLast()
+                .performTouchInput { swipeDown(startY = height * 0.15f, endY = height * 0.95f) }
+            waitForIdle()
+        }
+
+        /** Machines' list, short enough to fit, moved up through its own node: a swipe beside its rows reaches nothing. */
+        private val listScrolledUp: ComposeContentTestRule.() -> Unit = {
+            onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeUp() }
+            waitForIdle()
+        }
+
         private val SCREENS = linkedMapOf(
             // The first run (sc-11014): the sign-in screen as just installed, then one computer and no sessions.
             "signin" to Screen(listOf("-fresh"), "Use a device token"),
@@ -70,14 +97,14 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "first-sessions" to Screen(listOf("-demoFleet", "one"), "Your sessions show up here"),
             "first-machines" to Screen(listOf("-demoFleet", "one", "-place.tab", "2"), "laptop"),
             "sessions" to Screen(listOf(), "Saving usage until"),
-            "sessions-large" to Screen(listOf(), "Saving usage until", fontScale = 1.3f),
+            // The large title takes more room at the top: the first row is what shows the list has loaded.
+            "sessions-large" to Screen(listOf(), "Deploying the site", fontScale = 1.3f),
             // Server's rows with icons: the mark and icon centred on the name and line (sc-12468).
             "sessions-icons" to Screen(listOf("-demoIcons"), "Writing the invoice export"),
             "conversation" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?"),
             // Older messages under the bar: Android's takes its tint.
             "conversation-scrolled" to Screen(listOf("-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
-                onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeDown() }
-                waitForIdle()
+                olderUnderBar()
             },
             // At work: the last run of tool steps opened into its panel, and the working line with its clock.
             "conversation-working" to Screen(listOf("-demoWorking", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
@@ -87,8 +114,7 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             // A long draft (sc-12056): the words take the box's width, the buttons a row under them, and the jump to the
             // latest message sits above the box, never over it.
             "composer-long" to Screen(listOf("-demoWorking", "-demoDraft", "long", "-place.sessions", "planning-1@server"), "Why do some rows show twice?") {
-                onAllNodes(hasScrollAction()).onFirst().performTouchInput { swipeDown() }
-                waitForIdle()
+                olderUnderBar()
             },
             // A file sent with a message: named under it, never opened.
             "conversation-file" to Screen(listOf("-demoExtras", "-place.sessions", "release-1@studio"), "error-rates.csv", picture = "Build time by step"),
@@ -96,6 +122,13 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
             "machines" to Screen(listOf("-place.tab", "2"), "Machines"),
             "usage" to Screen(listOf("-place.tab", "4"), "Usage"),
             "settings" to Screen(listOf("-place.tab", "3"), "Settings"),
+            // Each tab's list scrolled up (sc-13385): the large title collapsed into the small bar, tinted, with its
+            // hairline.
+            "sessions-scrolled" to Screen(listOf(), "Saving usage until", then = scrolledUp),
+            "needs-you-scrolled" to Screen(listOf("-demoApprover", "-demoExtras", "-demoPresence", "away", "-place.tab", "5"), "for your desk", then = scrolledUp),
+            "machines-scrolled" to Screen(listOf("-place.tab", "2"), "Machines", then = listScrolledUp),
+            "usage-scrolled" to Screen(listOf("-place.tab", "4"), "Usage", then = scrolledUp),
+            "settings-scrolled" to Screen(listOf("-place.tab", "3"), "Settings", then = scrolledUp),
             // The share sheet (the iPhone draws its own in SwiftUI, sc-12579): a screenshot shared with words typed, then
             // words past the limit, then no fleet signed in. "studio" is a machine under a session, once listed.
             "sharein" to Screen(listOf("-demoPage", "sharein", "-place.sessions", "planning@server", "-demoTyped", "The build fails at the migration step."), "studio", picture = "Picture"),
