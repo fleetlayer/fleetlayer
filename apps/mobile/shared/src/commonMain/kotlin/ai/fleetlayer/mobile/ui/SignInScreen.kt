@@ -342,7 +342,7 @@ fun LockCover(lock: Lock, enabled: Boolean) {
     ) {
         BigButton(enabled = !lock.asking, prominent = true, go = { scope.launch { lock.unlock(enabled) } }) { ink ->
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Symbol(Symbols.faceid, ink, 19.dp)
+                Symbol(Symbols.presence, ink, 19.dp)
                 Spacer(Modifier.width(8.dp))
                 Txt("Unlock", Type.body.weight(FontWeight.Medium), ink, maxLines = 1)
             }
