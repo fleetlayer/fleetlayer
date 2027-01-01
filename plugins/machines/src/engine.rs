@@ -221,6 +221,9 @@ pub struct Authority {
     wakes: std::sync::Mutex<HashMap<String, Waiting>>,
     /// Leases authorities found, by the `lease.at` that names them.
     authorities: std::sync::Mutex<HashMap<Option<String>, String>>,
+    /// The month the limit counts in, set by tests so they don't depend on how much of the real month is left.
+    #[cfg(test)]
+    pub(crate) month_is: std::sync::Mutex<Option<(Timestamp, Timestamp)>>,
 }
 
 /// The source the control plane gives its own capacity events (`node.idle`): no node or plugin can publish under it.
@@ -329,6 +332,8 @@ impl Authority {
             tunnels: Default::default(),
             wakes: Default::default(),
             authorities: Default::default(),
+            #[cfg(test)]
+            month_is: Default::default(),
         }))
     }
 
@@ -548,7 +553,7 @@ impl Authority {
     /// account's, or with `None` every account's (the limit covers them all). A machine being made or resumed counts
     /// at its planned price until its server's run starts.
     async fn spend(&self, account: Option<&str>, now: Timestamp) -> (f64, f64) {
-        let (start, end) = store::month(now);
+        let (start, end) = self.month(now);
         let all = self.machines.lock().await;
         let mut ended = self.store.ended_since(start);
         let ours = |m: &Machine| account.is_none_or(|a| m.account == a);
@@ -586,12 +591,21 @@ impl Authority {
         (spent, projected)
     }
 
+    /// The month `now` is in (`store::month`), or in tests the one they set.
+    fn month(&self, now: Timestamp) -> (Timestamp, Timestamp) {
+        #[cfg(test)]
+        if let Some(m) = *self.month_is.lock().unwrap() {
+            return m;
+        }
+        store::month(now)
+    }
+
     /// Whether one more machine at `hourly` for `lifetime` keeps the month under its limit; the refusal in words
     /// otherwise.
     async fn check_spend(&self, s: &Settings, hourly: f64, lifetime: SignedDuration) -> Result<(), String> {
         let now = Timestamp::now();
         let (spent, projected) = self.spend(None, now).await;
-        let (_, end) = store::month(now);
+        let (_, end) = self.month(now);
         let hours = store::started_hours(lifetime.min(end.duration_since(now)));
         let would = projected + hourly * hours;
         let l = &s.limits.month;
@@ -2102,7 +2116,7 @@ impl Authority {
 
     fn show_one(&self, m: &Machine, s: &Settings) -> Value {
         let now = Timestamp::now();
-        let (start, _) = store::month(now);
+        let (start, _) = self.month(now);
         let p = s.profiles.get(&m.profile);
         json!({
             "name": m.name, "id": m.id, "profile": m.profile, "state": m.state.word(), "step": m.step,
@@ -2897,7 +2911,7 @@ impl Authority {
                 data: self.show_one(m, s),
             })
             .collect();
-        let (first, next) = store::month(now);
+        let (first, next) = self.month(now);
         for a in s.accounts.keys() {
             let (spent, projected) = self.spend(Some(a), now).await;
             readings.push(Reading {
