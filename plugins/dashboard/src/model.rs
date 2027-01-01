@@ -118,6 +118,8 @@ pub struct PluginState {
     pub restarts: u32,
     pub problem: Option<String>,
     pub services: Vec<String>,
+    /// Where people open the services your own proxy routes, by name (`address` in the plugin's config).
+    pub addresses: std::collections::BTreeMap<String, String>,
 }
 
 impl PluginState {
@@ -550,6 +552,9 @@ pub struct Service {
     pub signs_in: bool,
     /// Added by hand on the Services page: Fleetlayer doesn't run it.
     pub link: bool,
+    /// Its address comes from a link added by hand (`link`, or one the fleet runs that nothing else gave an address):
+    /// an admin can remove it.
+    pub linked: bool,
     pub description: Option<String>,
 }
 
@@ -695,6 +700,7 @@ impl Snapshot {
             health: Health::Unchecked,
             signs_in: false,
             link: false,
+            linked: false,
             description: None,
         };
         // What each gateway routes.
@@ -736,6 +742,9 @@ impl Snapshot {
                     if s.plugin.is_none() {
                         s.plugin = Some(p.name.clone());
                     }
+                    if s.address.is_none() {
+                        s.address = p.addresses.get(name).cloned();
+                    }
                     if s.health == Health::Unchecked && p.health() == "bad" {
                         s.health = Health::Down(
                             p.problem.clone().or_else(|| p.reason.clone()).unwrap_or_else(|| p.state.clone()),
@@ -759,11 +768,12 @@ impl Snapshot {
                 }
             }
         }
-        // Links added by hand.
+        // Links added by hand: a service of their own, or the address of one the fleet runs that nothing else gave.
         for l in &self.links {
             let s = out.entry(l.name.clone()).or_insert_with(|| blank(&l.name));
-            if s.address.is_none() && s.node.is_none() {
-                s.link = true;
+            if s.address.is_none() {
+                s.link = s.node.is_none();
+                s.linked = true;
                 s.address = Some(l.url.clone());
             }
             if s.description.is_none() {
@@ -1563,7 +1573,10 @@ mod tests {
                         {"name": "deck", "address": "https://deck.fleet.example", "source": "listed", "up": false,
                          "error": "connection refused"}]}},
                 {"kind": "node.status", "key": "edge", "node": "edge", "at": "t", "data": {"healthy": true, "plugins": [
-                    {"name": "ai-auth", "enabled": true, "state": "running", "services": ["hub"]}]}},
+                    {"name": "ai-auth", "enabled": true, "state": "running", "services": ["hub"]},
+                    {"name": "ai-auth", "enabled": true, "state": "running", "services": ["routed"],
+                     "addresses": {"routed": "https://routed.example.com"}},
+                    {"name": "cron", "enabled": true, "state": "running", "services": ["jobs"]}]}},
                 {"kind": "signin.clients", "key": "clients", "node": "edge", "at": "t", "data": {
                     "issuer": "https://signin.fleet.example",
                     "clients": [{"name": "pages", "address": "https://pages.fleet.example"},
@@ -1571,7 +1584,9 @@ mod tests {
             Ok(json!({"tools": []})),
         )
         .with_links(Ok(
-            json!({"links": [{"name": "wiki", "url": "https://wiki.example.com", "description": "The handbook"}]}),
+            json!({"links": [{"name": "wiki", "url": "https://wiki.example.com", "description": "The handbook"},
+                             {"name": "jobs", "url": "https://jobs.example.com"},
+                             {"name": "pages", "url": "https://elsewhere.example.com"}]}),
         ));
         let all = s.services();
         let get = |n: &str| all.iter().find(|x| x.name == n).unwrap_or_else(|| panic!("no {n}: {all:?}"));
@@ -1588,8 +1603,16 @@ mod tests {
         assert!(get("grafana").signs_in && get("grafana").node.is_none());
         assert!(get("wiki").link && get("wiki").description.as_deref() == Some("The handbook"));
         assert_eq!(get("fleetlayer").plugin.as_deref(), Some("gateway"));
+        let routed = get("routed");
+        assert_eq!(routed.address.as_deref(), Some("https://routed.example.com"), "its own proxy routes it");
+        assert!(routed.node.is_some() && !routed.link);
+        let jobs = get("jobs");
+        assert_eq!(jobs.address.as_deref(), Some("https://jobs.example.com"), "a link gives it its address");
+        assert!(jobs.node.is_some() && !jobs.link && jobs.linked, "still the fleet's, not a link, but removable");
+        assert!(!pages.linked, "the link beside the gateway's address isn't used");
+        assert_eq!(pages.address.as_deref(), Some("https://pages.fleet.example"), "the gateway's address wins");
         let names: Vec<&str> = all.iter().map(|x| x.name.as_str()).collect();
-        assert_eq!(names, ["deck", "fleetlayer", "grafana", "hub", "pages", "signin", "wiki"]);
+        assert_eq!(names, ["deck", "fleetlayer", "grafana", "hub", "jobs", "pages", "routed", "signin", "wiki"]);
     }
 
     #[test]

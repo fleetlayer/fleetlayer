@@ -104,6 +104,12 @@ async fn gateway_ok(base: &str) -> Result<(), String> {
     }
 }
 
+/// Where people open a plugin's services that something outside Fleetlayer routes (a server's own proxy), by name:
+/// the dashboard's Services page links them when no gateway does.
+fn addresses(services: &[fleetlayer_protocol::ext::ServiceListening]) -> std::collections::BTreeMap<String, String> {
+    services.iter().filter_map(|s| Some((s.name.clone(), s.address.clone()?))).collect()
+}
+
 /// How often the node tells the control plane how it is (`node.status`).
 const STATUS_EVERY: Duration = Duration::from_secs(60);
 
@@ -125,6 +131,7 @@ pub async fn status_reading(node: &Node, has_control: bool) -> serde_json::Value
             "name": s.name, "enabled": p.config.enabled, "state": state, "since": since, "reason": reason,
             "version": s.version, "roles": s.roles, "restarts": s.restarts, "problem": s.problem,
             "services": s.services.iter().map(|x| x.name.clone()).collect::<Vec<_>>(),
+            "addresses": addresses(&s.services),
         }));
     }
     let projects = {
@@ -355,5 +362,18 @@ mod tests {
         assert!(r["data"]["problem"].as_str().unwrap().contains("not linked"), "{r}");
         assert_eq!(r["data"]["plugins"], serde_json::json!([]));
         assert!(!r.to_string().contains(&dir.path().display().to_string()));
+    }
+
+    #[test]
+    fn a_service_s_own_address_is_kept_by_name() {
+        let s = |name: &str, address: Option<&str>| fleetlayer_protocol::ext::ServiceListening {
+            name: name.into(),
+            url: "http://127.0.0.1:1".into(),
+            health: None,
+            hosts: vec![],
+            address: address.map(str::to_string),
+        };
+        let a = super::addresses(&[s("ai-auth-hub", Some("https://hub.example.com")), s("pages", None)]);
+        assert_eq!(a.into_iter().collect::<Vec<_>>(), [("ai-auth-hub".into(), "https://hub.example.com".into())]);
     }
 }

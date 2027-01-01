@@ -278,6 +278,7 @@ async fn run(
                 url: format!("http://{bound}"),
                 health: Some("/healthz".into()),
                 hosts: vec![],
+                address: app.base_url.clone(),
             },
         );
     }
