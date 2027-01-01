@@ -513,11 +513,11 @@ function qWithdrawn(card, kept = false) {
     b.textContent = words;
     return b;
   };
-  actions.append(
-    button("btn-primary", "data-w-send", `Send it to ${asker} as a message`),
-    button("", "data-w-copy", "Copy"),
-    button("btn-ghost", "data-w-discard", "Discard"),
-  );
+  // Copy and Discard stay together: on a narrow pane Send takes a line of its own above them, never one of them.
+  const rest = document.createElement("span");
+  rest.className = "q-withdrawn-rest";
+  rest.append(button("", "data-w-copy", "Copy"), button("btn-ghost", "data-w-discard", "Discard"));
+  actions.append(button("btn-primary", "data-w-send", `Send it to ${asker} as a message`), rest);
   const said = document.createElement("p");
   said.className = "q-withdrawn-said";
   said.setAttribute("aria-live", "polite");
