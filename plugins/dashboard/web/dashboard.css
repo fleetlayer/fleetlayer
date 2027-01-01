@@ -323,7 +323,6 @@ a .named .mach, a .named .on { color: inherit; }
 .n-plug { grid-area: plug; display: grid; gap: 1px; min-width: 0; padding-top: 0.15rem; }
 .plist { font-size: var(--text-xs); color: var(--color-ink-2); line-height: 1.65; overflow-wrap: anywhere; }
 .plist b { font-weight: 600; }
-.plist b.is-warn { color: var(--color-warn-ink); }
 .plist b.is-bad { color: var(--color-bad); }
 .n-seen { grid-area: seen; padding-top: 0.2rem; white-space: nowrap; }
 .n-ver { grid-area: ver; justify-self: end; font-family: var(--font-mono); font-size: var(--text-xs); color: var(--color-ink-3); padding-top: 0.2rem; }

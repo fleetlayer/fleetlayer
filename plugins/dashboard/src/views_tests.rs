@@ -241,7 +241,10 @@ fn a_failing_plugin_is_named_in_words() {
     let (_, why) =
         s.plugin_problems().into_iter().map(|(n, p, w)| (n, (p, w))).next().expect("the demo's failing plugin");
     let page = machine_list(&s, &s.machines(), 0, None);
-    assert!(page.contains(&format!("{} is failing</b>", why.0)), "{page}");
+    assert!(
+        page.contains(&format!(r#"<b class="is-bad" title="{}">{} is failing</b>"#, esc(&why.1), why.0)),
+        "in the problem red: {page}"
+    );
 }
 
 /// A request opened on Needs you (`crate::todo`), as the first entry.
