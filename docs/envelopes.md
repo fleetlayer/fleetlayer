@@ -22,6 +22,12 @@ and [transcripts](#sealed-transcripts), from each node's node.yaml.
   (`mlkem768x25519`, ML-KEM-768 combined with X25519). Nothing new is sealed with X25519 alone. One envelope goes to
   at most 64 readers and carries at most 4 MiB.
 
+- **Its own records.** A person's words still pass through the control plane on their way to a session, but it
+  doesn't keep them. Where summaries or names are sealed (the plane's setting, or a node that seals its own names),
+  the audit log records what the person sent by kind and size: a message of 24 characters, one answer to a prompt, a
+  form's answers. It doesn't record the words. A start's first prompt is bound by a keyed hash and shown by its
+  length only.
+
 ## Whose keys
 
 Signing keys can't decrypt anything, and a phone's Secure Enclave can't hold a post-quantum key, so every reader has a

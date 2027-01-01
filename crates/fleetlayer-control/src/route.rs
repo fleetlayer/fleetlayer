@@ -144,6 +144,31 @@ pub async fn names_sealed_on(app: &App, tenant: &str, node: &str) -> bool {
     names_sealed() || crate::authz::sealing_nodes(&app.db, tenant).await.is_ok_and(|n| n.iter().any(|n| n == node))
 }
 
+/// Whether the plane keeps a person's words off its records (sc-11991): it seals summaries or names plane-wide.
+pub fn words_sealed() -> bool {
+    crate::summaries::sealed() || names_sealed()
+}
+
+/// [`words_sealed`], or `node` seals its own names: what a person types to a session there, and how they answer it,
+/// is recorded by kind and size, never in words.
+pub async fn words_sealed_on(app: &App, tenant: &str, node: &str) -> bool {
+    crate::summaries::sealed() || names_sealed_on(app, tenant, node).await
+}
+
+/// A record of `answers` on a plane that keeps words off it: how many, never what.
+fn answers_sealed(answers: &impl serde::Serialize) -> String {
+    let n = serde_json::to_value(answers).ok().map_or(0, |v| v.as_array().map_or(1, Vec::len));
+    format!("{n} answer{} (sealed: not kept here)", if n == 1 { "" } else { "s" })
+}
+
+/// The key a first prompt is hashed with on a plane that keeps words off its records: held in this process only, so
+/// an approval's stored hash can't be matched against guessed prompts. An approval asked before a restart is asked
+/// again after it.
+fn prompt_key() -> &'static [u8; 32] {
+    static KEY: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    KEY.get_or_init(rand::random)
+}
+
 /// How long a node gets to resolve a sealed address: its restart window (a session coming back in its tab) included.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -663,8 +688,25 @@ pub(crate) fn json_text(v: Option<&str>) -> String {
 /// [`start_spec`], with the usage tier the new session will be given (a person's start from the apps sets it once
 /// the session is running), so an approved start can't be given another tier afterwards.
 pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, String) {
+    start_spec_sealed(t, tier, words_sealed())
+}
+
+/// [`start_spec_tiered`] on a plane that keeps words off its records (`sealed_words`) or not (sc-11991): sealed, the
+/// first prompt is bound by a keyed hash and shown by its length alone, since a plain SHA-256 of a short prompt ("yes",
+/// "continue") is recovered by trying candidates.
+fn start_spec_sealed(t: &l::SessionStart, tier: Option<u8>, sealed_words: bool) -> (String, String) {
     use sha2::Digest;
-    let prompt = t.spec.prompt.as_deref().map(|p| (p.len(), hex::encode(sha2::Sha256::digest(p.as_bytes()))));
+    let prompt = t.spec.prompt.as_deref().map(|p| {
+        let h = if sealed_words {
+            use hmac::{KeyInit, Mac};
+            let mut m = <hmac::Hmac<sha2::Sha256> as KeyInit>::new_from_slice(prompt_key()).expect("any key length");
+            m.update(p.as_bytes());
+            hex::encode(m.finalize().into_bytes())
+        } else {
+            hex::encode(sha2::Sha256::digest(p.as_bytes()))
+        };
+        (p.len(), h)
+    });
     let j = |v: Option<&str>| json_text(v);
     let mut fields: Vec<(&str, String)> = vec![
         ("node", j(Some(&t.node))),
@@ -717,7 +759,11 @@ pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, Stri
         detail.push_str(" as a chat in its session manager");
     }
     if let Some((len, h)) = &prompt {
-        detail.push_str(&format!(", first prompt of {len} bytes (sha256 {})", &h[..12]));
+        if sealed_words {
+            detail.push_str(&format!(", first prompt of {len} bytes"));
+        } else {
+            detail.push_str(&format!(", first prompt of {len} bytes (sha256 {})", &h[..12]));
+        }
     }
     // Sealed inside the address (sc-10391), so bound by its hash above, but nobody here can read it: say so.
     if t.prompt_sealed {
@@ -1321,6 +1367,8 @@ pub async fn answer_from_terminal(
     };
     let t = if *dismiss {
         format!("dismiss form {form_id} from {caller}'s terminal")
+    } else if words_sealed_on(app, tenant, node).await {
+        format!("answer form {form_id} (version {version}) from {caller}'s terminal with {}", answers_sealed(answers))
     } else {
         format!(
             "answer form {form_id} (version {version}) from {caller}'s terminal with {}",
@@ -1475,8 +1523,30 @@ async fn act_as_with(
             return Err(RpcError::refused(format!("{session}@{node} {why}, so nothing was sent")));
         }
     }
+    // Where words are sealed (sc-11991), what's typed is on record by kind and size: the audit log keeps entries long
+    // after the relay, and the sealing settings exist to keep a person's words off the plane at rest.
+    let words = words_sealed_on(app, tenant, node).await;
     let typed = match &action {
         l::SessionAction::Close { .. } => None,
+        l::SessionAction::Answer { prompt, answers } if words => {
+            Some(format!("answer prompt {prompt} with {}", answers_sealed(answers)))
+        }
+        l::SessionAction::Command { command } if words => {
+            Some(format!("type a command of {} characters (sealed: not kept here)", command.chars().count()))
+        }
+        l::SessionAction::Say { sealed: None, text, .. } if words => {
+            let mut with: Vec<String> = pictures.iter().map(|(kind, n)| format!("{kind} {n} bytes")).collect();
+            with.extend(sent_files.iter().map(|(_, n)| format!("a file of {n} bytes")));
+            let said = format!("say {} characters (sealed: not kept here)", text.chars().count());
+            Some(if with.is_empty() { said } else { format!("{said} with {}", with.join(", ")) })
+        }
+        l::SessionAction::Rename { .. } if words => Some("rename it (the new tab sealed: not kept here)".to_string()),
+        l::SessionAction::Restart { reason: Some(r), .. } if words => {
+            Some(format!("restart it, telling it why in {} characters (sealed: not kept here)", r.chars().count()))
+        }
+        l::SessionAction::FormAnswer { form_id, version, answers, dismiss: false, .. } if words => {
+            Some(format!("answer form {form_id} (version {version}) with {}", answers_sealed(answers)))
+        }
         l::SessionAction::Answer { prompt, answers } => {
             Some(format!("answer prompt {prompt} with {}", serde_json::to_string(answers).unwrap_or_default()))
         }
@@ -1970,6 +2040,8 @@ mod relink_tests;
 mod rename_tests;
 #[cfg(test)]
 mod resume_tab_tests;
+#[cfg(test)]
+mod sealed_words_tests;
 #[cfg(test)]
 mod tests;
 
