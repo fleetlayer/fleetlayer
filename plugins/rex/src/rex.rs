@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use fleetlayer_protocol::ext::Status;
+use fleetlayer_protocol::ext::{self, Status};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -200,6 +200,49 @@ impl Rex {
         // The agent takes the paste in before the Return, or the Return lands inside the pasted text.
         tokio::time::sleep(Duration::from_millis(150)).await;
         self.block(session, block, "write", json!({"data": "\r"})).await.map(|_| ())
+    }
+
+    /// Press keys and type text in a terminal (`SESSION_KEYS`), a short pause between steps as herdr's plugin does, so
+    /// an agent takes each in. Every key is checked first: an unknown one types nothing.
+    pub async fn keys(&self, session: &str, block: &str, steps: &[ext::KeyStep]) -> Result<(), Failure> {
+        let mut writes = vec![];
+        for step in steps {
+            writes.push(match step {
+                ext::KeyStep::Key(k) => {
+                    let mut data = String::new();
+                    for name in k.split_whitespace() {
+                        data.push_str(
+                            &fleetlayer_plugin::keys::key_bytes(name)
+                                .ok_or_else(|| Failure::Other(format!("unknown key {name:?}")))?,
+                        );
+                    }
+                    (false, data)
+                }
+                ext::KeyStep::Text(t) => (false, t.clone()),
+                ext::KeyStep::Paste(t) => (true, t.clone()),
+            });
+        }
+        for (i, (paste, data)) in writes.into_iter().enumerate() {
+            if i > 0 {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+            }
+            if paste {
+                let event = json!({"type": "paste", "payload": {"text": data}});
+                self.call("block.event", &json!({"session_id": session, "block_id": block, "event": event})).await?;
+            } else if !data.is_empty() {
+                self.block(session, block, "write", json!({"data": data})).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A terminal's last `lines` lines (`SESSION_SCREEN`), as plain text or with its styles (`ansi`), read with Rex's
+    /// `format`, as `fleetlayer attach` does.
+    pub async fn screen(&self, session: &str, block: &str, lines: u64, ansi: bool) -> Result<String, Failure> {
+        let v = self.block(session, block, "format", json!({"format": "vt"})).await?;
+        let content = v.get("content").and_then(Value::as_str).unwrap_or_default();
+        let lines = usize::try_from(lines).unwrap_or(usize::MAX);
+        Ok(crate::terminal::scrollback_of(content, lines, ansi).0)
     }
 
     /// Press Esc in a terminal: an agent stops its turn.
@@ -669,6 +712,60 @@ mod tests {
             child: None,
             foreground: Some(ProcessInfo { pid: Some(pid), name: Some(name.into()), ..Default::default() }),
         }
+    }
+
+    /// A stand-in `rex` that writes each `api call`'s method and parameters to a log, and answers `format` with a screen.
+    fn fake_rex(dir: &Path) -> (Rex, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("calls");
+        let script = dir.join("rex");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s %s\\n' \"$4\" \"$5\" >> {}\ncase \"$5\" in *'\"format\"'*) \
+                 printf '%s' '{{\"content\":\"one\\r\\ntwo\\r\\n\\u001b[1mthree\\u001b[0m\\r\\n\\r\\n\"}}' ;; esac\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (Rex { program: script.display().to_string(), server: None }, log)
+    }
+
+    /// sc-12951: the node types a message into a Rex terminal itself (`keys`), having read its input box
+    /// (`screen`), so the plugin presses each key as its bytes, pastes a paste, and reads the screen's last lines.
+    #[tokio::test]
+    async fn keys_become_writes_and_pastes_and_the_screen_reads_its_last_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let (rex, log) = fake_rex(dir.path());
+        let steps = [
+            ext::KeyStep::Key("ctrl+u".into()),
+            ext::KeyStep::Paste("hi\nthere".into()),
+            ext::KeyStep::Key("enter".into()),
+        ];
+        rex.keys("s1", "b1", &steps).await.unwrap();
+        let calls = std::fs::read_to_string(&log).unwrap();
+        let calls: Vec<Value> = calls
+            .lines()
+            .map(|l| {
+                let (method, params) = l.split_once(' ').unwrap();
+                json!({"method": method, "params": serde_json::from_str::<Value>(params).unwrap()})
+            })
+            .collect();
+        assert_eq!(calls.len(), 3, "{calls:?}");
+        assert_eq!(calls[0]["method"], "block.method");
+        assert_eq!(calls[0]["params"]["args"]["data"], "\u{15}");
+        assert_eq!(calls[1]["method"], "block.event");
+        assert_eq!(calls[1]["params"]["event"]["payload"]["text"], "hi\nthere");
+        assert_eq!(calls[2]["params"]["args"]["data"], "\r");
+        // An unknown key types nothing at all.
+        std::fs::remove_file(&log).unwrap();
+        assert!(
+            rex.keys("s1", "b1", &[ext::KeyStep::Text("x".into()), ext::KeyStep::Key("hyper+q".into())]).await.is_err()
+        );
+        assert!(!log.exists(), "nothing typed");
+        assert_eq!(rex.screen("s1", "b1", 2, false).await.unwrap(), "two\nthree");
+        assert_eq!(rex.screen("s1", "b1", 1, true).await.unwrap(), "\u{1b}[1mthree\u{1b}[0m");
     }
 
     #[test]

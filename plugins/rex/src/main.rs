@@ -28,8 +28,8 @@ use fleetlayer_protocol::acp::{
     SessionRef,
 };
 use fleetlayer_protocol::ext::{
-    self, Deliver, Delivered, How, NodeMeta, OpenSession, OpenedSession, PluginMeta, Roles, SessionEnded,
-    SessionManagerRole, SessionMeta, SessionRenamed, Status, Via, meta_key, unnamed_session_id,
+    self, How, NodeMeta, OpenSession, OpenedSession, PluginMeta, Roles, SessionEnded, SessionManagerRole, SessionMeta,
+    SessionRenamed, Status, meta_key, unnamed_session_id,
 };
 use fleetlayer_protocol::rpc::{RpcError, code};
 use jiff::Timestamp;
@@ -190,20 +190,6 @@ impl Plugin {
         find(&*self.blocks.lock().await).ok_or_else(|| not_running(session_id))
     }
 
-    /// The Rex session of a block, from the last snapshot or a fresh one.
-    async fn session_of_block(&self, block: &str) -> Result<String, RpcError> {
-        if let Some(k) = self.blocks.lock().await.get(block) {
-            return Ok(k.session.clone());
-        }
-        self.snapshot().await?;
-        self.blocks
-            .lock()
-            .await
-            .get(block)
-            .map(|k| k.session.clone())
-            .ok_or_else(|| not_running(&unnamed_session_id(block)))
-    }
-
     async fn ensure_events(self: &Arc<Self>, peer: &Peer) {
         let mut started = self.events_started.lock().await;
         if !*started {
@@ -346,7 +332,7 @@ impl Handler for Shared {
                     events: true,
                     terminal: true,
                     chat: false,
-                    keys: false,
+                    keys: true,
                     own_messages: vec![],
                     groups: false,
                     // It runs a harness's name as a program: it launches only what a harness plugin offers.
@@ -421,22 +407,27 @@ impl Handler for Shared {
                 plugin.blocks.lock().await.insert(block.clone(), known);
                 answer(&OpenedSession { address: block, session_id, prompt_error })
             }
-            ext::method::SESSION_DELIVER => {
-                let d: Deliver = params(p)?;
+            // The node types messages itself (`keys`), reading the input box first so a message never lands in what
+            // the person is writing (sc-12951, as sc-12874 did for herdr): this plugin never pastes one in blind.
+            ext::method::SESSION_DELIVER => Err(RpcError::new(
+                code::NO_CHANNEL,
+                "the Rex plugin doesn't type messages in itself: the node types them, once the input box reads empty",
+            )),
+            ext::method::SESSION_KEYS => {
+                let k: ext::SessionKeys = params(p)?;
                 let s = plugin.settings().await?;
-                let session = plugin.session_of_block(&d.address).await?;
-                match s.rex.status_of(&session, &d.address).await {
-                    Ok(Status::Blocked) => {
-                        return Err(RpcError::new(
-                            code::BUSY,
-                            "it's waiting on a person (a permission prompt or a question)",
-                        ));
-                    }
-                    Err(Failure::NotHere(m)) => return Err(RpcError::not_here(m)),
-                    _ => {}
-                }
-                s.rex.type_message(&session, &d.address, &d.text).await.map_err(failure)?;
-                answer(&Delivered { via: Via::Typed })
+                let (session, block) = plugin.locate(&k.session_id).await?;
+                s.rex.keys(&session, &block, &k.steps).await.map_err(failure)?;
+                Ok(json!({}))
+            }
+            ext::method::SESSION_SCREEN => {
+                let id = p["sessionId"].as_str().ok_or_else(|| RpcError::invalid_params("sessionId"))?.to_string();
+                let lines = p["lines"].as_u64().unwrap_or(60).clamp(1, 400);
+                let ansi = p["ansi"].as_bool().unwrap_or(false);
+                let s = plugin.settings().await?;
+                let (session, block) = plugin.locate(&id).await?;
+                let text = s.rex.screen(&session, &block, lines, ansi).await.map_err(failure)?;
+                Ok(json!({"text": text, "ansi": ansi}))
             }
             _ => Err(RpcError::method_not_found(method)),
         }
