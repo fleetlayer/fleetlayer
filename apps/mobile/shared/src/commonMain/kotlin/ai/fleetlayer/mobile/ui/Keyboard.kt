@@ -26,3 +26,12 @@ fun hideKeyboard(focus: FocusManager, keyboard: SoftwareKeyboardController?) {
     focus.clearFocus()
     keyboard?.hide()
 }
+
+/**
+ * Takes the focus from every text field, even one that would keep it, and the keyboard down: before the lock covers
+ * the app, since on iOS a focused field is the system's own text view, drawn above anything Compose draws (sc-13466).
+ */
+fun letGoOfText(focus: FocusManager, keyboard: SoftwareKeyboardController?) {
+    focus.clearFocus(force = true)
+    keyboard?.hide()
+}

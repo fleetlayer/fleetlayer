@@ -306,8 +306,9 @@ and one active thread in that folder); otherwise it shows as a session of its ow
 answer, beside the pane. A Codex started by hand without the daemon is listed too, from the rollout file it holds
 open ([Codex](plugins/codex.md)). herdr's own Codex integration can't tell which thread a pane shows since Codex moved to its
 daemon, and it stops each new Codex TUI at a "hooks need review" screen until you trust its hook once. Codex keeps
-threads loaded after their TUI closes; the plugin lists only the ones with something in the last 12 hours or a
-prompt waiting. Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`. Before a start, the harness plugin trusts the folder in Codex's `config.toml`, as it
+threads loaded after their TUI closes. The plugin lists a thread that a running Codex TUI shows (`codex resume
+<id>`, as every Fleetlayer start and resume opens it), however long it has been quiet. Otherwise it lists only threads
+with activity in the last 12 hours or a prompt waiting. A thread resumed through Fleetlayer is listed straight away. Tested with Codex 0.172, with an end-to-end check in `plugins/harness/e2e/codex/run`. Before a start, the harness plugin trusts the folder in Codex's `config.toml`, as it
 does for the other agents, so a new folder doesn't stop at Codex's "Folder access" question.
 
 **OpenCode.** The plugin installs an OpenCode plugin (`~/.config/opencode/plugins/fleetlayer.js`) that does the same

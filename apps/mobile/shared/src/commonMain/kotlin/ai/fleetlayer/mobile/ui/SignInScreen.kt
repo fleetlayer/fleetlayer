@@ -31,6 +31,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -325,6 +327,11 @@ fun LockCover(lock: Lock, enabled: Boolean) {
     val scope = rememberCoroutineScope()
     LaunchedEffect(enabled) { lock.unlock(enabled) }
     if (!lock.covers(enabled)) return
+    // On iOS a text field with the focus is the system's own text view, drawn above everything Compose draws: the
+    // message being written showed over the cover and took Unlock's taps (sc-13466). The words stay in the box.
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) { letGoOfText(focus, keyboard) }
     Box(
         Modifier
             .fillMaxSize()

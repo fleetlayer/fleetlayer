@@ -74,6 +74,8 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -294,10 +296,16 @@ private fun LocksInBackground(lock: Lock, enabled: Boolean) {
     val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(enabled)
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     DisposableEffect(owner, lock) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> lock.left(current)
+                Lifecycle.Event.ON_STOP -> {
+                    lock.left(current)
+                    // Before the cover's first frame, so the field being written never shows over it (sc-13466).
+                    if (lock.covers(current)) letGoOfText(focus, keyboard)
+                }
                 Lifecycle.Event.ON_START -> scope.launch { lock.unlock(current) }
                 else -> {}
             }
