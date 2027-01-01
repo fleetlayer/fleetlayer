@@ -161,7 +161,19 @@ mod tests {
     fn a_stale_socket_is_replaced() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("node.sock");
-        drop(UnixListener::bind(&path).unwrap()); // the file stays, nothing listens
+        // The file a crashed node leaves: bound, never listening, so every connect is refused. A listener bound and
+        // dropped here could still be answering: another test's thread that forks to spawn a child copies the open
+        // listener into it until exec, and a connect in that moment succeeded, refusing the claim (sc-11813).
+        let fd = nix::sys::socket::socket(
+            nix::sys::socket::AddressFamily::Unix,
+            nix::sys::socket::SockType::Stream,
+            nix::sys::socket::SockFlag::empty(),
+            None,
+        )
+        .unwrap();
+        nix::sys::socket::bind(std::os::fd::AsRawFd::as_raw_fd(&fd), &nix::sys::socket::UnixAddr::new(&path).unwrap())
+            .unwrap();
+        drop(fd);
         let (_l, _f) = claim(&path, NOW).expect("a stale socket doesn't block a start");
         UnixStream::connect(&path).expect("the new one answers");
     }
