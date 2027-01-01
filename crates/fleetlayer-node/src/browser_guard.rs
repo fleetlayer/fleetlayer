@@ -1270,7 +1270,7 @@ mod tests {
     fn the_refused_page_loads_nothing_and_speaks_to_agents_too() {
         let page = refused_page("https://signin.example/authorize");
         assert!(!page.contains("@font-face") && !page.contains("url("), "no fonts asked for");
-        assert!(page.contains("If you're an agent") && page.contains("Only the person signs in"));
+        assert!(page.contains("If you’re an agent") && page.contains("Only the person signs in"));
         fleetlayer_web::check_page(&page, None).unwrap();
     }
 

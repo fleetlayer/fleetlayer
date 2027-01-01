@@ -2205,3 +2205,50 @@ document.addEventListener("keydown", (e) => {
   document.addEventListener("toggle", (e) => e.target.querySelectorAll && e.target.querySelectorAll("form[data-save-on-change]").forEach(sync), true);
   document.querySelectorAll("form[data-save-on-change]").forEach(sync);
 })();
+
+// Prose quotes curled, as the server curls the pages it sends (fleetlayer_web::typeset, sc-13341): the text this script
+// draws itself (notices, button words, a card's "You answered this…"). Code, inputs and scripts stay straight, and so
+// does any word that looks like code. The same rules as the phone apps' typeset().
+const TS_RAW = "code, pre, kbd, samp, textarea, script, style, input, [contenteditable]";
+function typeset(text, before = null) {
+  if (!/['"]/.test(text)) return text;
+  let out = "", code = false, fence = false, command = false;
+  const codeWord = (i) => {
+    let s = i, e = i;
+    while (s > 0 && !/\s/.test(text[s - 1])) s--;
+    while (e < text.length && !/\s/.test(text[e])) e++;
+    const w = text.slice(s, e);
+    return w.startsWith("-") || /[{}[\]<>=/\\|$]/.test(w);
+  };
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (text.startsWith("```", i)) {
+      if (!code || fence) { code = !code; fence = code; }
+      out += "```"; i += 2; continue;
+    }
+    if (c === "`" && !fence) code = !code;
+    else if (c === "\n") command = false;
+    else if (!code && !command && text.startsWith("fleetlayer ", i) && (i === 0 || /[\s(“"']/.test(text[i - 1])) && /[a-z]/.test(text[i + 11] || "")) command = true;
+    if ((c === "'" || c === '"') && !code && !command && !codeWord(i)) {
+      const b = i === 0 ? before : text[i - 1];
+      const opens = b == null || /[\s([{—–\-/“‘]/.test(b);
+      out += c === '"' ? (opens ? "“" : "”") : (opens && text[i + 1] && !/\s/.test(text[i + 1]) ? "‘" : "’");
+    } else out += c;
+  }
+  return out;
+}
+function typesetIn(root) {
+  if (root.nodeType === Node.TEXT_NODE) {
+    if (!root.parentElement?.closest(TS_RAW)) { const t = typeset(root.data); if (t !== root.data) root.data = t; }
+    return;
+  }
+  if (root.nodeType !== Node.ELEMENT_NODE || root.closest(TS_RAW)) return;
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement?.closest(TS_RAW) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) { const t = typeset(n.data); if (t !== n.data) n.data = t; }
+}
+new MutationObserver((changes) => {
+  for (const m of changes) {
+    if (m.type === "characterData") typesetIn(m.target);
+    else m.addedNodes.forEach(typesetIn);
+  }
+}).observe(document.body, { childList: true, subtree: true, characterData: true });

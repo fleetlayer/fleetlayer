@@ -178,7 +178,7 @@ async fn status_page_unknown_hosts_and_down_backends() {
     assert!(out.starts_with("HTTP/1.1 404") && out.contains("Nothing called <b>nope</b>"), "{out}");
 
     let out = raw(gw, &get_req("gone.localhost:7680", "/")).await;
-    assert!(out.starts_with("HTTP/1.1 502") && out.contains("gone isn&#39;t answering"), "{out}");
+    assert!(out.starts_with("HTTP/1.1 502") && out.contains("gone isn’t answering"), "{out}");
 
     let out = raw(gw, &get_req("example.com", "/")).await;
     assert!(out.starts_with("HTTP/1.1 421"), "{out}");
