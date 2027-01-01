@@ -193,7 +193,7 @@ async fn a_rerun_is_waited_for_from_its_first_jobs_result() {
     job["workflow"]["status"] = json!("running");
     job["job"] = json!({"id": "j1", "name": "build", "number": 7, "status": "success"});
     let run = job_run(&ep, &job).expect("a job names its workflow");
-    assert_eq!(run.status, "in_progress");
+    assert_eq!(run.run.status, "in_progress");
     circleci::record_running(&app, "default", "ci", Some(&run)).await;
     let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", sha).await.unwrap();
     assert_eq!(pending.len(), 1, "the rerun is going: {pending:?}");
@@ -220,7 +220,7 @@ async fn a_rerun_is_waited_for_from_its_first_jobs_result() {
 }
 
 /// A CircleCI job's result as a delivery to `ep`, read for the workflow it says is going.
-fn job_run(ep: &db::Endpoint, job: &Value) -> Option<db::CommitRun> {
+fn job_run(ep: &db::Endpoint, job: &Value) -> Option<circleci::Running> {
     let mut h = HeaderMap::new();
     h.insert("circleci-event-type", "job-completed".parse().unwrap());
     circleci::job_delivery(ep, &h, &HashMap::new(), job.to_string().as_bytes())
@@ -263,6 +263,63 @@ async fn a_first_workflows_job_and_a_filtered_one_arent_waited_for() {
     let mut kept = ep.clone();
     kept.config.filters = vec!["workflow.name=deploy".into()];
     assert!(job_run(&kept, &job).is_some());
+}
+
+/// A setup workflow with a name that isn't a setup's (cigen's `main`, sc-13503) is known by what follows it: a job of
+/// a workflow of its pipeline made after it stopped is a continued workflow's, so the commit waits past the settling
+/// time for that workflow's result, and the summary names both.
+#[tokio::test]
+async fn a_setup_workflow_of_any_name_waits_for_the_workflow_made_after_it() {
+    let (app, inbox, ep) = fleet().await;
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{SHA}"), "pusher@laptop"), None).await.unwrap();
+    let mut setup = fixture("circleci-setup-workflow-completed.json");
+    setup["workflow"]["name"] = json!("main");
+    deliver(&app, &ep, &setup).await;
+    let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", SHA).await.unwrap();
+    assert!(pending.is_empty(), "not known for a setup by its name: {pending:?}");
+
+    // The continued workflow's first job, its workflow made after the setup stopped (the fixture's times).
+    let mut continued = fixture("circleci-continued-workflow-completed.json");
+    continued["workflow"]["name"] = json!("test_build_deploy");
+    let mut job = continued.clone();
+    job["id"] = json!("delivery-lint");
+    job["type"] = json!("job-completed");
+    job["workflow"]["status"] = json!("running");
+    job["job"] = json!({"id": "j1", "name": "lint", "number": 3, "status": "success"});
+    let run = job_run(&ep, &job).unwrap();
+    circleci::record_running(&app, "default", "ci", Some(&run)).await;
+    let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", SHA).await.unwrap();
+    assert_eq!(pending, ["test_build_deploy"]);
+
+    // It takes longer than the settling time: nothing ends meanwhile.
+    let settled = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
+    assert_eq!(expire_commit_subscriptions(&app, settled).await.unwrap(), 0);
+    assert!(taken(&inbox).await.is_empty(), "no summary of the setup alone");
+
+    deliver(&app, &ep, &continued).await;
+    let later = db::now_ms() + CIRCLECI_SETTLE_SECS * 1000 + 1000;
+    assert_eq!(expire_commit_subscriptions(&app, later).await.unwrap(), 0);
+    let got = taken(&inbox).await;
+    assert_eq!(got.len(), 1, "the summary: {got:?}");
+    assert!(
+        got[0].1.contains("ci for example-org/app@4c9e2b7 is done: passed: main, test_build_deploy."),
+        "{}",
+        got[0].1
+    );
+
+    // A workflow made before the setup stopped ran beside it (it may wait at an approval job): not waited for.
+    let mut beside = job.clone();
+    beside["workflow"]["id"] = json!("0a1b2c3d-4e5f-4061-8728-394a5b6c7d8e");
+    beside["workflow"]["name"] = json!("deploy");
+    beside["workflow"]["created_at"] = json!("2026-12-07T00:58:10.301Z");
+    let mut fresh = fixture("circleci-setup-workflow-completed.json");
+    fresh["workflow"]["name"] = json!("main");
+    let (app, _inbox, ep) = fleet().await;
+    subscribe(&app, "default", &gathering(&format!("example-org/app@{SHA}"), "pusher@laptop"), None).await.unwrap();
+    deliver(&app, &ep, &fresh).await;
+    circleci::record_running(&app, "default", "ci", job_run(&ep, &beside).as_ref()).await;
+    let (pending, _) = db::commit_state(&app.db, "default", "ci", "example-org/app", SHA).await.unwrap();
+    assert!(pending.is_empty(), "{pending:?}");
 }
 
 /// Deliver a CircleCI job's result to the endpoint, as its reader reads it.

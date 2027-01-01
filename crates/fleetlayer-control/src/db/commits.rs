@@ -83,6 +83,33 @@ pub async fn repeats_workflow(db: &Db, tenant: &str, channel: &str, r: &CommitRu
     Ok(n > 0)
 }
 
+/// When each workflow of the commit's CircleCI pipeline `pipeline` (its ID) that succeeded stopped, as its result said
+/// (`workflowStoppedAt`), leaving out `r`'s own.
+pub async fn pipeline_successes_stopped(
+    db: &Db,
+    tenant: &str,
+    channel: &str,
+    r: &CommitRun,
+    pipeline: &str,
+) -> anyhow::Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT json_extract(e.body, '$.workflowStoppedAt') FROM commit_runs r
+           JOIN events e ON e.tenant = r.tenant AND e.id = r.event_id
+         WHERE r.tenant = ? AND r.channel = ? AND r.repo = ? AND r.sha = ? AND r.run_id != ? AND r.status = 'completed'
+           AND e.kind = 'circleci.workflow-completed' AND json_extract(e.body, '$.pipelineId') = ?
+           AND json_extract(e.body, '$.status') = 'success'
+           AND json_extract(e.body, '$.workflowStoppedAt') IS NOT NULL",
+    )
+    .bind(tenant)
+    .bind(channel)
+    .bind(&r.repo)
+    .bind(&r.sha)
+    .bind(r.run_id)
+    .bind(pipeline)
+    .fetch_all(db)
+    .await?)
+}
+
 /// A commit's runs: the workflows still pending, and the stored events of those completed (oldest first).
 pub async fn commit_state(
     db: &Db,

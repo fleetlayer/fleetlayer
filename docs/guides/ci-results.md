@@ -315,7 +315,11 @@ an approval job.
 
 A project with dynamic config starts each pipeline with a setup workflow, which generates the real config and continues
 the pipeline into it. CircleCI's webhooks don't mark a setup workflow, so Fleetlayer knows one by its name: `setup`, or
-`setup` with `workflow`, `wf`, `config` or `dynamic` (`setup-workflow`, `setup_config`, `dynamic-setup`). When a setup
+`setup` with `workflow`, `wf`, `config` or `dynamic` (`setup-workflow`, `setup_config`, `dynamic-setup`). A setup
+workflow with another name (cigen calls its setup workflow `main`) is known by what comes after it: CircleCI makes the
+workflows it continues into only once it has stopped. So a job's result from a workflow made after another workflow of
+the same pipeline succeeded and stopped counts as a continued workflow's. That needs the webhook's **Job completed**
+event, and a first job that finishes within 15 minutes of the setup's result. When a setup
 workflow succeeds, the commit's subscriptions keep waiting their whole `--within` (45 minutes unless you say) for the
 workflows it continued into, however long the first of them takes, and the summary names them all. If none reports in
 that time, the session is told what it still waited for and checks CircleCI itself, once. CircleCI sends nothing while
@@ -336,8 +340,8 @@ subscription ends, a failed job of a workflow that hasn't reported makes the com
 the deadline's message names the failed jobs, and so does the summary after the pipeline settles. A job that failed
 and then passed on a retry doesn't count once its workflow reports success. This needs the webhook's **Job completed**
 event: with **Workflow completed** alone, such a failure reaches nobody until someone looks. A pipeline that always ends at a hold settles sooner with a shorter `--within`. A setup workflow with
-another name is taken for an ordinary workflow, so the summary would come 15 minutes after it: rename it to one of
-those. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with
+another name, whose continued workflow's first job takes longer than 15 minutes, is taken for an ordinary workflow, so
+the summary comes 15 minutes after it: rename it to one of those. In CircleCI, the webhook is a project setting (Project Settings, Webhooks), with
 the events **Workflow completed** and **Job completed**.
 
 ## The notification email, through a triage agent
