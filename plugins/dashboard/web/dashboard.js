@@ -513,15 +513,50 @@ function qWithdrawn(card, kept = false) {
     b.textContent = words;
     return b;
   };
-  actions.append(
-    button("btn-primary", "data-w-send", `Send it to ${asker} as a message`),
-    button("", "data-w-copy", "Copy"),
-    button("btn-ghost", "data-w-discard", "Discard"),
-  );
+  // Copy and Discard stay together: on a narrow pane Send takes a line of its own above them, never one of them.
+  const rest = document.createElement("span");
+  rest.className = "q-withdrawn-rest";
+  rest.append(button("", "data-w-copy", "Copy"), button("btn-ghost", "data-w-discard", "Discard"));
+  actions.append(button("btn-primary", "data-w-send", `Send it to ${asker} as a message`), rest);
   const said = document.createElement("p");
   said.className = "q-withdrawn-said";
   said.setAttribute("aria-live", "polite");
   bar.append(actions, said);
+  card.append(bar);
+}
+
+// The card of a question he answered somewhere else while it was open here: where, and what he answered. What he'd
+// typed here goes (the question is answered); OK puts the card away.
+const Q_VIA = { phone: "on your phone", terminal: "in a terminal", dashboard: "in another dashboard tab" };
+function qAnswered(card, done) {
+  qClearDraft(card);
+  card.classList.add("is-withdrawn", "is-answered");
+  card.dataset.keep = `answered:${card.dataset.keep}`;
+  card.querySelector("form")?.remove();
+  card.querySelectorAll(".q-ended").forEach((n) => n.remove());
+  const note = document.createElement("div");
+  note.className = "notice is-ok q-answered-note";
+  note.setAttribute("role", "status");
+  const where = Q_VIA[done.dataset.via];
+  const p = document.createElement("p");
+  p.className = "notice-text";
+  p.textContent = where ? `You answered this ${where}.` : "You answered this somewhere else.";
+  note.append(p);
+  if (done.dataset.answer) {
+    const said = document.createElement("p");
+    said.className = "q-answered-said";
+    said.textContent = done.dataset.answer;
+    note.append(said);
+  }
+  (card.querySelector(".prompt-head") || card.firstElementChild)?.after(note);
+  const ok = document.createElement("button");
+  ok.type = "button";
+  ok.className = "btn btn-sm";
+  ok.textContent = "OK";
+  ok.addEventListener("click", () => card.remove());
+  const bar = document.createElement("div");
+  bar.className = "q-withdrawn-actions";
+  bar.append(ok);
   card.append(bar);
 }
 
@@ -622,7 +657,11 @@ function swapKeeping(target, html) {
     const form = el.dataset.form;
     const again = form && [...target.querySelectorAll(".q-form[data-form]")].some((n) => n.dataset.form === form);
     if (!again && (el.classList.contains("is-withdrawn") || (el.matches(".q-form") && qWords(el)))) {
-      qWithdrawn(el);
+      // Answered on his phone, in a terminal or another tab (a row in the Done list names it): it says so, with what
+      // he answered, rather than that it was withdrawn (sc-12965).
+      const done = !el.classList.contains("is-withdrawn") && el.dataset.item
+        && [...target.querySelectorAll(".todo-row.is-done[data-item]")].find((r) => r.dataset.item === el.dataset.item);
+      if (done) qAnswered(el, done); else qWithdrawn(el);
       const home = (inPane.has(el) && target.querySelector(".todo-pane")) || target.querySelector(".todo-pane, #chat-forms") || target;
       home.prepend(el);
       // His words shown whole, however long (measured once it's back on the page).

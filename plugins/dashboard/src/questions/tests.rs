@@ -102,6 +102,8 @@ fn the_card_says_which_question_who_asked_and_where_a_message_goes() {
     let card = form_card(&x, &one(), "tok", Ok(()), 0);
     let id = &one().id;
     assert!(card.contains(&format!(r#"data-form="lap top/s1/{id}""#)), "{card}");
+    // Needs you's ID for it, as a Done row names it (sc-12965).
+    assert!(card.contains(&format!(r#"data-item="form:lap top:s1:{id}""#)), "{card}");
     assert!(card.contains(r#"data-say="/_/sessions/lap+top/s1/say""#), "{card}");
     assert!(card.contains(&format!(r#"data-asker="{}""#, x.name())), "{card}");
 }

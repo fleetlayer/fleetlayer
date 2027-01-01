@@ -341,9 +341,47 @@ async function promptAnswered(page, theme, width) {
   await page.unrouteAll({ behavior: "ignoreErrors" });
 }
 
+// A question answered on his phone while its card is open here (sc-12965): the card says where, and what he answered.
+// The demo can't answer from a phone, so the next live update leaves the question out and adds its Done row.
+async function answeredElsewhere(page, theme, width, dir = "") {
+  await page.goto(base + "/needs-you?kind=questions&where=anywhere", { waitUntil: "networkidle" });
+  const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].map((a) => a.getAttribute("href")));
+  let found = false;
+  for (const href of rows) {
+    await page.goto(base + href, { waitUntil: "networkidle" });
+    if (await page.locator(".todo-item:not([hidden]) .q-form textarea").count()) { found = true; break; }
+  }
+  if (!found) throw new Error(`answered elsewhere, ${theme} ${width}px: no question with a box on /needs-you`);
+  await page.evaluate(() => document.fonts.ready);
+  const box = page.locator(".todo-item:not([hidden]) .q-form textarea").first();
+  await box.fill("Sign-up, I think");
+  const [form, item] = await page.evaluate(() => {
+    const c = document.querySelector(".todo-item:not([hidden]) .q-form");
+    return [c.dataset.form.replaceAll("&", "&amp;"), c.dataset.item.replaceAll("&", "&amp;")];
+  });
+  await page.route("**/needs-you?fragment=1*", async (route) => {
+    const res = await route.fetch();
+    let body = await res.text();
+    const at = body.indexOf(`data-form="${form}"`);
+    const row = `<a class="todo-row is-done" hidden data-item="${item}" data-via="phone" data-answer="sign-up. Both should use it: it's the verb on the button and the noun in the docs."></a>`;
+    if (at >= 0) body = body.slice(0, body.lastIndexOf("<section", at)) + row + body.slice(body.indexOf("</section>", at) + 10);
+    await route.fulfill({ response: res, body });
+  });
+  await box.blur();
+  const refreshed = page.waitForResponse((r) => r.url().includes("/needs-you?fragment=1"));
+  await page.evaluate(() => { window.dispatchEvent(new Event("focus")); document.dispatchEvent(new Event("visibilitychange")); });
+  await refreshed;
+  const card = page.locator(".q-form.is-answered");
+  await card.waitFor();
+  await quiet(page);
+  await page.unroute("**/needs-you?fragment=1*");
+  await steadyShot(card, `${out}/${dir}needs-you-answered-elsewhere-${theme}-${width}.png`);
+  await page.evaluate(() => localStorage.clear());
+}
+
 // A question withdrawn while he types (sc-12196): its card stays with his words, says so, and offers them to the session
 // as a message. The demo can't withdraw, so the next live update leaves the question out, as a withdrawn one would be.
-async function withdrawn(page, theme, width) {
+async function withdrawn(page, theme, width, dir = "") {
   await page.goto(base + "/needs-you?kind=questions&where=anywhere", { waitUntil: "networkidle" });
   const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].map((a) => a.getAttribute("href")));
   let found = false;
@@ -375,7 +413,7 @@ async function withdrawn(page, theme, width) {
   const tops = await card.locator(".q-withdrawn-actions button").evaluateAll((bs) => bs.map((b) => Math.round(b.getBoundingClientRect().top)));
   if (!(tops.length === 3 && (new Set(tops).size === 1 || (tops[1] === tops[2] && tops[0] < tops[1])))) throw new Error(`withdrawn, ${theme} ${width}px: the buttons break oddly (${tops})`);
   await stillBox(page, card);
-  await steadyShot(card, `${out}/needs-you-withdrawn-${theme}-${width}.png`);
+  await steadyShot(card, `${out}/${dir}needs-you-withdrawn-${theme}-${width}.png`);
   await page.evaluate(() => localStorage.clear());
 }
 
@@ -549,6 +587,13 @@ async function midWidths(browser, theme) {
         caret: "hide",
       });
     }
+    // A question card that left Needs you while open, in the detail pane where mid widths break (sc-12965): answered
+    // elsewhere, and withdrawn.
+    if (!choosing && mode !== "fleet-capped" && !browserKeys && !firstRun) {
+      const dir = panel ? "mid/panel-" : "mid/";
+      await answeredElsewhere(page, theme, width, dir);
+      await withdrawn(page, theme, width, dir);
+    }
     await context.close();
   }
 }
@@ -620,6 +665,7 @@ try {
       if (!browserKeys && !firstRun && width === 390) await stepNote(page, theme, width);
       if (!browserKeys && !firstRun) await promptAnswered(page, theme, width);
       if (!browserKeys && !firstRun) await withdrawn(page, theme, width);
+      if (!browserKeys && !firstRun) await answeredElsewhere(page, theme, width);
       await context.close();
     }
     if (!browserKeys && !firstRun && theme === "light") await tabBadges(browser);

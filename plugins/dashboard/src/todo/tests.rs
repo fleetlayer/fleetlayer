@@ -193,7 +193,9 @@ fn done_shows_what_was_asked_and_answered() {
     // Waiting: the switch, Done's rows in the page but hidden, so the filter box can look through them.
     let o = page(&[], &[], Some(&done), None, Filter::default(), Ok(()), &c);
     assert!(o.contains(r#"<a href="/needs-you" data-view="waiting" aria-current="page">Waiting<span class="seg-count">0</span></a>"#), "{o}");
-    assert!(o.contains(r#"data-view="done" hidden>"#), "{o}");
+    assert!(o.contains(r#"data-view="done" data-item="ap_1" data-via="dashboard" data-answer="" hidden>"#), "{o}");
+    // What an open card that left the list looks for to say it was answered, where, and with what (sc-12965).
+    assert!(o.contains(r#"data-item="form:w:a1:q_1" data-via="phone" data-answer="us. us, quietly""#), "{o}");
     // Nothing waiting: the list's place is the empty state, with the last answers opening their cards.
     assert!(
         o.contains(r#"<div class="todo is-caught-up">"#)
@@ -212,14 +214,17 @@ fn done_shows_what_was_asked_and_answered() {
     assert!(o.contains("Your one session isn't working right now") && !o.contains("caught-up-recent"), "{o}");
     // Done: the newest open, its card sealed; the other's card has the question, his choice, his words and when.
     let o = page(&[], &[], Some(&done), None, Filter { done: true, ..Filter::default() }, Ok(()), &c);
-    assert!(o.contains(r#"data-view="done" aria-current="true">"#), "{o}");
+    assert!(
+        o.contains(r#"data-view="done" data-item="ap_1" data-via="dashboard" data-answer="" aria-current="true">"#),
+        "{o}"
+    );
     assert!(
         o.contains(r#"Request from <span class="mono">b2c3d4e5</span>"#),
         "a sealed row is its kind and its session's short ID: {o}"
     );
     assert!(o.contains(r#"<span class="nm mono">b2c3d4e5</span>"#), "{o}");
     // Each row keeps its kind's icon (craftsman): a question's, a request's.
-    assert!(o.contains(r#"data-view="done" aria-current="true"><span class="tile">"#), "{o}");
+    assert!(o.contains(r#"data-answer="" aria-current="true"><span class="tile">"#), "{o}");
     assert!(o.contains("Its words are sealed to your devices."), "{o}");
     assert!(!o.contains(r#"href="/sessions/w/b2c3d4e5f6""#), "no Open session for one that has ended: {o}");
     assert!(o.contains("Follow up: it picks up where it left off"), "{o}");
