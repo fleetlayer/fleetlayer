@@ -950,7 +950,8 @@ impl Subscription {
         }
         let blocked = e.kind == crate::hooks_blocked::BLOCKED;
         // A blocked pull request is a pull request's event to a `--kind github.pull_request` filter.
-        if !self.kinds.is_empty() && !self.kinds.iter().any(|k| k == &e.kind || (blocked && k == "github.pull_request"))
+        if !self.kinds.is_empty()
+            && !self.kinds.iter().any(|k| crate::event_kinds::answers(e, k) || (blocked && k == "github.pull_request"))
         {
             return false;
         }

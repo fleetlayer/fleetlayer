@@ -142,12 +142,17 @@ saying it was the watch, or a message at the deadline if nothing matched, and th
 fleetlayer watch --session review@server --note "merge once it's reviewed"    # it stops working
 fleetlayer watch --session review@server --status blocked --for 2h            # it needs the person
 fleetlayer watch ci --subject org/repo@main --kind github.workflow_run --for 30m
+fleetlayer watch ci --subject org/repo#946 --kind github.pull_request.merged --for 24h
 fleetlayer watches
 fleetlayer unwatch <id>
 ```
 
 - A watch matches like a subscription (the channel, and the subject if given), and only the event kinds given
-  (`--kind`, any when none). `--session <tab>@<node>` is a watch on `session.status` about that session, for
+  (`--kind`, any when none). A closed pull request's `github.pull_request` event is also of kind
+  `github.pull_request.closed`, and a merged one's `github.pull_request.merged`, for watches and subscriptions alike.
+  A watch or subscription is refused when it names a kind nothing sends (a GitHub event GitHub doesn't have, or one
+  without its `github.` prefix) or a source's name as its channel (`github`) when nothing has come in there; the
+  refusal names what to use. A kind or channel that events have come in on is always taken. `--session <tab>@<node>` is a watch on `session.status` about that session, for
   `--status idle,done,blocked,gone` by default: it stopped working.
 - A session already in one of those statuses fires at once, and no watch is set.
 - It lasts `--for` (a day by default, 30 days at most). `--note` is shown when it fires or ends. A watch that fires

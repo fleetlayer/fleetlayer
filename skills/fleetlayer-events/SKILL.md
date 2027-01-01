@@ -156,6 +156,7 @@ when it happens, or one at the deadline if it doesn't, and the watch ends either
 fleetlayer watch --session review@server --note "merge once the review is done"   # it stops working: idle, done, blocked or gone
 fleetlayer watch --session review@server --status blocked --for 2h               # only when it needs the person
 fleetlayer watch ci --subject fleetlayer/fleetlayer@main --kind github.workflow_run --for 30m
+fleetlayer watch ci --subject fleetlayer/fleetlayer#946 --kind github.pull_request.merged --for 24h
 fleetlayer watches
 fleetlayer unwatch w_3f9c…
 ```
@@ -164,4 +165,7 @@ fleetlayer unwatch w_3f9c…
 - `--for` defaults to a day (at most 30d). `--note` is shown back to you when it fires or ends: write what you'll do.
   If it fired while you couldn't take it, `fleetlayer events` shows the event with "(Fleetlayer) This was your watch
   …": the watch has ended, so act on it then.
+- GitHub's events come in on the channel of the endpoint that receives them (`ci`), as `github.<event>`. A closed pull
+  request is also `github.pull_request.closed`, and a merged one `github.pull_request.merged`. A watch or subscription
+  on a kind or channel nothing sends is refused, with the one to use.
 - A watch is for the session that sets it. For every event on a channel, subscribe instead.

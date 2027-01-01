@@ -62,6 +62,7 @@ fn check(w: &WatchRequest) -> Result<u64, RpcError> {
 /// `{fired: true, event}` when a session's status already matches.
 pub async fn add(app: &App, tenant: &str, w: &WatchRequest) -> Result<Value, RpcError> {
     let secs = check(w)?;
+    crate::event_kinds::check(&app.db, tenant, &w.channel, &w.kinds).await?;
     // A watch on a session's status needs `read` on that session, under every name it goes by; checked again when it
     // fires.
     if w.channel == crate::status::CHANNEL
@@ -233,13 +234,14 @@ pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fi
     let by_id = (e.channel == crate::status::CHANNEL)
         .then(|| Some(format!("{}@{}", e.body["sessionId"].as_str()?, e.body["node"].as_str()?)))
         .flatten();
+    let also = crate::event_kinds::also_binds(e);
     let by_number = e.body["repository"].as_str().zip(e.body["number"].as_i64()).map(|(repo, n)| format!("{repo}#{n}"));
     let rows = sqlx::query(
         "SELECT id, target, note FROM watches WHERE tenant = ? AND channel = ?
            AND (subject IS NULL OR subject = ? OR subject = ? OR subject = ? OR subject = ?
              OR (? IS NOT NULL AND subject LIKE '%/*'
                  AND substr(?, 1, length(subject) - 1) = substr(subject, 1, length(subject) - 1)))
-           AND (json_array_length(kinds) = 0 OR ? IN (SELECT value FROM json_each(kinds)))
+           AND (json_array_length(kinds) = 0 OR EXISTS (SELECT 1 FROM json_each(kinds) WHERE value IN (?, ?, ?)))
            AND expires_at > ?",
     )
     .bind(tenant)
@@ -254,6 +256,9 @@ pub async fn matching(db: &Db, tenant: &str, e: &Event) -> anyhow::Result<Vec<Fi
     .bind(&e.subject)
     .bind(&e.subject)
     .bind(&e.kind)
+    // A closed pull request is also `github.pull_request.closed`, a merged one `.merged` (sc-13422).
+    .bind(also.0)
+    .bind(also.1)
     .bind(db::now_ms())
     .fetch_all(db)
     .await?;
@@ -428,6 +433,28 @@ mod tests {
             fired_line(&Fired { id: "w_1".into(), target: "me@n".into(), note: Some("the deploy".into()) }),
             "This was your watch w_1 (\"the deploy\"): it has fired and ended."
         );
+    }
+
+    /// The watches of 24 Dec (sc-13422): a merge through the merge queue is `github.pull_request`, action closed,
+    /// merged true, and fires a watch on `github.pull_request.merged`; one closed unmerged doesn't.
+    #[tokio::test]
+    async fn a_watch_on_a_merge_fires_when_the_pull_request_merges() {
+        let app = app().await;
+        let t = db::DEFAULT_TENANT;
+        let refused = add(&app, t, &watch("ci", Some("org/repo#946"), &["pull_request.merged"])).await.unwrap_err();
+        assert!(refused.message.contains("use --kind github.pull_request.merged"), "{}", refused.message);
+        add(&app, t, &watch("ci", Some("org/repo#946"), &[crate::event_kinds::MERGED])).await.unwrap();
+        let pr = |n: i64, merged: bool| Event {
+            body: serde_json::json!({"action": "closed", "merged": merged, "repository": "org/repo", "number": n}),
+            ..ev("ci", "github.pull_request", "org/repo@fix")
+        };
+        let r = crate::route::publish(&app, t, pr(951, true), "test").await.unwrap();
+        assert!(targets(&r).is_empty(), "another pull request");
+        add(&app, t, &watch("ci", Some("org/repo#952"), &[crate::event_kinds::MERGED])).await.unwrap();
+        let r = crate::route::publish(&app, t, pr(952, false), "test").await.unwrap();
+        assert!(targets(&r).is_empty(), "closed without merging");
+        let r = crate::route::publish(&app, t, pr(946, true), "test").await.unwrap();
+        assert_eq!(targets(&r), vec!["me@n"]);
     }
 
     #[tokio::test]
