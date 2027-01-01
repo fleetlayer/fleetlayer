@@ -311,6 +311,7 @@ impl ValueFiles {
         use std::os::unix::fs::DirBuilderExt;
         let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        sweep_value_files(&base);
         let dir = base.join(format!("fleetlayer-secrets-{}-{nanos}", std::process::id()));
         std::fs::DirBuilder::new()
             .mode(0o700)
@@ -322,6 +323,10 @@ impl ValueFiles {
     /// Write `value` to a new 0600 file named after the variable, and answer its path.
     fn write(&self, var: &str, value: &str) -> Result<String, String> {
         use std::io::Write;
+        // Named after the variable, so only a name that can't leave the folder.
+        if !fleetlayer_secrets::write::env_var_ok(var) {
+            return Err(format!("{var:?} isn't a variable name, so its value isn't written to a file"));
+        }
         use std::os::unix::fs::OpenOptionsExt;
         let path = self.0.join(var);
         let mut f = std::fs::OpenOptions::new()
@@ -332,6 +337,26 @@ impl ValueFiles {
             .map_err(|e| format!("writing {var}'s value to {}: {e}", path.display()))?;
         f.write_all(value.as_bytes()).map_err(|e| format!("writing {var}'s value to {}: {e}", path.display()))?;
         Ok(path.display().to_string())
+    }
+}
+
+/// Remove the value folders in `base` that runs killed before they could (SIGKILL): this user's own
+/// `fleetlayer-secrets-<pid>-*` directories whose process has ended. A symlink, or anything not a directory, is left.
+fn sweep_value_files(base: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let me = nix::unistd::getuid().as_raw();
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix("fleetlayer-secrets-").and_then(|r| r.split('-').next()) else { continue };
+        let Ok(pid) = pid.parse::<i32>() else { continue };
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if !m.file_type().is_dir() || m.uid() != me || pid <= 0 {
+            continue;
+        }
+        // ESRCH: no such process. Anything else (it runs, or it's another user's) keeps the folder.
+        if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) == Err(nix::errno::Errno::ESRCH) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
     }
 }
 
@@ -403,7 +428,7 @@ fn resolve_env(
     }
     if !too_long.is_empty() {
         return Err(format!(
-            "too long for an environment variable (Linux takes up to 128 KiB each): {}. Take it as a file instead:              NAME=file:op://… sets NAME to the path of a file only you can read, removed when the run ends",
+            "too long for an environment variable (Linux takes up to 128 KiB each): {}. Take it as a file instead: NAME=file:op://… sets NAME to the path of a file only you can read, removed when the run ends",
             too_long.join(", ")
         ));
     }
@@ -934,9 +959,30 @@ async fn run_command(
     cmd.args(args).env_clear().envs(env);
     // Ctrl-C reaches the command (same process group); this process waits for it and passes its output on.
     tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
+    // A hang-up or a TERM (a closed tab, a session restart) goes to the command too, and this process waits for it to
+    // end, so the run's value files are removed (sc-9461). Only a KILL leaves them, for the next run to sweep.
+    let mut hangup = unix_signal(nix::sys::signal::Signal::SIGHUP)?;
+    let mut term = unix_signal(nix::sys::signal::Signal::SIGTERM)?;
+    let forward = |child: &tokio::process::Child| {
+        let pid = child.id().and_then(|p| i32::try_from(p).ok()).map(nix::unistd::Pid::from_raw);
+        async move {
+            loop {
+                let sig = tokio::select! {
+                    _ = hangup.recv() => nix::sys::signal::Signal::SIGHUP,
+                    _ = term.recv() => nix::sys::signal::Signal::SIGTERM,
+                };
+                if let Some(pid) = pid {
+                    let _ = nix::sys::signal::kill(pid, sig);
+                }
+            }
+        }
+    };
     if no_masking {
-        let status = cmd.status().await.map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
-        return Ok(exit_code(status));
+        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
+        let passing = tokio::spawn(forward(&child));
+        let status = child.wait().await;
+        passing.abort();
+        return Ok(exit_code(status?));
     }
     let secrets: Vec<Secret> = values.into_iter().map(|(reference, value)| Secret { reference, value }).collect();
     let scrubber = std::sync::Arc::new(Scrubber::new(&secrets));
@@ -945,13 +991,22 @@ async fn run_command(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
+    let passing = tokio::spawn(forward(&child));
     let out = child.stdout.take().map(|s| tokio::spawn(mask(s, scrubber.clone(), false)));
     let err = child.stderr.take().map(|s| tokio::spawn(mask(s, scrubber.clone(), true)));
-    let status = child.wait().await?;
+    let status = child.wait().await;
+    passing.abort();
+    let status = status?;
     for t in [out, err].into_iter().flatten() {
         let _ = t.await;
     }
     Ok(exit_code(status))
+}
+
+/// A listener for `sig`, set up before the command starts so none is missed.
+fn unix_signal(sig: nix::sys::signal::Signal) -> anyhow::Result<tokio::signal::unix::Signal> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(sig as i32))
+        .map_err(|e| anyhow::anyhow!("listening for {sig}: {e}"))
 }
 
 fn exit_code(s: std::process::ExitStatus) -> i32 {
@@ -1363,6 +1418,29 @@ mod tests {
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
         drop(files);
         assert!(!dir.exists(), "the run's files go when it ends");
+    }
+
+    /// A run killed before it could remove its folder leaves it for the next run, which removes it once that run's
+    /// process has ended. A live run's folder, and a symlink, stay.
+    #[test]
+    fn a_killed_runs_value_folder_is_swept_by_the_next() {
+        let base = tempfile::tempdir().unwrap();
+        let mut dead = std::process::Command::new("true").spawn().unwrap();
+        let gone = dead.id();
+        dead.wait().unwrap();
+        let stale = base.path().join(format!("fleetlayer-secrets-{gone}-1"));
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("TF"), "state").unwrap();
+        let live = base.path().join(format!("fleetlayer-secrets-{}-1", std::process::id()));
+        std::fs::create_dir(&live).unwrap();
+        let link = base.path().join(format!("fleetlayer-secrets-{gone}-2"));
+        std::os::unix::fs::symlink(&live, &link).unwrap();
+        sweep_value_files(base.path());
+        assert!(!stale.exists(), "the dead run's folder goes");
+        assert!(live.exists(), "a running one's stays");
+        assert!(std::fs::symlink_metadata(&link).is_ok(), "a symlink is never followed or removed");
+        let files = ValueFiles::new().unwrap();
+        assert!(files.write("../x", "v").is_err() && files.write("/etc/x", "v").is_err());
     }
 
     #[test]

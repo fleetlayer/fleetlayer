@@ -110,7 +110,9 @@ refused, with a message saying so. `fleetlayer secrets list` shows what this nod
 
 A value can go in as a file instead: `NAME=file:op://vault/item/field` sets `NAME` to the path of a file holding the
 value. Only you can read the file (mode 0600, in a 0700 folder under `$XDG_RUNTIME_DIR` or the temporary folder), and
-it's removed when the run ends. It works for read and ask-each-time items, on the command line and in env files. Use
+it's removed when the run ends, including when the run is hung up or sent TERM (a closed tab, a restarted session):
+the command gets the signal too, and the run waits for it. Only a KILL leaves the file, and the next run removes it.
+It works for read and ask-each-time items, on the command line and in env files. Use
 it for a value over 128 KiB, such as a Terraform state: Linux allows no more in one environment variable, so a run
 that puts one there is refused before anything runs, and the refusal names the `file:` form.
 
