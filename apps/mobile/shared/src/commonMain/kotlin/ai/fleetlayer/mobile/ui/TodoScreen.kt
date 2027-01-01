@@ -1,5 +1,6 @@
 package ai.fleetlayer.mobile.ui
 
+import androidx.compose.foundation.layout.ColumnScope
 import ai.fleetlayer.mobile.app.PromptForm
 import ai.fleetlayer.mobile.app.TODO_DONE_RESUME_ASK
 import ai.fleetlayer.mobile.app.TODO_UNREACHED
@@ -81,7 +82,8 @@ fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, open
     // Questions withdrawn under the person after they'd typed into them, kept with their words until they send, copy or
     // discard them (sc-12201): at the top, even after the app was closed.
     val withdrawn = if (todos?.loaded == true) model.chats?.answerDrafts?.values?.filter { it.hasWords && !groups.has(it.id) }?.sortedBy { it.at }.orEmpty() else emptyList()
-    RootScreen("Needs you") {
+    // Waiting and Done stay at the top, under the bar.
+    val switch: @Composable ColumnScope.() -> Unit = {
         if (done != null) {
             Segmented(
                 listOf("Waiting" to false, "Done" to true),
@@ -90,6 +92,8 @@ fun TodoScreen(open: (TodoItem) -> Unit, openDone: (DoneItem) -> Unit = {}, open
                 Modifier.fillMaxWidth().padding(horizontal = Measure.cardSide).padding(bottom = 12.dp),
             )
         }
+    }
+    RootScreen("Needs you", pinned = switch) {
         if (showDone && done != null) {
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val list = rememberLazyListState()

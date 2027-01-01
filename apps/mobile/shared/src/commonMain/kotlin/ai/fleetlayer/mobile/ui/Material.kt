@@ -33,7 +33,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.LargeTopAppBar
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -356,28 +356,41 @@ internal fun MaterialPushed(
 }
 
 /**
- * A tab's first screen on Android (sc-13385): Material's large top app bar, its big title collapsing into the small bar
- * as the list scrolls (exit until collapsed, heard from whatever scrolls inside). Flat on the screen's own background
- * while the title is out; once it has collapsed, tinted with a hairline along its foot, as [MaterialTopBar] is.
+ * A tab's first screen on Android (sc-13385): Material's medium top app bar, its title collapsing into the small bar
+ * as the list scrolls (exit until collapsed, heard from whatever scrolls inside), with the tab's buttons in its top row.
+ * Flat on the screen's own background while the title is out; once it has collapsed, tinted with a hairline along its
+ * foot, as [MaterialTopBar] is.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun MaterialRoot(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun MaterialRoot(
+    title: String,
+    actions: @Composable RowScope.() -> Unit = {},
+    pinned: (@Composable ColumnScope.() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
     val background = colours.background
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val tinted = scroll.state.collapsedFraction > 0.99f
     val container by animateColorAsState(if (tinted) MaterialTheme.colorScheme.surfaceContainer else background)
     val line = colours.separator
+    // The hairline goes under whatever stays at the top: the bar, or the row pinned under it.
+    val hairline = Modifier.drawWithContent {
+        drawContent()
+        if (tinted) drawRect(line, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
+    }
     Column(Modifier.fillMaxSize().background(background).nestedScroll(scroll.nestedScrollConnection)) {
-        LargeTopAppBar(
-            title = { Text(title, color = colours.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            modifier = Modifier.tapsToTop().drawWithContent {
-                drawContent()
-                if (tinted) drawRect(line, Offset(0f, size.height - 1.dp.toPx()), Size(size.width, 1.dp.toPx()))
-            },
+        MediumTopAppBar(
+            // The title keeps one weight as it shrinks, the iPhone's large title's.
+            title = { Text(title, color = colours.label, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            modifier = Modifier.tapsToTop().then(if (pinned == null) hairline else Modifier),
+            actions = actions,
             scrollBehavior = scroll,
             colors = TopAppBarDefaults.topAppBarColors(containerColor = background, scrolledContainerColor = container),
         )
+        // A row that stays under the bar (a search field, a switch between lists) belongs to the bar: its tint, and
+        // the hairline under it.
+        pinned?.let { Column(Modifier.fillMaxWidth().background(container).then(hairline)) { it() } }
         CompositionLocalProvider(LocalUnderBar provides true) { content() }
     }
 }

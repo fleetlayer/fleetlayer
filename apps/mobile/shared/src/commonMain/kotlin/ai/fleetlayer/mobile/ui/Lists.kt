@@ -230,17 +230,18 @@ fun Chevron(colour: Color = colours.tertiary, height: Dp = 13.dp) {
 }
 
 /**
- * A tab's first screen: its name over `content`. On Android, Material's large top app bar ([MaterialRoot]); on the
+ * A tab's first screen: its name over `content`. On Android, Material's medium top app bar ([MaterialRoot]); on the
  * iPhone, [TopTitle] under the status bar.
  */
 @Composable
-fun RootScreen(title: String, content: @Composable ColumnScope.() -> Unit) {
+fun RootScreen(title: String, pinned: (@Composable ColumnScope.() -> Unit)? = null, content: @Composable ColumnScope.() -> Unit) {
     if (material) {
-        MaterialRoot(title, content)
+        MaterialRoot(title, pinned = pinned, content = content)
         return
     }
     Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
         TopTitle(title)
+        pinned?.invoke(this)
         content()
     }
 }

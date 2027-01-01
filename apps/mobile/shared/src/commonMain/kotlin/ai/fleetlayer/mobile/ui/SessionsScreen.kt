@@ -199,11 +199,7 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
     val sections = remember(model.sections, search) { searched(model.sections, search) }
     val compact = model.settings.size == RowSize.COMPACT
 
-    // Android: the title is Material's large top app bar's (sc-13385), and the search row goes under it.
-    val page: @Composable (@Composable ColumnScope.() -> Unit) -> Unit = { inner ->
-        if (material) MaterialRoot("Sessions", inner) else Column(Modifier.fillMaxSize().background(colours.background)) { inner() }
-    }
-    page {
+    val top: @Composable ColumnScope.() -> Unit = {
         Top(
             search = search,
             change = { search = it },
@@ -217,6 +213,8 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
             chooseView = { choosingView = true },
             newSession = { startingNew = true },
         )
+    }
+    val body: @Composable ColumnScope.() -> Unit = {
         Box(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { origin = it.positionInRoot() }) {
           CompositionLocalProvider(LocalDrag provides lifting) {
             LazyColumn(Modifier.headerFade { list.scrolled() }, state = list, contentPadding = PaddingValues(top = 4.dp, bottom = LocalBottomClearance.current)) {
@@ -288,6 +286,24 @@ fun SessionsScreen(open: (String) -> Unit, startSearch: String? = null, startPag
             }
         }
     }
+    // Android: the title is Material's medium top app bar's (sc-13385), with the view and new-session buttons in it,
+    // and the search row pinned under it.
+    if (material) {
+        MaterialRoot(
+            "Sessions",
+            actions = {
+                MaterialBarButton(Symbols.filter, "View") { choosingView = true }
+                if (model.loaded && model.client != null) MaterialBarButton(Symbols.plus, "New session") { startingNew = true }
+            },
+            pinned = top,
+            content = body,
+        )
+    } else {
+        Column(Modifier.fillMaxSize().background(colours.background)) {
+            top()
+            body()
+        }
+    }
     if (startingNew) NewSessionSheet(dismiss = { startingNew = false }, open = open, picture = startPage?.takeIf { it.startsWith("new.") })
     if (choosingView) ViewSheet(dismiss = { choosingView = false }, start = if (startPage == "groups") Route.Groups else null)
     iconFor?.let { session ->
@@ -322,7 +338,8 @@ private fun Top(
 ) {
     val model = LocalModel.current
     val requester = remember { FocusRequester() }
-    Column(Modifier.fillMaxWidth().background(colours.background).then(if (material) Modifier else Modifier.tapsToTop().statusBarsPadding())) {
+    // On Android the row is pinned under the bar, and takes the bar's tint from there.
+    Column(Modifier.fillMaxWidth().then(if (material) Modifier else Modifier.background(colours.background).tapsToTop().statusBarsPadding())) {
         if (!material && !searchOn && search.isEmpty()) {
             Txt(
                 "Sessions",
@@ -334,7 +351,7 @@ private fun Top(
         Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 16.dp, top = Measure.titleTop, bottom = Measure.titleBottom),
+                .padding(start = 16.dp, end = 16.dp, top = if (material) 4.dp else Measure.titleTop, bottom = Measure.titleBottom),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -371,7 +388,7 @@ private fun Top(
             }
             if (searchOn || search.isNotEmpty()) {
                 Txt("Cancel", Type.body, colours.accent, Modifier.clickable(remember { MutableInteractionSource() }, indication = null, onClick = cancel), maxLines = 1)
-            } else {
+            } else if (!material) {
                 Box(
                     Modifier.size(40.dp).clickable(remember { MutableInteractionSource() }, indication = null, onClick = chooseView),
                     contentAlignment = Alignment.Center,
