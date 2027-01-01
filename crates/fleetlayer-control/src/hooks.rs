@@ -764,6 +764,7 @@ pub async fn subscribe_seeing(
             db::SUBSCRIPTION_KINDS_MAX
         )));
     }
+    crate::event_kinds::check(&app.db, tenant, &s.channel, &s.kinds).await?;
     let action_ok = |a: &str| !a.is_empty() && a.len() <= 50 && a.chars().all(|c| c.is_ascii_lowercase() || c == '_');
     if s.actions.len() > db::SUBSCRIPTION_KINDS_MAX || s.actions.iter().any(|a| !action_ok(a)) {
         return Err(RpcError::invalid_params(format!(

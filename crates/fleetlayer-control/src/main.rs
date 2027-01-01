@@ -32,6 +32,7 @@ mod directory;
 mod door;
 mod door_tools;
 mod endpoint_config;
+mod event_kinds;
 mod find;
 mod fleet_view;
 mod forms;
