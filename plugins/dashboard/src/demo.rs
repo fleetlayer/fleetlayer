@@ -1182,6 +1182,12 @@ fn quiet(mut s: Snapshot) -> Snapshot {
     s.sessions.retain(|x| x.status() != "blocked");
     s.approvals.clear();
     s.windows.clear();
+    s.limits.clear();
+    // Nothing waiting at all: no question from a session, live or ended, and no prompt (sc-13525).
+    for x in &mut s.sessions {
+        x.meta.forms = None;
+        x.meta.prompt = None;
+    }
     let gone: Vec<String> = s.nodes.iter().filter(|n| !n.online).map(|n| n.name.clone()).collect();
     s.nodes.retain(|n| n.online);
     s.sessions.retain(|x| !gone.contains(&x.node));

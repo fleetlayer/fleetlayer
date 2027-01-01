@@ -256,7 +256,6 @@ fn session_dot(s: &Session) -> String {
 }
 
 pub use crate::names::{addr, session_title};
-use crate::names::{ask_sub, asker_title};
 
 pub(crate) fn approval_buttons(id: &str, verb: &str, strong: bool, may_decide: bool, c: &Ctx) -> String {
     // A request they see but someone else decides (their agent's that goes to an admin, someone else's browser
@@ -327,13 +326,23 @@ fn channel_icon(channel: &str) -> &'static str {
 
 // ------------------------------------------------------------------ overview
 
+/// The overview as a viewer with no handle sees it (the tests and the frozen demo's renders).
+#[cfg(test)]
 pub fn overview(s: &Snapshot, c: &Ctx) -> String {
+    overview_with(s, c, &crate::questions::waiting(s, None, &[], c.now))
+}
+
+/// The overview, with what's waiting on the viewer as Needs you reads it (`asked`: their questions and prompts), so
+/// the overview, the sidebar and Needs you give one count (sc-13525).
+pub fn overview_with(s: &Snapshot, c: &Ctx, asked: &[crate::questions::Waiting<'_>]) -> String {
     let now = c.now;
     let machines = s.machines();
     let live: Vec<&Session> = s.live_sessions().collect();
-    let blocked: Vec<&&Session> = live.iter().filter(|x| x.status() == "blocked").collect();
     let approvals = s.pending_approvals();
-    let waiting = blocked.len() + approvals.len();
+    // What Needs you lists, in its order: questions and prompts (a session that has ended can still have one),
+    // requests, and sessions the overflow account could pay for.
+    let entries = crate::todo::entries(asked, &approvals, &s.sessions, &s.limits);
+    let waiting = entries.len();
     // A rented machine paused to a snapshot is off on purpose: not a problem.
     let offline: Vec<&Node> = s.nodes.iter().filter(|n| !n.online && !paused_rental(s, n)).collect();
     let plugin_problems = s.plugin_problems();
@@ -382,26 +391,8 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
 
     // What needs the person, most urgent first: the three most urgent here, every one on Needs you.
     let mut needs: Vec<String> = vec![];
-    for b in &blocked {
-        needs.push(format!(
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
-            tile("message-question", "warn"),
-            session_title(b),
-            // What it waits for, then what it's doing: the name stands alone as the title.
-            esc(&[b.prompt_line(), b.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
-            esc(&ago_iso(b.meta.status_changed_at.as_deref(), now)),
-        ));
-    }
-    for a in &approvals {
-        needs.push(format!(
-            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
-            tile("key", "warn"),
-            asker_title(&a.from),
-            ask_sub(a, esc),
-            agent_words(a),
-            esc(&ago(a.created_at, now)),
-            approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
-        ));
+    for e in &entries {
+        needs.push(e.overview_row(now));
     }
     for w in &windows {
         needs.push(format!(
@@ -434,9 +425,11 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     } else {
         format!(
             r#"<section class="ov-needs" aria-labelledby="needs">{}<div class="list">{}{}</div></section>"#,
-            sec_head("needs", "Needs you", Some(need), None),
+            // The Needs you page's number, as the sidebar gives it (craftsman, #729): the headline counts the windows
+            // and problems too, and they come after Needs you's own rows.
+            sec_head("needs", "Needs you", (waiting > 0).then_some(waiting), None),
             needs.iter().take(OVERVIEW_NEEDS).map(String::as_str).collect::<String>(),
-            see_all("/needs-you", need, OVERVIEW_NEEDS),
+            see_all("/needs-you", waiting, OVERVIEW_NEEDS),
         )
     };
 
