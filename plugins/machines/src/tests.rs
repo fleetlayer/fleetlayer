@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fleetlayer_protocol::ext::{Event, Reading};
 use fleetlayer_protocol::link::{NodeProvision, NodeProvisioned};
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 use crate::engine::{self, Authority, Paths, World};
@@ -534,14 +534,28 @@ async fn destroy_finds_servers_by_label_and_gone_is_checked() {
 
 #[tokio::test]
 async fn a_machine_being_made_counts_against_the_month() {
-    // One machine's 12 hours (0.12) fit under 0.20; a second one, asked at once, doesn't.
+    // One machine's 12 hours (0.12) fit under 0.20; a second one, asked at once, doesn't. The month has days left:
+    // with under 10 hours of the real month left, each machine would count under 0.10 and two would fit (sc-13502).
     let t = setup("", 0.20);
+    let now = Timestamp::now();
+    *t.a.month_is.lock().unwrap() =
+        Some((now - SignedDuration::from_hours(24), now + SignedDuration::from_hours(29 * 24)));
     t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
     let e = t.a.create("build", Some("ci@agents"), Some("gc2"), "x", None).await.unwrap_err();
     assert!(e.contains("limit"), "{e}");
     until(&t.a, "build-1", "ready").await;
     // Extending counts too: 12 more hours would pass the limit.
     assert!(t.a.extend("build-1", "12h").await.unwrap_err().contains("limit"));
+}
+
+#[tokio::test]
+async fn a_machine_counts_only_until_the_month_ends() {
+    // Five hours left in the month: each machine's 12 hours count as 5 (0.05), so two fit under 0.20.
+    let t = setup("", 0.20);
+    let now = Timestamp::now();
+    *t.a.month_is.lock().unwrap() = Some((now - SignedDuration::from_hours(24), now + SignedDuration::from_hours(5)));
+    t.a.create("build", Some("ci@agents"), Some("gc"), "x", None).await.unwrap();
+    t.a.create("build", Some("ci@agents"), Some("gc2"), "x", None).await.unwrap();
 }
 
 #[tokio::test]
