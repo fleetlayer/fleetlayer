@@ -356,6 +356,74 @@ fn turning_an_entry_off_and_on_starts_it_afresh() {
     assert_eq!(tick(&mut e, start + mins(780), Outcome::Sent).len(), 1);
 }
 
+/// Two failed fires: the entry is a problem.
+fn failing(yaml: &str) -> (Engine, Timestamp) {
+    let start = t("2026-11-28T00:00:00Z");
+    let mut e = engine(yaml);
+    tick(&mut e, start, Outcome::Sent);
+    tick(&mut e, start + mins(180), Outcome::Offline);
+    tick(&mut e, start + mins(360), Outcome::Offline);
+    assert!(e.problem(start + mins(361)).is_some());
+    (e, start + mins(361))
+}
+
+#[test]
+fn pausing_an_entry_or_turning_it_back_on_clears_its_failures() {
+    // sc-13364: paused, the target fixed, turned back on, and still "not delivered" until the next fire a day later.
+    let (mut e, now) = failing(EVERY_3H);
+    e.set_settings(parse(&format!("{EVERY_3H}    enabled: false\n")));
+    assert_eq!(e.problem(now), None);
+    e.set_settings(parse(EVERY_3H));
+    assert_eq!(e.state.entries["worker check"].failures, 0);
+    assert_eq!(e.problem(now + mins(1)), None, "no problem until a later fire fails");
+    tick(&mut e, now + mins(179), Outcome::Offline);
+    assert_eq!(e.state.entries["worker check"].failures, 1);
+
+    // Off and on again between two reads of the settings: the state the plugin saved while it was off says so.
+    let (mut e, now) = failing(EVERY_3H);
+    e.set_settings(parse(&format!("{EVERY_3H}    enabled: false\n")));
+    e.refresh(now);
+    e.set_settings(parse(EVERY_3H));
+    assert_eq!(e.problem(now), None);
+}
+
+#[test]
+fn pointing_an_entry_at_another_session_clears_its_failures() {
+    let (mut e, now) = failing(EVERY_3H);
+    e.set_settings(parse(&EVERY_3H.replace("worker@server", "worker2@server")));
+    assert_eq!(e.problem(now), None);
+    // Changing only its text keeps the count: the target still hasn't taken a message.
+    let (mut e, now) = failing(EVERY_3H);
+    e.set_settings(parse(&EVERY_3H.replace("Check the queue.", "Check the queues.")));
+    assert!(e.problem(now).is_some());
+}
+
+#[test]
+fn a_removed_entry_added_again_starts_clean() {
+    // Removed and added before the scheduler read the settings without it: `remove` asks it to forget.
+    let (mut e, now) = failing(EVERY_3H);
+    e.forget("worker check");
+    assert!(e.tick(now).is_empty(), "added back, it starts from now");
+    assert_eq!(e.problem(now), None);
+    // Read without it in between: its state goes with it.
+    let (mut e, now) = failing(EVERY_3H);
+    e.set_settings(Settings::default());
+    e.set_settings(parse(EVERY_3H));
+    e.tick(now);
+    assert_eq!(e.state.entries["worker check"].failures, 0);
+}
+
+#[test]
+fn a_fire_by_hand_that_gets_through_clears_the_problem() {
+    let (mut e, now) = failing(EVERY_3H);
+    let s = e.fire_now("worker check", "r1", now).unwrap();
+    e.record(&s, Outcome::Sent, None, now);
+    assert_eq!(e.problem(now), None);
+    let st = &e.state.entries["worker check"];
+    assert_eq!(st.last_fire.as_ref().unwrap().result, Outcome::Sent, "list shows it delivered");
+    assert_eq!(st.last_sent_at, Some(now));
+}
+
 #[test]
 fn a_removed_entry_is_forgotten() {
     let start = t("2026-11-28T00:00:00Z");
@@ -474,7 +542,7 @@ async fn the_runner_saves_state_reloads_settings_and_takes_fire_requests() {
     assert_eq!(node.sent.lock().unwrap().len(), 1);
 
     // A request from `fleetlayer-scheduler fire`.
-    let req = FireRequest { id: "abc".into(), name: "worker check".into() };
+    let req = FireRequest { id: "abc".into(), name: "worker check".into(), forget: false };
     std::fs::write(dir.path().join("state/fire/abc.json"), serde_json::to_vec(&req).unwrap()).unwrap();
     r.step(start + mins(182), &node).await;
     assert_eq!(node.sent.lock().unwrap().len(), 2);
@@ -599,9 +667,21 @@ fn add_and_remove_write_only_drop_ins() {
     let past = json!({"name": "late", "to": "w@s", "at": "2020-01-01T00:00:00Z", "text": "x"});
     assert!(crate::add(&file, &past, None).unwrap_err().to_string().contains("already past"));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), EVERY_3H, "scheduler.yaml is never written");
-    assert!(crate::remove(&file, "worker check").unwrap_err().to_string().contains("not a drop-in"));
-    crate::remove(&file, "nudge").unwrap();
+    let state_dir = dir.path().join("state");
+    assert!(crate::remove(&file, &state_dir, "worker check").unwrap_err().to_string().contains("not a drop-in"));
+    crate::remove(&file, &state_dir, "nudge").unwrap();
     assert!(!dir.path().join("scheduler.d/nudge.yaml").exists());
+    assert!(!state_dir.exists(), "no plugin has run: nothing to forget");
+    // With a running plugin's state, it asks the plugin to forget the entry (sc-13364).
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(state_dir.join("state.json"), "{}").unwrap();
+    crate::add(&file, &entry, None).unwrap();
+    crate::remove(&file, &state_dir, "nudge").unwrap();
+    let req: FireRequest = serde_json::from_slice(
+        &std::fs::read(std::fs::read_dir(state_dir.join("fire")).unwrap().next().unwrap().unwrap().path()).unwrap(),
+    )
+    .unwrap();
+    assert!(req.forget && req.name == "nudge");
 }
 
 /// `add` refuses when no scheduler plugin is running for this user (none ever ran, or it stopped saving its state),

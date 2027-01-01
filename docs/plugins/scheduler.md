@@ -51,7 +51,8 @@ entries:
 The plugin reads the file again within a few seconds of a change: no restart. Before saving an edit, check it:
 `fleetlayer-scheduler check` (or `check <file>`) reads it, lists every problem at once, and prints each entry's next
 three fires. If a saved edit has a mistake anyway, the plugin keeps running the last good entries and reports the
-problem (below).
+problem (below). `check` only reads the settings: it can't tell you whether an entry's messages get through (`list`
+and `fire` do).
 
 ### Entries agents add: `scheduler.d/`
 
@@ -79,7 +80,8 @@ It also refuses when no scheduler plugin is running for this user on this node (
 its state for two minutes), since nothing would send the entry. It says how to turn the plugin on, and names the nodes
 whose scheduler plugin is running (from their status readings): an entry added on one of those still messages sessions
 on any node. `--force` writes it anyway, to fire once a scheduler starts.
-`remove` deletes an entry's drop-in file, and refuses entries in the settings file. A one-off (`at`) in a drop-in
+`remove` deletes an entry's drop-in file, and refuses entries in the settings file. The entry's state goes with it,
+so the same name added again starts with no failures. A one-off (`at`) in a drop-in
 removes its own file once it has fired (or tried, and has nothing left to retry), so finished reminders don't pile
 up; `list` keeps showing its result until then.
 
@@ -150,7 +152,10 @@ The plugin reports whether it does its job with `_fleetlayer.dev/plugin/status` 
 10), every minute and on every change. Its problem is set when:
 
 - an entry's last `alert_after` fires (default 2) in a row weren't delivered: "'worker check': the last 2 fires to
-  worker@server weren't delivered (not delivered: the session isn't running: …)";
+  worker@server weren't delivered (not delivered: the session isn't running: …)". Once you've fixed the cause, the
+  count starts again when the entry is paused or turned back on (`enabled`), pointed at another session (`to`), or
+  removed and added again, and when a `fire` by hand gets through. So the problem clears at once, not at the next
+  scheduled fire;
 - the settings file or a drop-in can't be read, or two files use one name (the last good entries keep running);
 - its loop hasn't finished a round for three minutes ("stuck since …"), reported from a separate task.
 
