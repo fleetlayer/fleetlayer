@@ -34,8 +34,10 @@ A start-up screen that waits for a person shows as blocked, with a `startup` pro
 Code's first-run setup, its sign-in and its folder trust, Codex's "Hooks need review" (a hook new or changed since it was trusted), its folder access
 question, its sign-in and its "Update available" prompt, and
 Gemini CLI's sign-in and folder trust questions. `fleetlayer session start` that finds one fails with which screen and what to do,
-leaving the tab open for it. A start passes Codex `-c check_for_update_on_startup=false`, so Codex's own update
-prompt doesn't stop it; Codex still updates as it's set to (`codex update`). Codex 0.177.1 also opens its status panel when it starts, though nothing asked for it:
+leaving the tab open for it. A start, resume or restart passes Codex `-c check_for_update_on_startup=false`, so Codex's own update
+prompt doesn't stop it; Codex still updates as it's set to (`codex update`). A tool that resumes Codex on its own (a
+session manager restoring its panes) doesn't pass it: set `check_for_update_on_startup = false` in `~/.codex/config.toml`
+on a machine whose agents run unattended. Codex 0.177.1 also opens its status panel when it starts, though nothing asked for it:
 a start or resume closes it with Esc, once, before any prompt goes in. Both checks read the session's screen through
 its pane until the harness plugin lists it, which can take a while for a long Codex thread.
 
