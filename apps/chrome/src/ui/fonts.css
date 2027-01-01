@@ -3,3 +3,7 @@
 @font-face { font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("/fonts/inter.woff2") format("woff2"); }
 @font-face { font-family: "Space Grotesk Variable"; font-style: normal; font-display: swap; font-weight: 300 700; src: url("/fonts/space-grotesk.woff2") format("woff2"); }
 @font-face { font-family: "JetBrains Mono Variable"; font-style: normal; font-display: swap; font-weight: 100 800; src: url("/fonts/jetbrains-mono.woff2") format("woff2"); }
+
+/* Code shows the characters it has: JetBrains Mono draws => as an arrow and >= as a sign (its "calt" ligatures), so
+ * they're off wherever it's used (sc-13295). The property is inherited, so a block covers everything in it. */
+code, pre, kbd, samp, textarea, .mono, .diff { font-variant-ligatures: none; font-feature-settings: "calt" 0, "liga" 0; }
