@@ -479,6 +479,25 @@ object Symbols {
         }
     }
 
+    /** A fingerprint: Android's sign that the phone checks it's you (sc-13337), where the iPhone shows [faceid]. */
+    val fingerprint = symbol("fingerprint") {
+        stroke(1.7f) {
+            // The outer ridge, over the top.
+            moveTo(5.1f, 8f); arcTo(8f, 8f, 0f, false, true, 18.9f, 8f)
+            // The middle ridge, over and down both sides.
+            moveTo(6.5f, 16f); lineTo(6.5f, 12f); arcTo(5.5f, 5.5f, 0f, false, true, 17.5f, 12f); lineTo(17.5f, 14f)
+            moveTo(17.2f, 17.5f); lineTo(17.5f, 16.6f)
+            // The inner ridge.
+            moveTo(9f, 18.5f); lineTo(9f, 12f); arcTo(3f, 3f, 0f, false, true, 15f, 12f); lineTo(15f, 15f)
+            moveTo(14.2f, 19.2f); lineTo(15f, 17.5f)
+            // The core.
+            moveTo(12f, 11.5f); lineTo(12f, 20.5f)
+        }
+    }
+
+    /** How this phone checks it's you, for an Approve or Unlock button: [fingerprint] on Android, [faceid] elsewhere. */
+    val presence get() = if (material) fingerprint else faceid
+
     val lockFill = symbol("lock.fill") {
         stroke(2f) {
             moveTo(8f, 10.5f); lineTo(8f, 7.5f); arcTo(4f, 4f, 0f, false, true, 16f, 7.5f); lineTo(16f, 10.5f)

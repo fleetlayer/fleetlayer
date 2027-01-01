@@ -176,7 +176,7 @@ private fun DecisionBar(detail: ApprovalDetail, pressed: Boolean?, modifier: Mod
                     if (pressed == true) {
                         Spinner(Modifier.semantics { contentDescription = "Sending" }, size = 18.dp, colour = ink)
                     } else {
-                        Symbol(Symbols.faceid, ink, 20.dp)
+                        Symbol(Symbols.presence, ink, 20.dp)
                         Spacer(Modifier.width(12.dp))
                         Txt(Copy.Approval.approve, Type.body, ink, maxLines = 1)
                     }
