@@ -280,6 +280,15 @@ fn fake_answer(fake: &FakeCore, method: &str, p: &Value) -> Result<Value, Value>
             None => Err(not_found()),
         },
         "terminal.interrupt" => Ok(json!({"outcome": "stopped", "key": "esc"})),
+        "terminal.read" => match find(&f) {
+            Some(_) => Ok(json!({"text": "earlier output\n\u{276f} \n\n\n"})),
+            None => Err(not_found()),
+        },
+        // Framed connections only; the channel a viewer's frames go on.
+        "terminal.attach" => match find(&f) {
+            Some(t) => Ok(json!({"channel": 5, "terminal": t})),
+            None => Err(not_found()),
+        },
         "terminal.run" => {
             let mut t = record("t9", &["claude"], 99, Some("idle"));
             t["labels"] = p["labels"].clone();
@@ -302,9 +311,15 @@ fn fake_core(socket: &Path, terminals: Vec<Value>) -> FakeCore {
             tokio::spawn(async move {
                 let (r, mut w) = conn.into_split();
                 let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+                let (raw_tx, mut raw_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
                 tokio::spawn(async move {
-                    while let Some(line) = rx.recv().await {
-                        if w.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+                    loop {
+                        let bytes = tokio::select! {
+                            Some(line) = rx.recv() => format!("{line}\n").into_bytes(),
+                            Some(raw) = raw_rx.recv() => raw,
+                            else => break,
+                        };
+                        if w.write_all(&bytes).await.is_err() {
                             break;
                         }
                     }
@@ -313,6 +328,13 @@ fn fake_core(socket: &Path, terminals: Vec<Value>) -> FakeCore {
                 while let Ok(Some(line)) = lines.next_line().await {
                     let v: Value = serde_json::from_str(&line).unwrap();
                     let method = v["method"].as_str().unwrap_or_default().to_string();
+                    // `hello` with `framed`: the rest of the connection is frames (a viewer typing in).
+                    if method == "hello" && v["params"]["framed"] == true {
+                        let _ =
+                            tx.send(json!({"jsonrpc": "2.0", "id": v["id"], "result": {"framed": true}}).to_string());
+                        framed_fake(&f, lines.into_inner(), &raw_tx).await;
+                        return;
+                    }
                     let reply = match fake_answer(&f, &method, &v["params"]) {
                         Ok(r) => json!({"jsonrpc": "2.0", "id": v["id"], "result": r}),
                         Err(e) => json!({"jsonrpc": "2.0", "id": v["id"], "error": e}),
@@ -326,6 +348,32 @@ fn fake_core(socket: &Path, terminals: Vec<Value>) -> FakeCore {
         }
     });
     fake
+}
+
+/// A fake core's framed connection: JSON-RPC on channel 0, and what a viewer types on its channel (5) recorded as a
+/// `typed` call, until it sends CLOSE.
+async fn framed_fake(f: &FakeCore, mut r: BufReader<tokio::net::unix::OwnedReadHalf>, out: &UnboundedSender<Vec<u8>>) {
+    while let Ok(frame) = helper::read_frame(&mut r).await {
+        match (frame.channel, frame.kind) {
+            (0, helper::DATA) => {
+                let v: Value = serde_json::from_slice(&frame.payload).unwrap();
+                let reply = match fake_answer(f, v["method"].as_str().unwrap_or_default(), &v["params"]) {
+                    Ok(r) => json!({"jsonrpc": "2.0", "id": v["id"], "result": r}),
+                    Err(e) => json!({"jsonrpc": "2.0", "id": v["id"], "error": e}),
+                };
+                let _ = out.send(helper::encode(0, helper::DATA, reply.to_string().as_bytes()));
+            }
+            (5, helper::DATA) => {
+                let text = String::from_utf8_lossy(&frame.payload).to_string();
+                f.lock().unwrap().calls.push(("typed".into(), json!(text)));
+            }
+            (5, helper::CLOSE) => {
+                f.lock().unwrap().calls.push(("left".into(), json!(null)));
+                return;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Send every subscriber a notification: `event` with the next `seq` (the record changed to match), or as given.
@@ -475,20 +523,37 @@ async fn an_agent_terminal_is_a_session_and_events_keep_it_current() {
     assert_eq!(meta["status"], "idle");
     assert_eq!(meta["statusChangedAt"].as_str().map(|t| t.starts_with("2026-01-01T00:03:20")), Some(true), "{meta}");
 
-    // A message goes in with terminal.send; a blocked agent answers busy.
-    let deliver = |address: &str| {
-        json!({"sessionId": "x", "address": address, "deliveryId": "d1", "kind": "message",
-            "from": {"label": "ci@laptop"}, "text": "the build passed"})
-    };
-    let _: Value = peer.request(ext::method::SESSION_DELIVER, &deliver("t2")).await.unwrap();
-    assert_eq!(calls(&fake, "terminal.send"), [json!({"terminal": "t2", "text": "the build passed"})]);
-    push(
-        &fake,
-        "event",
-        json!({"type": "status", "terminal": "t2", "data": {"status": {"state": "blocked", "app": "claude", "kind": "permission"}, "records": {}}}),
-    );
-    let e = peer.request::<_, Value>(ext::method::SESSION_DELIVER, &deliver("t2")).await.unwrap_err();
-    assert_eq!(e.code, code::BUSY, "{}", e.message);
+    // A message isn't typed with terminal.send, which would send a person's old draft with it (sc-13524): the node
+    // types it with SESSION_KEYS once the box reads empty.
+    let deliver = json!({"sessionId": "x", "address": "t2", "deliveryId": "d1", "kind": "message",
+        "from": {"label": "ci@laptop"}, "text": "the build passed"});
+    let e = peer.request::<_, Value>(ext::method::SESSION_DELIVER, &deliver).await.unwrap_err();
+    assert_eq!(e.code, code::NO_CHANNEL, "{}", e.message);
+    assert!(calls(&fake, "terminal.send").is_empty());
+    let sid = "c0ffee00-1111-2222-3333-444455556666";
+    let screen: Value =
+        peer.request(ext::method::SESSION_SCREEN, &json!({"sessionId": sid, "lines": 5})).await.unwrap();
+    assert_eq!(screen, json!({"text": "earlier output\n\u{276f} ", "ansi": false}));
+    assert_eq!(calls(&fake, "terminal.read"), [json!({"terminal": "t2", "lines": 5})]);
+    let keys = json!({"sessionId": sid, "steps": [{"paste": "the build\npassed"}, {"key": "enter"}]});
+    let _: Value = peer.request(ext::method::SESSION_KEYS, &keys).await.unwrap();
+    let attach = calls(&fake, "terminal.attach");
+    assert_eq!((attach[0]["terminal"].as_str(), attach[0]["resumed"].as_bool()), (Some("t2"), Some(true)));
+    assert_eq!((attach[0]["cols"].as_u64(), attach[0]["rows"].as_u64()), (Some(120), Some(40)), "at its own size");
+    for _ in 0..100 {
+        if !calls(&fake, "left").is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(calls(&fake, "left").len(), 1, "it leaves the terminal once it has typed");
+    // The fake records each frame as it reads it: both are in once it has read the CLOSE after them.
+    assert_eq!(calls(&fake, "typed"), [json!("\u{1b}[200~the build\npassed\u{1b}[201~"), json!("\r")]);
+    let e = peer
+        .request::<_, Value>(ext::method::SESSION_KEYS, &json!({"sessionId": sid, "steps": [{"key": "no-such-key"}]}))
+        .await
+        .unwrap_err();
+    assert!(e.message.contains("no-such-key"), "{}", e.message);
 
     // A stop presses the agent's stop key.
     peer.notify(acp::method::SESSION_CANCEL, &json!({"sessionId": "c0ffee00-1111-2222-3333-444455556666"}));
