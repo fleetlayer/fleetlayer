@@ -159,3 +159,56 @@ fn the_events_always_taken_and_how_a_refusal_names_them() {
     assert_eq!(queue::kind(&h("circleci-event-type", "job-completed")), "job-completed");
     assert_eq!(queue::kind(&HeaderMap::new()), "unknown");
 }
+
+/// A Standard Webhooks delivery signed with the endpoint's secret, with `id`, timestamped now.
+fn standard(id: &str, secret: &[u8], body: &[u8]) -> HeaderMap {
+    standard_at(id, secret, body, 0)
+}
+
+/// The same, stamped `ahead` seconds ahead of our clock (a sender whose clock runs fast).
+fn standard_at(id: &str, secret: &[u8], body: &[u8], ahead: u64) -> HeaderMap {
+    use base64::Engine;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + ahead;
+    let mut m = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(secret).unwrap();
+    m.update(format!("{id}.{now}.").as_bytes());
+    m.update(body);
+    let sig = base64::engine::general_purpose::STANDARD.encode(m.finalize().into_bytes());
+    let mut h = HeaderMap::new();
+    h.insert("webhook-id", id.parse().unwrap());
+    h.insert("webhook-timestamp", now.to_string().parse().unwrap());
+    h.insert("webhook-signature", format!("v1,{sig}").parse().unwrap());
+    h.insert("content-type", "application/json".parse().unwrap());
+    h
+}
+
+/// sc-12459: the same signed delivery sent again inside its five minutes is answered and published once.
+#[tokio::test]
+async fn a_repeated_standard_webhooks_delivery_is_published_once() {
+    let (app, _inbox, _) = fleet().await;
+    let (e, secret) = db::add_endpoint(&app.db, "default", "deploys", "ci", Some("shh"), false).await.unwrap();
+    let body = br#"{"summary":"deployed"}"#;
+    let events = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM events WHERE source = 'deploys webhook'")
+            .fetch_one(&app.db)
+            .await
+            .unwrap()
+    };
+    assert_eq!(post(&app, &e.id, &secret, standard("msg_1", b"shh", body), body).await, StatusCode::OK);
+    assert_eq!(post(&app, &e.id, &secret, standard("msg_1", b"shh", body), body).await, StatusCode::OK);
+    assert_eq!(post(&app, &e.id, &secret, standard("msg_2", b"shh", body), body).await, StatusCode::OK);
+    for _ in 0..50 {
+        if events().await >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(events().await, 2, "msg_1 once, msg_2 once");
+    // Signed with another secret, the same id is refused, and never marks the id as taken.
+    assert_eq!(post(&app, &e.id, &secret, standard("msg_3", b"other", body), body).await, StatusCode::UNAUTHORIZED);
+    assert!(!app.hook_limits.replays.repeat(&e.id, "msg_3", Instant::now()));
+    // Stamped four minutes ahead of our clock, it verifies for nine more: its id is kept past our five minutes.
+    let ahead = standard_at("msg_4", b"shh", body, 240);
+    assert_eq!(post(&app, &e.id, &secret, ahead, body).await, StatusCode::OK);
+    assert!(app.hook_limits.replays.repeat(&e.id, "msg_4", Instant::now() + Duration::from_secs(420)));
+}
