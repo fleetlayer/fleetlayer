@@ -88,7 +88,9 @@ own address as before:
   `gateway.services` reading, every minute), the services node plugins announce (`node.status`), the sign-in
   service's clients (the `signin.clients` reading, which needs the `reading.publish` grant on the sign-in plugin) and
   the links (`/v1/links`). Behind a proxy that serves TLS, set `public_scheme: https` in `gateway.yaml` so the links say
-  https.
+  https. A service your own proxy routes (not a Fleetlayer gateway) shows the address its plugin's config gives:
+  `base_url` for pages and the dashboard, `issuer` for sign-in, `address` for the AI auth hub. For any other, an admin
+  adds a link with the service's own name, and its row links that address.
 - **Needs you**: everything waiting on you, in one list in the order it was asked, with its number in the sidebar: the
   questions agents asked without stopping and the steps they left for you (`fleetlayer ask`, `--done`,
   [fleetlayer-questions](plugins/questions.md)), sessions stopped on a harness question or permission prompt,

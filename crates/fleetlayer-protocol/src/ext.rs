@@ -1409,6 +1409,10 @@ pub struct ServiceListening {
     /// `*--*.apps` for pages' apps (`recipes--personal.apps.localhost`). The Host header reaches the service intact.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hosts: Vec<String>,
+    /// Where people open it when something outside Fleetlayer routes it (a server's own proxy or ingress), from the
+    /// plugin's config: `https://hub.example.com`. The dashboard's Services page links it when no gateway routes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
 }
 
 impl ServiceListening {
@@ -1432,6 +1436,11 @@ impl ServiceListening {
         }
         if let Some(h) = self.hosts.iter().find(|h| !h.split('.').all(|l| label(l, true))) {
             return Some(format!("service {} host pattern {h:?} is malformed", self.name));
+        }
+        if let Some(a) = &self.address
+            && !(a.starts_with("https://") || a.starts_with("http://"))
+        {
+            return Some(format!("service {} address {a:?} isn't an http:// or https:// address", self.name));
         }
         None
     }

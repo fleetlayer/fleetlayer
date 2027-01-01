@@ -25,9 +25,12 @@ fn service_announcements_are_checked() {
         ServiceListening { url: "https://x".into(), ..ok.clone() },
         ServiceListening { health: Some("healthz".into()), ..ok.clone() },
         ServiceListening { hosts: vec!["a..b".into()], ..ok.clone() },
+        ServiceListening { address: Some("hub.example.com".into()), ..ok.clone() },
     ] {
         assert!(bad.problem().is_some(), "{bad:?}");
     }
+    let routed = ServiceListening { address: Some("https://hub.example.com".into()), ..minimal };
+    assert_eq!(routed.problem(), None, "an address something outside Fleetlayer routes");
 }
 use super::*;
 
@@ -46,8 +49,7 @@ use serde_json::json;
 #[test]
 fn session_meta_updates_merge_only_what_they_set() {
     let mut m: SessionMeta =
-        serde_json::from_value(json!({"harness":"claude","tab":"planning","status":"working","running":true}))
-            .unwrap();
+        serde_json::from_value(json!({"harness":"claude","tab":"planning","status":"working","running":true})).unwrap();
     m.merge(&serde_json::from_value(json!({"status":"idle"})).unwrap());
     assert_eq!(m.status, Some(Status::Idle));
     assert_eq!(m.tab.as_deref(), Some("planning"));

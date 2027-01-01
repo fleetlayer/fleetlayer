@@ -368,6 +368,7 @@ async fn run(built: Built, peer: Option<Peer>) -> anyhow::Result<()> {
                 url: format!("http://{bound}"),
                 health: Some("/healthz".into()),
                 hosts,
+                address: app.base_url.clone(),
             },
         );
         // So `fleetlayer pages push` from other machines finds these spaces.

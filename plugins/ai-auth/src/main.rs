@@ -120,6 +120,17 @@ struct HubSection {
     login_hint: Option<String>,
     /// The name it announces to the node's gateway (`ai-auth-hub.localhost`). Default `ai-auth-hub`.
     service: Option<String>,
+    /// Where people open the page when your own proxy routes it, not a Fleetlayer gateway (`https://hub.example.com`):
+    /// the dashboard's Services page links it. Default: `signin`'s `base_url`.
+    #[serde(default)]
+    address: Option<String>,
+}
+
+impl HubSection {
+    /// The address the Services page links: `address`, else sign-in's `base_url`.
+    fn address(&self) -> Option<String> {
+        self.address.clone().or_else(|| self.signin.as_ref().map(|s| s.base_url.clone()))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -424,6 +435,7 @@ impl Handler for Shared {
                     {
                         let hub = hub.clone();
                         let (peer, name) = (peer.clone(), h.service.clone().unwrap_or_else(|| "ai-auth-hub".into()));
+                        let address = h.address();
                         let status_peer = peer.clone();
                         tokio::spawn(async move {
                             let announce = move |bound: std::net::SocketAddr| {
@@ -434,6 +446,7 @@ impl Handler for Shared {
                                         url: format!("http://{}", loopback_if_any(bound)),
                                         health: Some("/healthz".into()),
                                         hosts: vec![],
+                                        address,
                                     },
                                 );
                             };
@@ -1291,6 +1304,22 @@ async fn main() {
 #[cfg(test)]
 mod signing_tests {
     use super::*;
+
+    #[test]
+    fn the_hub_s_address_is_its_own_setting_else_its_sign_in_base_url() {
+        let hub = |extra: serde_json::Value| -> HubSection {
+            let mut v = serde_json::json!({"listen": "127.0.0.1:7660"});
+            v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(v).unwrap()
+        };
+        assert_eq!(hub(serde_json::json!({})).address(), None);
+        let signin = serde_json::json!({"signin": {"issuer": "https://signin.example.com", "secret_file": "s",
+            "base_url": "https://hub.example.com"}});
+        assert_eq!(hub(signin.clone()).address().as_deref(), Some("https://hub.example.com"));
+        let mut both = signin;
+        both["address"] = "https://ai.example.com".into();
+        assert_eq!(hub(both).address().as_deref(), Some("https://ai.example.com"));
+    }
 
     #[test]
     fn a_missing_grant_is_told_apart_from_a_failure() {
