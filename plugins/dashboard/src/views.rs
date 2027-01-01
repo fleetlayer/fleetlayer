@@ -425,9 +425,11 @@ pub fn overview_with(s: &Snapshot, c: &Ctx, asked: &[crate::questions::Waiting<'
     } else {
         format!(
             r#"<section class="ov-needs" aria-labelledby="needs">{}<div class="list">{}{}</div></section>"#,
-            sec_head("needs", "Needs you", Some(need), None),
+            // The Needs you page's number, as the sidebar gives it (craftsman, #729): the headline counts the windows
+            // and problems too, and they come after Needs you's own rows.
+            sec_head("needs", "Needs you", (waiting > 0).then_some(waiting), None),
             needs.iter().take(OVERVIEW_NEEDS).map(String::as_str).collect::<String>(),
-            see_all("/needs-you", need, OVERVIEW_NEEDS),
+            see_all("/needs-you", waiting, OVERVIEW_NEEDS),
         )
     };
 

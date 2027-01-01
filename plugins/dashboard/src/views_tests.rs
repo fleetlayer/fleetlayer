@@ -206,7 +206,7 @@ fn the_overview_shows_the_top_of_each_list() {
     };
     let needs = section("needs");
     assert_eq!(needs.matches(r#"<div class="row">"#).count(), 3, "{needs}");
-    assert!(needs.contains(r#"<a class="list-more" href="/needs-you">See all 11</a>"#), "{needs}");
+    assert!(needs.contains(r#"<a class="list-more" href="/needs-you">See all 8</a>"#), "{needs}");
 
     let machines = section("machines-h");
     assert_eq!(machines.matches(r#"class="row row-tight mline""#).count(), 6, "{machines}");
@@ -405,6 +405,7 @@ fn the_overview_counts_what_needs_you_counts() {
     let o = super::overview_with(&s, &ctx(), &asked);
     let sidebar = crate::waiting::Counts::of(asked.len(), &s, true).waiting;
     assert!(o.contains(&format!("{sidebar} waiting for an answer")), "the sidebar's {sidebar}: {o}");
+    assert!(o.contains(&format!(r#"Needs you <span class="count">{sidebar}</span>"#)), "the section's number too: {o}");
     let page = crate::todo::entries(&asked, &s.pending_approvals(), &s.sessions, &s.limits).len();
     assert_eq!(page, sidebar, "Needs you's list and the sidebar agree");
 
