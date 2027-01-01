@@ -21,6 +21,11 @@ Where a script ran `op run -- <cmd>`, run `fleetlayer secrets run -- <cmd>` inst
 Output comes back with secrets replaced by `[REDACTED <reference>]`. Never print, echo, write down or send a value,
 and never ask the person to paste one into the chat.
 
+A value over 128 KiB (a Terraform state, a large key bundle) is too long for an environment variable, and the run is
+refused. Take it as a file instead: `TF_STATE=file:op://infra/state/tfstate` sets `TF_STATE` to the path of a 0600
+file holding the value, removed when the run ends. This works in env files too, for read and ask-each-time items
+alike.
+
 ## When the person must paste a secret
 
 When the person has to paste a secret into 1Password (a token they generate, a vendor's API key), give them a link

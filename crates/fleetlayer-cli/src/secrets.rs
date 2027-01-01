@@ -288,6 +288,84 @@ fn delivered() -> anyhow::Result<BTreeMap<String, String>> {
 }
 
 /// Whether `v` looks like a reference to a secret (so one that isn't delivered is an error, not passed through).
+/// A value that asks for a reference's value as a file (`file:op://…`, sc-9461): the reference, and whether it's a file.
+fn reference_in(v: &str) -> Option<(&str, bool)> {
+    let v = v.trim();
+    let (r, file) = match v.strip_prefix("file:") {
+        Some(r) => (r, true),
+        None => (v, false),
+    };
+    looks_like_reference(r).then_some((r, file))
+}
+
+/// Linux's limit on one environment variable, `NAME=value` and its end byte (MAX_ARG_STRLEN): past it, exec fails with
+/// "Argument list too long".
+const ENV_VAR_MAX: usize = 128 * 1024;
+
+/// A folder only this user can read, holding the values a run takes as files, removed with everything in it when the
+/// run ends.
+struct ValueFiles(PathBuf);
+
+impl ValueFiles {
+    fn new() -> anyhow::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        sweep_value_files(&base);
+        let dir = base.join(format!("fleetlayer-secrets-{}-{nanos}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| anyhow::anyhow!("making a folder for secrets as files at {}: {e}", dir.display()))?;
+        Ok(Self(dir))
+    }
+
+    /// Write `value` to a new 0600 file named after the variable, and answer its path.
+    fn write(&self, var: &str, value: &str) -> Result<String, String> {
+        use std::io::Write;
+        // Named after the variable, so only a name that can't leave the folder.
+        if !fleetlayer_secrets::write::env_var_ok(var) {
+            return Err(format!("{var:?} isn't a variable name, so its value isn't written to a file"));
+        }
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = self.0.join(var);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("writing {var}'s value to {}: {e}", path.display()))?;
+        f.write_all(value.as_bytes()).map_err(|e| format!("writing {var}'s value to {}: {e}", path.display()))?;
+        Ok(path.display().to_string())
+    }
+}
+
+/// Remove the value folders in `base` that runs killed before they could (SIGKILL): this user's own
+/// `fleetlayer-secrets-<pid>-*` directories whose process has ended. A symlink, or anything not a directory, is left.
+fn sweep_value_files(base: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let me = nix::unistd::getuid().as_raw();
+    for e in std::fs::read_dir(base).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix("fleetlayer-secrets-").and_then(|r| r.split('-').next()) else { continue };
+        let Ok(pid) = pid.parse::<i32>() else { continue };
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+        if !m.file_type().is_dir() || m.uid() != me || pid <= 0 {
+            continue;
+        }
+        // ESRCH: no such process. Anything else (it runs, or it's another user's) keeps the folder.
+        if nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None) == Err(nix::errno::Errno::ESRCH) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+impl Drop for ValueFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn looks_like_reference(v: &str) -> bool {
     let v = v.trim();
     ["op://", "cookie://", "claude://", "bao://", "secret://"].iter().any(|p| v.starts_with(p))
@@ -322,22 +400,37 @@ fn parse_env_file(text: &str) -> Result<Vec<(String, String)>, String> {
 
 /// The environment for the command: `base` with `files`' lines on top, every reference replaced. An error names the
 /// references this node doesn't have.
+/// A `file:` reference's variable gets the path of a 0600 file holding its value, in `as_files` (sc-9461); one whose
+/// value is too long for an environment variable is refused before anything runs.
 fn resolve_env(
     base: Vec<(String, String)>,
     files: Vec<(String, String)>,
     values: &BTreeMap<String, String>,
+    as_files: &mut dyn FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut env: BTreeMap<String, String> = base.into_iter().collect();
     env.extend(files);
     let mut missing = vec![];
+    let mut too_long = vec![];
     for (k, v) in env.iter_mut() {
-        if !looks_like_reference(v) {
+        let Some((reference, file)) = reference_in(v) else { continue };
+        let Some(value) = values.get(reference) else {
+            missing.push(format!("{k}={}", v.trim()));
             continue;
+        };
+        if file {
+            *v = as_files(k, value)?;
+        } else if k.len() + value.len() + 2 > ENV_VAR_MAX {
+            too_long.push(format!("{k} ({} KiB)", value.len().div_ceil(1024)));
+        } else {
+            *v = value.clone();
         }
-        match values.get(v.trim()) {
-            Some(value) => *v = value.clone(),
-            None => missing.push(format!("{k}={}", v.trim())),
-        }
+    }
+    if !too_long.is_empty() {
+        return Err(format!(
+            "too long for an environment variable (Linux takes up to 128 KiB each): {}. Take it as a file instead: NAME=file:op://… sets NAME to the path of a file only you can read, removed when the run ends",
+            too_long.join(", ")
+        ));
     }
     if !missing.is_empty() {
         return Err(format!(
@@ -498,7 +591,8 @@ fn undelivered(env: &[(String, String)], values: &BTreeMap<String, String>) -> V
     let mut out: Vec<String> = env
         .iter()
         .map(|(_, v)| v.trim())
-        .filter(|v| looks_like_reference(v) && !values.contains_key(*v))
+        .filter_map(|v| reference_in(v).map(|(r, _)| r))
+        .filter(|r| !values.contains_key(*r))
         .map(str::to_string)
         .collect();
     out.sort();
@@ -851,15 +945,44 @@ async fn run_command(
     if !wanted.is_empty() {
         values.extend(ask_values(&ask, &wanted, &command).await?);
     }
-    let env = resolve_env(base, file_vars, &values).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Made only when a run asks for a file, and removed when this function returns, after the command has ended.
+    let mut value_files: Option<ValueFiles> = None;
+    let mut as_files = |var: &str, value: &str| {
+        if value_files.is_none() {
+            value_files = Some(ValueFiles::new().map_err(|e| e.to_string())?);
+        }
+        value_files.as_ref().expect("just made").write(var, value)
+    };
+    let env = resolve_env(base, file_vars, &values, &mut as_files).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (program, args) = command.split_first().ok_or_else(|| anyhow::anyhow!("give a command after --"))?;
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args).env_clear().envs(env);
     // Ctrl-C reaches the command (same process group); this process waits for it and passes its output on.
     tokio::spawn(async { while tokio::signal::ctrl_c().await.is_ok() {} });
+    // A hang-up or a TERM (a closed tab, a session restart) goes to the command too, and this process waits for it to
+    // end, so the run's value files are removed (sc-9461). Only a KILL leaves them, for the next run to sweep.
+    let mut hangup = unix_signal(nix::sys::signal::Signal::SIGHUP)?;
+    let mut term = unix_signal(nix::sys::signal::Signal::SIGTERM)?;
+    let forward = |child: &tokio::process::Child| {
+        let pid = child.id().and_then(|p| i32::try_from(p).ok()).map(nix::unistd::Pid::from_raw);
+        async move {
+            loop {
+                let sig = tokio::select! {
+                    _ = hangup.recv() => nix::sys::signal::Signal::SIGHUP,
+                    _ = term.recv() => nix::sys::signal::Signal::SIGTERM,
+                };
+                if let Some(pid) = pid {
+                    let _ = nix::sys::signal::kill(pid, sig);
+                }
+            }
+        }
+    };
     if no_masking {
-        let status = cmd.status().await.map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
-        return Ok(exit_code(status));
+        let mut child = cmd.spawn().map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
+        let passing = tokio::spawn(forward(&child));
+        let status = child.wait().await;
+        passing.abort();
+        return Ok(exit_code(status?));
     }
     let secrets: Vec<Secret> = values.into_iter().map(|(reference, value)| Secret { reference, value }).collect();
     let scrubber = std::sync::Arc::new(Scrubber::new(&secrets));
@@ -868,13 +991,22 @@ async fn run_command(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| anyhow::anyhow!("running {program}: {e}"))?;
+    let passing = tokio::spawn(forward(&child));
     let out = child.stdout.take().map(|s| tokio::spawn(mask(s, scrubber.clone(), false)));
     let err = child.stderr.take().map(|s| tokio::spawn(mask(s, scrubber.clone(), true)));
-    let status = child.wait().await?;
+    let status = child.wait().await;
+    passing.abort();
+    let status = status?;
     for t in [out, err].into_iter().flatten() {
         let _ = t.await;
     }
     Ok(exit_code(status))
+}
+
+/// A listener for `sig`, set up before the command starts so none is missed.
+fn unix_signal(sig: nix::sys::signal::Signal) -> anyhow::Result<tokio::signal::unix::Signal> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(sig as i32))
+        .map_err(|e| anyhow::anyhow!("listening for {sig}: {e}"))
 }
 
 fn exit_code(s: std::process::ExitStatus) -> i32 {
@@ -1244,14 +1376,71 @@ mod tests {
         assert_eq!(lines[1], ("PLAIN".into(), "x y".into()));
         let values: BTreeMap<String, String> =
             [("op://github/bot/token".to_string(), "ghp_x".to_string()), ("op://a/b/c".into(), "v".into())].into();
-        let env = resolve_env(vec![("HOME".into(), "/h".into())], lines, &values).unwrap();
+        let env = resolve_env(vec![("HOME".into(), "/h".into())], lines, &values, &mut |_, _| unreachable!()).unwrap();
         let env: BTreeMap<_, _> = env.into_iter().collect();
         assert_eq!(env["GITHUB_TOKEN"], "ghp_x");
         assert_eq!(env["Q"], "v");
         assert_eq!(env["HOME"], "/h");
-        let e = resolve_env(vec![("X".into(), "op://nope/i/f".into())], vec![], &values).unwrap_err();
+        let e = resolve_env(vec![("X".into(), "op://nope/i/f".into())], vec![], &values, &mut |_, _| unreachable!())
+            .unwrap_err();
         assert!(e.contains("X=op://nope/i/f") && e.contains("grant"), "{e}");
         assert!(parse_env_file("1X=y").is_err());
+    }
+
+    /// sc-9461: a value too big for an environment variable (a Terraform state) is refused before anything runs, with
+    /// the way round it; `file:` delivers it as a 0600 file, removed with its folder when the run ends.
+    #[test]
+    fn a_value_too_long_for_the_environment_goes_as_a_file() {
+        let big = "x".repeat(ENV_VAR_MAX);
+        let values: BTreeMap<String, String> = [("op://infra/state/tfstate".to_string(), big.clone())].into();
+        let e = resolve_env(
+            vec![("TF".into(), "op://infra/state/tfstate".into())],
+            vec![],
+            &values,
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(e.contains("TF (128 KiB)") && e.contains("NAME=file:op://"), "{e}");
+        assert_eq!(
+            undelivered(&[("TF".into(), "file:op://infra/state/tfstate".into())], &BTreeMap::new()),
+            ["op://infra/state/tfstate"]
+        );
+        let files = ValueFiles::new().unwrap();
+        let dir = files.0.clone();
+        let mut as_files = |var: &str, value: &str| files.write(var, value);
+        let env =
+            resolve_env(vec![("TF".into(), "file:op://infra/state/tfstate".into())], vec![], &values, &mut as_files)
+                .unwrap();
+        let path = PathBuf::from(&env[0].1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), big);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        drop(files);
+        assert!(!dir.exists(), "the run's files go when it ends");
+    }
+
+    /// A run killed before it could remove its folder leaves it for the next run, which removes it once that run's
+    /// process has ended. A live run's folder, and a symlink, stay.
+    #[test]
+    fn a_killed_runs_value_folder_is_swept_by_the_next() {
+        let base = tempfile::tempdir().unwrap();
+        let mut dead = std::process::Command::new("true").spawn().unwrap();
+        let gone = dead.id();
+        dead.wait().unwrap();
+        let stale = base.path().join(format!("fleetlayer-secrets-{gone}-1"));
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join("TF"), "state").unwrap();
+        let live = base.path().join(format!("fleetlayer-secrets-{}-1", std::process::id()));
+        std::fs::create_dir(&live).unwrap();
+        let link = base.path().join(format!("fleetlayer-secrets-{gone}-2"));
+        std::os::unix::fs::symlink(&live, &link).unwrap();
+        sweep_value_files(base.path());
+        assert!(!stale.exists(), "the dead run's folder goes");
+        assert!(live.exists(), "a running one's stays");
+        assert!(std::fs::symlink_metadata(&link).is_ok(), "a symlink is never followed or removed");
+        let files = ValueFiles::new().unwrap();
+        assert!(files.write("../x", "v").is_err() && files.write("/etc/x", "v").is_err());
     }
 
     #[test]
