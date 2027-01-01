@@ -709,15 +709,53 @@ impl Log {
 /// isn't missing (sc-12334: a publish during `audit verify`). Only a copy holding the same hashes counts, so an empty
 /// or made-up wider file can't stand in for a deleted tile.
 pub(crate) fn has_wider_copy(dir: &Path, tile: &Tile, data: &[u8]) -> bool {
+    has_wider_copy_reading(dir, tile, data, |p| std::fs::read(p))
+}
+
+/// [`has_wider_copy`], reading files with `read`. A copy listed and then gone before it's read was removed by a publish
+/// that wrote a wider one first (sc-13298: verify listed `000.p/53`, a publish wrote `56` and removed `53`, and the
+/// read failed), so the folder is listed again, a few times at most.
+fn has_wider_copy_reading(
+    dir: &Path,
+    tile: &Tile,
+    data: &[u8],
+    read: impl Fn(&Path) -> std::io::Result<Vec<u8>>,
+) -> bool {
+    if data.is_empty() {
+        return false;
+    }
     let base = Tile { width: tiles::WIDTH, ..*tile }.path();
-    let holds = |p: &Path| !data.is_empty() && std::fs::read(p).is_ok_and(|d| d.starts_with(data));
-    holds(&dir.join(&base))
-        || std::fs::read_dir(dir.join(format!("{base}.p"))).is_ok_and(|rd| {
-            rd.flatten().any(|e| {
-                e.file_name().to_str().and_then(|w| w.parse::<u64>().ok()).is_some_and(|w| w > tile.width)
-                    && holds(&e.path())
+    let holds = |p: &Path, vanished: &mut bool| match read(p) {
+        Ok(d) => d.starts_with(data),
+        Err(e) => {
+            *vanished |= e.kind() == std::io::ErrorKind::NotFound;
+            false
+        }
+    };
+    for _ in 0..5 {
+        // The full tile not being there yet is the usual case, not a race.
+        if holds(&dir.join(&base), &mut false) {
+            return true;
+        }
+        let mut vanished = false;
+        let wider: Vec<PathBuf> = std::fs::read_dir(dir.join(format!("{base}.p")))
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| {
+                        e.file_name().to_str().and_then(|w| w.parse::<u64>().ok()).is_some_and(|w| w > tile.width)
+                    })
+                    .map(|e| e.path())
+                    .collect()
             })
-        })
+            .unwrap_or_default();
+        if wider.iter().any(|p| holds(p, &mut vanished)) {
+            return true;
+        }
+        if !vanished {
+            return false;
+        }
+    }
+    false
 }
 
 /// Remove the partial copies of `tile` narrower than it: the spec allows it, and their hashes are all in it.
@@ -751,6 +789,29 @@ fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sc-13298: verify listed the wider copy `53`, then a publish wrote `56` and removed `53` before verify read it.
+    /// Listing the folder again finds `56`; a copy that's simply not there is still no copy.
+    #[test]
+    fn a_wider_copy_removed_while_it_is_read_is_looked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let tile = Tile { level: 0, index: 0, width: 50 };
+        let at = |width| dir.path().join(Tile { width, ..tile }.path());
+        let want = vec![1u8; 50 * 32];
+        std::fs::create_dir_all(at(53).parent().unwrap()).unwrap();
+        std::fs::write(at(53), [want.as_slice(), &[2u8; 3 * 32]].concat()).unwrap();
+        let publish_in_between = std::cell::Cell::new(true);
+        let read = |p: &Path| {
+            if p == at(53) && publish_in_between.replace(false) {
+                std::fs::write(at(56), [want.as_slice(), &[3u8; 6 * 32]].concat()).unwrap();
+                std::fs::remove_file(at(53)).unwrap();
+            }
+            std::fs::read(p)
+        };
+        assert!(has_wider_copy_reading(dir.path(), &tile, &want, read));
+        std::fs::remove_file(at(56)).unwrap();
+        assert!(!has_wider_copy(dir.path(), &tile, &want), "nothing wider left");
+    }
 
     const OTHER: Tables = Tables { rows: "other_log", hashes: "other_hashes", cosignatures: "other_cosignatures" };
 
