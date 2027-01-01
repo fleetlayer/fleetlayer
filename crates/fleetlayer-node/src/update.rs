@@ -280,7 +280,7 @@ pub fn config_failed_at_start(home: &Path, config: &Path, error: &anyhow::Error)
     }
     let error = config_error(&format!("{error:#}"), config);
     let loads = |build: &Path| previous_loads(build, config);
-    if crate::update_trial::config_failed(&lib_dir(home), &home.join(".local/bin"), &error, loads) {
+    if crate::update_trial::config_failed(&lib_dir(home), &home.join(".local/bin"), config, &error, loads) {
         std::process::exit(0);
     }
 }
@@ -424,7 +424,7 @@ pub fn newer(latest: &str, current: &str) -> bool {
     }
 }
 
-fn lib_dir(home: &Path) -> PathBuf {
+pub fn lib_dir(home: &Path) -> PathBuf {
     home.join(".local/lib/fleetlayer")
 }
 

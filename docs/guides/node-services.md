@@ -155,7 +155,10 @@ never ran on it (or is broken at the end), or it crashes three times (even befor
 before it and says so in its heartbeat, with the error its last failed start gave. A build that can't read node.yaml
 when the build before it can (it dropped a setting the file still names) goes back at its first start, and the
 heartbeat names the setting. That build is held for a day and tried once more, then held
-for good if it fails again. A node the control plane refuses for its keys (rebuilt or restored with new ones, until it
+for good if it fails again. A node.yaml that no build can read (a typo, a setting that was never there) isn't the build's
+fault: the build is held only until node.yaml changes, so fixing the file lets the next update check take it again,
+and such a failure never counts towards holding it for good. `fleetlayer-node retry-updates` clears every hold
+after you've fixed what made a build fail. A node the control plane refuses for its keys (rebuilt or restored with new ones, until it
 joins again or is added again) can't link on any build, so its trial waits instead of going back, and starts again
 once it's let in; but a build that presents other keys than the one before it (a key it couldn't read and made anew)
 caused the refusal itself, and goes back. A node updates only while it's linked and no build is on trial. Going back assumes the
