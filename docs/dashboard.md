@@ -31,7 +31,7 @@ own address as before:
   waiting at a prompt, a request to approve, an open admin window, an offline machine, a failing plugin), with **See
   all** when there are more. Below them, each machine gets one line with its state and its sessions: six at most,
   broken ones first. Beside them are the four newest sessions working now, up to two sessions shared with you, and the
-  four newest events. On a phone it's one column in that order: what needs you, what's working, the machines, then
+  three newest events. On a phone it's one column in that order: what needs you, what's working, the machines, then
   the events. With nothing waiting, the headline says so and there's no list of what needs you. While sessions
   wait for usage, a line says when it's back and how many are waiting ([When every account is
   spent](usage.md#when-every-account-is-spent)). A machine the

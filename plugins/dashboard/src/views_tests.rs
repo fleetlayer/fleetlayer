@@ -193,7 +193,7 @@ fn the_overview_puts_needs_you_first_and_marks_rented_machines() {
 }
 
 /// The overview fits one 1440x900 screen (sc-11015): no strip of numbers, the three most urgent of Needs you, a line
-/// for each of six machines (broken ones first), four working sessions and four events, each list with a "See all"
+/// for each of six machines (broken ones first), four working sessions and three events, each list with a "See all"
 /// where it's cut.
 #[test]
 fn the_overview_shows_the_top_of_each_list() {
@@ -221,7 +221,7 @@ fn the_overview_shows_the_top_of_each_list() {
     assert_eq!(working.matches(r#"class="row row-tight""#).count(), 4, "{working}");
     let events = section("events-h");
     assert!(o.find(r#"aria-labelledby="working-h""#) < o.find(r#"aria-labelledby="events-h""#), "working, then events");
-    assert_eq!(events.matches(r#"<div class="row row-tight">"#).count(), 4, "{events}");
+    assert_eq!(events.matches(r#"<div class="row row-tight">"#).count(), 3, "{events}");
 }
 
 /// With nothing waiting, the headline says so and there's no Needs you list to repeat it.

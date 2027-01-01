@@ -532,7 +532,7 @@ const OVERVIEW_NEEDS: usize = 3;
 const OVERVIEW_MACHINES: usize = 6;
 const OVERVIEW_WORKING: usize = 4;
 const OVERVIEW_SHARED: usize = 2;
-const OVERVIEW_EVENTS: usize = 4;
+const OVERVIEW_EVENTS: usize = 3;
 
 /// A list's last line when it shows only part of what there is: "See all 9", to the page with all of them.
 fn see_all(href: &str, total: usize, shown: usize) -> String {
