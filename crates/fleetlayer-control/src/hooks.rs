@@ -69,7 +69,7 @@ pub struct Limits {
     parse_queues: std::sync::Mutex<HashMap<String, tokio::sync::mpsc::Sender<Box<ParseJob>>>>,
     /// Parsers running now, per node: a node that hangs holds only its own slots, never other nodes' endpoints'.
     parsing: std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Semaphore>>>,
-    /// Standard Webhooks ids taken in the last five minutes, so a captured delivery can't be replayed.
+    /// Standard Webhooks ids taken while their signatures could still verify (ten minutes), so a captured delivery can't be replayed.
     replays: replays::Seen,
 }
 

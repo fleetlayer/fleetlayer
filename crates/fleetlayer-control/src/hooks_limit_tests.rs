@@ -162,8 +162,13 @@ fn the_events_always_taken_and_how_a_refusal_names_them() {
 
 /// A Standard Webhooks delivery signed with the endpoint's secret, with `id`, timestamped now.
 fn standard(id: &str, secret: &[u8], body: &[u8]) -> HeaderMap {
+    standard_at(id, secret, body, 0)
+}
+
+/// The same, stamped `ahead` seconds ahead of our clock (a sender whose clock runs fast).
+fn standard_at(id: &str, secret: &[u8], body: &[u8], ahead: u64) -> HeaderMap {
     use base64::Engine;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() + ahead;
     let mut m = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(secret).unwrap();
     m.update(format!("{id}.{now}.").as_bytes());
     m.update(body);
@@ -202,4 +207,8 @@ async fn a_repeated_standard_webhooks_delivery_is_published_once() {
     // Signed with another secret, the same id is refused, and never marks the id as taken.
     assert_eq!(post(&app, &e.id, &secret, standard("msg_3", b"other", body), body).await, StatusCode::UNAUTHORIZED);
     assert!(!app.hook_limits.replays.repeat(&e.id, "msg_3", Instant::now()));
+    // Stamped four minutes ahead of our clock, it verifies for nine more: its id is kept past our five minutes.
+    let ahead = standard_at("msg_4", b"shh", body, 240);
+    assert_eq!(post(&app, &e.id, &secret, ahead, body).await, StatusCode::OK);
+    assert!(app.hook_limits.replays.repeat(&e.id, "msg_4", Instant::now() + Duration::from_secs(420)));
 }
