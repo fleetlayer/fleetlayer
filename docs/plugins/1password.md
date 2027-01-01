@@ -108,6 +108,12 @@ That's `op run`'s job, from what the role was granted and with no 1Password toke
 comes back with every delivered secret replaced by `[REDACTED <reference>]`. A reference the role wasn't granted is
 refused, with a message saying so. `fleetlayer secrets list` shows what this node has.
 
+A value can go in as a file instead: `NAME=file:op://vault/item/field` sets `NAME` to the path of a file holding the
+value. Only you can read the file (mode 0600, in a 0700 folder under `$XDG_RUNTIME_DIR` or the temporary folder), and
+it's removed when the run ends. It works for read and ask-each-time items, on the command line and in env files. Use
+it for a value over 128 KiB, such as a Terraform state: Linux allows no more in one environment variable, so a run
+that puts one there is refused before anything runs, and the refusal names the `file:` form.
+
 A role that runs the 1Password Terraform or OpenTofu provider with a service account token of its own (delivered this
 way, as `OP_SERVICE_ACCOUNT_TOKEN`) can hit a 1Password error 500, `failed to auth.SRPVerifyWithHeaders`, when the
 provider signs in for several reads at once. Run the plan and apply with `-parallelism=1`; it's slower but the

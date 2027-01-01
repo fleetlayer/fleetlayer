@@ -288,6 +288,59 @@ fn delivered() -> anyhow::Result<BTreeMap<String, String>> {
 }
 
 /// Whether `v` looks like a reference to a secret (so one that isn't delivered is an error, not passed through).
+/// A value that asks for a reference's value as a file (`file:op://…`, sc-9461): the reference, and whether it's a file.
+fn reference_in(v: &str) -> Option<(&str, bool)> {
+    let v = v.trim();
+    let (r, file) = match v.strip_prefix("file:") {
+        Some(r) => (r, true),
+        None => (v, false),
+    };
+    looks_like_reference(r).then_some((r, file))
+}
+
+/// Linux's limit on one environment variable, `NAME=value` and its end byte (MAX_ARG_STRLEN): past it, exec fails with
+/// "Argument list too long".
+const ENV_VAR_MAX: usize = 128 * 1024;
+
+/// A folder only this user can read, holding the values a run takes as files, removed with everything in it when the
+/// run ends.
+struct ValueFiles(PathBuf);
+
+impl ValueFiles {
+    fn new() -> anyhow::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let dir = base.join(format!("fleetlayer-secrets-{}-{nanos}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| anyhow::anyhow!("making a folder for secrets as files at {}: {e}", dir.display()))?;
+        Ok(Self(dir))
+    }
+
+    /// Write `value` to a new 0600 file named after the variable, and answer its path.
+    fn write(&self, var: &str, value: &str) -> Result<String, String> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let path = self.0.join(var);
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| format!("writing {var}'s value to {}: {e}", path.display()))?;
+        f.write_all(value.as_bytes()).map_err(|e| format!("writing {var}'s value to {}: {e}", path.display()))?;
+        Ok(path.display().to_string())
+    }
+}
+
+impl Drop for ValueFiles {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 fn looks_like_reference(v: &str) -> bool {
     let v = v.trim();
     ["op://", "cookie://", "claude://", "bao://", "secret://"].iter().any(|p| v.starts_with(p))
@@ -322,22 +375,37 @@ fn parse_env_file(text: &str) -> Result<Vec<(String, String)>, String> {
 
 /// The environment for the command: `base` with `files`' lines on top, every reference replaced. An error names the
 /// references this node doesn't have.
+/// A `file:` reference's variable gets the path of a 0600 file holding its value, in `as_files` (sc-9461); one whose
+/// value is too long for an environment variable is refused before anything runs.
 fn resolve_env(
     base: Vec<(String, String)>,
     files: Vec<(String, String)>,
     values: &BTreeMap<String, String>,
+    as_files: &mut dyn FnMut(&str, &str) -> Result<String, String>,
 ) -> Result<Vec<(String, String)>, String> {
     let mut env: BTreeMap<String, String> = base.into_iter().collect();
     env.extend(files);
     let mut missing = vec![];
+    let mut too_long = vec![];
     for (k, v) in env.iter_mut() {
-        if !looks_like_reference(v) {
+        let Some((reference, file)) = reference_in(v) else { continue };
+        let Some(value) = values.get(reference) else {
+            missing.push(format!("{k}={}", v.trim()));
             continue;
+        };
+        if file {
+            *v = as_files(k, value)?;
+        } else if k.len() + value.len() + 2 > ENV_VAR_MAX {
+            too_long.push(format!("{k} ({} KiB)", value.len().div_ceil(1024)));
+        } else {
+            *v = value.clone();
         }
-        match values.get(v.trim()) {
-            Some(value) => *v = value.clone(),
-            None => missing.push(format!("{k}={}", v.trim())),
-        }
+    }
+    if !too_long.is_empty() {
+        return Err(format!(
+            "too long for an environment variable (Linux takes up to 128 KiB each): {}. Take it as a file instead:              NAME=file:op://… sets NAME to the path of a file only you can read, removed when the run ends",
+            too_long.join(", ")
+        ));
     }
     if !missing.is_empty() {
         return Err(format!(
@@ -498,7 +566,8 @@ fn undelivered(env: &[(String, String)], values: &BTreeMap<String, String>) -> V
     let mut out: Vec<String> = env
         .iter()
         .map(|(_, v)| v.trim())
-        .filter(|v| looks_like_reference(v) && !values.contains_key(*v))
+        .filter_map(|v| reference_in(v).map(|(r, _)| r))
+        .filter(|r| !values.contains_key(*r))
         .map(str::to_string)
         .collect();
     out.sort();
@@ -851,7 +920,15 @@ async fn run_command(
     if !wanted.is_empty() {
         values.extend(ask_values(&ask, &wanted, &command).await?);
     }
-    let env = resolve_env(base, file_vars, &values).map_err(|e| anyhow::anyhow!("{e}"))?;
+    // Made only when a run asks for a file, and removed when this function returns, after the command has ended.
+    let mut value_files: Option<ValueFiles> = None;
+    let mut as_files = |var: &str, value: &str| {
+        if value_files.is_none() {
+            value_files = Some(ValueFiles::new().map_err(|e| e.to_string())?);
+        }
+        value_files.as_ref().expect("just made").write(var, value)
+    };
+    let env = resolve_env(base, file_vars, &values, &mut as_files).map_err(|e| anyhow::anyhow!("{e}"))?;
     let (program, args) = command.split_first().ok_or_else(|| anyhow::anyhow!("give a command after --"))?;
     let mut cmd = tokio::process::Command::new(program);
     cmd.args(args).env_clear().envs(env);
@@ -1244,14 +1321,48 @@ mod tests {
         assert_eq!(lines[1], ("PLAIN".into(), "x y".into()));
         let values: BTreeMap<String, String> =
             [("op://github/bot/token".to_string(), "ghp_x".to_string()), ("op://a/b/c".into(), "v".into())].into();
-        let env = resolve_env(vec![("HOME".into(), "/h".into())], lines, &values).unwrap();
+        let env = resolve_env(vec![("HOME".into(), "/h".into())], lines, &values, &mut |_, _| unreachable!()).unwrap();
         let env: BTreeMap<_, _> = env.into_iter().collect();
         assert_eq!(env["GITHUB_TOKEN"], "ghp_x");
         assert_eq!(env["Q"], "v");
         assert_eq!(env["HOME"], "/h");
-        let e = resolve_env(vec![("X".into(), "op://nope/i/f".into())], vec![], &values).unwrap_err();
+        let e = resolve_env(vec![("X".into(), "op://nope/i/f".into())], vec![], &values, &mut |_, _| unreachable!())
+            .unwrap_err();
         assert!(e.contains("X=op://nope/i/f") && e.contains("grant"), "{e}");
         assert!(parse_env_file("1X=y").is_err());
+    }
+
+    /// sc-9461: a value too big for an environment variable (a Terraform state) is refused before anything runs, with
+    /// the way round it; `file:` delivers it as a 0600 file, removed with its folder when the run ends.
+    #[test]
+    fn a_value_too_long_for_the_environment_goes_as_a_file() {
+        let big = "x".repeat(ENV_VAR_MAX);
+        let values: BTreeMap<String, String> = [("op://infra/state/tfstate".to_string(), big.clone())].into();
+        let e = resolve_env(
+            vec![("TF".into(), "op://infra/state/tfstate".into())],
+            vec![],
+            &values,
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(e.contains("TF (128 KiB)") && e.contains("NAME=file:op://"), "{e}");
+        assert_eq!(
+            undelivered(&[("TF".into(), "file:op://infra/state/tfstate".into())], &BTreeMap::new()),
+            ["op://infra/state/tfstate"]
+        );
+        let files = ValueFiles::new().unwrap();
+        let dir = files.0.clone();
+        let mut as_files = |var: &str, value: &str| files.write(var, value);
+        let env =
+            resolve_env(vec![("TF".into(), "file:op://infra/state/tfstate".into())], vec![], &values, &mut as_files)
+                .unwrap();
+        let path = PathBuf::from(&env[0].1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), big);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+        drop(files);
+        assert!(!dir.exists(), "the run's files go when it ends");
     }
 
     #[test]
