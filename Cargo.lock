@@ -2422,6 +2422,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleetlayer-herdr-core"
+version = "0.4.33"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "fleetlayer-plugin",
+ "fleetlayer-protocol",
+ "jiff 1.1.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "fleetlayer-herdr-fleet"
 version = "0.4.33"
 dependencies = [

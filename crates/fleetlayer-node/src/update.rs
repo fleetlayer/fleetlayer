@@ -68,6 +68,7 @@ pub const BINARIES: &[&str] = &[
     "fleetlayer",
     "fleetlayer-node",
     "fleetlayer-herdr",
+    "fleetlayer-herdr-core",
     "fleetlayer-rex",
     "fleetlayer-orca",
     "fleetlayer-t3code",

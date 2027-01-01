@@ -11,6 +11,7 @@ What you need before you install Fleetlayer, what works with it today, and how t
     included (0.9.5 tested);
   - [Rex](rex.md), Superlogical's terminal and session manager;
   - tmux, through [the tmux plugin](plugins/tmux.md);
+  - herdr-core (`hc`), through [the herdr-core plugin](plugins/herdr-core.md);
   - [Orca](orca.md), the agent IDE, through [the Orca plugin](plugins/orca.md);
   - [T3 Code](https://t3.codes), the agent GUI, through [the T3 Code plugin](plugins/t3code.md).
 
