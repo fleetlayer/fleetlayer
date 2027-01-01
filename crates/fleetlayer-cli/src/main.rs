@@ -982,6 +982,24 @@ impl ListArgs {
 }
 
 /// Flat records as a table: `tab@node  status  last active  session ID  summary`.
+/// One plugin's line in `fleetlayer status`. Running but unable to do its job (its sessions can't be read) shows as
+/// failing; switched off in node.yaml shows as off, which isn't a fault (sc-13383).
+fn plugin_line(p: &Value, roles: &[&str]) -> String {
+    let off = p["enabled"] == false;
+    let state = if off {
+        "off"
+    } else if p["problem"].is_string() {
+        "failing"
+    } else {
+        p["state"].as_str().unwrap_or("?")
+    };
+    let mut line = format!("  {:<16} {:<11} {}", p["name"].as_str().unwrap_or("?"), state, roles.join(", "));
+    if let Some(r) = p["reason"].as_str().or(p["problem"].as_str()).filter(|_| !off) {
+        line.push_str(&format!("  ({r})"));
+    }
+    line
+}
+
 fn print_records(records: &[Value]) {
     for r in records {
         let s = |k: &str| r[k].as_str().unwrap_or_default().to_string();
@@ -2691,14 +2709,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             for p in v["plugins"].as_array().into_iter().flatten() {
                 let roles: Vec<&str> = p["roles"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-                // Running but unable to do its job (its sessions can't be read) shows as failing.
-                let state = if p["problem"].is_string() { "failing" } else { p["state"].as_str().unwrap_or("?") };
-                let mut line =
-                    format!("  {:<16} {:<11} {}", p["name"].as_str().unwrap_or("?"), state, roles.join(", "));
-                if let Some(r) = p["reason"].as_str().or(p["problem"].as_str()) {
-                    line.push_str(&format!("  ({r})"));
-                }
-                println!("{line}");
+                println!("{}", plugin_line(p, &roles));
             }
             up::print_addresses().await;
             let skills = &v["skills"];
@@ -4387,6 +4398,18 @@ mod unheard_tests {
 
 #[cfg(test)]
 mod table_tests {
+    use super::plugin_line;
+    use serde_json::json;
+
+    #[test]
+    fn a_plugin_switched_off_shows_as_off_not_broken() {
+        let off =
+            json!({"name": "cookies", "enabled": false, "state": "broken", "reason": "switched off in node.yaml"});
+        assert_eq!(plugin_line(&off, &[]).trim_end(), "  cookies          off");
+        let broken = json!({"name": "rex", "enabled": true, "state": "broken", "reason": "exit code 1"});
+        assert!(plugin_line(&broken, &["session_manager"]).contains("broken      session_manager  (exit code 1)"));
+    }
+
     #[test]
     fn a_long_tab_name_widens_the_address_column() {
         let short = ["a@laptop".to_string()];
