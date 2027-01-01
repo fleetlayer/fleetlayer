@@ -614,6 +614,8 @@ pub fn router(app: Arc<App>) -> Router {
         .layer(axum::middleware::from_fn_with_state(app.clone(), crate::view_only::layer))
         .layer(axum::middleware::map_response(security_headers))
         .layer(axum::middleware::from_fn(crate::panel::layer))
+        // Prose quotes curled on every page and fragment the dashboard sends (sc-13341): its pages are all its own.
+        .layer(axum::middleware::from_fn(fleetlayer_web::typeset_pages))
         .layer(axum::middleware::from_fn(fleetlayer_web::style_errors))
         .layer(axum::middleware::from_fn_with_state(app.clone(), public_layer))
         .with_state(app)
@@ -3156,7 +3158,7 @@ mod tests {
         let r = post_form(&app, "/_/nodes/laptop/restart/stop", &sam, format!("csrf={csrf}")).await;
         let to = r.headers()[header::LOCATION].to_str().unwrap().to_string();
         assert!(
-            get_page(&app, &to, &sam).await.contains("Stopping on laptop after the session it&#39;s restarting now."),
+            get_page(&app, &to, &sam).await.contains("Stopping on laptop after the session it’s restarting now."),
             "{to}"
         );
         let said = seen.lock().unwrap().clone();
@@ -3394,7 +3396,7 @@ mod tests {
         let page = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
         assert!(page.contains("Shipped the api."), "{page}");
         assert!(page.contains("&lt;script&gt;") && !page.contains("<script>alert"), "a message is text: {page}");
-        assert!(page.contains("Handed over from") && page.contains("a session you can't see"), "{page}");
+        assert!(page.contains("Handed over from") && page.contains("a session you can’t see"), "{page}");
         assert!(page.contains(r#"href="/sessions/laptop/s1?before=300""#), "an earlier page: {page}");
         assert!(seen.lock().unwrap().contains(&("timeline s1@laptop".into(), Some("p_sam".into()))), "read as Sam");
         // The chat's updates read as Sam too, and say nothing of a session outside Sam's view.
@@ -4650,7 +4652,7 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         let (status, _, page) = get(&app, "/needs-you", Some(&cookie)).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(page.contains("Can't reach the control plane") && !page.contains("Nothing waiting"), "{page}");
+        assert!(page.contains("Can’t reach the control plane") && !page.contains("Nothing waiting"), "{page}");
     }
 
     #[tokio::test]

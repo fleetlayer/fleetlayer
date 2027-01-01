@@ -548,7 +548,7 @@ mod tests {
             assert_eq!(r.status(), StatusCode::OK);
             assert!(r.headers()[header::CONTENT_SECURITY_POLICY].to_str().is_ok());
             let b = String::from_utf8(axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap().to_vec()).unwrap();
-            assert!(b.contains("Sign-in isn&#39;t set up yet"), "{path}: {b}");
+            assert!(b.contains("Sign-in isn’t set up yet"), "{path}: {b}");
             fleetlayer_web::check_page(&b, None).unwrap();
         }
         let r = super::waiting_router().oneshot(Request::get("/healthz").body(Body::empty()).unwrap()).await.unwrap();

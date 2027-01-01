@@ -31,6 +31,9 @@
 //! Content-Security-Policy doesn't allow `'unsafe-inline'` styles adds `STYLE_SRC` to its `style-src`.
 
 pub mod markdown;
+pub mod typeset;
+
+pub use typeset::{typeset, typeset_html, typeset_pages};
 
 use std::sync::LazyLock;
 
@@ -409,12 +412,13 @@ impl Mark {
 
 /// A whole page: [`HEAD`], the title, `extra_head` (a meta refresh), [`CSS`], and `body` in a `<body class="pane-body">`.
 fn document(title: &str, extra_head: &str, body: &str) -> String {
-    format!(
+    // Its prose's quotes curled, as every page of Fleetlayer's own draws them (sc-13341).
+    typeset_html(&format!(
         "<!doctype html><html lang=\"en\"><head>{HEAD}<meta name=\"robots\" content=\"noindex\">{extra_head}\
          <title>{}</title><style>{CSS}</style></head><body class=\"pane-body\"><main class=\"pane\">\
          <a class=\"pane-brand\" href=\"/\">{MARK}<span>Fleetlayer</span></a>{body}</main></body></html>",
         esc(title)
-    )
+    ))
 }
 
 /// A page with one centred card: a mark, a heading, then `body_html` (paragraphs, a `.pane-actions` with `.btn`
@@ -734,7 +738,7 @@ mod tests {
     #[test]
     fn errors_escape_the_detail() {
         let p = error_page(StatusCode::FORBIDDEN, "<b>no</b>");
-        assert!(p.contains("You can&#39;t open this") && p.contains("&lt;b&gt;no&lt;/b&gt;"));
+        assert!(p.contains("You can’t open this") && p.contains("&lt;b&gt;no&lt;/b&gt;"));
     }
 
     /// Every page this crate writes, printed between `=== <name>.html` lines, to look at in a browser:
