@@ -134,6 +134,9 @@ enum Command {
     },
     /// Stop the service and remove its file.
     Uninstall,
+    /// Let the self-update take again every build this node held after a failed trial (held.json): after fixing
+    /// what made them fail. The next update check takes the newest one.
+    RetryUpdates,
     /// The tool keeper: runs the shared tools' servers the node keeps for their callers, so a node restart doesn't end
     /// them. Started as a user service by `install` and by the node when a tool keeps its servers.
     #[command(hide = true)]
@@ -420,6 +423,17 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Uninstall => service::uninstall(&config::home()),
+        Command::RetryUpdates => {
+            let cleared = update_trial::clear(&update::lib_dir(&config::home()))?;
+            match cleared.len() {
+                0 => println!("No build is held here."),
+                n => println!(
+                    "Cleared {n} held build(s): {}. The next update check takes the newest.",
+                    cleared.join(", ")
+                ),
+            }
+            Ok(())
+        }
     }
 }
 

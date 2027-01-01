@@ -16,12 +16,17 @@
 //! The self-update installs only while the node is linked, so a build that can't link soon after was most likely the
 //! cause; still, a control plane that went down at that moment would fail a good build, so a hold lasts a day and the
 //! build is tried once more after it, then held for good on a second failure. A newer build is taken meanwhile.
+//!
+//! A build that failed only because node.yaml didn't load, on it or on the build before (the config's fault, not the
+//! build's), is held with node.yaml's hash instead (sc-13323): until node.yaml changes, then tried again at once, and
+//! never held for good. On 18 Dec a bad line held each of a dozen builds in turn, until held.json was edited by hand.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::Node;
 
@@ -53,6 +58,32 @@ pub struct Trial {
     /// rollback's reason, since the node's log may be out of reach (sc-13294).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
+    /// node.yaml as it was when the last start failed because neither this build nor the one before could load it:
+    /// the config's fault (sc-13323). None after any other failure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigAt>,
+}
+
+/// A node.yaml as a failed start found it: where it is, and a hash of what it said.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConfigAt {
+    pub path: PathBuf,
+    pub sha256: String,
+}
+
+impl ConfigAt {
+    pub fn of(path: &Path) -> Self {
+        ConfigAt { path: path.to_path_buf(), sha256: file_hash(path) }
+    }
+
+    /// Whether the file says something else now (or is gone, or back).
+    pub fn changed(&self) -> bool {
+        file_hash(&self.path) != self.sha256
+    }
+}
+
+fn file_hash(path: &Path) -> String {
+    std::fs::read(path).map_or_else(|_| "missing".into(), |b| hex::encode(Sha256::digest(&b)))
 }
 
 /// A build rolled back, never to be installed again.
@@ -72,12 +103,24 @@ pub struct Held {
     /// good, since that plane could fail every build that way to keep the node on an old one (sc-10787).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plane_only: bool,
+    /// It failed only because this node.yaml didn't load on it or the build before: held until the file changes, and
+    /// never for good (sc-13323).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigAt>,
 }
 
 impl Held {
     /// Whether it's never tried again.
     pub fn for_good(&self) -> bool {
-        self.failures >= HOLD_FOR_GOOD && !self.plane_only
+        self.failures >= HOLD_FOR_GOOD && !self.plane_only && self.config.is_none()
+    }
+
+    /// Whether it still holds at `now`: a config's hold until node.yaml changes, any other for good or for a day.
+    fn holds(&self, now: i64) -> bool {
+        match &self.config {
+            Some(c) => !c.changed(),
+            None => self.for_good() || now - self.at < SAY_FOR,
+        }
     }
 }
 
@@ -109,7 +152,10 @@ fn write(lib: &Path, t: &Trial) -> std::io::Result<()> {
 
 /// Put `tag` on trial, replacing `previous`: before the node restarts into it. `plugins`: the ones running now.
 pub fn begin(lib: &Path, tag: &str, previous: &str, plugins: Vec<String>, keys: Vec<String>) -> std::io::Result<()> {
-    write(lib, &Trial { tag: tag.into(), previous: previous.into(), starts: 0, plugins, keys, last_error: None })
+    write(
+        lib,
+        &Trial { tag: tag.into(), previous: previous.into(), starts: 0, plugins, keys, last_error: None, config: None },
+    )
 }
 
 /// The public keys `node` presents at its hello: its age key, its post-quantum key, and its sign key when it has one.
@@ -148,18 +194,21 @@ pub fn held(lib: &Path) -> Vec<Held> {
     std::fs::read_to_string(held_path(lib)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-/// Whether `tag` is held: failed its trial twice, or once within the last day.
+/// Whether `tag` is held: failed its trial twice, or once within the last day; or failed on a node.yaml that hasn't
+/// changed since.
 pub fn is_held(lib: &Path, tag: &str) -> bool {
     let now = jiff::Timestamp::now().as_second();
-    held(lib).iter().any(|h| h.tag == tag && (h.for_good() || now - h.at < SAY_FOR))
+    held(lib).iter().any(|h| h.tag == tag && h.holds(now))
 }
 
-fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool, plane_only: bool) {
+fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool, plane_only: bool, config: Option<ConfigAt>) {
     let mut all = held(lib);
-    let failures = all.iter().find(|h| h.tag == tag).map_or(0, |h| h.failures) + 1;
+    // A failure that was the config's fault isn't the build's: it doesn't count towards holding it for good.
+    let failures =
+        all.iter().find(|h| h.tag == tag && h.config.is_none()).map_or(0, |h| h.failures) + u32::from(config.is_none());
     all.retain(|h| h.tag != tag);
     let at = jiff::Timestamp::now().as_second();
-    all.push(Held { tag: tag.into(), why: why.into(), at, failures, rolled_back, plane_only });
+    all.push(Held { tag: tag.into(), why: why.into(), at, failures, rolled_back, plane_only, config });
     // The newest hundred: enough to never retry a recent one.
     let skip = all.len().saturating_sub(100);
     let text = serde_json::to_string(&all[skip..]).unwrap_or_default();
@@ -169,10 +218,25 @@ fn hold(lib: &Path, tag: &str, why: &str, rolled_back: bool, plane_only: bool) {
     }
 }
 
+/// Forget every hold (`fleetlayer-node retry-updates`), answering the builds that were held.
+pub fn clear(lib: &Path) -> std::io::Result<Vec<String>> {
+    let tags = held(lib).into_iter().map(|h| h.tag).collect();
+    match std::fs::remove_file(held_path(lib)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(tags),
+    }
+}
+
 /// What the heartbeat says about a recent rollback, for a day.
 pub fn problem(lib: &Path, now: i64) -> Option<String> {
-    let h = held(lib).into_iter().filter(|h| now - h.at < SAY_FOR).max_by_key(|h| h.at)?;
-    let again = if h.for_good() { "won't be installed again" } else { "will be tried once more tomorrow" };
+    let h = held(lib).into_iter().filter(|h| now - h.at < SAY_FOR && h.holds(now)).max_by_key(|h| h.at)?;
+    let again = if h.config.is_some() {
+        "will be tried again once node.yaml changes"
+    } else if h.for_good() {
+        "won't be installed again"
+    } else {
+        "will be tried once more tomorrow"
+    };
     Some(if h.rolled_back {
         format!("the update to {} was rolled back ({}), and {again}", h.tag, h.why)
     } else {
@@ -217,7 +281,7 @@ fn roll_back(lib: &Path, bin: &Path, t: &Trial, why: &str, plane_only: bool) -> 
         Err(e) => format!("{why}; {e}"),
         Ok(()) => why.to_string(),
     };
-    hold(lib, &t.tag, &why, done.is_ok(), plane_only);
+    hold(lib, &t.tag, &why, done.is_ok(), plane_only, t.config.clone());
     if done.is_ok() {
         let _ = std::fs::remove_dir_all(lib.join("versions").join(&t.tag));
     }
@@ -255,6 +319,7 @@ fn one_line(e: &str) -> String {
 pub fn start_failed(lib: &Path, error: &str) {
     let Some(mut t) = current(lib) else { return };
     t.last_error = Some(one_line(error));
+    t.config = None;
     if let Err(e) = write(lib, &t) {
         tracing::warn!("noting why a start on trial failed: {e}");
     }
@@ -263,11 +328,24 @@ pub fn start_failed(lib: &Path, error: &str) {
 /// A build on trial that can't load the node's config, when the build it replaced can (`previous_loads`): the new build
 /// is at fault (it dropped a setting the config still names), and restarting won't change that, so it's rolled back at
 /// once with the config error as the reason. When the previous build can't load it either, the config is at fault:
-/// the start is only noted, as any failed start. Answers whether it rolled back.
-pub fn config_failed(lib: &Path, bin: &Path, error: &str, previous_loads: impl FnOnce(&Path) -> bool) -> bool {
+/// the start is noted with node.yaml's hash, so a hold that follows lasts only until the file changes (sc-13323).
+/// Answers whether it rolled back.
+pub fn config_failed(
+    lib: &Path,
+    bin: &Path,
+    config: &Path,
+    error: &str,
+    previous_loads: impl FnOnce(&Path) -> bool,
+) -> bool {
     let Some(t) = current(lib) else { return false };
     start_failed(lib, error);
     if !previous_loads(&lib.join("versions").join(&t.previous)) {
+        if let Some(mut t) = current(lib) {
+            t.config = Some(ConfigAt::of(config));
+            if let Err(e) = write(lib, &t) {
+                tracing::warn!("noting a node.yaml no build loads: {e}");
+            }
+        }
         return false;
     }
     let t = current(lib).unwrap_or(t);
@@ -501,11 +579,13 @@ mod tests {
         let (lib, bin) = b_on_trial(home.path());
         let error = "update: unknown field `cosign`, expected one of `mode`, `every_hours`";
         assert!(!at_start(&lib, &bin));
-        assert!(!config_failed(&lib, &bin, error, |_| false), "the build before can't load it either");
+        let config = home.path().join("node.yaml");
+        std::fs::write(&config, "update: {cosign: true}\n").unwrap();
+        assert!(!config_failed(&lib, &bin, &config, error, |_| false), "the build before can't load it either");
         assert_eq!(read(&lib).unwrap().last_error.as_deref(), Some(error));
         assert!(!at_start(&lib, &bin));
         let mut asked = None;
-        assert!(config_failed(&lib, &bin, error, |build| {
+        assert!(config_failed(&lib, &bin, &config, error, |build| {
             asked = Some(build.to_path_buf());
             true
         }));
@@ -578,14 +658,14 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let lib = home.path().join("lib");
         std::fs::create_dir_all(&lib).unwrap();
-        hold(&lib, "main-cccccccccccc", "x", true, false);
+        hold(&lib, "main-cccccccccccc", "x", true, false, None);
         assert!(is_held(&lib, "main-cccccccccccc"));
         // A day later it's tried again.
         let mut all = held(&lib);
         all[0].at -= SAY_FOR + 1;
         std::fs::write(held_path(&lib), serde_json::to_string(&all).unwrap()).unwrap();
         assert!(!is_held(&lib, "main-cccccccccccc"));
-        hold(&lib, "main-cccccccccccc", "x", true, false);
+        hold(&lib, "main-cccccccccccc", "x", true, false, None);
         let mut all = held(&lib);
         assert_eq!(all[0].failures, 2);
         all[0].at -= SAY_FOR + 1;
@@ -600,7 +680,7 @@ mod tests {
         let lib = home.path().join("lib");
         std::fs::create_dir_all(&lib).unwrap();
         for _ in 0..3 {
-            hold(&lib, "main-dddddddddddd", "x", true, true);
+            hold(&lib, "main-dddddddddddd", "x", true, true, None);
             assert!(is_held(&lib, "main-dddddddddddd"), "for a day");
             let mut all = held(&lib);
             all[0].at -= SAY_FOR + 1;
@@ -608,6 +688,67 @@ mod tests {
             assert!(!is_held(&lib, "main-dddddddddddd"), "then tried again, failures {}", all[0].failures);
         }
         assert!(problem(&lib, held(&lib)[0].at + 1).unwrap().contains("tried once more tomorrow"));
+    }
+
+    /// A build that failed only because node.yaml loads on no build is the config's fault: held until node.yaml
+    /// changes, then taken again at once, and never held for good however often it happens (sc-13323).
+    #[test]
+    fn a_build_held_for_a_node_yaml_no_build_loads_is_tried_again_once_it_changes() {
+        let home = tempfile::tempdir().unwrap();
+        let config = home.path().join("node.yaml");
+        std::fs::write(&config, "update: {cosign: true}\n").unwrap();
+        for round in 0..3 {
+            let (lib, bin) = b_on_trial(home.path());
+            for _ in 0..MAX_STARTS {
+                assert!(!at_start(&lib, &bin));
+                assert!(!config_failed(&lib, &bin, &config, "update: unknown field `cosign`", |_| false));
+            }
+            assert!(at_start(&lib, &bin), "rolled back");
+            assert!(is_held(&lib, "main-bbbbbbbbbbbb"), "while node.yaml is as it was");
+            let h = held(&lib).into_iter().find(|h| h.tag == "main-bbbbbbbbbbbb").unwrap();
+            assert!(!h.for_good(), "round {round}: {h:?}");
+            assert_eq!(h.failures, 0, "the config's failures aren't the build's");
+            let p = problem(&lib, jiff::Timestamp::now().as_second()).unwrap();
+            assert!(p.contains("will be tried again once node.yaml changes"), "{p}");
+            // Still held a day later: nothing has changed.
+            let mut all = held(&lib);
+            all.iter_mut().for_each(|h| h.at -= SAY_FOR + 1);
+            std::fs::write(held_path(&lib), serde_json::to_string(&all).unwrap()).unwrap();
+            assert!(is_held(&lib, "main-bbbbbbbbbbbb"));
+        }
+        let lib = home.path().join("lib");
+        std::fs::write(&config, "update: {mode: auto}\n").unwrap();
+        assert!(!is_held(&lib, "main-bbbbbbbbbbbb"), "node.yaml changed: tried again");
+        assert!(problem(&lib, jiff::Timestamp::now().as_second()).is_none());
+        // A failure of the build's own after that counts once, as a first.
+        hold(&lib, "main-bbbbbbbbbbbb", "x", true, false, None);
+        assert_eq!(held(&lib).iter().find(|h| h.tag == "main-bbbbbbbbbbbb").unwrap().failures, 1);
+    }
+
+    /// Any other failed start clears the config's blame: the build's own failure holds it as before.
+    #[test]
+    fn a_later_failure_of_the_builds_own_isnt_blamed_on_the_config() {
+        let home = tempfile::tempdir().unwrap();
+        let (lib, bin) = b_on_trial(home.path());
+        let config = home.path().join("node.yaml");
+        std::fs::write(&config, "x: 1\n").unwrap();
+        assert!(!at_start(&lib, &bin));
+        assert!(!config_failed(&lib, &bin, &config, "bad", |_| false));
+        assert!(read(&lib).unwrap().config.is_some());
+        start_failed(&lib, "binding the socket: address in use");
+        assert!(read(&lib).unwrap().config.is_none());
+    }
+
+    #[test]
+    fn retry_updates_clears_every_hold() {
+        let home = tempfile::tempdir().unwrap();
+        let lib = home.path().join("lib");
+        std::fs::create_dir_all(&lib).unwrap();
+        assert!(clear(&lib).unwrap().is_empty());
+        hold(&lib, "main-cccccccccccc", "x", true, false, None);
+        hold(&lib, "main-cccccccccccc", "x", true, false, None);
+        assert_eq!(clear(&lib).unwrap(), vec!["main-cccccccccccc".to_string()]);
+        assert!(!is_held(&lib, "main-cccccccccccc") && held(&lib).is_empty());
     }
 
     #[test]
