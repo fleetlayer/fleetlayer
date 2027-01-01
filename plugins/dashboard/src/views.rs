@@ -793,8 +793,8 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
             let mut names: Vec<String> = on.iter().filter(|p| p.health() == "ok").map(|p| esc(&p.name)).collect();
             for p in &bad {
                 names.push(format!(
-                    r#"<b class="is-{}" title="{}">{} is failing</b>"#,
-                    p.health(),
+                    // The problem red whatever its health, as the reason under it (craftsman, sc-11015).
+                    r#"<b class="is-bad" title="{}">{} is failing</b>"#,
                     esc(&p.problem.clone().or_else(|| p.reason.clone()).unwrap_or_else(|| p.state.clone())),
                     esc(&p.name)
                 ));
