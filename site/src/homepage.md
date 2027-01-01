@@ -89,7 +89,7 @@ your company's account, and each person, team and machine gets its own permissio
 - **Sign in with your company's account.** Your team signs in with Google Workspace, Okta, or any OpenID Connect provider.
   Add people to teams, and decide what each team's agents may do. https://fleetlayer.ai/docs/guides/sign-in/
 - **Agents your whole team can use.** Run agents on your team's machines. Anyone you allow can type into their
-  sessions, and the audit log records who typed what. https://fleetlayer.ai/docs/access-control/
+  sessions, and the audit log records who typed each message. https://fleetlayer.ai/docs/access-control/
 - **Work and home, kept apart.** You can belong to your company and to your own household at the same time. Each has its own agents and rules, and you choose which agents may work in both.
   https://fleetlayer.ai/docs/sso/
 
