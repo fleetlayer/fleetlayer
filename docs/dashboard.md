@@ -27,9 +27,10 @@ own address as before:
 | Usage | (shows up once a second account does) |
 | People | People, Teams, Guests, Rules, Access |
 
-- **Overview**: it fits one screen at 1440x900. The three most urgent things that need you come first (an agent
-  waiting at a prompt, a request to approve, an open admin window, an offline machine, a failing plugin), with **See
-  all** when there are more. Below them, each machine gets one line with its state and its sessions: six at most,
+- **Overview**: it fits one screen at 1440x900. The first three things that need you come first, with **See all**
+  when there are more. They're what the **Needs you** page lists (a question or prompt waiting on you, even from a
+  session that has ended, and a request to approve), then an open admin window, an offline machine and a failing
+  plugin. The number it gives for what's waiting for an answer is the sidebar's. Below them, each machine gets one line with its state and its sessions: six at most,
   broken ones first. Beside them are the four newest sessions working now, up to two sessions shared with you, and the
   three newest events. On a phone it's one column in that order: what needs you, what's working, the machines, then
   the events. With nothing waiting, the headline says so and there's no list of what needs you. While sessions

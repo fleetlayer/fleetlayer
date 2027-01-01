@@ -1261,7 +1261,7 @@ async fn page(State(app): St, headers: HeaderMap, Query(q): Query<PageQuery>, wh
     let waiting = crate::questions::waiting(&snap, handle(&v), &answered, c.now);
     let counts = Counts::of(waiting.len(), &snap, powers.act);
     let mut main = match which {
-        Page::Overview => views::overview(&snap, &c),
+        Page::Overview => views::overview_with(&snap, &c, &waiting),
         Page::Machines => views::machines_with(&snap, &c, app.put_secret_url(&v).as_deref()),
         Page::Capacity => crate::capacity::page(&snap, &c),
         Page::Leases => crate::leases::page(&snap, &c, q.kind.as_deref(), claims.as_ref()),

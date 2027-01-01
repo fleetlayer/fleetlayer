@@ -136,6 +136,18 @@ impl Entry<'_, '_> {
         o.join(" ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     }
 
+    /// Its row on the overview: who asked over what they ask, and when. The overview lists what this page lists, so
+    /// the two and the sidebar give one count (sc-13525).
+    pub fn overview_row(&self, now: i64) -> String {
+        format!(
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+            self.tile(),
+            self.who(),
+            self.title(),
+            esc(&views::ago(self.at(), now)),
+        )
+    }
+
     /// Who asked: a session's name with its computer, or whoever sent the request.
     fn who(&self) -> String {
         match self {

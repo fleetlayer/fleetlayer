@@ -206,7 +206,7 @@ fn the_overview_shows_the_top_of_each_list() {
     };
     let needs = section("needs");
     assert_eq!(needs.matches(r#"<div class="row">"#).count(), 3, "{needs}");
-    assert!(needs.contains(r#"<a class="list-more" href="/needs-you">See all 9</a>"#), "{needs}");
+    assert!(needs.contains(r#"<a class="list-more" href="/needs-you">See all 11</a>"#), "{needs}");
 
     let machines = section("machines-h");
     assert_eq!(machines.matches(r#"class="row row-tight mline""#).count(), 6, "{machines}");
@@ -394,4 +394,29 @@ fn a_session_waiting_on_its_question_reads_needs_you_and_its_row_says_so_once() 
     assert!(st.contains("Needs you") && st.contains(r#"title="Add a deploy key for edge">"#), "{st}");
     let row = session_row(&x, 0);
     assert!(row.contains(">Has a question</a>") && !row.contains("Add a deploy key"), "{row}");
+}
+
+/// The overview lists what Needs you lists, and counts what the sidebar counts (sc-13525): a question asked by a
+/// session that has since ended is still waiting, so the overview doesn't say "Nothing needs you" beside a 1.
+#[test]
+fn the_overview_counts_what_needs_you_counts() {
+    let s = crate::demo::Demo::new().snapshot();
+    let asked = crate::questions::waiting(&s, None, &[], ctx().now);
+    let o = super::overview_with(&s, &ctx(), &asked);
+    let sidebar = crate::waiting::Counts::of(asked.len(), &s, true).waiting;
+    assert!(o.contains(&format!("{sidebar} waiting for an answer")), "the sidebar's {sidebar}: {o}");
+    let page = crate::todo::entries(&asked, &s.pending_approvals(), &s.sessions, &s.limits).len();
+    assert_eq!(page, sidebar, "Needs you's list and the sidebar agree");
+
+    // Only an ended session's question left: it's on the overview, not "Nothing needs you".
+    let mut s = crate::demo::Demo::of(crate::demo::Fleet::Quiet).snapshot();
+    let ended =
+        crate::demo::Demo::new().snapshot().sessions.into_iter().find(|x| x.title.as_deref() == Some("copy-check"));
+    s.sessions.push(ended.expect("the demo's ended copy-check session"));
+    let asked = crate::questions::waiting(&s, None, &[], ctx().now);
+    assert_eq!(asked.len(), 1);
+    let o = super::overview_with(&s, &ctx(), &asked);
+    assert!(!o.contains("Nothing needs you"), "{o}");
+    assert!(o.contains("1 thing needs you: 1 waiting for an answer."), "{o}");
+    assert!(o.contains("copy-check"), "{o}");
 }
