@@ -74,11 +74,13 @@ class ScreenshotsTest(private val screen: String, private val theme: String) {
         }
 
         /**
-         * A conversation's older messages pulled down under its bar: the swipe goes to the conversation's own list, the
-         * last scrollable node (the first can be the tab's list behind it, kept composed).
+         * A conversation's older messages pulled down under its bar. The swipe goes to the conversation's own list, found
+         * by one of its messages: the tab's list behind it stays composed and scrolls too. It starts below the bar, since
+         * the list runs under the bar and a touch on the bar scrolls nothing.
          */
         private val olderUnderBar: ComposeContentTestRule.() -> Unit = {
-            onAllNodes(hasScrollAction()).onLast().performTouchInput { swipeDown() }
+            onAllNodes(hasScrollAction() and hasAnyDescendant(hasText("Try again with the cache off"))).onLast()
+                .performTouchInput { swipeDown(startY = height * 0.15f, endY = height * 0.95f) }
             waitForIdle()
         }
 
