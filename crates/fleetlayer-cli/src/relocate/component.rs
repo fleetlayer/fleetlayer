@@ -382,10 +382,8 @@ pub fn inspect_plugin(here: &Here, name: &str, announced: &[Value]) -> anyhow::R
         }
     }
     i.listens = block.lines().any(|l| l.trim_start().starts_with("listen:"));
-    let listen = block
-        .lines()
-        .find_map(|l| l.trim_start().strip_prefix("listen:"))
-        .map(|l| l.split('#').next().unwrap_or("").trim().trim_matches('"').to_string());
+    let listen =
+        own_listen(&config).and_then(|path| path.iter().fold(&config, |v, k| &v[*k]).as_str()).map(String::from);
     i.port = listen.as_deref().and_then(port_of);
     i.listen = listen.filter(|_| i.port.is_some());
     let mine: Vec<&Value> = announced.iter().filter(|s| s["plugin"] == name).collect();
@@ -666,17 +664,34 @@ pub fn settings_for(
     Ok(out)
 }
 
-/// The block's first `listen:` set to `listen`.
+/// Where a plugin's own listener is in its config: `listen` at the top, or the AI auth hub's `hub: listen:`. Any
+/// other nested `listen` (pages' `public: listen:`) is another listener, and a move leaves it as it is (sc-12908).
+fn own_listen(config: &Value) -> Option<&'static [&'static str]> {
+    [&["listen"][..], &["hub", "listen"]].into_iter().find(|path| path.iter().fold(config, |v, k| &v[*k]).is_string())
+}
+
+/// The block's own `listen:` ([`own_listen`]) set to `listen`; a block with none is left as it is.
 pub fn set_listen(block: &str, listen: &str) -> String {
-    let mut done = false;
-    block
-        .lines()
-        .map(|l| {
-            let t = l.trim_start();
-            if !done && t.starts_with("listen:") {
-                done = true;
-                let pad = &l[..l.len() - t.len()];
-                format!("{pad}listen: {}\n", yaml_text::quote(listen))
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let lines: Vec<&str> = block.lines().collect();
+    // The line under `parent` that holds `key`, at the indent of parent's first key.
+    let child = |parent: usize, key: &str| {
+        let top = indent(lines[parent]);
+        let body: Vec<usize> = (parent + 1..lines.len())
+            .filter(|&i| !lines[i].trim().is_empty() && !lines[i].trim_start().starts_with('#'))
+            .take_while(|&i| indent(lines[i]) > top)
+            .collect();
+        let at = indent(lines[*body.first()?]);
+        body.into_iter().find(|&i| indent(lines[i]) == at && lines[i].trim_start().starts_with(&format!("{key}:")))
+    };
+    let config = lines.iter().position(|l| l.trim() == "config:");
+    let target = config.and_then(|c| child(c, "listen").or_else(|| child(child(c, "hub")?, "listen")));
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            if Some(i) == target {
+                format!("{}listen: {}\n", &l[..indent(l)], yaml_text::quote(listen))
             } else {
                 format!("{l}\n")
             }
@@ -794,6 +809,22 @@ mod tests {
         assert_eq!(t, "dir: /home/a/.local/state/x\nother: /Users/ab/y\n");
         let b = set_listen("  - name: pages\n    config:\n      listen: 127.0.0.1:0\n      x: 1\n", "10.0.0.5:7670");
         assert_eq!(b, "  - name: pages\n    config:\n      listen: \"10.0.0.5:7670\"\n      x: 1\n");
+        // sc-12908: pages' public listener comes first in its block, but the plugin's own is the top-level one.
+        let pages =
+            "  - name: pages\n    config:\n      public:\n        listen: 0.0.0.0:7681\n      listen: 127.0.0.1:7670\n";
+        assert_eq!(
+            set_listen(pages, "10.0.0.5:7670"),
+            "  - name: pages\n    config:\n      public:\n        listen: 0.0.0.0:7681\n      listen: \"10.0.0.5:7670\"\n"
+        );
+        assert_eq!(
+            set_listen("  - name: x\n    config:\n      a: 1\n", "h:1"),
+            "  - name: x\n    config:\n      a: 1\n"
+        );
+        let hub = "  - name: ai-auth\n    config:\n      role: hub\n      hub:\n        listen: 127.0.0.1:7690\n";
+        assert!(set_listen(hub, "10.0.0.5:7690").ends_with("      hub:\n        listen: \"10.0.0.5:7690\"\n"));
+        let own = |y: &str| own_listen(&yaml(y).unwrap());
+        assert_eq!(own("public: {listen: 0.0.0.0:1}\nlisten: 127.0.0.1:2"), Some(&["listen"][..]));
+        assert_eq!(own("public: {listen: 0.0.0.0:1}"), None);
         assert_eq!(port_of("127.0.0.1:7600"), Some(7600));
         assert_eq!(port_of("127.0.0.1:0"), None);
     }

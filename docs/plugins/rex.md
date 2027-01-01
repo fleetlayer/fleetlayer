@@ -36,8 +36,8 @@ running but doesn't answer still shows as a failing plugin in `fleetlayer status
 another machine (`server:`), which runs there as a service.
 
 Run it beside the Claude Code plugin (`fleetlayer-claude-code`): messages to Claude Code then arrive through Claude
-Code's own messaging channel, labelled with who sent them, and this plugin types a message in only for agents that
-have no channel of their own (Codex, for instance).
+Code's own messaging channel, labelled with who sent them. A message is typed into a terminal only for an agent with
+no channel of its own, and only the way herdr's sessions get one (below).
 
 ## What it does
 
@@ -55,8 +55,11 @@ have no channel of their own (Codex, for instance).
   when it waits on a person (a permission prompt, a question). A blocked record anywhere in the terminal makes the
   session blocked; a failed run (`error`) reads as `done`. Claude Code sends these reports itself. An agent that sends
   none shows `unknown`. Changes arrive from `rex events`, without polling.
-- **Messages.** Pasted into the terminal, then Return, so a message of several lines stays one message. A message to
-  a blocked agent is refused ("it's waiting on a person") rather than typed into its prompt.
+- **Messages.** The node types a message in itself, through this plugin's keys and screen: only into an input box it
+  can read (Claude Code's, the Antigravity CLI's), only when that box reads empty with no menu or prompt over it, and
+  Return only once the box reads back exactly the message. So a message never lands in what the person is halfway
+  through writing. One that can't go in yet is held until the box is empty. An agent whose box the node can't read
+  gets messages only through its harness plugin's channel.
 - **Starting and closing.** `fleetlayer session start` opens a new Rex session whose session and window both take
   the tab's name (`rex new <tab> --window <tab> --cwd <dir> -- <agent>`), so it keeps that name whatever title the
   agent gives its terminal, waits until the agent reports it's at rest (up to a minute), then types the first prompt. Closing a
@@ -71,7 +74,7 @@ have no channel of their own (Codex, for instance).
 ## Security
 
 It sees every session on its user's Rex server (labels, the program and folder in each terminal, the screen when you
-attach) and types into a terminal only to deliver a message or a first prompt, press Esc to interrupt, or when someone
+attach) and types into a terminal only to deliver a message (through the node's check of the input box) or a first prompt, press Esc to interrupt, or when someone
 attaches without `--observe`, under the access policy. It runs `rex` with argv, never through a shell, and passes
 `--autostart=false` so it never starts a server.
 
