@@ -171,9 +171,11 @@ pub fn form_card(x: &Session, f: &Form, csrf: &str, can: Result<(), &str>, now: 
     // starts with what was typed), who asked, and where a message to them goes: what the page needs to keep the words
     // when the question is withdrawn under them (sc-12196).
     let mut o = format!(
-        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" data-form="{}" data-asker="{}" data-say="/_/sessions/{}/{}/say" aria-label="{}">"#,
+        r#"<section class="chat-prompt q-form" id="{dom}" data-keep="{}" data-form="{}" data-item="{}" data-asker="{}" data-say="/_/sessions/{}/{}/say" aria-label="{}">"#,
         esc(&key),
         esc(&format!("{}/{}/{}", x.node, x.session_id, f.id)),
+        // Needs you's ID for it, as the Done list names it: answered elsewhere, not withdrawn (sc-12965).
+        esc(&format!("form:{}:{}:{}", x.node, x.session_id, f.id)),
         esc(&fleetlayer_protocol::plain::one_line(&x.name())),
         esc(&enc(&x.node)),
         esc(&enc(&x.session_id)),

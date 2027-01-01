@@ -21,6 +21,9 @@ use super::Kind;
 pub struct Done {
     /// The row's own ID (`d_…`).
     pub id: String,
+    /// Needs you's ID for what it was (`form:<node>:<session>:<form>`, `prompt:<node>:<session>`, `ap_…`): how a card
+    /// that left the list tells it was answered rather than withdrawn (sc-12965).
+    pub item: String,
     /// `question`, `task`, `page`, `approval` or `prompt`.
     pub kind: String,
     pub title: Option<String>,
@@ -51,6 +54,7 @@ pub fn parse(v: &Value) -> Vec<Done> {
             .filter(|r| r["id"].is_string())
             .map(|r| Done {
                 id: s(&r["id"]),
+                item: s(&r["item"]),
                 kind: s(&r["kind"]),
                 title: r["title"].as_str().map(str::to_string),
                 asked: r["asked"].clone(),
@@ -159,10 +163,14 @@ impl Done {
     /// The list's row: its kind's icon, quiet, the title and who asked (no time, as no row has one: the card says when).
     pub fn row(&self, current: bool, shown: bool) -> String {
         format!(
-            r#"<a class="todo-row is-done" role="listitem" data-find="{}" href="/needs-you?item={}" data-kind="{}" data-needs="" data-view="done"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}</span></span>{}</a>"#,
+            r#"<a class="todo-row is-done" role="listitem" data-find="{}" href="/needs-you?item={}" data-kind="{}" data-needs="" data-view="done" data-item="{}" data-via="{}" data-answer="{}"{}{}>{}<span class="todo-text"><span class="todo-title">{}</span><span class="todo-who">{}</span></span>{}</a>"#,
             esc(&self.find()),
             esc(&enc(&self.key())),
             self.filter_kind().key(),
+            // What an open card that left the list looks for: answered (here, with where and what), not withdrawn.
+            esc(&self.item),
+            esc(&self.via),
+            esc(self.answer_text.as_deref().unwrap_or_default()),
             if current { r#" aria-current="true""# } else { "" },
             if shown { "" } else { " hidden" },
             self.tile(),

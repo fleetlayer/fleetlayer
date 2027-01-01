@@ -117,7 +117,8 @@ own address as before:
   is kept in this browser as you type (for a week since you last typed in it), so it's back after a reload and carries into a new version of the same question.
   While you type, the agent can't withdraw or replace the question unless it insists
   ([questions plugin](plugins/questions.md#what-you-answered)). If it does, the card stays with your words and says so, even after a
-  reload: send them to the session as a message, copy them, or discard them. A session's page shows its questions at the end of its conversation
+  reload: send them to the session as a message, copy them, or discard them. If you answered it on your phone, in a
+  terminal or in another tab while its card was open, the card says where, and shows what you answered. A session's page shows its questions at the end of its conversation
   too, and Sessions marks a session that has one. `/questions` and `/approvals` lead here.
 
   A question outlives its session: when the session ends, closes or its machine restarts, the question stays on the
