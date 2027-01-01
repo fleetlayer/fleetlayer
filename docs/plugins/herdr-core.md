@@ -57,7 +57,8 @@ channel of their own (Codex, for instance).
   that sends no reports shows `unknown`. Changes arrive on herdr-core's event stream, without polling. When the stream
   falls behind, herdr-core sends a fresh snapshot, and the plugin settles every session against it.
 - **Messages.** Sent with `terminal.send`, which pastes the text and presses Enter. herdr-core waits while a person has
-  an unsent draft in the terminal (up to 60 seconds after their last key). A message to a blocked agent is refused
+  an unsent draft in the terminal, for at most 60 seconds after their last key. Then it pastes and presses Enter anyway,
+  so a draft left longer than that is sent along with the message. A message to a blocked agent is refused
   ("it's waiting on a person") rather than typed into its prompt.
 - **Starting and closing.** `fleetlayer session start` runs the agent in a new terminal (`terminal.run`) in the
   session's folder, with the session's variables, and labels it `fleetlayer.tab=<tab>`. The terminal has no parent,

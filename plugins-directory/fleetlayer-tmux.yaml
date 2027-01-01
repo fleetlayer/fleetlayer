@@ -26,8 +26,9 @@ security: >-
   to deliver a message to an agent with no channel of its own, a first prompt, an answer to a prompt, or for
   `fleetlayer attach` under the access policy. It never attaches a tmux client.
 description: |
-  The session manager plugin for [tmux](https://github.com/tmux/tmux). It finds the agents running in tmux panes, with
-  their status from Claude Code's session registry (or the screen, for other agents), opens and closes sessions in
-  windows of their own without taking focus, delivers messages by pasting them in when nothing better is available,
-  answers blocked prompts with keys, and lets `fleetlayer attach` watch and drive panes. It never attaches a tmux
-  client, so the person's own tmux works as before. More in [the plugin's docs](https://fleetlayer.ai/docs/plugins/tmux/).
+  The session manager plugin for [tmux](https://github.com/tmux/tmux). It finds the agents running in tmux panes,
+  with their status from Claude Code's session registry (or the screen, for other agents), opens and closes sessions
+  in windows of their own without taking focus, types a message into an agent with no messaging channel only when
+  its input box reads empty, answers blocked prompts with keys, and lets `fleetlayer attach` watch and drive panes.
+  It never attaches a tmux client, so the person's own tmux works as before. More in [the plugin's
+  docs](https://fleetlayer.ai/docs/plugins/tmux/).

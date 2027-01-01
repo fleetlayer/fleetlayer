@@ -28,6 +28,6 @@ security: >-
 description: |
   The session manager plugin for [Rex](https://www.superlogical.com/rex/docs). It lists the agents in Rex terminals
   with their status from program status reports (OSC 7501), streams changes from `rex events`, opens and closes
-  sessions, delivers messages by pasting them in when nothing better is available, and lets `fleetlayer attach` watch
-  and drive Rex terminals. It uses only Rex's public command line and API. More in [Fleetlayer and
+  sessions, and lets `fleetlayer attach` watch and drive Rex terminals. An agent with no messaging channel gets a message
+  typed in only when its input box reads empty. It uses only Rex's public command line and API. More in [Fleetlayer and
   Rex](https://fleetlayer.ai/docs/rex/).

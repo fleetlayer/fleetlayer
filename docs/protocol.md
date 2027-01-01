@@ -351,7 +351,7 @@ A session manager that renames tabs when asked sets `rename: true` in its role, 
 tabs. The node then offers it (`capabilities.rename`) and sends it `_fleetlayer.dev/session/rename` `{sessionId,
 tab}`, answered `{tab}`, only for a rename the control plane has allowed (`POST /v1/sessions/rename`). The herdr plugin
 renames the session's tab and refuses a name another tab has, and a tab that holds other panes, whose sessions would
-all take the new name. tmux, Rex, Orca and T3 Code don't rename yet.
+all take the new name. tmux, Rex, herdr-core, Orca and T3 Code don't rename yet.
 
 ### What a session can do: `capabilities`
 
@@ -1571,7 +1571,7 @@ answers with a helper that translates:
   "keys":[…]}` and `{"type":"terminal.paste", "text"}` (press keys, paste text); `{"type":"terminal.scrollback",
   "lines", "format", "id"}` (answered with `terminal.scrollback` `{text, truncated, id}`). Keys and pastes carry an
   `id` too: a failure is answered with `terminal.error` `{code, message, id}`. herdr is silent when they work; a
-  helper that says `"typed_replies": true` in `terminal.opened` (the Rex and tmux plugins' helpers) also answers each
+  helper that says `"typed_replies": true` in `terminal.opened` (the Rex, tmux and herdr-core plugins' helpers) also answers each
   one that worked with `{"type":"terminal.typed", "id"}`, so a caller can tell typed input from lost input.
 
 The three modes:

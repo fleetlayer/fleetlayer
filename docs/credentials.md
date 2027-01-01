@@ -111,6 +111,9 @@ fleetlayer secrets run --env-file .env -- terraform plan    # lines like NAME=op
 `fleetlayer secrets run` replaces `op run`: every environment variable and `--env-file` line whose value is a
 delivered reference gets the value, a reference the role wasn't granted is refused with a message saying so, and the
 command's output comes back with every delivered secret redacted (`--no-masking` passes it through untouched).
+`NAME=file:<reference>` sets `NAME` to the path of a file only you can read, which holds the value and is removed when
+the run ends. Use it for a value over 128 KiB, which Linux won't take in an environment variable
+([Using the items](plugins/1password.md#using-the-items)).
 `fleetlayer secrets grants` shows who may read what across the fleet: each source publishes its grants (role, nodes,
 references) as a reading. `fleetlayer secrets forget` removes everything delivered to this node; the next delivery
 puts it back.
