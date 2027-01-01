@@ -54,9 +54,12 @@ plugin types a message in only for agents with no channel of their own (Codex, f
   doesn't know is only ever `working` or `unknown`, so nothing is typed into a screen it can't read. A turn that
   finishes while nobody can see the pane (its session isn't attached, or another window is showing) is `done` until
   someone looks. The plugin reads tmux once a second (tmux has no event stream that doesn't attach a client).
-- **Messages.** Pasted into the pane through a tmux buffer of the plugin's own (never your paste buffers), as a
-  bracketed paste so a message of several lines stays one message, then Enter. Nothing is typed into an agent that's
-  blocked on a person, a pane someone is scrolling in (copy mode), or a pane whose agent has exited back to a shell.
+- **Messages.** An agent with a messaging channel (Claude Code, and Codex with its plugin) gets messages through it.
+  For one without, the node types the message in through this plugin. It types only into an input box it can read
+  (Claude Code's, the Antigravity CLI's), and only when the box is empty with no menu or prompt over it. It presses
+  Enter once the box reads back exactly the message. Until then the message is held
+  ([Typing a message in](../harnesses.md#typing-a-message-in)). The plugin pastes through a tmux buffer of its own,
+  never your paste buffers, so a message of several lines stays one message.
 - **Blocked prompts and commands.** The node answers a prompt (`fleetlayer session answer`), types an allowed slash
   command (`fleetlayer session command`) or what a person said from the dashboard by reading the pane's screen and
   pressing keys in it, with the same checks as everywhere: only into the prompt that's showing, only into an empty

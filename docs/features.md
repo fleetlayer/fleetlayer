@@ -77,7 +77,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Claude Code's own questions (AskUserQuestion) asked the same way, so a session keeps working while it waits for you](plugins/questions.md#claude-codes-askuserquestion)
 - [Questions in Claude Code's terminal: this session's above the prompt, every other session's one key away, answered in place](plugins/claude-code-terminal.md)
 - [Search everything your agents said, across every machine](guides/day-to-day.md#5-search-what-your-agents-did); a machine whose search index breaks rebuilds it by itself
-- [Watches: your session hears once when something happens](events.md)
+- [Watches: your session hears once when something happens, such as a pull request merging or another session stopping](events.md)
 - [Any ACP agent (the Antigravity CLI, Gemini CLI, claude-code-acp, codex-acp, goose) as a session with no terminal, as you choose](plugins/acp.md)
 - [An agent with no terminal, such as a hosted assistant with a shell, as a session that reads its own messages](plugins/inbox.md)
 
@@ -169,6 +169,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 - [Hand an agent a key without pasting it into the chat: encrypted on your machine, your phone or any browser (signed with your passkey), kept only on the agent's](credentials.md#handing-a-secret-to-a-session)
 - [Passwords typed into a sign-in page for an agent that never sees them, approved with Face ID](plugins/1password.md#fill-a-sign-in-form)
 - [A link that opens the 1Password item an agent asks you to paste a secret into, made for you if it's missing](plugins/1password.md#asking-the-person-to-paste-a-secret)
+- [A secret too big for an environment variable (a Terraform state, say) handed to a command as a file, removed when the command ends](plugins/1password.md#using-the-items)
 - [A secretspec provider: projects declare their secrets, Fleetlayer supplies them](guides/secretspec.md)
 - [OpenBao with no token on the machine: nodes prove who they are for a token that lasts minutes](guides/openbao.md)
 - [Network access per role, with approvals for new hosts (Linux)](guides/egress.md)

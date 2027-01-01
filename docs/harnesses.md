@@ -3,7 +3,7 @@
 A harness is the agent program in a session: Claude Code, Codex, pi and the rest. Fleetlayer works with a session in
 two layers:
 
-- **The session manager** (herdr, tmux, Rex, Orca, T3 Code) knows where the session runs. Through it Fleetlayer lists the session
+- **The session manager** (herdr, tmux, Rex, herdr-core, Orca, T3 Code) knows where the session runs. Through it Fleetlayer lists the session
   with its status, opens and closes tabs, types into the terminal and shows the terminal elsewhere. That part works
   for every agent your session manager recognises.
 - **A harness plugin** knows the agent from the inside. Through it a message arrives through the agent's own API
@@ -200,8 +200,11 @@ started typing in the same moment), it takes its own text back out and holds the
 until it goes in, across node restarts too.
 
 In a harness whose box Fleetlayer can't read (Gemini CLI, Cursor's CLI, oh-my-pi, Codex without its daemon), a
-message with no channel isn't delivered, and the sender is told why. Neither are messages through a session manager
-that can't read screens (Rex).
+message with no channel isn't delivered, and the sender is told why.
+
+This is how it works in herdr, tmux and Rex, whose plugins read the screen and press keys for the node. Orca, T3 Code
+and herdr-core deliver a message through their own API instead ([Orca](plugins/orca.md), [T3 Code](plugins/t3code.md),
+[herdr-core](plugins/herdr-core.md)). herdr-core waits for an unsent draft only until 60 seconds after the last key.
 
 A machine where people work in the agents' tabs may turn typing off altogether (`typing_fallback: false`), so a
 message to a session with no messaging channel fails. A harness's `typing:` overrides that for its own sessions,

@@ -77,7 +77,7 @@ herdr and tmux have one, and Rex has [`fleetlayer-rex`](plugins/rex.md), which u
 | The list of sessions and where each runs | `session.list`, `session.view` and each terminal's `process` |
 | Each agent's status (idle, working, blocked, done) | Program status reports (OSC 7501), which Claude Code sends |
 | Status changes as they happen | `rex events` |
-| Messages to an agent that has no channel of its own | A paste into its terminal (`block.event`) |
+| Messages to an agent that has no channel of its own | The terminal's `format` to read the input box, then a paste (`block.event`) and Return (`write`) once the box is empty |
 | Starting and closing sessions | `rex new`, `block.close` and `session.destroy` |
 | Watching or stepping into a terminal from anywhere in the fleet | The terminal's `format`, `write` and `resize` methods, for `fleetlayer attach` |
 
