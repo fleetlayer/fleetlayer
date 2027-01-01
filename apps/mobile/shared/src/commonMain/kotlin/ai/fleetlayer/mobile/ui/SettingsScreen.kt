@@ -55,8 +55,7 @@ fun SettingsScreen(push: (Route) -> Unit) {
     var joining by remember { mutableStateOf(false) }
     var disconnecting by remember { mutableStateOf<ai.fleetlayer.mobile.app.Account?>(null) }
     val settings = model.settings
-    Column(Modifier.fillMaxSize().background(colours.background).statusBarsPadding()) {
-        TopTitle("Settings")
+    RootScreen("Settings") {
         FormScroll {
             // What people come here for first: approving and being told, on this phone.
             FormSection(header = "This phone") {
