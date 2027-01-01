@@ -1,15 +1,11 @@
 //! What a start's approval is bound to and shows, and what the plane keeps of a person's words where they're sealed
 //! (sc-11991).
 
-use super::{App, l, names_sealed, names_sealed_on};
+use super::{App, l, names_sealed_on};
 
-/// Whether the plane keeps a person's words off its records (sc-11991): it seals summaries or names plane-wide.
-pub fn words_sealed() -> bool {
-    crate::summaries::sealed() || names_sealed()
-}
-
-/// [`words_sealed`], or `node` seals its own names: what a person types to a session there, and how they answer it,
-/// is recorded by kind and size, never in words.
+/// Whether the plane keeps a person's words to `node` off its records (sc-11991): it seals summaries or names
+/// plane-wide, or `node` seals its own names. What a person types to a session there, and how they answer it, is
+/// recorded by kind and size, never in words.
 pub async fn words_sealed_on(app: &App, tenant: &str, node: &str) -> bool {
     crate::summaries::sealed() || names_sealed_on(app, tenant, node).await
 }
@@ -30,8 +26,9 @@ fn prompt_key() -> &'static [u8; 32] {
 
 /// What a start's approval is bound to and shows: its whole spec, the first prompt by its length and hash. Answers
 /// (the hash, the detail the person sees).
+#[cfg(test)]
 pub fn start_spec(t: &l::SessionStart) -> (String, String) {
-    start_spec_tiered(t, None)
+    start_spec_sealed(t, None, false)
 }
 
 /// A JSON object of `fields` in the order given, each value already JSON: what an approval's hash is taken over. Written
@@ -49,13 +46,15 @@ pub(crate) fn json_text(v: Option<&str>) -> String {
     v.map_or_else(|| "null".to_string(), |v| serde_json::Value::from(v).to_string())
 }
 
-/// [`start_spec`], with the usage tier the new session will be given (a person's start from the apps sets it once
-/// the session is running), so an approved start can't be given another tier afterwards.
-pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, String) {
-    start_spec_sealed(t, tier, words_sealed())
+/// What a start's approval is bound to, with the usage tier the new session will be given (a person's start from the
+/// apps sets it once the session is running, so an approved start can't be given another tier afterwards), as the
+/// plane binds it: sealed where the start's node keeps words off the plane
+/// ([`words_sealed_on`]), a node that seals its own names included, as a say to it is.
+pub async fn start_spec_on(app: &App, tenant: &str, t: &l::SessionStart, tier: Option<u8>) -> (String, String) {
+    start_spec_sealed(t, tier, words_sealed_on(app, tenant, &t.node).await)
 }
 
-/// [`start_spec_tiered`] on a plane that keeps words off its records (`sealed_words`) or not (sc-11991): sealed, the
+/// [`start_spec_on`] on a plane that keeps words off its records (`sealed_words`) or not (sc-11991): sealed, the
 /// first prompt is bound by a keyed hash and shown by its length alone, since a plain SHA-256 of a short prompt ("yes",
 /// "continue") is recovered by trying candidates.
 pub(super) fn start_spec_sealed(t: &l::SessionStart, tier: Option<u8>, sealed_words: bool) -> (String, String) {

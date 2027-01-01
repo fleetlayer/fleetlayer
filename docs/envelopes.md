@@ -26,7 +26,8 @@ and [transcripts](#sealed-transcripts), from each node's node.yaml.
   doesn't keep them. Where summaries or names are sealed (the plane's setting, or a node that seals its own names),
   the audit log records what the person sent by kind and size: a message of 24 characters, one answer to a prompt, a
   form's answers. It doesn't record the words. A start's first prompt is bound by a keyed hash and shown by its
-  length only.
+  length only, under a key the running control plane holds in memory. A start's approval asked before a restart is
+  asked again after it, and a plane run as several processes on one database would need them to share that key.
 
 ## Whose keys
 

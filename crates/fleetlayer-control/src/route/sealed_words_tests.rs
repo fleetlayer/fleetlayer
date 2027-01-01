@@ -87,3 +87,20 @@ fn a_sealed_start_binds_its_first_prompt_by_a_keyed_hash_and_shows_only_its_leng
         "the same start is bound the same within a run"
     );
 }
+
+/// Hosted audit's LOW on #722: a node that seals its own names, on a plane that doesn't, binds a start's first prompt
+/// the sealed way too, as a say to that node is recorded.
+#[tokio::test]
+async fn a_start_on_a_node_that_seals_its_own_names_is_bound_the_sealed_way() {
+    let (app, _home) = fleet().await;
+    nathan(&app, false).await;
+    let mut t: l::SessionStart =
+        serde_json::from_value(serde_json::json!({"node": "home", "caller": "planning", "tab": "x"})).unwrap();
+    t.spec.prompt = Some("yes".into());
+    let (_, open) = super::start_spec_on(&app, "default", &t, None).await;
+    assert!(open.contains("(sha256 "), "{open}");
+    crate::authz::record_node_sealing(&app.db, "default", "home", true).await.unwrap();
+    let (hash, detail) = super::start_spec_on(&app, "default", &t, None).await;
+    assert!(detail.ends_with("first prompt of 3 bytes"), "{detail}");
+    assert_eq!(hash, super::start_spec::start_spec_sealed(&t, None, true).0);
+}

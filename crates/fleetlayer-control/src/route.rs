@@ -133,8 +133,10 @@ pub fn seal_names(on: bool) {
 
 mod rename;
 mod start_spec;
+#[cfg(test)]
+pub use start_spec::start_spec;
 pub(crate) use start_spec::{answers_sealed, canonical, json_text};
-pub use start_spec::{start_spec, start_spec_tiered, words_sealed_on};
+pub use start_spec::{start_spec_on, words_sealed_on};
 mod resume;
 pub use resume::{resume_as_person, resume_as_person_with};
 
@@ -357,7 +359,10 @@ pub async fn start_session_via(
     if tier.is_some_and(|t| !(1..=9).contains(&t)) {
         return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
     }
-    let bound = tier.map(|_| start_spec_tiered(&t, tier));
+    let bound = match tier {
+        Some(_) => Some(start_spec_on(app, tenant, &t, tier).await),
+        None => None,
+    };
     let node = t.node.clone();
     let mut started = start_checked(app, tenant, &caller, t, via, bound).await?;
     if let Some(tier) = tier {
@@ -439,7 +444,10 @@ pub async fn start_as_person(
     persons_first_prompt(app, tenant, person, node, prompt.as_deref(), Some(via), &mut spec).await?;
     let t = person_start(node, spec);
     // The tier it's given once running is part of what an approval of it says yes to.
-    let bound = tier.map(|_| start_spec_tiered(&t, tier));
+    let bound = match tier {
+        Some(_) => Some(start_spec_on(app, tenant, &t, tier).await),
+        None => None,
+    };
     start_checked(app, tenant, person, t, "start", bound).await
 }
 
@@ -656,7 +664,10 @@ async fn check_start(
 ) -> Result<Vec<String>, RpcError> {
     let why = t.justification.as_deref();
     let names = crate::authz::session_names(app, tenant, target).await;
-    let (hash, detail) = bound.unwrap_or_else(|| start_spec(t));
+    let (hash, detail) = match bound {
+        Some(b) => b,
+        None => start_spec_on(app, tenant, t, None).await,
+    };
     let call = || crate::authz::CallContext {
         args_hash: &hash,
         detail: Some(&detail),
