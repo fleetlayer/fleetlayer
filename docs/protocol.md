@@ -2144,7 +2144,7 @@ Numbers, never secrets, flow with readings: account usage and reset times, healt
 | `_fleetlayer.dev/node/provision` `{name, profile?, call?, joinToken?}`, `_fleetlayer.dev/node/suspend` `{name}`, `_fleetlayer.dev/node/deprovision` `{name}` | A provisioner (the machines plugin) reserves a node for a machine citing an allowed call on its tool, gets a join token for one, suspends a paused machine's node or removes a destroyed one's. Grant `node.provision`; decided by the policy's `provisioners:` ([access control](access-control.md#provisioners-nodes-made-for-machines)) |
 | `_fleetlayer.dev/node/drain` `{node?, undo?, to?, only?, why?, waitSecs?}` | Drain a node (or move only the sessions `only` names) and wait up to `waitSecs` (at most six hours) for its sessions to move or close, as `fleetlayer node drain` does: answers `{node, drained, drain, withRoom, sessions: [{sessionId, tab, to, outcome, error}]}`. A provisioner drains a machine before pausing it, and undoes the drain after a resume. Grant `node.drain`; decided at the control plane as `close` on `-@<node>` for `plugin:<name>@<node>`, and its messages to the sessions come from the plugin ([Elastic agent capacity](guides/elastic-capacity.md)) |
 | `_fleetlayer.dev/log` `{level, message}` | A structured log line (stderr works too) |
-| `_fleetlayer.dev/service/listening` `{name, url, health?, hosts?}` | A notification: this plugin serves HTTP (below) |
+| `_fleetlayer.dev/service/listening` `{name, url, health?, hosts?, address?}` | A notification: this plugin serves HTTP (below) |
 | `_fleetlayer.dev/pages/spaces` `{spaces}` | A notification: the pages spaces this plugin hosts, so `fleetlayer pages push` from other machines reaches them. The node runs the plugin's command as `<command> receive …` for each push ([`plugins/pages.md`](plugins/pages.md)) |
 | `_fleetlayer.dev/plugin/status` `{problem, detail}` | A notification: whether this plugin does its job (below) |
 | `_fleetlayer.dev/session/answer` `{to, prompt, answers, why?}` | Answer a session's blocked prompt, here or on another node (grant `session.answer`; [Blocked prompts](#blocked-prompts-what-a-session-waits-for-and-answering-it)) |
@@ -2201,10 +2201,14 @@ A plugin that serves web pages (the AI auth hub, pages) tells the node where, on
 - `hosts` are more host patterns it serves, relative to the domain, with `*` standing for part of one label:
   `*--*.apps` routes `recipes--personal.apps.localhost` to pages with the Host header intact. A plugin carries the
   pattern its config gives it rather than assuming one.
+- `address` is where people open it when something outside Fleetlayer routes it (a server's own proxy or ingress),
+  from the plugin's config (pages' and the dashboard's `base_url`, sign-in's `issuer`, the hub's `address`). The
+  dashboard's Services page links it when no gateway routes the service.
 
 It's idempotent: sending it again (after the plugin restarts its listener, say) replaces the entry of that name. The
 node drops a plugin's entries when the plugin exits, and lists them in `node/status` (each plugin's `services`) and
-`node/services` on its local socket, which `fleetlayer-gateway` reads.
+`node/services` on its local socket, which `fleetlayer-gateway` reads. The `node.status` reading names each plugin's
+services and gives their addresses by name (`addresses`).
 
 ## 11. Installing and running plugins
 

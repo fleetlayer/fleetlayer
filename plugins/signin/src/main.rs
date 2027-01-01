@@ -667,6 +667,7 @@ async fn run(
                 url: format!("http://{bound}"),
                 health: Some("/healthz".into()),
                 hosts: vec![],
+                address: Some(app.settings.issuer.clone()),
             },
         );
         // The services that sign in here, for the dashboard's Services page (grant `reading.publish`): names and

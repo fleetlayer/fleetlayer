@@ -59,7 +59,14 @@ fn row(s: &Service, c: &Ctx) -> String {
         (None, None) => {}
     }
     if s.address.is_none() && s.node.is_some() {
-        sub.push("no address yet: no gateway routes it".into());
+        sub.push(if c.can_manage {
+            format!(
+                "no address yet: add a link named <code>{}</code> below, or set <code>address</code> in its plugin's config",
+                esc(&s.name)
+            )
+        } else {
+            "no address yet: no gateway routes it".into()
+        });
     }
     let mut tags = String::new();
     if s.signs_in {
@@ -68,7 +75,7 @@ fn row(s: &Service, c: &Ctx) -> String {
     if s.link {
         tags.push_str(r#" <span class="tag">link</span>"#);
     }
-    let remove = if s.link && c.can_manage {
+    let remove = if s.linked && c.can_manage {
         format!(
             r#"<form class="row-actions" method="post" action="/_/links/{}/remove"><input type="hidden" name="csrf" value="{}"><button class="btn btn-sm btn-ghost">{}Remove</button></form>"#,
             esc(&form_urlencoded::byte_serialize(s.name.as_bytes()).collect::<String>()),
@@ -132,7 +139,7 @@ pub fn page(snap: &Snapshot, services: &[Service], c: &Ctx) -> String {
         }
         o.push_str("</div>");
         if c.can_manage {
-            o.push_str(r#"<p class="hint">Add a link for a service Fleetlayer doesn't run. Who sees it is up to the access policy, like any service: a rule giving <code>sign_in</code> or <code>use</code> on <code>service:&lt;name&gt;</code>.</p>"#);
+            o.push_str(r#"<p class="hint">Add a link for a service Fleetlayer doesn't run, or give one it runs its address with a link of the same name. Who sees it is up to the access policy, like any service: a rule giving <code>sign_in</code> or <code>use</code> on <code>service:&lt;name&gt;</code>.</p>"#);
         }
         o.push_str("</section>");
     }
@@ -166,6 +173,33 @@ mod tests {
         assert!(!o.contains('\u{2014}'));
         let o = page(&snap, &all, &Ctx { can_manage: false, csrf: "tok" });
         assert!(!o.contains("/_/links"), "no forms without the right to manage links");
+    }
+
+    #[test]
+    fn a_fleet_service_with_no_address_says_how_to_give_it_one() {
+        let hub = Service {
+            name: "ai-auth-hub".into(),
+            address: None,
+            node: Some("agents".into()),
+            machine: Some("agents".into()),
+            plugin: Some("ai-auth".into()),
+            health: Health::Up,
+            signs_in: false,
+            link: false,
+            linked: false,
+            description: None,
+        };
+        let snap = Snapshot::default();
+        let admin = page(&snap, std::slice::from_ref(&hub), &Ctx { can_manage: true, csrf: "t" });
+        assert!(admin.contains("add a link named <code>ai-auth-hub</code> below"), "{admin}");
+        let member = page(&snap, std::slice::from_ref(&hub), &Ctx { can_manage: false, csrf: "t" });
+        assert!(member.contains("no gateway routes it") && !member.contains("add a link"), "{member}");
+        // Given its address by a link: linked in its row, still the fleet's, and the link can be removed.
+        let linked = Service { address: Some("https://hub.example.com".into()), linked: true, ..hub };
+        let o = page(&snap, std::slice::from_ref(&linked), &Ctx { can_manage: true, csrf: "t" });
+        assert!(o.contains(r#"href="https://hub.example.com""#) && o.contains("/_/links/ai-auth-hub/remove"), "{o}");
+        assert!(o.find("hub.example.com").unwrap() < o.find("Elsewhere").unwrap(), "run by the fleet: {o}");
+        assert!(!o.contains("no address yet"));
     }
 
     #[test]

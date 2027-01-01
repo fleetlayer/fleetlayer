@@ -225,6 +225,7 @@ The settings refuse unknown keys. Besides the ones above:
 | `codex_bin` | `codex` on the `PATH`, then the usual install places | Node, and a hub with ChatGPT sign-ins: the Codex binary |
 | `tokens_file` | `tokens.json` in `hub.dir` | Hub: the tokens bundle it publishes |
 | `hub.service` | `ai-auth-hub` | The name it gives the node's gateway (`ai-auth-hub.localhost`) |
+| `hub.address` | `hub.signin.base_url` | Where people open the hub when your own proxy routes it, not a Fleetlayer gateway (`https://hub.example.com`): the dashboard's Services page links it |
 | `hub.signin.client` | `hub` | The hub's client ID at the sign-in service |
 
 - **Opening the hub:** with `signin`, the login page offers "Sign in with Fleetlayer". Who may open it is the
