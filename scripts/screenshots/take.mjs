@@ -343,7 +343,7 @@ async function promptAnswered(page, theme, width) {
 
 // A question answered on his phone while its card is open here (sc-12965): the card says where, and what he answered.
 // The demo can't answer from a phone, so the next live update leaves the question out and adds its Done row.
-async function answeredElsewhere(page, theme, width) {
+async function answeredElsewhere(page, theme, width, dir = "") {
   await page.goto(base + "/needs-you?kind=questions&where=anywhere", { waitUntil: "networkidle" });
   const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].map((a) => a.getAttribute("href")));
   let found = false;
@@ -375,13 +375,13 @@ async function answeredElsewhere(page, theme, width) {
   await card.waitFor();
   await quiet(page);
   await page.unroute("**/needs-you?fragment=1*");
-  await steadyShot(card, `${out}/needs-you-answered-elsewhere-${theme}-${width}.png`);
+  await steadyShot(card, `${out}/${dir}needs-you-answered-elsewhere-${theme}-${width}.png`);
   await page.evaluate(() => localStorage.clear());
 }
 
 // A question withdrawn while he types (sc-12196): its card stays with his words, says so, and offers them to the session
 // as a message. The demo can't withdraw, so the next live update leaves the question out, as a withdrawn one would be.
-async function withdrawn(page, theme, width) {
+async function withdrawn(page, theme, width, dir = "") {
   await page.goto(base + "/needs-you?kind=questions&where=anywhere", { waitUntil: "networkidle" });
   const rows = await page.evaluate(() => [...document.querySelectorAll("a.todo-row:not([hidden])")].map((a) => a.getAttribute("href")));
   let found = false;
@@ -413,7 +413,7 @@ async function withdrawn(page, theme, width) {
   const tops = await card.locator(".q-withdrawn-actions button").evaluateAll((bs) => bs.map((b) => Math.round(b.getBoundingClientRect().top)));
   if (!(tops.length === 3 && (new Set(tops).size === 1 || (tops[1] === tops[2] && tops[0] < tops[1])))) throw new Error(`withdrawn, ${theme} ${width}px: the buttons break oddly (${tops})`);
   await stillBox(page, card);
-  await steadyShot(card, `${out}/needs-you-withdrawn-${theme}-${width}.png`);
+  await steadyShot(card, `${out}/${dir}needs-you-withdrawn-${theme}-${width}.png`);
   await page.evaluate(() => localStorage.clear());
 }
 
@@ -586,6 +586,13 @@ async function midWidths(browser, theme) {
         animations: "disabled",
         caret: "hide",
       });
+    }
+    // A question card that left Needs you while open, in the detail pane where mid widths break (sc-12965): answered
+    // elsewhere, and withdrawn.
+    if (!choosing && mode !== "fleet-capped" && !browserKeys && !firstRun) {
+      const dir = panel ? "mid/panel-" : "mid/";
+      await answeredElsewhere(page, theme, width, dir);
+      await withdrawn(page, theme, width, dir);
     }
     await context.close();
   }
