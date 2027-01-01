@@ -138,8 +138,9 @@ fn every_page_renders_the_demo_and_escapes() {
     let c = ctx();
     let o = overview(&s, &c);
     assert!(o.contains("<h1>Overview</h1>") && o.contains("Needs you") && o.contains("billing-bugfix@workers"), "{o}");
-    assert!(o.contains(r#"action="/_/approvals/ap_7d21""#));
-    assert!(o.contains("old-mini") && o.contains("is offline"));
+    // The demo's approvals are past the overview's three (Needs you has them, with their buttons); the offline
+    // machine is at the top of Machines.
+    assert!(o.contains("old-mini") && o.contains("Offline"));
     for page in [
         machines_with(&s, &c, None),
         sessions(&s, &c, Default::default()),
@@ -184,13 +185,63 @@ fn the_overview_puts_needs_you_first_and_marks_rented_machines() {
     let s = crate::demo::Demo::new().snapshot();
     let o = overview(&s, &ctx());
     let needs = o.find(r#"id="needs""#).expect("a Needs you section");
-    assert!(needs < o.find(r#"class="strip""#).unwrap() && needs < o.find(r#"id="machines-h""#).unwrap(), "{o}");
-    assert_eq!(o.matches(r#"class="pill pill-rented""#).count(), 2, "rented-1 and rented-2: {o}");
+    assert!(needs < o.find(r#"id="machines-h""#).unwrap(), "{o}");
     assert!(o.contains(r#"title="Rented by the machines plugin: build · cx42 · fsn1">rented</span>"#), "{o}");
-    assert!(o.contains(r#"<div class="mgroup is-paused">"#) && o.contains("Paused to a snapshot"), "{o}");
-    assert!(!o.contains("rented-2</span></span> is offline"), "a paused box isn't a problem: {o}");
-    assert!(o.contains("old-mini</span></span> is offline"), "a machine that's really offline still is: {o}");
-    assert!(o.contains(r#"<a href="/needs-you">Needs you</a>"#), "{o}");
+    assert!(o.contains("2 problems"), "old-mini and cookies; the paused box isn't one: {o}");
+    let rented2: Vec<&crate::model::Node> = s.nodes.iter().filter(|n| n.name == "rented-2").collect();
+    assert_eq!(super::machine_state(&s, "rented-2", &rented2), ("", "Paused"));
+}
+
+/// The overview fits one 1440x900 screen (sc-11015): no strip of numbers, the three most urgent of Needs you, a line
+/// for each of six machines (broken ones first), four working sessions and four events, each list with a "See all"
+/// where it's cut.
+#[test]
+fn the_overview_shows_the_top_of_each_list() {
+    let s = crate::demo::Demo::new().snapshot();
+    let o = overview(&s, &ctx());
+    assert!(!o.contains(r#"class="strip""#) && !o.contains("Machines online"), "{o}");
+    let section = |id: &str| {
+        let at = o.find(&format!(r#"aria-labelledby="{id}""#)).unwrap_or_else(|| panic!("{id}: {o}"));
+        o[at..at + o[at..].find("</section>").unwrap()].to_string()
+    };
+    let needs = section("needs");
+    assert_eq!(needs.matches(r#"<div class="row">"#).count(), 3, "{needs}");
+    assert!(needs.contains(r#"<a class="list-more" href="/needs-you">See all 9</a>"#), "{needs}");
+
+    let machines = section("machines-h");
+    assert_eq!(machines.matches(r#"class="row row-tight mline""#).count(), 6, "{machines}");
+    assert!(machines.contains(r#"<a class="list-more" href="/machines">See all 8</a>"#), "{machines}");
+    assert!(!machines.contains("Details"), "one link to the rest, not two: {machines}");
+    let (offline, look, healthy) =
+        (machines.find("Offline").unwrap(), machines.find("Needs a look").unwrap(), machines.find("Healthy").unwrap());
+    assert!(offline < look && look < healthy, "broken machines first: {machines}");
+    assert!(!machines.contains("plist") && !machines.contains("noderow"), "no plugins or node rows: {machines}");
+
+    let working = section("working-h");
+    assert_eq!(working.matches(r#"class="row row-tight""#).count(), 4, "{working}");
+    let events = section("events-h");
+    assert!(o.find(r#"aria-labelledby="working-h""#) < o.find(r#"aria-labelledby="events-h""#), "working, then events");
+    assert_eq!(events.matches(r#"<div class="row row-tight">"#).count(), 4, "{events}");
+}
+
+/// With nothing waiting, the headline says so and there's no Needs you list to repeat it.
+#[test]
+fn a_quiet_fleet_has_no_needs_you_list() {
+    let s = crate::demo::Demo::of(crate::demo::Fleet::Quiet).snapshot();
+    let o = overview(&s, &ctx());
+    assert!(o.contains("Everything's running. Nothing needs you."), "{o}");
+    assert!(!o.contains(r#"id="needs""#), "{o}");
+    assert!(o.contains(r#"id="working-h""#) && o.contains(r#"id="machines-h""#), "{o}");
+}
+
+/// Fleet's Machines names a plugin with a problem in words, not only in red, and in the sans face (sc-11015).
+#[test]
+fn a_failing_plugin_is_named_in_words() {
+    let s = crate::demo::Demo::new().snapshot();
+    let (_, why) =
+        s.plugin_problems().into_iter().map(|(n, p, w)| (n, (p, w))).next().expect("the demo's failing plugin");
+    let page = machine_list(&s, &s.machines(), 0, None);
+    assert!(page.contains(&format!("{} is failing</b>", why.0)), "{page}");
 }
 
 /// A request opened on Needs you (`crate::todo`), as the first entry.

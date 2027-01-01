@@ -1,7 +1,7 @@
 // Screenshots of the dashboard's main pages for VisualCI: `fleetlayer-dashboard demo --frozen` serves a made-up fleet
 // on a fixed clock, so two runs of the same commit are identical and a changed pixel means changed code.
 //
-//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none | fleet-unread | fleet-capped |
+//   node scripts/screenshots/take.mjs [base URL] [out dir] [browser-keys | fleet-one | fleet-none | fleet-unread | fleet-quiet | fleet-capped |
 //     fleet-choose | fleet-choose-many]
 //
 // With `browser-keys`, against `demo --frozen --browser-keys`: a hosted plane's dashboard as its owner sees it, the page
@@ -73,6 +73,9 @@ const firstPages = {
     ["first-one-machines", "/machines"],
     ["first-one-needs-you", "/needs-you"],
   ],
+  // The whole fleet with nothing waiting on its person (sc-11015): the overview's headline says so, and Needs you
+  // isn't there.
+  "fleet-quiet": [["quiet-overview", "/"]],
   // A machine whose questions can't be read, nothing waiting (sc-12174): the line naming it, and grey squares.
   "fleet-unread": [["needs-you-unreadable", "/needs-you"]],
   // Every subscription spent, and the overflow account closed by its daily cap (sc-12809). Sessions stopped at their
