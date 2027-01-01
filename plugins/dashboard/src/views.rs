@@ -330,9 +330,7 @@ fn channel_icon(channel: &str) -> &'static str {
 pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     let now = c.now;
     let machines = s.machines();
-    let online_machines = machines.iter().filter(|(_, ns)| ns.iter().any(|n| n.online)).count();
     let live: Vec<&Session> = s.live_sessions().collect();
-    let working = live.iter().filter(|x| x.status() == "working").count();
     let blocked: Vec<&&Session> = live.iter().filter(|x| x.status() == "blocked").collect();
     let approvals = s.pending_approvals();
     let waiting = blocked.len() + approvals.len();
@@ -382,69 +380,70 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     o.push_str(&page_head("Overview", &summary));
     o.push_str(&crate::out_of_usage::line(s, now, "/sessions?by=status#s-limited"));
 
-    // What needs the person, most urgent first, above everything else on the page.
-    if waiting + problems + windows.len() > 0 {
-        o.push_str(r#"<section aria-labelledby="needs">"#);
-        o.push_str(&sec_head("needs", "Needs you", Some(waiting + problems + windows.len()), None));
-        o.push_str(r#"<div class="list">"#);
-        for b in &blocked {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
-                tile("message-question", "warn"),
-                session_title(b),
-                // What it waits for, then what it's doing: the name stands alone as the title.
-                esc(&[b.prompt_line(), b.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
-                esc(&ago_iso(b.meta.status_changed_at.as_deref(), now)),
-            );
-        }
-        for a in &approvals {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
-                tile("key", "warn"),
-                asker_title(&a.from),
-                ask_sub(a, esc),
-                agent_words(a),
-                esc(&ago(a.created_at, now)),
-                approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
-            );
-        }
-        for w in &windows {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">The {} window is open</p><p class="row-sub">It closes by itself {}.</p></div><div class="row-end">{}</div></div>"#,
-                tile("lock-open", "accent"),
-                addr(&w.role),
-                esc(&w.ends_at.map(|e| until(e, now)).unwrap_or_default()),
-                close_button(&w.role, w.may_close, c),
-            );
-        }
-        for n in &offline {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{} is offline</p><p class="row-sub">Last heard from {}.</p></div></div>"#,
-                tile("server-off", "bad"),
-                addr(&n.name),
-                esc(&n.last_seen_at.map(|t| ago(t, now)).unwrap_or_else(|| "never".into())),
-            );
-        }
-        for (node, plugin, why) in &plugin_problems {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title">{} is failing on {}</p><p class="row-sub">{}</p></div></div>"#,
-                tile("plug-x", "bad"),
-                addr(plugin),
-                addr(&format!("-@{node}")),
-                esc(why),
-            );
-        }
-        o.push_str("</div></section>");
+    // What needs the person, most urgent first: the three most urgent here, every one on Needs you.
+    let mut needs: Vec<String> = vec![];
+    for b in &blocked {
+        needs.push(format!(
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
+            tile("message-question", "warn"),
+            session_title(b),
+            // What it waits for, then what it's doing: the name stands alone as the title.
+            esc(&[b.prompt_line(), b.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
+            esc(&ago_iso(b.meta.status_changed_at.as_deref(), now)),
+        ));
     }
+    for a in &approvals {
+        needs.push(format!(
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{}</p><div class="row-sub">{}{}</div></div><div class="row-end"><span class="row-meta">{}</span>{}</div></div>"#,
+            tile("key", "warn"),
+            asker_title(&a.from),
+            ask_sub(a, esc),
+            agent_words(a),
+            esc(&ago(a.created_at, now)),
+            approval_buttons(&a.id, &a.verb, a.strong, a.may_decide, c),
+        ));
+    }
+    for w in &windows {
+        needs.push(format!(
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">The {} window is open</p><p class="row-sub">It closes by itself {}.</p></div><div class="row-end">{}</div></div>"#,
+            tile("lock-open", "accent"),
+            addr(&w.role),
+            esc(&w.ends_at.map(|e| until(e, now)).unwrap_or_default()),
+            close_button(&w.role, w.may_close, c),
+        ));
+    }
+    for n in &offline {
+        needs.push(format!(
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} is offline</p><p class="row-sub">Last heard from {}.</p></div></div>"#,
+            tile("server-off", "bad"),
+            addr(&n.name),
+            esc(&n.last_seen_at.map(|t| ago(t, now)).unwrap_or_else(|| "never".into())),
+        ));
+    }
+    for (node, plugin, why) in &plugin_problems {
+        needs.push(format!(
+            r#"<div class="row">{}<div class="row-body"><p class="row-title">{} is failing on {}</p><p class="row-sub">{}</p></div></div>"#,
+            tile("plug-x", "bad"),
+            addr(plugin),
+            addr(&format!("-@{node}")),
+            esc(why),
+        ));
+    }
+    let needs_html = if need == 0 {
+        String::new()
+    } else {
+        format!(
+            r#"<section class="ov-needs" aria-labelledby="needs">{}<div class="list">{}{}</div></section>"#,
+            sec_head("needs", "Needs you", Some(need), None),
+            needs.iter().take(OVERVIEW_NEEDS).map(String::as_str).collect::<String>(),
+            see_all("/needs-you", need, OVERVIEW_NEEDS),
+        )
+    };
 
     // A computer and no session yet: one line on what to do next, then the computer with its one button, without
     // the numbers and lists that would all read zero.
     if first {
+        o.push_str(&needs_html);
         if let Some((machine, _)) = machines.iter().find(|(_, ns)| ns.iter().any(|n| n.online)) {
             let _ =
                 write!(o, r#"<p class="first-intro">{}</p>"#, crate::first_run::overview::first_session_body(machine));
@@ -458,90 +457,28 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
         return o;
     }
 
-    // The four numbers, as one strip.
-    let cell = |href: &str, label: &str, value: usize, rest: String, tone: &str| {
-        format!(
-            r#"<div class="cell{}"><dt><a href="{href}">{}</a></dt><dd><span class="big">{value}</span> <span class="rest">{}</span></dd></div>"#,
-            if tone.is_empty() { String::new() } else { format!(" is-{tone}") },
-            esc(label),
-            esc(&rest)
-        )
-    };
-    let _ = write!(
-        o,
-        r#"<dl class="strip" aria-label="At a glance">{}{}{}{}</dl>"#,
-        cell("/machines", "Machines online", online_machines, format!("of {}", machines.len()), ""),
-        cell("/sessions", "Sessions", live.len(), format!("{working} working"), ""),
-        cell(
-            "/needs-you",
-            fleetlayer_protocol::copy::status::NEEDS_YOU,
-            waiting,
-            // What the reader does about each, not our names for them.
-            format!("{} to answer, {} to approve", blocked.len(), approvals.len()),
-            if waiting > 0 { "warn" } else { "" }
-        ),
-        cell(
-            "/machines",
-            "Problems",
-            problems,
-            if problems == 0 {
-                "all healthy".into()
-            } else {
-                format!("{} offline, {} failing", offline.len(), plugin_problems.len())
-            },
-            if problems > 0 { "bad" } else { "" }
-        ),
-    );
+    // Two columns at a desk: what needs the person over the machines, and what's happening beside them. Stacked on a
+    // phone, in the order the person reads it: Needs you, Working now, Machines, Events (the `ov` order in the CSS).
+    o.push_str(r#"<div class="split ov"><div class="split-main">"#);
+    o.push_str(&needs_html);
+    let capped = machines.len() > OVERVIEW_MACHINES;
+    o.push_str(r#"<section class="ov-machines" aria-labelledby="machines-h">"#);
+    o.push_str(&sec_head(
+        "machines-h",
+        "Machines",
+        Some(machines.len()),
+        (!capped).then_some(("/machines", "Details")),
+    ));
+    o.push_str(&machine_lines(s, &machines));
+    o.push_str("</section></div>");
 
-    o.push_str(r#"<div class="split"><div class="split-main">"#);
-
-    // Machines.
-    o.push_str(r#"<section aria-labelledby="machines-h">"#);
-    o.push_str(&sec_head("machines-h", "Machines", Some(machines.len()), Some(("/machines", "Details"))));
-    o.push_str(&machine_list(s, &machines, now, None));
-    o.push_str("</section>");
-
-    // Sessions shared with them on machines they can't see: in no machine above.
-    let shared = s.shared_sessions();
-    if !shared.is_empty() {
-        o.push_str(r#"<section aria-labelledby="shared-h">"#);
-        o.push_str(&sec_head("shared-h", "Shared with you", Some(shared.len()), None));
-        o.push_str(r#"<div class="list">"#);
-        for x in &shared {
-            let _ = write!(
-                o,
-                r#"<div class="row">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a></p><p class="row-sub">{}</p></div><div class="row-end"><span class="row-meta">{}</span></div></div>"#,
-                session_dot(x),
-                esc(&enc(&x.node)),
-                esc(&enc(&x.session_id)),
-                session_title(x),
-                esc(&[x.share_line(), x.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
-                esc(&ago_iso(x.meta.status_changed_at.as_deref().or(x.updated_at.as_deref()), now)),
-            );
-        }
-        o.push_str("</div></section>");
-    }
-    o.push_str("</div>");
-
-    // The side column: what's arriving, and what's being worked on.
     o.push_str(r#"<aside class="split-side">"#);
-    o.push_str(r#"<section aria-labelledby="events-h">"#);
-    o.push_str(&sec_head("events-h", "Events", None, Some(("/events", "All events"))));
-    o.push_str(r#"<div class="list">"#);
-    for e in s.events.iter().take(7) {
-        o.push_str(&event_row(e, now, true));
-    }
-    if s.events.is_empty() {
-        o.push_str(&empty("No events yet", "Webhooks, CI results and schedules show here as they arrive."));
-    }
-    o.push_str("</div></section>");
-
     let mut active: Vec<&&Session> = live.iter().filter(|x| x.status() == "working").collect();
     active.sort_by_key(|x| std::cmp::Reverse(x.meta.status_changed_at.clone()));
-    o.push_str(r#"<section aria-labelledby="working-h">"#);
+    o.push_str(r#"<section class="ov-working" aria-labelledby="working-h">"#);
     o.push_str(&sec_head("working-h", "Working now", Some(active.len()), Some(("/sessions", "All sessions"))));
     o.push_str(r#"<div class="list">"#);
-    for x in active.iter().take(6) {
+    for x in active.iter().take(OVERVIEW_WORKING) {
         let _ = write!(
             o,
             r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title">{}</p><p class="row-sub clamp">{}</p></div></div>"#,
@@ -553,8 +490,123 @@ pub fn overview(s: &Snapshot, c: &Ctx) -> String {
     if active.is_empty() {
         o.push_str(&empty("Nothing working right now", "Sessions show here while their agent is busy."));
     }
+    o.push_str("</div></section>");
+
+    // Sessions shared with them on machines they can't see: in no machine.
+    let shared = s.shared_sessions();
+    if !shared.is_empty() {
+        o.push_str(r#"<section class="ov-shared" aria-labelledby="shared-h">"#);
+        o.push_str(&sec_head("shared-h", "Shared with you", Some(shared.len()), None));
+        o.push_str(r#"<div class="list">"#);
+        for x in shared.iter().take(OVERVIEW_SHARED) {
+            let _ = write!(
+                o,
+                r#"<div class="row row-tight">{}<div class="row-body"><p class="row-title"><a class="row-link" href="/sessions/{}/{}">{}</a></p><p class="row-sub clamp">{}</p></div></div>"#,
+                session_dot(x),
+                esc(&enc(&x.node)),
+                esc(&enc(&x.session_id)),
+                session_title(x),
+                esc(&[x.share_line(), x.sentence()].into_iter().flatten().collect::<Vec<_>>().join(" · ")),
+            );
+        }
+        o.push_str(&see_all("/sessions", shared.len(), OVERVIEW_SHARED));
+        o.push_str("</div></section>");
+    }
+
+    o.push_str(r#"<section class="ov-events" aria-labelledby="events-h">"#);
+    o.push_str(&sec_head("events-h", "Events", None, Some(("/events", "All events"))));
+    o.push_str(r#"<div class="list">"#);
+    for e in s.events.iter().take(OVERVIEW_EVENTS) {
+        o.push_str(&event_row(e, now, true));
+    }
+    if s.events.is_empty() {
+        o.push_str(&empty("No events yet", "Webhooks, CI results and schedules show here as they arrive."));
+    }
     o.push_str("</div></section></aside></div>");
     o
+}
+
+/// How much of each list the overview shows, so that it fits one 1440x900 screen (DESIGN.md's limits): the rest is a
+/// "See all" away.
+const OVERVIEW_NEEDS: usize = 3;
+const OVERVIEW_MACHINES: usize = 6;
+const OVERVIEW_WORKING: usize = 4;
+const OVERVIEW_SHARED: usize = 2;
+const OVERVIEW_EVENTS: usize = 3;
+
+/// A list's last line when it shows only part of what there is: "See all 9", to the page with all of them.
+fn see_all(href: &str, total: usize, shown: usize) -> String {
+    if total <= shown {
+        return String::new();
+    }
+    format!(r#"<a class="list-more" href="{href}">See all {total}</a>"#)
+}
+
+/// The overview's machines, a line each: its state, its name and its sessions. Machines with a problem come first, so
+/// the cap never hides one that's broken; Fleet's Machines has the rest, in full.
+fn machine_lines(s: &Snapshot, machines: &[(String, Vec<&Node>)]) -> String {
+    if machines.is_empty() {
+        return crate::first_run::add_computer(crate::first_run::machines::TITLE, crate::first_run::machines::BODY);
+    }
+    let mut lines: Vec<(u8, String)> = vec![];
+    for (machine, nodes) in machines {
+        let (tone, word) = machine_state(s, machine, nodes);
+        let rank = match word {
+            "Offline" => 0,
+            "Needs a look" => 1,
+            "Healthy" => 2,
+            _ => 3,
+        };
+        let sessions: Vec<&Session> = nodes.iter().flat_map(|n| s.sessions_on(&n.name)).collect();
+        let working = sessions.iter().filter(|x| x.status() == "working").count();
+        let waiting = sessions.iter().filter(|x| x.status() == "blocked").count();
+        let mut words = vec![if sessions.is_empty() {
+            "No sessions".to_string()
+        } else {
+            plural(sessions.len(), "session", "sessions")
+        }];
+        if working > 0 {
+            words.push(format!("{working} working"));
+        }
+        if waiting > 0 {
+            words.push(format!("{waiting} waiting"));
+        }
+        let rented = rental(s, machine, nodes).map(rented_pill).unwrap_or_default();
+        lines.push((
+            rank,
+            format!(
+                r#"<div class="row row-tight mline">{}<div class="row-body"><p class="row-title">{}{rented} <span class="mline-sess">{}</span></p></div><div class="row-end"><span class="row-meta">{word}</span></div></div>"#,
+                dot(tone, word),
+                esc(machine),
+                esc(&words.join(", ")),
+            ),
+        ));
+    }
+    // A stable sort: within each state, the machines keep the fleet's own order.
+    lines.sort_by_key(|(rank, _)| *rank);
+    let mut o = String::from(r#"<div class="list">"#);
+    for (_, l) in lines.iter().take(OVERVIEW_MACHINES) {
+        o.push_str(l);
+    }
+    o.push_str(&see_all("/machines", machines.len(), OVERVIEW_MACHINES));
+    o.push_str("</div>");
+    o
+}
+
+/// A machine's state, as its dot's tone and its word: Paused (a rented machine paused to a snapshot), Offline,
+/// Healthy or Needs a look.
+fn machine_state(s: &Snapshot, machine: &str, nodes: &[&Node]) -> (&'static str, &'static str) {
+    let online = nodes.iter().any(|n| n.online);
+    let paused = !online && rental(s, machine, nodes).is_some_and(is_paused);
+    if paused {
+        ("", "Paused")
+    } else if !online {
+        ("bad", "Offline")
+    } else if nodes.iter().all(|n| n.problem().is_none()) {
+        ("ok", "Healthy")
+    } else {
+        ("warn", "Needs a look")
+    }
 }
 
 /// Every machine as a group of rows, one per node (one per Unix user); in detail on the Machines page (`page`), with
@@ -570,18 +622,10 @@ fn machine_list(s: &Snapshot, machines: &[(String, Vec<&Node>)], now: i64, page:
     for (machine, nodes) in machines {
         let online = nodes.iter().any(|n| n.online);
         let os = nodes.iter().find_map(|n| n.status.as_ref().and_then(|x| x.os.as_deref()));
-        let healthy = nodes.iter().all(|n| n.problem().is_none());
         let rental = rental(s, machine, nodes);
-        let paused = !online && rental.is_some_and(is_paused);
-        let (d, word) = if paused {
-            (dot("", "Paused"), "Paused")
-        } else if !online {
-            (dot("bad", "Offline"), "Offline")
-        } else if healthy {
-            (dot("ok", "Healthy"), "Healthy")
-        } else {
-            (dot("warn", "Needs a look"), "Needs a look")
-        };
+        let (tone, word) = machine_state(s, machine, nodes);
+        let paused = word == "Paused";
+        let d = dot(tone, word);
         let mut meta = vec![];
         if !os_word(os).is_empty() {
             meta.push(os_word(os).to_string());
@@ -745,21 +789,16 @@ fn node_row(s: &Snapshot, n: &Node, now: i64, detail: bool) -> String {
         Some(st) => {
             let on: Vec<_> = st.plugins.iter().filter(|p| p.enabled).collect();
             let bad: Vec<_> = on.iter().filter(|p| p.health() != "ok").collect();
-            let names: Vec<String> = on
-                .iter()
-                .map(|p| {
-                    if p.health() == "ok" {
-                        esc(&p.name)
-                    } else {
-                        format!(
-                            r#"<b class="is-{}" title="{}">{}</b>"#,
-                            p.health(),
-                            esc(&p.problem.clone().or_else(|| p.reason.clone()).unwrap_or_else(|| p.state.clone())),
-                            esc(&p.name)
-                        )
-                    }
-                })
-                .collect();
+            // The well ones by name, then each one with a problem in words, not only in red (sc-11015).
+            let mut names: Vec<String> = on.iter().filter(|p| p.health() == "ok").map(|p| esc(&p.name)).collect();
+            for p in &bad {
+                names.push(format!(
+                    r#"<b class="is-{}" title="{}">{} is failing</b>"#,
+                    p.health(),
+                    esc(&p.problem.clone().or_else(|| p.reason.clone()).unwrap_or_else(|| p.state.clone())),
+                    esc(&p.name)
+                ));
+            }
             let _ = write!(plugins, r#"<span class="plist">{}</span>"#, names.join(", "));
             let tools: Vec<String> = s.tools_on(&n.name).iter().map(|t| esc(&t.name)).collect();
             if !tools.is_empty() {

@@ -21,6 +21,8 @@ pub enum Fleet {
     /// The first run's laptop and a build machine whose questions plugin stopped, nothing waiting: Needs you can't say
     /// "All caught up" (sc-12174).
     Unread,
+    /// The whole fleet with nothing waiting on its person: no question, approval, open window or problem (sc-11015).
+    Quiet,
     /// The whole fleet, with every subscription spent and the overflow account closed by its daily cap (sc-12809).
     Capped,
     /// The whole fleet with every subscription spent, on a fleet that chooses which sessions its overflow account
@@ -42,6 +44,7 @@ impl Fleet {
             "one" => Some(Fleet::One),
             "none" => Some(Fleet::None),
             "unread" => Some(Fleet::Unread),
+            "quiet" => Some(Fleet::Quiet),
             "capped" => Some(Fleet::Capped),
             "choose" => Some(Fleet::Choose),
             "choose-many" => Some(Fleet::ChooseMany),
@@ -167,7 +170,7 @@ impl Demo {
     /// build with room, the laptop full.
     pub fn start_options(&self) -> Value {
         match self.fleet {
-            Fleet::Full | Fleet::Capped | Fleet::Choose | Fleet::ChooseMany => {}
+            Fleet::Full | Fleet::Quiet | Fleet::Capped | Fleet::Choose | Fleet::ChooseMany => {}
             Fleet::One | Fleet::Unread => {
                 return json!({"suggested": "laptop", "nodes": [
                     {"node": "laptop", "harnesses": ["claude", "codex"], "managers": ["herdr"],
@@ -322,6 +325,7 @@ impl Demo {
         let full = self.full_at(now);
         match self.fleet {
             Fleet::Full | Fleet::Capped | Fleet::Choose | Fleet::ChooseMany => full,
+            Fleet::Quiet => quiet(full),
             Fleet::One => first_run(full, &["laptop"]),
             Fleet::None => first_run(full, &[]),
             Fleet::Unread => {
@@ -1169,6 +1173,26 @@ fn first_run(full: Snapshot, keep: &[&str]) -> Snapshot {
     }
     s.readings =
         full.readings.into_iter().filter(|r| r.kind == "node.status" && keep.contains(&r.node.as_str())).collect();
+    s
+}
+
+/// The full fleet with nothing for its person to do: the sessions waiting on them gone, no approval or open window,
+/// every machine online and every add-on well.
+fn quiet(mut s: Snapshot) -> Snapshot {
+    s.sessions.retain(|x| x.status() != "blocked");
+    s.approvals.clear();
+    s.windows.clear();
+    let gone: Vec<String> = s.nodes.iter().filter(|n| !n.online).map(|n| n.name.clone()).collect();
+    s.nodes.retain(|n| n.online);
+    s.sessions.retain(|x| !gone.contains(&x.node));
+    s.readings.retain(|r| !gone.contains(&r.node));
+    for n in &mut s.nodes {
+        if let Some(st) = n.status.as_mut() {
+            st.plugins.retain(|p| p.health() == "ok");
+            st.healthy = true;
+            st.problem = None;
+        }
+    }
     s
 }
 

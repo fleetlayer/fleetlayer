@@ -27,18 +27,21 @@ own address as before:
 | Usage | (shows up once a second account does) |
 | People | People, Teams, Guests, Rules, Access |
 
-- **Overview**: what needs you first (an agent waiting at a prompt, a request to approve, an open admin window, an
-  offline machine, a failing plugin), then four numbers (machines online, sessions, what's waiting on you, problems),
-  every machine with its nodes, sessions and plugins, the newest events and the sessions working now. While sessions
+- **Overview**: it fits one screen at 1440x900. The three most urgent things that need you come first (an agent
+  waiting at a prompt, a request to approve, an open admin window, an offline machine, a failing plugin), with **See
+  all** when there are more. Below them, each machine gets one line with its state and its sessions: six at most,
+  broken ones first. Beside them are the four newest sessions working now, up to two sessions shared with you, and the
+  three newest events. On a phone it's one column in that order: what needs you, what's working, the machines, then
+  the events. With nothing waiting, the headline says so and there's no list of what needs you. While sessions
   wait for usage, a line says when it's back and how many are waiting ([When every account is
   spent](usage.md#when-every-account-is-spent)). A machine the
   [machines plugin](plugins/machines.md) rented carries a purple **rented** pill (its profile, type and place on
   hover); one it paused to a snapshot shows as paused, not offline, and isn't a problem.
   Before your first computer joins, Overview, Sessions and Machines show only the line that installs Fleetlayer on one,
   with Copy. With a computer and no session yet, Overview shows that computer with **Start a session** on it, and
-  leaves out the numbers and lists that would all read zero.
+  leaves out the lists that would all be empty.
 - **Machines**: each machine and its nodes (one per Unix user), each node's version, when it was last heard from, its
-  plugins and their state, its problems, and the tools it shares and with whom. Each machine's swap in use, and each
+  plugins (one with a problem says "is failing", with why on hover), its problems, and the tools it shares and with whom. Each machine's swap in use, and each
   node's sessions against its `capacity.max_sessions` ("28 of 30 sessions"), marked "full", with why on hover, while
   its limits refuse new ones ([Keep a machine out of swap](guides/day-to-day.md#keep-a-machine-out-of-swap-a-cap-and-a-memory-floor)).
   **Restart sessions…** under a node restarts its Claude Code and Codex sessions one at a time, all of them or only
