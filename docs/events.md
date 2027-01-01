@@ -232,7 +232,8 @@ GitHub (`X-Hub-Signature-256`), Sentry (`Sentry-Hook-Signature`, the integration
 an endpoint with a pinned reader takes only its sender's signature. Any other sender, your own services included, can
 sign by the [Standard Webhooks](https://www.standardwebhooks.com) spec: headers `webhook-id`, `webhook-timestamp` and
 `webhook-signature`, with a `whsec_` secret or any other. A signed delivery whose timestamp is more than five minutes
-off is refused as a replay. Such a sender's endpoint can be pinned to the generic reader.
+off is refused as a replay, and one whose `webhook-id` the endpoint took in the last five minutes is answered 200
+and dropped, as the spec asks, so a captured delivery can't be sent again. Such a sender's endpoint can be pinned to the generic reader.
 Alertmanager, Gatus and most monitors don't sign, so their endpoints rely on the secret in the URL. The secret is read
 from a file, never a command line, and never shown again ([Credentials](credentials.md)).
 

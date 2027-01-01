@@ -39,6 +39,9 @@ mod holds;
 #[path = "hooks_queue.rs"]
 mod queue;
 
+#[path = "hooks_replays.rs"]
+mod replays;
+
 const MAX_BODY: usize = 256 * 1024;
 /// Events from one endpoint in a minute before the rest are dropped (a sender in a loop).
 const PER_MINUTE: usize = 120;
@@ -66,6 +69,8 @@ pub struct Limits {
     parse_queues: std::sync::Mutex<HashMap<String, tokio::sync::mpsc::Sender<Box<ParseJob>>>>,
     /// Parsers running now, per node: a node that hangs holds only its own slots, never other nodes' endpoints'.
     parsing: std::sync::Mutex<HashMap<(String, String), Arc<tokio::sync::Semaphore>>>,
+    /// Standard Webhooks ids taken in the last five minutes, so a captured delivery can't be replayed.
+    replays: replays::Seen,
 }
 
 /// One delivery for an endpoint's parser.
@@ -181,6 +186,18 @@ async fn receive(
         );
         return StatusCode::UNAUTHORIZED.into_response();
     }
+    // A Standard Webhooks delivery taken already is answered and dropped: its signature is good for five minutes, and
+    // whoever captured it could send it again (sc-12459). Only a signed one's id counts, or anyone could block an id.
+    let replay_id = endpoint
+        .signing_secret
+        .as_deref()
+        .and_then(|s| readers::standard_webhook_id(s, endpoint.config.reader, &headers, &body));
+    if let Some(wid) = &replay_id
+        && app.hook_limits.replays.repeat(&id, wid, Instant::now())
+    {
+        tracing::info!(endpoint = %endpoint.label, webhook_id = %wid, "a delivery taken already; dropped");
+        return StatusCode::OK.into_response();
+    }
     // A signed delivery comes from its sender. A CI run's own event from one is never dropped: a commit's
     // subscriptions count its runs from them, and a lost `requested` ends one early (sc-10651).
     let signed = endpoint.signing_secret.is_some();
@@ -219,6 +236,9 @@ async fn receive(
         let (n, kind) = (queue::HANDLING_PER_ENDPOINT, queue::kind(&headers));
         let delivery = header(&headers, "x-github-delivery").unwrap_or("none");
         tracing::warn!(endpoint = %endpoint.label, %kind, %delivery, "{n} deliveries still being handled; refused with a 503");
+        if let Some(wid) = &replay_id {
+            app.hook_limits.replays.forget(&id, wid);
+        }
         return busy("too many of this endpoint's deliveries were still being handled");
     }
     let running = circleci::job_delivery(&endpoint, &headers, &query, &body);
