@@ -7,6 +7,11 @@
 //! reports: a commit's subscriptions keep waiting their whole `--within` for it, instead of settling on the setup's
 //! result alone.
 //!
+//! A setup workflow with any other name (cigen's is `main`, sc-13503) is known by what follows it: the workflows it
+//! continues into are made only once it has stopped. A job's result from a workflow made after another workflow of
+//! its pipeline succeeded and stopped is a continued workflow's, and is waited for like a rerun's (below). A workflow
+//! that runs beside the first (made with it, as a deploy workflow waiting at an approval job is) still isn't.
+//!
 //! A job's result says its workflow is running ([`running`], sc-10706): a workflow rerun or a second pipeline on the
 //! same commit (a watchdog's cloud rerun, "rerun from failed") is waited for from its first job's result, though
 //! CircleCI sends nothing when it starts and the job's success itself isn't passed on. Only a workflow the commit has
@@ -62,21 +67,33 @@ pub fn continuation(e: &Event) -> Option<CommitRun> {
     })
 }
 
-/// The workflow a CircleCI job's result belongs to, as a run that's going (`in_progress`, keyed by the workflow as its
-/// result will be): its result, when it comes, completes it. None for anything but a job's result.
-pub fn running(e: &Event) -> Option<CommitRun> {
+/// A workflow a CircleCI job's result says is going ([`running`]).
+#[derive(Debug, Clone)]
+pub struct Running {
+    /// The workflow as a run that's going (`in_progress`, keyed by the workflow as its result will be).
+    pub run: CommitRun,
+    /// Its pipeline's ID and when the workflow was made, when the job's result says: it was continued from a workflow
+    /// of the pipeline that had stopped by then.
+    pub made: Option<(String, jiff::Timestamp)>,
+}
+
+/// The workflow a CircleCI job's result belongs to, as a run that's going: its result, when it comes, completes it.
+/// None for anything but a job's result.
+pub fn running(e: &Event) -> Option<Running> {
     if e.kind != "circleci.job-completed" {
         return None;
     }
     let s = |k: &str| e.body.get(k).and_then(Value::as_str);
-    Some(CommitRun {
+    let run = CommitRun {
         repo: s("project")?.to_string(),
         sha: s("sha").filter(|h| super::commit_subject(&format!("x@{h}")).is_some())?.to_string(),
         run_id: circleci_run_id(s("workflowId")?)?,
         workflow: s("workflow").unwrap_or("workflow").to_string(),
         attempt: 1,
         status: "in_progress".into(),
-    })
+    };
+    let made = s("pipelineId").zip(s("workflowCreatedAt").and_then(|t| t.parse().ok())).map(|(p, t)| (p.into(), t));
+    Some(Running { run, made })
 }
 
 /// The running workflow of a delivery that's a CircleCI job's result ([`running`]), read before the default filter
@@ -87,7 +104,7 @@ pub fn job_delivery(
     headers: &HeaderMap,
     query: &HashMap<String, String>,
     body: &[u8],
-) -> Option<CommitRun> {
+) -> Option<Running> {
     if headers.get("circleci-event-type").and_then(|v| v.to_str().ok()) != Some("job-completed")
         || endpoint.config.reader.is_some_and(|r| r != crate::readers::Reader::Circleci)
         || !endpoint.config.keeps(serde_json::from_slice::<Value>(body).ok().as_ref())
@@ -97,14 +114,24 @@ pub fn job_delivery(
     crate::readers::circleci_events(&endpoint.channel, headers, query, body)?.iter().find_map(running)
 }
 
-/// Record [`running`]'s run (a CircleCI job's result says its workflow is going, sc-10706) when the commit has reported a workflow of that name before (a rerun, a second pipeline)
-/// and this one isn't known already (going, or done: a late job never reopens it), and give the commit's subscriptions
-/// their whole time again when it's new, as a GitHub run starting does.
-pub async fn record_running(app: &App, tenant: &str, channel: &str, run: Option<&CommitRun>) {
-    let Some(run) = run else { return };
+/// Record [`running`]'s run (a CircleCI job's result says its workflow is going, sc-10706) when the commit has reported
+/// a workflow of that name before (a rerun, a second pipeline), or another workflow of its pipeline succeeded and
+/// stopped before this one was made (a setup workflow it continued from, whatever its name: sc-13503). Only when this
+/// one isn't known already (going, or done: a late job never reopens it); and give the commit's subscriptions their
+/// whole time again when it's new, as a GitHub run starting does.
+pub async fn record_running(app: &App, tenant: &str, channel: &str, running: Option<&Running>) {
+    let Some(Running { run, made }) = running else { return };
     let _one_at_a_time = app.hook_limits.commits.lock().await;
     let commit = format!("{}@{}", run.repo, run.sha);
-    match db::repeats_workflow(&app.db, tenant, channel, run).await {
+    let waited = async {
+        if db::repeats_workflow(&app.db, tenant, channel, run).await? {
+            return anyhow::Ok(true);
+        }
+        let Some((pipeline, at)) = made else { return Ok(false) };
+        let stopped = db::pipeline_successes_stopped(&app.db, tenant, channel, run, pipeline).await?;
+        Ok(stopped.iter().filter_map(|t| t.parse::<jiff::Timestamp>().ok()).any(|t| t <= *at))
+    };
+    match waited.await {
         Ok(true) => {}
         Ok(false) => return,
         Err(e) => return tracing::warn!("reading {commit}'s workflows: {e}"),

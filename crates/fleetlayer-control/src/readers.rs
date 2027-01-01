@@ -640,6 +640,10 @@ pub fn circleci_events(
     insert_some(&mut out, "pipeline", j.pointer("/pipeline/number").cloned());
     // A setup workflow and the workflows it continues into share their pipeline (sc-10612).
     insert_some(&mut out, "pipelineId", s("/pipeline/id").map(Value::from));
+    // When the workflow was made and when it stopped: a workflow made after another of its pipeline stopped was
+    // continued from it (sc-13503).
+    insert_some(&mut out, "workflowCreatedAt", s("/workflow/created_at").map(Value::from));
+    insert_some(&mut out, "workflowStoppedAt", s("/workflow/stopped_at").map(Value::from));
     insert_some(&mut out, "url", url.map(Value::from));
     Some(vec![Event {
         channel: channel.into(),
