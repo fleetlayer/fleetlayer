@@ -76,10 +76,14 @@ fn a_sealed_start_binds_its_first_prompt_by_a_keyed_hash_and_shows_only_its_leng
         serde_json::from_value(serde_json::json!({"node": "home", "caller": "planning", "tab": "x"})).unwrap();
     t.spec.prompt = Some("yes".into());
     let plain = hex::encode(sha2::Sha256::digest(b"yes"));
-    let (open_hash, open_detail) = super::start_spec_sealed(&t, None, false);
+    let (open_hash, open_detail) = super::start_spec::start_spec_sealed(&t, None, false);
     assert!(open_detail.contains(&plain[..12]), "{open_detail}");
-    let (hash, detail) = super::start_spec_sealed(&t, None, true);
+    let (hash, detail) = super::start_spec::start_spec_sealed(&t, None, true);
     assert!(detail.ends_with("first prompt of 3 bytes"), "{detail}");
     assert_ne!(hash, open_hash, "a guessed prompt's plain hash doesn't match");
-    assert_eq!(super::start_spec_sealed(&t, None, true).0, hash, "the same start is bound the same within a run");
+    assert_eq!(
+        super::start_spec::start_spec_sealed(&t, None, true).0,
+        hash,
+        "the same start is bound the same within a run"
+    );
 }
