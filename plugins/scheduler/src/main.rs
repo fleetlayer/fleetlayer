@@ -257,7 +257,7 @@ async fn main() -> anyhow::Result<()> {
             };
             add(&settings_file(&state_dir, &home), &Value::Object(entry), not_running)
         }
-        Some(Command::Remove { name }) => remove(&settings_file(&state_dir, &home), &name),
+        Some(Command::Remove { name }) => remove(&settings_file(&state_dir, &home), &state_dir, &name),
     }
 }
 
@@ -427,7 +427,7 @@ fn add(file: &Path, entry: &Value, not_running: Option<String>) -> anyhow::Resul
     Ok(())
 }
 
-fn remove(file: &Path, name: &str) -> anyhow::Result<()> {
+fn remove(file: &Path, state_dir: &Path, name: &str) -> anyhow::Result<()> {
     let (all, _) = read_all(file, &TimeZone::system());
     let Some(e) = all.entries.iter().find(|e| e.name == name) else {
         let names: Vec<&str> = all.entries.iter().map(|e| e.name.as_str()).collect();
@@ -445,6 +445,15 @@ fn remove(file: &Path, name: &str) -> anyhow::Result<()> {
         anyhow::bail!("{} holds {others} entries: remove '{name}' from it by hand", path.display());
     }
     std::fs::remove_file(path)?;
+    // Its state goes too, so the same name added again starts clean (sc-13364). The plugin takes the request on its
+    // next round; with no plugin running there's no state to keep.
+    if state_dir.join("state.json").exists() {
+        let id = format!("{}-{}", Timestamp::now().as_nanosecond(), std::process::id());
+        let dir = state_dir.join("fire");
+        std::fs::create_dir_all(&dir)?;
+        let req = serde_json::to_vec(&FireRequest { id: id.clone(), name: name.to_string(), forget: true })?;
+        runner::write_atomic(&dir.join(format!("{id}.json")), &req)?;
+    }
     println!("Removed '{name}' ({}).", path.display());
     Ok(())
 }
@@ -543,7 +552,7 @@ async fn fire(state_dir: &Path, name: &str) -> anyhow::Result<()> {
     let id = format!("{}-{}", Timestamp::now().as_nanosecond(), std::process::id());
     let dir = state_dir.join("fire");
     std::fs::create_dir_all(&dir)?;
-    let req = serde_json::to_vec(&FireRequest { id: id.clone(), name: name.to_string() })?;
+    let req = serde_json::to_vec(&FireRequest { id: id.clone(), name: name.to_string(), forget: false })?;
     runner::write_atomic(&dir.join(format!("{id}.json")), &req)?;
     // The plugin takes requests every five seconds; a send takes up to 30.
     for _ in 0..80 {

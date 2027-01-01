@@ -234,6 +234,30 @@ impl Engine {
         Engine { state, settings, settings_problem: None, last_tick: None }
     }
 
+    /// New settings. A removed entry's state goes with it, so one added again under its name starts clean; an entry
+    /// turned off or back on, or pointed at another session, starts its failure count again (sc-13364): the old
+    /// failures were about a target or a pause that has changed.
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.state.entries.retain(|name, _| settings.entries.iter().any(|e| &e.name == name));
+        for e in &settings.entries {
+            let Some(st) = self.state.entries.get_mut(&e.name) else { continue };
+            let retargeted = st.to.as_ref().is_some_and(|to| *to != e.to);
+            if retargeted || st.enabled != e.enabled {
+                st.failures = 0;
+                st.pending = None;
+            }
+            st.to = Some(e.to.clone());
+            st.enabled = e.enabled;
+        }
+        self.settings = settings;
+    }
+
+    /// Forget an entry's state: `fleetlayer-scheduler remove` asks, so the same name added again starts clean even
+    /// when the scheduler never read the settings without it.
+    pub fn forget(&mut self, name: &str) {
+        self.state.entries.remove(name);
+    }
+
     /// What to send at `now`. Each returned fire is marked in flight: save the state before sending it.
     pub fn tick(&mut self, now: Timestamp) -> Vec<Send> {
         let mut sends = vec![];
@@ -241,6 +265,7 @@ impl Engine {
         self.state.entries.retain(|name, _| entries.iter().any(|e| &e.name == name));
         for e in &entries {
             let st = self.state.entries.entry(e.name.clone()).or_insert_with(|| EntryState::new(now));
+            st.to = Some(e.to.clone());
             if !e.enabled {
                 // Turned back on, it starts afresh rather than catching up on the time it was off.
                 st.base = now;
@@ -296,6 +321,14 @@ impl Engine {
             });
             let extra = self.state.manual.len().saturating_sub(MANUAL_KEPT);
             self.state.manual.drain(..extra);
+            // Delivered by hand, the target takes messages again: that clears the entry's problem (sc-13364).
+            if outcome == Outcome::Sent
+                && let Some(st) = self.state.entries.get_mut(&s.name)
+            {
+                st.failures = 0;
+                st.last_sent_at = Some(now);
+                st.last_fire = Some(Fire { due: now, at: now, result: Outcome::Sent, error: None });
+            }
             return;
         }
         let if_busy = self.settings.entries.iter().find(|e| e.name == s.name).map(|e| e.if_busy);

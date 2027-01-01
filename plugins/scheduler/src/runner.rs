@@ -60,6 +60,9 @@ type Snapshot = (Option<String>, Vec<(PathBuf, Result<String, String>)>);
 pub struct FireRequest {
     pub id: String,
     pub name: String,
+    /// Not a fire: forget the entry's state (`remove`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forget: bool,
 }
 
 pub struct Runner {
@@ -125,7 +128,7 @@ impl Runner {
         }
         tracing::info!(entries = merged.entries.len(), "read {}", self.paths.settings.display());
         let mut engine = self.engine.lock().await;
-        engine.settings = merged;
+        engine.set_settings(merged);
         engine.settings_problem = (!problems.is_empty()).then(|| problems.join("\n"));
     }
 
@@ -161,11 +164,16 @@ impl Runner {
     /// One round: read the settings if they changed, take fire-now requests, send what's due, save, report.
     pub async fn step(&self, now: Timestamp, node: &dyn Node) {
         self.reload().await;
+        let (forgets, fires): (Vec<FireRequest>, Vec<FireRequest>) =
+            self.take_requests().into_iter().partition(|r| r.forget);
         let mut sends = {
             let mut engine = self.engine.lock().await;
+            for r in &forgets {
+                engine.forget(&r.name);
+            }
             engine.tick(now)
         };
-        for req in self.take_requests() {
+        for req in fires {
             let engine = self.engine.lock().await;
             match engine.fire_now(&req.name, &req.id, now) {
                 Ok(s) => sends.push(s),

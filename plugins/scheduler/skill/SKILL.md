@@ -77,6 +77,10 @@ A test fire doesn't change the schedule. Results you'll see: `sent`; `waiting` (
 tried again every minute); `not delivered: the session isn't running` (tried again at the next fire); `refused` with
 the reason (access control, or the plugin lacks the `message.send` grant in `node.yaml`).
 
+After an entry's fires failed and you've fixed the cause, a `fire` that gets through clears its problem (it does send
+the text once more). Pausing it, turning it back on, changing its `to`, or removing and adding it again resets the
+count too. `fleetlayer-scheduler check` only checks the settings: it never shows whether messages get through.
+
 ## When a scheduled message reaches you
 
 It arrives from "plugin scheduler (<node>) via Fleetlayer" (the cross-session message's sender in Claude Code, or a
