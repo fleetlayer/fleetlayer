@@ -404,6 +404,8 @@ pub struct SessionPlugins {
     pub herdr: Option<PathBuf>,
     pub rex: Option<PathBuf>,
     pub tmux: Option<PathBuf>,
+    /// herdr-core (`hc`) is installed for this user, or has run here (its state folder exists).
+    pub herdr_core: bool,
     /// Orca, the agent IDE, has run here for this user (its profile folder holds Electron's `Local State`, or its
     /// runtime file while it runs).
     pub orca: bool,
@@ -567,6 +569,9 @@ fn session_blocks(sessions: &SessionPlugins) -> Vec<(&'static str, String)> {
             yaml_str(&tmux.display().to_string())
         )));
     }
+    if sessions.herdr_core {
+        out.push(("herdr-core", "  # Your herdr-core terminals (hc), so the fleet sees and reaches the agents running in them.\n  - name: herdr-core\n    command: fleetlayer-herdr-core\n".into()));
+    }
     if sessions.orca {
         out.push(("orca", "  # Your Orca agents, so the fleet sees and reaches the agents in Orca's terminals.\n  - name: orca\n    command: fleetlayer-orca\n".into()));
     }
@@ -607,7 +612,7 @@ fn add_session_plugins(
     blocks: &[(&'static str, String)],
     skipped: &[String],
 ) -> anyhow::Result<(String, Vec<String>)> {
-    let known: Vec<&str> = ["herdr", "rex", "tmux", "orca", "t3code", "claude-code", "summaries"]
+    let known: Vec<&str> = ["herdr", "rex", "tmux", "herdr-core", "orca", "t3code", "claude-code", "summaries"]
         .into_iter()
         .chain(HARNESSES.iter().map(|h| h.0))
         .collect();
@@ -688,6 +693,12 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
     if tmux_bin.is_some() && tmux.is_none() {
         skipped.push("tmux: fleetlayer-tmux isn't installed next to fleetlayer".to_string());
     }
+    // herdr-core: its absence isn't worth a line either.
+    let herdr_core_here = on_path("herdr-core").is_some() || herdr_core_has_run(&account_home());
+    let herdr_core = herdr_core_here && find_bin("fleetlayer-herdr-core").is_ok();
+    if herdr_core_here && !herdr_core {
+        skipped.push("herdr-core: fleetlayer-herdr-core isn't installed next to fleetlayer".to_string());
+    }
     // Orca: its absence isn't worth a line either. GNOME's screen reader, also named orca, keeps no such folder.
     let orca_here = orca_has_run(&account_home());
     let orca = orca_here && find_bin("fleetlayer-orca").is_ok();
@@ -731,7 +742,7 @@ fn detect_sessions(want_summaries: bool) -> (SessionPlugins, Vec<String>) {
             None => {}
         }
     }
-    (SessionPlugins { herdr, rex, tmux, orca, t3code, claude_code, harnesses, summaries }, skipped)
+    (SessionPlugins { herdr, rex, tmux, herdr_core, orca, t3code, claude_code, harnesses, summaries }, skipped)
 }
 
 /// The closing line for a machine with no agent to start (sc-12514): the skip line above the pairing code is easy
@@ -740,6 +751,17 @@ fn no_agent_note(sessions: &SessionPlugins) -> Option<String> {
     (!sessions.claude_code && sessions.harnesses.is_empty()).then(|| {
         "No agent is installed here, so no session can start on this machine yet. Install Claude Code (https://claude.ai/install.sh) or Codex, then run `fleetlayer up --add claude-code` (or `--add codex`).".to_string()
     })
+}
+
+/// Whether herdr-core has run for this user: its state folder (`$XDG_STATE_HOME`, else `~/.local/state`, then
+/// `herdr-core`) exists. Its `hc` command is too short a name to look for on PATH; its installer also puts `herdr-core`
+/// there, which `detect_sessions` checks first.
+fn herdr_core_has_run(home: &Path) -> bool {
+    let state = match std::env::var_os("XDG_STATE_HOME").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d),
+        None => home.join(".local/state"),
+    };
+    state.join("herdr-core").is_dir()
 }
 
 /// Whether Orca has run for this user: its profile folder (`$ORCA_USER_DATA_PATH`, else Orca's own place on this
@@ -1311,6 +1333,7 @@ mod tests {
             herdr: None,
             rex: None,
             tmux: None,
+            herdr_core: false,
             orca: false,
             t3code: false,
             claude_code: false,
@@ -1321,6 +1344,21 @@ mod tests {
         let codex = SessionPlugins { harnesses: vec![("codex", PathBuf::from("/bin/codex"))], ..none.clone() };
         assert!(no_agent_note(&codex).is_none());
         assert!(no_agent_note(&SessionPlugins { claude_code: true, ..none }).is_none());
+    }
+
+    #[test]
+    fn herdr_core_gets_its_plugin_and_is_found_by_its_state_folder() {
+        let blocks = session_blocks(&SessionPlugins { herdr_core: true, ..Default::default() });
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].0, "herdr-core");
+        assert!(blocks[0].1.contains("command: fleetlayer-herdr-core"), "{}", blocks[0].1);
+        if std::env::var_os("XDG_STATE_HOME").is_some() {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        assert!(!herdr_core_has_run(home.path()));
+        std::fs::create_dir_all(home.path().join(".local/state/herdr-core/default")).unwrap();
+        assert!(herdr_core_has_run(home.path()));
     }
 
     #[test]
@@ -1362,6 +1400,7 @@ mod tests {
             herdr: Some("/h/.local/bin/herdr".into()),
             rex: None,
             tmux: None,
+            herdr_core: false,
             orca: true,
             t3code: false,
             claude_code: false,
@@ -1397,7 +1436,10 @@ mod tests {
             ]
         );
         assert!(
-            add(&["pages"]).unwrap_err().to_string().contains("--add takes a session plugin: herdr, rex, tmux, orca")
+            add(&["pages"])
+                .unwrap_err()
+                .to_string()
+                .contains("--add takes a session plugin: herdr, rex, tmux, herdr-core, orca")
         );
     }
 
@@ -1419,6 +1461,7 @@ mod tests {
                 herdr: Some("/h/.local/bin/herdr".into()),
                 rex: Some(rex_app_cli(Path::new("/h"))),
                 tmux: Some("/usr/bin/tmux".into()),
+                herdr_core: false,
                 orca: true,
                 t3code: false,
                 claude_code: true,

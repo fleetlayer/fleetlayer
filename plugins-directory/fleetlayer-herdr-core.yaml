@@ -1,0 +1,31 @@
+name: fleetlayer-herdr-core
+summary: Connects herdr-core (hc), the terminal runtime for coding agents, so the Claude Code and Codex sessions in its terminals are in the fleet.
+kind: plugin
+roles: [session_manager]
+ships_with_fleetlayer: true
+status: beta
+licence: Apache-2.0
+maintainer: Fleetlayer
+source: https://github.com/fleetlayer/fleetlayer/tree/main/plugins/herdr-core
+install: bundled
+command: fleetlayer-herdr-core
+platforms: [linux, macos]
+min_fleetlayer: 0.4.34
+protocol: 1
+needs: [herdr-core (https://releases.herdr.dev/core/install.sh)]
+grants: []
+docs: plugins/herdr-core
+config: |
+  plugins:
+    - name: herdr-core
+      command: fleetlayer-herdr-core
+security: >-
+  Sees every terminal on its user's herdr-core (labels, the program and folder in each) and types into a terminal only
+  to deliver a message to an agent with no channel of its own, a first prompt, an interrupt, or for `fleetlayer attach`
+  under the access policy. It never starts a core.
+description: |
+  The session manager plugin for herdr-core (`hc`), whose terminals keep running after their viewer closes. It lists
+  the agents in this machine's herdr-core terminals with their status from program status reports (OSC 7501), follows
+  changes on herdr-core's event stream, opens and closes sessions, sends messages with `terminal.send`, and lets
+  `fleetlayer attach` watch and drive its terminals through herdr-core's own attach stream. It talks to the core over
+  its socket, with the API `hc schema` describes.

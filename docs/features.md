@@ -190,6 +190,7 @@ below, under its group, and changes the twelve only with the reviewer's OK. -->
 ### Running it
 
 - [herdr, Rex and tmux as session managers](requirements.md)
+- [herdr-core's terminals in the fleet (the ones desktop apps and `hc run` start): their agents' status, messages, sessions started and closed from anywhere, and `fleetlayer attach` through herdr-core's own stream](plugins/herdr-core.md)
 - [Orca's agents in the fleet, in its terminals and its chat panel: their status, messages by name, sessions started and resumed in Orca's worktrees, close and interrupt from anywhere, and `fleetlayer attach` on its terminals, while you keep working in Orca](plugins/orca.md)
 - [T3 Code's threads in the fleet: their status, messages by name, Claude Code threads started in T3 Code's projects, and interrupt and settle from anywhere, while you keep working in T3 Code](plugins/t3code.md)
 - [Several session managers side by side, and sessions moved between them with their names and messages](guides/session-managers.md)
