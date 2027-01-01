@@ -56,10 +56,12 @@ channel of their own (Codex, for instance).
   session blocked, and a failed run (`error`) reads as `done`. The time of the change is herdr-core's own. An agent
   that sends no reports shows `unknown`. Changes arrive on herdr-core's event stream, without polling. When the stream
   falls behind, herdr-core sends a fresh snapshot, and the plugin settles every session against it.
-- **Messages.** Sent with `terminal.send`, which pastes the text and presses Enter. herdr-core waits while a person has
-  an unsent draft in the terminal, for at most 60 seconds after their last key. Then it pastes and presses Enter anyway,
-  so a draft left longer than that is sent along with the message. A message to a blocked agent is refused
-  ("it's waiting on a person") rather than typed into its prompt.
+- **Messages.** The node types a message in itself, as it does in herdr and tmux: it reads the input box and holds
+  the message while a person's draft or a prompt is there, however long that is ([Typing a message
+  in](../harnesses.md#typing-a-message-in)). The plugin reads the screen with `terminal.read` and types by joining
+  the terminal's stream passively, at the terminal's own size, then leaving. It doesn't use `terminal.send` for
+  messages, since that waits for a draft only until 60 seconds after the last key and then sends the draft too.
+  Only the first prompt of a session it started goes in with `terminal.send`, into a terminal nobody has typed in.
 - **Starting and closing.** `fleetlayer session start` runs the agent in a new terminal (`terminal.run`) in the
   session's folder, with the session's variables, and labels it `fleetlayer.tab=<tab>`. The terminal has no parent,
   so it keeps running whoever asked for it. The plugin then waits until the agent reports that it's at rest (up to a

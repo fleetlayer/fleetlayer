@@ -191,6 +191,65 @@ pub fn attach_params(a: &Args, t: &Terminal) -> Value {
     })
 }
 
+/// How long between two steps of a [`type_into`], so the program takes each (a key after a paste) on its own.
+const STEP_PAUSE: std::time::Duration = std::time::Duration::from_millis(350);
+
+/// Types into a terminal as its person's keyboard would, for the node's safe typing (`SESSION_KEYS`, sc-13524). It
+/// joins the terminal passively (`resumed`, at the terminal's own size, so nothing is resized), writes each chunk a
+/// moment apart, then leaves. herdr-core's `terminal.send` can't do this: it waits at most 60 seconds for a person's
+/// draft, then pastes after it and presses Enter, which sends the draft too.
+pub async fn type_into(core: &Core, terminal: &str, chunks: &[Vec<u8>]) -> Result<(), Failure> {
+    let t = Terminal::from_value(&core.call("terminal.get", json!({"terminal": terminal})).await?).unwrap_or_default();
+    if t.state == "finished" {
+        return Err(Failure::NotHere(format!("{terminal} has finished")));
+    }
+    let (mut r, mut w) = framed(core).await.map_err(Failure::Other)?;
+    let io = |e: std::io::Error| Failure::Other(format!("typing into {terminal}: {e}"));
+    let a = Args { mode: Mode::Input, terminal: terminal.into(), cols: 80, rows: 24, socket: core.socket.clone() };
+    w.rpc(1, "terminal.attach", attach_params(&a, &t)).await.map_err(io)?;
+    let reply = tokio::time::timeout(crate::hc::CALL_TIMEOUT, async {
+        loop {
+            let f = read_frame(&mut r).await?;
+            if f.channel != 0 || f.kind != DATA {
+                continue;
+            }
+            let v: Value = serde_json::from_slice(&f.payload).unwrap_or_default();
+            if v.get("id") == Some(&json!(1)) {
+                return Ok::<Value, std::io::Error>(v);
+            }
+        }
+    })
+    .await
+    .map_err(|_| Failure::Other(format!("herdr-core didn't let this plugin join {terminal} in time")))?
+    .map_err(io)?;
+    if let Some(e) = reply.get("error") {
+        return Err(crate::hc::classify(e));
+    }
+    let channel = reply
+        .pointer("/result/channel")
+        .and_then(Value::as_u64)
+        .and_then(|c| u32::try_from(c).ok())
+        .ok_or_else(|| Failure::Other("herdr-core's attach named no channel".into()))?;
+    for (i, chunk) in chunks.iter().enumerate() {
+        if i > 0 {
+            tokio::time::sleep(STEP_PAUSE).await;
+        }
+        if !chunk.is_empty() {
+            w.frame(channel, DATA, chunk).await.map_err(io)?;
+        }
+    }
+    // herdr-core drops what it queued for this viewer and answers with an empty CLOSE; nothing waits for it.
+    let _ = w.frame(channel, CLOSE, &[]).await;
+    Ok(())
+}
+
+/// The last `lines` lines of a terminal's screen and scrollback, as plain text (`terminal.read`).
+pub async fn screen(core: &Core, terminal: &str, lines: usize) -> Result<String, Failure> {
+    let lines = lines.clamp(1, SCROLLBACK_MAX);
+    let v = core.call("terminal.read", json!({"terminal": terminal, "lines": lines})).await?;
+    Ok(scrollback_of(v.get("text").and_then(Value::as_str).unwrap_or_default(), lines).0)
+}
+
 /// Why a stream closed, from herdr-core's CLOSE payload (`{"reason":"exited","exit_code":0,…}`).
 fn close_reason(payload: &[u8]) -> String {
     let v: Value = serde_json::from_slice(payload).unwrap_or_default();

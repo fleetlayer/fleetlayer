@@ -202,9 +202,9 @@ until it goes in, across node restarts too.
 In a harness whose box Fleetlayer can't read (Gemini CLI, Cursor's CLI, oh-my-pi, Codex without its daemon), a
 message with no channel isn't delivered, and the sender is told why.
 
-This is how it works in herdr, tmux and Rex, whose plugins read the screen and press keys for the node. Orca, T3 Code
-and herdr-core deliver a message through their own API instead ([Orca](plugins/orca.md), [T3 Code](plugins/t3code.md),
-[herdr-core](plugins/herdr-core.md)). herdr-core waits for an unsent draft only until 60 seconds after the last key.
+This is how it works in herdr, tmux, Rex and herdr-core, whose plugins read the screen and press keys for the node.
+Orca and T3 Code deliver a message through their own API instead ([Orca](plugins/orca.md),
+[T3 Code](plugins/t3code.md)).
 
 A machine where people work in the agents' tabs may turn typing off altogether (`typing_fallback: false`), so a
 message to a session with no messaging channel fails. A harness's `typing:` overrides that for its own sessions,

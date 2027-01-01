@@ -28,7 +28,7 @@ use fleetlayer_plugin::{Handler, Peer, answer, params};
 use fleetlayer_protocol::acp::{self, Capabilities, Implementation, InitializeRequest, InitializeResponse};
 use fleetlayer_protocol::acp::{ListSessionsResponse, SessionInfo, SessionRef};
 use fleetlayer_protocol::ext::{self, How, NodeMeta, PluginMeta, Roles, SessionManagerRole, meta_key};
-use fleetlayer_protocol::ext::{Deliver, Delivered, OpenSession, OpenedSession, Via};
+use fleetlayer_protocol::ext::{OpenSession, OpenedSession};
 use fleetlayer_protocol::ext::{SessionEnded, SessionMeta, SessionRenamed, Status, unnamed_session_id};
 use fleetlayer_protocol::rpc::{RpcError, code};
 use jiff::Timestamp;
@@ -108,6 +108,26 @@ fn failure(e: Failure) -> RpcError {
         Failure::NoCore(m) => RpcError::not_here(format!("herdr-core isn't running on this machine: {m}")),
         Failure::Other(m) => RpcError::refused(m),
     }
+}
+
+/// `SESSION_KEYS`' steps as the bytes a keyboard sends: keys by name (several, space-separated), text as typed, and a
+/// paste bracketed so the program takes its newlines as part of it.
+fn key_chunks(steps: &[ext::KeyStep]) -> Result<Vec<Vec<u8>>, RpcError> {
+    steps
+        .iter()
+        .map(|step| match step {
+            ext::KeyStep::Key(k) => k
+                .split_whitespace()
+                .map(|name| {
+                    fleetlayer_plugin::keys::key_bytes(name)
+                        .ok_or_else(|| RpcError::invalid_params(format!("unknown key {name:?}")))
+                })
+                .collect::<Result<String, _>>()
+                .map(String::into_bytes),
+            ext::KeyStep::Text(t) => Ok(t.clone().into_bytes()),
+            ext::KeyStep::Paste(t) => Ok(terminal::paste_bytes(t)),
+        })
+        .collect()
 }
 
 fn not_running(session_id: &str) -> RpcError {
@@ -326,7 +346,8 @@ impl Handler for Shared {
             acp::method::INITIALIZE => {
                 *plugin.settings.lock().await = Some(Arc::new(settings_from(params(p)?)?));
                 // No `harnesses`: it runs a harness's name as a program, so it launches only what a harness plugin
-                // offers. No keys, chat, groups or renaming yet.
+                // offers. `keys`: the node types messages in itself, once the input box reads empty (sc-13524). No
+                // chat, groups or renaming yet.
                 let role = SessionManagerRole {
                     open: true,
                     close: true,
@@ -334,6 +355,7 @@ impl Handler for Shared {
                     deliver: true,
                     events: true,
                     terminal: true,
+                    keys: true,
                     ..Default::default()
                 };
                 let meta = PluginMeta::new(Roles { session_manager: Some(role), ..Default::default() });
@@ -406,12 +428,30 @@ impl Handler for Shared {
                 plugin.known.lock().await.insert(address.clone(), k);
                 answer(&OpenedSession { address, session_id, prompt_error })
             }
-            ext::method::SESSION_DELIVER => {
-                let d: Deliver = params(p)?;
+            // herdr-core's `terminal.send` waits at most 60 seconds for a person's draft, then pastes after it and
+            // presses Enter, which sends the draft too. So the node types messages in itself, with SESSION_KEYS once
+            // the input box reads empty (sc-13524).
+            ext::method::SESSION_DELIVER => Err(RpcError::new(
+                code::NO_CHANNEL,
+                "the herdr-core plugin doesn't type messages in itself: the node types them, once the input box reads empty",
+            )),
+            ext::method::SESSION_KEYS => {
+                let k: ext::SessionKeys = params(p)?;
                 let s = plugin.settings().await?;
-                // herdr-core refuses a blocked program itself (`blocked`), which answers busy.
-                send(&s, &d.address, &d.text).await.map_err(failure)?;
-                answer(&Delivered { via: Via::Typed })
+                let address = plugin.locate(&k.session_id).await?;
+                let chunks = key_chunks(&k.steps)?;
+                terminal::type_into(&s.core, &address, &chunks).await.map_err(failure)?;
+                Ok(json!({}))
+            }
+            ext::method::SESSION_SCREEN => {
+                let id = p["sessionId"].as_str().ok_or_else(|| RpcError::invalid_params("sessionId"))?.to_string();
+                let lines = p["lines"].as_u64().unwrap_or(60).clamp(1, 400);
+                let s = plugin.settings().await?;
+                let address = plugin.locate(&id).await?;
+                let text =
+                    terminal::screen(&s.core, &address, usize::try_from(lines).unwrap_or(60)).await.map_err(failure)?;
+                // terminal.read gives plain text: no colours, whatever was asked.
+                Ok(json!({"text": text, "ansi": false}))
             }
             _ => Err(RpcError::method_not_found(method)),
         }

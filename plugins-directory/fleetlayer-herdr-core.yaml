@@ -26,6 +26,7 @@ security: >-
 description: |
   The session manager plugin for herdr-core (`hc`), whose terminals keep running after their viewer closes. It lists
   the agents in this machine's herdr-core terminals with their status from program status reports (OSC 7501), follows
-  changes on herdr-core's event stream, opens and closes sessions, sends messages with `terminal.send`, and lets
+  changes on herdr-core's event stream, opens and closes sessions, reads screens and types for the node's safe typing
+  of messages, and lets
   `fleetlayer attach` watch and drive its terminals through herdr-core's own attach stream. It talks to the core over
   its socket, with the API `hc schema` describes.
