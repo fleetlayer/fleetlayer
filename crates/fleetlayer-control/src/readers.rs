@@ -152,6 +152,14 @@ pub fn signature_ok(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, b
     })
 }
 
+/// A delivery's `webhook-id`, when it's signed by the Standard Webhooks spec with `secret` (and the endpoint's reader,
+/// if pinned, is the generic one): the id a replay would repeat.
+pub fn standard_webhook_id(secret: &str, pinned: Option<Reader>, headers: &HeaderMap, body: &[u8]) -> Option<String> {
+    (pinned.is_none_or(|p| p == Reader::Generic) && standard_webhook_ok(secret, headers, body, unix_now()))
+        .then(|| header(headers, "webhook-id").map(str::to_string))
+        .flatten()
+}
+
 /// Which senders sign, for messages: `github, sentry, circleci, postmark (basic auth)`.
 pub fn signing_senders() -> String {
     let mut s = SIGNATURE_HEADERS.iter().map(|(_, r)| r.name()).collect::<Vec<_>>().join(", ");
