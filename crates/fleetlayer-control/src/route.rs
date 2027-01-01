@@ -132,6 +132,11 @@ pub fn seal_names(on: bool) {
 }
 
 mod rename;
+mod start_spec;
+#[cfg(test)]
+pub use start_spec::start_spec;
+pub(crate) use start_spec::{answers_sealed, canonical, json_text};
+pub use start_spec::{start_spec_on, words_sealed_on};
 mod resume;
 pub use resume::{resume_as_person, resume_as_person_with};
 
@@ -354,7 +359,10 @@ pub async fn start_session_via(
     if tier.is_some_and(|t| !(1..=9).contains(&t)) {
         return Err(RpcError::invalid_params("a tier is 1 (pauses first) to 9"));
     }
-    let bound = tier.map(|_| start_spec_tiered(&t, tier));
+    let bound = match tier {
+        Some(_) => Some(start_spec_on(app, tenant, &t, tier).await),
+        None => None,
+    };
     let node = t.node.clone();
     let mut started = start_checked(app, tenant, &caller, t, via, bound).await?;
     if let Some(tier) = tier {
@@ -436,7 +444,10 @@ pub async fn start_as_person(
     persons_first_prompt(app, tenant, person, node, prompt.as_deref(), Some(via), &mut spec).await?;
     let t = person_start(node, spec);
     // The tier it's given once running is part of what an approval of it says yes to.
-    let bound = tier.map(|_| start_spec_tiered(&t, tier));
+    let bound = match tier {
+        Some(_) => Some(start_spec_on(app, tenant, &t, tier).await),
+        None => None,
+    };
     start_checked(app, tenant, person, t, "start", bound).await
 }
 
@@ -639,96 +650,6 @@ fn definitely_not_started(e: &RpcError) -> bool {
         )
 }
 
-/// What a start's approval is bound to and shows: its whole spec, the first prompt by its length and hash. Answers
-/// (the hash, the detail the person sees).
-pub fn start_spec(t: &l::SessionStart) -> (String, String) {
-    start_spec_tiered(t, None)
-}
-
-/// A JSON object of `fields` in the order given, each value already JSON: what an approval's hash is taken over. Written
-/// out by hand so the text, and the hash, never depend on how `serde_json::Value` orders an object's keys, which changes
-/// with its `preserve_order` feature (on whenever another crate in the build turns it on, sc-9656). The order is the one
-/// every release and image build gave these objects (each also builds a crate that turns the feature on), so approvals
-/// given before keep matching.
-pub(crate) fn canonical(fields: &[(&str, String)]) -> String {
-    let body: Vec<String> = fields.iter().map(|(k, v)| format!("{}:{v}", serde_json::Value::from(*k))).collect();
-    format!("{{{}}}", body.join(","))
-}
-
-/// A string as JSON text, or `null`.
-pub(crate) fn json_text(v: Option<&str>) -> String {
-    v.map_or_else(|| "null".to_string(), |v| serde_json::Value::from(v).to_string())
-}
-
-/// [`start_spec`], with the usage tier the new session will be given (a person's start from the apps sets it once
-/// the session is running), so an approved start can't be given another tier afterwards.
-pub fn start_spec_tiered(t: &l::SessionStart, tier: Option<u8>) -> (String, String) {
-    use sha2::Digest;
-    let prompt = t.spec.prompt.as_deref().map(|p| (p.len(), hex::encode(sha2::Sha256::digest(p.as_bytes()))));
-    let j = |v: Option<&str>| json_text(v);
-    let mut fields: Vec<(&str, String)> = vec![
-        ("node", j(Some(&t.node))),
-        ("tab", j(t.spec.tab.as_deref())),
-        ("cwd", j(t.spec.cwd.as_deref())),
-        ("harness", j(t.spec.harness.as_deref())),
-        ("model", j(t.spec.model.as_deref())),
-        ("effort", j(t.spec.effort.as_deref())),
-        ("resume", j(t.spec.resume.as_deref())),
-        ("prompt", j(prompt.as_ref().map(|(_, h)| h.as_str()))),
-    ];
-    // Only when given, so a start that names none is bound to the same hash as before managers could be named.
-    if let Some(m) = &t.spec.manager {
-        fields.push(("manager", j(Some(m))));
-    }
-    // A chat runs under its manager's chat settings, not the node's arguments: another thing to approve. Only when
-    // given, too.
-    if let Some(s) = &t.spec.surface {
-        fields.push(("surface", j(Some(s))));
-    }
-    // Likewise only when given.
-    if let Some(tier) = tier {
-        fields.push(("tier", tier.to_string()));
-    }
-    // A sealed tab, by the hash of its envelope: an approval of one sealed start is spent on that start alone.
-    let sealed = t.address.as_ref().map(|a| hex::encode(sha2::Sha256::digest(a.to_string().as_bytes())));
-    if let Some(h) = &sealed {
-        fields.push(("address", j(Some(h))));
-    }
-    let hash = hex::encode(sha2::Sha256::digest(canonical(&fields).as_bytes()));
-    let mut detail = match (&t.spec.tab, &t.spec.resume) {
-        (Some(tab), Some(id)) => format!("resume session {id} as {tab} on {}", t.node),
-        (None, Some(id)) => format!("resume session {id} on {}", t.node),
-        (Some(tab), None) => format!("start {tab} on {}", t.node),
-        (None, None) if sealed.is_some() => format!("start a session on {} (its tab sealed to that node)", t.node),
-        (None, None) => format!("start a session on {}", t.node),
-    };
-    if let Some(cwd) = &t.spec.cwd {
-        detail.push_str(&format!(" in {cwd}"));
-    }
-    let how: Vec<String> =
-        [("harness", &t.spec.harness), ("model", &t.spec.model), ("effort", &t.spec.effort), ("in", &t.spec.manager)]
-            .iter()
-            .filter_map(|(k, v)| v.as_ref().map(|v| format!("{k} {v}")))
-            .collect();
-    if !how.is_empty() {
-        detail.push_str(&format!(" ({})", how.join(", ")));
-    }
-    if t.spec.surface.as_deref() == Some("chat") {
-        detail.push_str(" as a chat in its session manager");
-    }
-    if let Some((len, h)) = &prompt {
-        detail.push_str(&format!(", first prompt of {len} bytes (sha256 {})", &h[..12]));
-    }
-    // Sealed inside the address (sc-10391), so bound by its hash above, but nobody here can read it: say so.
-    if t.prompt_sealed {
-        detail.push_str(&format!(". The first message is sealed to {}: it can't be shown here", t.node));
-    }
-    if let Some(tier) = tier {
-        detail.push_str(&format!(", usage tier {tier}"));
-    }
-    (hash, detail)
-}
-
 /// `start` on `target` for `caller`, the approval bound to the whole spec. A resume is also checked as `start` on the
 /// session it resumes, under every name it goes by, whatever tab it's given, and its first prompt as a message into
 /// it. A resume makes nobody its parent (sc-11233), so under the session's own tab it needs neither `close` nor `read`
@@ -743,7 +664,10 @@ async fn check_start(
 ) -> Result<Vec<String>, RpcError> {
     let why = t.justification.as_deref();
     let names = crate::authz::session_names(app, tenant, target).await;
-    let (hash, detail) = bound.unwrap_or_else(|| start_spec(t));
+    let (hash, detail) = match bound {
+        Some(b) => b,
+        None => start_spec_on(app, tenant, t, None).await,
+    };
     let call = || crate::authz::CallContext {
         args_hash: &hash,
         detail: Some(&detail),
@@ -1321,6 +1245,8 @@ pub async fn answer_from_terminal(
     };
     let t = if *dismiss {
         format!("dismiss form {form_id} from {caller}'s terminal")
+    } else if words_sealed_on(app, tenant, node).await {
+        format!("answer form {form_id} (version {version}) from {caller}'s terminal with {}", answers_sealed(answers))
     } else {
         format!(
             "answer form {form_id} (version {version}) from {caller}'s terminal with {}",
@@ -1475,8 +1401,30 @@ async fn act_as_with(
             return Err(RpcError::refused(format!("{session}@{node} {why}, so nothing was sent")));
         }
     }
+    // Where words are sealed (sc-11991), what's typed is on record by kind and size: the audit log keeps entries long
+    // after the relay, and the sealing settings exist to keep a person's words off the plane at rest.
+    let words = words_sealed_on(app, tenant, node).await;
     let typed = match &action {
         l::SessionAction::Close { .. } => None,
+        l::SessionAction::Answer { prompt, answers } if words => {
+            Some(format!("answer prompt {prompt} with {}", answers_sealed(answers)))
+        }
+        l::SessionAction::Command { command } if words => {
+            Some(format!("type a command of {} characters (sealed: not kept here)", command.chars().count()))
+        }
+        l::SessionAction::Say { sealed: None, text, .. } if words => {
+            let mut with: Vec<String> = pictures.iter().map(|(kind, n)| format!("{kind} {n} bytes")).collect();
+            with.extend(sent_files.iter().map(|(_, n)| format!("a file of {n} bytes")));
+            let said = format!("say {} characters (sealed: not kept here)", text.chars().count());
+            Some(if with.is_empty() { said } else { format!("{said} with {}", with.join(", ")) })
+        }
+        l::SessionAction::Rename { .. } if words => Some("rename it (the new tab sealed: not kept here)".to_string()),
+        l::SessionAction::Restart { reason: Some(r), .. } if words => {
+            Some(format!("restart it, telling it why in {} characters (sealed: not kept here)", r.chars().count()))
+        }
+        l::SessionAction::FormAnswer { form_id, version, answers, dismiss: false, .. } if words => {
+            Some(format!("answer form {form_id} (version {version}) with {}", answers_sealed(answers)))
+        }
         l::SessionAction::Answer { prompt, answers } => {
             Some(format!("answer prompt {prompt} with {}", serde_json::to_string(answers).unwrap_or_default()))
         }
@@ -1970,6 +1918,8 @@ mod relink_tests;
 mod rename_tests;
 #[cfg(test)]
 mod resume_tab_tests;
+#[cfg(test)]
+mod sealed_words_tests;
 #[cfg(test)]
 mod tests;
 

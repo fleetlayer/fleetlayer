@@ -35,7 +35,10 @@ fn a_named_manager_is_part_of_what_a_start_is_bound_to() {
     let text = r#"{"node":"laptop","tab":"review","cwd":null,"harness":null,"model":null,"effort":null,"resume":"s1","prompt":null}"#;
     assert_eq!(plain, hex::encode(sha2::Sha256::digest(text.as_bytes())));
     let with = r#"{"node":"laptop","tab":"review","cwd":null,"harness":null,"model":null,"effort":null,"resume":"s1","prompt":null,"manager":"rex","tier":3}"#;
-    assert_eq!(start_spec_tiered(&start(Some("rex")), Some(3)).0, hex::encode(sha2::Sha256::digest(with.as_bytes())));
+    assert_eq!(
+        super::start_spec::start_spec_sealed(&start(Some("rex")), Some(3), false).0,
+        hex::encode(sha2::Sha256::digest(with.as_bytes()))
+    );
     // Strings are escaped as JSON.
     assert_eq!(json_text(Some("a\"b\\")), r#""a\"b\\""#);
     assert_eq!(canonical(&[("k", json_text(None)), ("n", "1".into())]), r#"{"k":null,"n":1}"#);
